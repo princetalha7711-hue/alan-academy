@@ -155,6 +155,14 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-23 (v17, motion pass with the unslop-motion skill): of the ten interactions the owner listed, five exist in the app and were
+  improved; the others (toggle squash, magnetic button, hold to confirm, velocity tilt, liquid heart) do not exist and were not added.
+  Account menu and search: `modal(html, wide, from)` grows the card out of its trigger (scale .95, origin at the trigger, 200 ms
+  ease-out) and shrinks it back on close (140 ms ease-in); above 700 px the card is pinned under the trigger as a menu. Tab pill glide:
+  `glide()` clips a hidden copy of each `.seg` row to the selected tab and moves the clip (clip-path, 240 ms ease-in-out), wired for
+  every view by `watchMain()`. Skeleton handoff: when a view replaces its skeleton, `main.handoff` fades the content up 4 px (220 ms).
+  Button to progress: `busy(btn, on)` keeps an async button's size, sets aria-busy and draws a thin progress sweep (sign-in, grade,
+  run code, upload, bulk upload). Reduced motion turns all of it off.
 - 2026-12-23 (v16): every lesson opens with an "At a glance" part: a definition, 4-6 key terms, a comparison table of the ideas students
   confuse, and the main points. Hand-written lessons get theirs from content/glance.js (checked by tests/check.mjs); Alan's drafts must
   now return `definition`, `terms` and `compare` (cleanLesson rejects drafts without them) plus a markdown table in the sections. Drafts

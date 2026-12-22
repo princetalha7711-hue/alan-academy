@@ -36,14 +36,62 @@ const fmtMin = (sec) => (sec >= 3600 ? `${(sec / 3600).toFixed(1)} h` : `${Math.
 const levelOf = () => S.profile?.level || 'beginner';
 const gone = (my) => my !== S.seq; // a slow view never overwrites a newer one
 // Native <dialog>: showModal() traps focus and makes the page behind inert; Escape closes it.
-function modal(html, wide = false) {
+// Async buttons keep their size and show progress while the work runs (button to progress).
+const busy = (b, on) => { if (!b) return; b.disabled = on; if (on) b.setAttribute('aria-busy', 'true'); else b.removeAttribute('aria-busy'); };
+// Tab pill glide: a copy of the tab row, styled as selected, is clipped to the selected tab; the clip moves when the selection
+// changes (clip-path, no layout work), so the pill slides and the label colour changes inside it in the same frame.
+function glide(seg) {
+  if (seg.dataset.glide) return; seg.dataset.glide = '1';
+  const ghost = seg.cloneNode(true); ghost.className = 'seg-ghost'; ghost.removeAttribute('id'); ghost.removeAttribute('style'); ghost.setAttribute('aria-hidden', 'true'); ghost.inert = true;
+  $$('*', ghost).forEach((e) => [...e.attributes].forEach((a) => { if (a.name === 'id' || a.name.startsWith('data-') || a.name.startsWith('aria-')) e.removeAttribute(a.name); })); seg.classList.add('glides'); seg.append(ghost);
+  const place = (instant) => {
+    const on = [...seg.children].find((b) => b !== ghost && b.classList.contains('on')); if (!on) return;
+    const l = on.offsetLeft, r = seg.scrollWidth - l - on.offsetWidth, t = on.offsetTop, btm = ghost.offsetHeight - t - on.offsetHeight;
+    if (instant) ghost.style.transition = 'none';
+    ghost.style.width = `${seg.scrollWidth}px`;
+    ghost.style.clipPath = `inset(${t}px ${r}px ${btm}px ${l}px round 999px)`;
+    if (instant) requestAnimationFrame(() => { ghost.style.transition = ''; });
+  };
+  new MutationObserver(() => place(false)).observe(seg, { subtree: true, attributes: true, attributeFilter: ['class'] });
+  new ResizeObserver(() => place(true)).observe(seg); place(true);
+}
+// Skeleton handoff: when a view swaps its skeleton for real content, the content fades up in place instead of popping in.
+function watchMain(main) {
+  let hadSkel = false;
+  new MutationObserver(() => {
+    $$('.seg', main).forEach(glide);
+    const sk = !!main.querySelector(':scope > .skeleton, :scope > div > .skeleton:first-child');
+    if (hadSkel && !sk && !calm()) { main.classList.remove('handoff'); void main.offsetWidth; main.classList.add('handoff'); setTimeout(() => main.classList.remove('handoff'), 260); }
+    hadSkel = sk;
+  }).observe(main, { childList: true });
+}
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+// from: the element that opened it. The card grows out of that element and shrinks back into it (unslop-motion rules 10-12, 15);
+// on wide screens it is also pinned next to it, as a menu, instead of floating in the middle of the page.
+function modal(html, wide = false, from = null) {
   const m = document.createElement('dialog'); m.className = 'sheet'; m.innerHTML = `<div class="card ${wide ? 'wide' : ''}">${html}</div>`;
-  const shut = HTMLDialogElement.prototype.close.bind(m);
-  m.close = () => { if (m.open) shut(); m.remove(); };
+  const shut = HTMLDialogElement.prototype.close.bind(m), card = m.firstElementChild;
+  let leaving = false;
+  m.close = () => {
+    if (leaving) return;
+    if (!from || calm() || !m.open) { if (m.open) shut(); m.remove(); return; }
+    leaving = true; m.classList.add('out'); setTimeout(() => { if (m.open) shut(); m.remove(); }, 140);
+  };
   m.addEventListener('cancel', (e) => { e.preventDefault(); m.close(); });
   m.addEventListener('click', (e) => { if (e.target === m) m.close(); });
   const t = m.querySelector('h1,h2,h3'); if (t) { t.id ||= `dlg${Date.now()}`; m.setAttribute('aria-labelledby', t.id); } else m.setAttribute('aria-label', 'Search');
-  document.body.append(m); m.showModal(); return m;
+  if (from) { m.classList.add('from'); if (innerWidth > 700) m.classList.add('anchored'); }
+  document.body.append(m); m.showModal();
+  if (from) {
+    const t = from.getBoundingClientRect();
+    if (m.classList.contains('anchored')) { // menu under its trigger, kept inside the window
+      const w = card.offsetWidth, left = Math.min(Math.max(12, from.id === 'me' ? t.right - w : t.left), innerWidth - w - 12);
+      card.style.left = `${left}px`; card.style.top = `${t.bottom + 8}px`;
+    }
+    const c = card.getBoundingClientRect();
+    card.style.transformOrigin = `${Math.round(t.left + t.width / 2 - c.left)}px ${Math.round(t.top + t.height / 2 - c.top)}px`;
+  }
+  return m;
 }
 // Every database write goes through here: it runs the write, retries once, and says so when it failed.
 let lastWarn = 0;
@@ -225,14 +273,14 @@ function authSheet(start = 'in') {
     const u = $('#u', m).value.trim().toLowerCase(), p = $('#p', m).value;
     if (!/^[a-z0-9_]{3,24}$/.test(u)) return (err.textContent = 'Username: 3 to 24 letters, numbers or underscores.');
     if (p.length < 8) return (err.textContent = 'Password must be at least 8 characters.');
-    go.disabled = true; err.textContent = '';
+    busy(go, true); err.textContent = '';
     try {
       if (mode === 'up') { const { error } = await sb.rpc('app_signup', { p_username: u, p_password: p, p_name: $('#n', m).value, p_interests: [...picked] }); if (error) throw error; }
       const { data, error } = await sb.auth.signInWithPassword({ email: EMAIL(u), password: p });
       if (error) throw new Error(error.message.includes('Invalid') ? 'Wrong username or password.' : error.message);
       S.user = data.user; await loadProfile(); m.close();
       $('#app').innerHTML = ''; if (location.hash === '#/home') route(); else location.hash = '#/home';
-    } catch (ex) { err.textContent = ex.message; go.disabled = false; }
+    } catch (ex) { err.textContent = ex.message; busy(go, false); }
   };
 }
 
@@ -254,7 +302,7 @@ function shell(root) {
       <div class="msgs" id="msgs" aria-live="polite"></div>
       <form id="pform"><label class="sr" for="pin">Message Alan</label><textarea id="pin" rows="1" placeholder="Ask Alan anything"></textarea><button class="send" aria-label="Send">${I('send', 20)}</button></form></aside>`;
   initPanel();
-  $('#me').onclick = accountMenu; $('#search').onclick = searchSheet;
+  $('#me').onclick = accountMenu; $('#search').onclick = searchSheet; watchMain($('#main', root));
   addEventListener('keydown', (e) => { if (e.key === '/' && !e.target.matches('input,textarea') && S.user) { e.preventDefault(); searchSheet(); } });
   addEventListener('scroll', () => { const h = document.documentElement, p = $('#readprog'); if (p) p.style.width = location.hash.startsWith('#/lesson/') || location.hash.startsWith('#/project/') ? `${(h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight)) * 100}%` : '0'; }, { passive: true });
   return $('#main', root);
@@ -263,7 +311,7 @@ function accountMenu() {
   const m = modal(`<div class="row between"><div><div class="eyebrow">Signed in as</div><h3 class="h2" style="margin:6px 0 0">${esc(S.profile.display_name || S.profile.username)}</h3><div class="muted small">@${esc(S.profile.username)}</div></div><span class="avatar" style="width:52px;height:52px;font-size:1rem">${esc(initials())}</span></div>
     <div style="margin-top:18px">${[['profile', 'profile', 'Profile and preferences'], ['progress', 'progress', 'My progress'], ['projects', 'trophy', 'Projects'], ['news', 'insights', 'Insights: articles and videos'], ['video', 'video', 'Video Lab'], ...(S.profile.role === 'admin' ? [['admin', 'school', 'School overview']] : [])].map(([r, i, t]) => `<a class="list-row" href="#/${r}" data-close>${I(i)}<span class="grow t">${t}</span>${I('chevron')}</a>`).join('')}
     <button class="list-row" id="finish" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left">${I('list')}<span class="grow t">Finish session and take the quiz</span>${I('chevron')}</button>
-    <button class="list-row" id="signout" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left">${I('logout')}<span class="grow t">Sign out</span></button></div>`);
+    <button class="list-row" id="signout" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left">${I('logout')}<span class="grow t">Sign out</span></button></div>`, false, $('#me'));
   $$('[data-close]', m).forEach((a) => a.onclick = () => m.close());
   $('#finish', m).onclick = () => { m.close(); sessionQuiz(); };
   $('#signout', m).onclick = signOut;
@@ -273,7 +321,7 @@ const bkeys = (t) => { const k = t.split(' — ')[0].toLowerCase().replace(/\([^
 const notUploaded = (ups) => { const keys = new Set((ups || []).filter((u) => u.is_public).flatMap((u) => bkeys(u.title))); return (b) => !bkeys(b.title).some((k) => keys.has(k)); };
 const flat = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
 async function searchSheet() {
-  const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, books, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true);
+  const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, books, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true, $('#search'));
   const { data: ups } = await sb.from('library_items').select('id,title,kind,course,level,is_public');
   const items = [...(ups || []).map((u) => ({ t: u.title, s: `${u.is_public ? 'School library' : 'My shelf'} · ${courseById(u.course)?.title || ''} · ${u.kind === 'article' ? 'notes' : u.kind}`, h: `#/read/up:${u.id}`, i: u.kind === 'book' ? 'book' : 'file' })), ...BOOKS.filter(notUploaded(ups)).map((b) => ({ t: b.title, s: `Book · ${b.by} · ${courseById(b.course)?.title || ''}`, h: b.access === 'free' && b.url ? b.url : '#/library/books', x: b.access === 'free' && b.url, i: 'book' })), ...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...PROJECTS.map((p) => ({ t: p.title, s: `Project · ${p.level} · ${p.skills.slice(0, 4).join(', ')}`, h: `#/project/${p.slug}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
   const draw = (q) => { const w = flat(q).split(' ').filter(Boolean); const r = items.filter((x) => { const h = flat(`${x.t} ${x.s}`); return w.every((k) => h.includes(k)); }).slice(0, 40); $('#qr', m).innerHTML = r.map((x) => `<a class="list-row" href="${esc(x.h)}"${x.x ? ' target="_blank" rel="noopener"' : ''}>${I(x.i)}<div class="grow"><div class="t">${esc(x.t)}</div><div class="muted small">${esc(x.s.slice(0, 120))}</div></div></a>`).join('') || '<p class="muted">No matches.</p>'; $$('a', m).forEach((a) => a.onclick = () => m.close()); };
@@ -582,10 +630,10 @@ async function viewLesson(main, id) {
   if (L.practice.type === 'code') bindCode({ code: $('#code'), run: $('#run'), out: $('#out'), reset: $('#reset'), stuck: $('#stuck'), starter: L.practice.starter, build: (v) => `${L.practice.setup || ''}\n${v}\n${L.practice.tests}`, ref: id });
   else $('#grade').onclick = async () => {
     const a = $('#ans').value.trim(); if (a.length < 20) return toast('Write a bit more first, at least a couple of sentences.');
-    $('#grade').disabled = true; $('#gres').innerHTML = '<div class="skeleton" style="min-height:60px"></div>';
+    busy($('#grade'), true); $('#gres').innerHTML = '<div class="skeleton" style="min-height:60px"></div>';
     try { const r = await alan('grade', `QUESTION:\n${L.practice.prompt}\n${L.practice.rubric ? `\nRUBRIC:\n- ${L.practice.rubric.join('\n- ')}\n` : ''}\nLESSON:\n${allText.slice(0, 8000)}\n\nSTUDENT ANSWER:\n${a}`); const d = r.data; d.score = Math.max(0, Math.min(100, Math.round(Number(d.score)) || 0)); $('#gres').innerHTML = `<div class="result-card"><span class="num" style="font-size:2.4rem;color:var(--night-text)">${d.score}<small>/ 100</small></span><p style="margin-top:8px;color:var(--night-muted)">${esc(d.feedback)}</p></div>`; await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: id, kind: 'practice', score: d.score, total: 100, details: { answer: a.slice(0, 4000) } }); }
     catch (e) { $('#gres').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
-    $('#grade').disabled = false;
+    busy($('#grade'), false);
   };
 }
 function bindCode({ code, run, out, reset, stuck, starter, build, ref, ctx, onPass, key }) {
@@ -597,13 +645,13 @@ function bindCode({ code, run, out, reset, stuck, starter, build, ref, ctx, onPa
   reset.onclick = () => { code.value = starter; putCode(ref, starter); };
   run.onclick = async () => {
     const { runPython } = await import('/js/py.js');
-    out.className = 'out'; run.disabled = true;
+    out.className = 'out'; busy(run, true);
     const MARK = '#@@student@@'; const before = build(MARK).split('\n').findIndex((l) => l.includes(MARK));
     const r = await runPython(build(code.value), { onStatus: (s) => (out.textContent = s), packages: true, timeout: 30000 });
     // Hidden setup code runs first; shift Python's line numbers back to the student's own lines.
     let txt = (r.out || '(no output)').replace(/line (\d+)/g, (x, n) => (+n > before ? `line ${n - before}` : x));
     if (!r.ok && /AssertionError\s*$/.test(txt.trim())) txt += '\n\nOne of the checks failed, so your result is not what the step asks for yet. Re-read the instructions, print your result, or ask Alan for a hint.';
-    run.disabled = false; out.textContent = txt; out.className = `out ${r.ok ? '' : 'err'}`;
+    busy(run, false); out.textContent = txt; out.className = `out ${r.ok ? '' : 'err'}`;
     track('practice_run', ref, { ok: r.ok }); S.lastRun = { code: code.value, out: r.out };
     if (r.ok && /All tests passed/.test(r.out || '')) { toast('All tests passed.'); persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref, kind: 'practice', score: 1, total: 1 }), 'your result'); onPass?.(); }
   };
@@ -685,12 +733,12 @@ function uploadSheet(prefill = {}, file = null) {
     e.preventDefault(); const f = $('#ufile', m).files[0];
     if (!f || f.type !== 'application/pdf') return ($('#uerr', m).textContent = 'Choose a PDF file.');
     if (f.size > 50 * 1048576) return ($('#uerr', m).textContent = 'File is larger than 50 MB.');
-    $('#ugo', m).disabled = true; $('#ugo', m).textContent = 'Uploading';
+    busy($('#ugo', m), true); $('#ugo', m).lastChild.textContent = 'Uploading';
     const path = `${S.user.id}/${crypto.randomUUID()}.pdf`;
     const { error } = await sb.storage.from('uploads').upload(path, f, { contentType: 'application/pdf' });
-    if (error) { $('#uerr', m).textContent = error.message; $('#ugo', m).disabled = false; return; }
+    if (error) { $('#uerr', m).textContent = error.message; busy($('#ugo', m), false); $('#ugo', m).lastChild.textContent = 'Upload'; return; }
     const { data: row, error: e2 } = await sb.from('library_items').insert({ owner: S.user.id, title: $('#ut', m).value.trim().slice(0, 200), kind: $('#uk', m).value, level: +$('#ul', m).value, course: $('#uc', m).value, storage_path: path, is_public: !!$('#upub', m)?.checked }).select('id').single();
-    if (e2) { $('#uerr', m).textContent = e2.message; $('#ugo', m).disabled = false; return; }
+    if (e2) { $('#uerr', m).textContent = e2.message; busy($('#ugo', m), false); $('#ugo', m).lastChild.textContent = 'Upload'; return; }
     m.close(); toast('Uploaded. Opening it now.'); location.hash = `#/read/up:${row.id}`;
   };
 }
@@ -712,7 +760,7 @@ function bulkSheet(files, prefill = {}) {
   let stop = false;
   $('#bcancel', m).onclick = () => { stop = true; m.close(); };
   $('#bgo', m).onclick = async () => {
-    $('#bgo', m).disabled = true; let ok = 0, fail = 0; const pub = !!$('#bpub', m)?.checked;
+    busy($('#bgo', m), true); let ok = 0, fail = 0; const pub = !!$('#bpub', m)?.checked;
     for (const [i, f] of pdfs.entries()) {
       if (stop) return;
       const st = $(`#bs${i}`, m); if (f.size > 50 * 1048576) { fail++; continue; }
@@ -1007,7 +1055,7 @@ function viewLab(main) {
   code.onkeydown = (e) => { if (e.key === 'Escape') { $('#run').focus(); return; } if (e.key === 'Tab') { e.preventDefault(); code.setRangeText('    ', code.selectionStart, code.selectionEnd, 'end'); } };
   code.oninput = () => { code.dataset.touched = '1'; putCode('lab', code.value); };
   $('#reset').onclick = () => { code.value = starter; code.oninput(); };
-  $('#run').onclick = async () => { const out = $('#out'); const { runPython } = await import('/js/py.js'); $('#run').disabled = true; const r = await runPython(code.value, { onStatus: (s) => (out.textContent = s), timeout: 20000, packages: true }); $('#run').disabled = false; out.textContent = r.out || '(no output)'; out.className = `out ${r.ok ? '' : 'err'}`; S.lastRun = r; track('lab_run', null, { ok: r.ok }); };
+  $('#run').onclick = async () => { const out = $('#out'); const { runPython } = await import('/js/py.js'); busy($('#run'), true); const r = await runPython(code.value, { onStatus: (s) => (out.textContent = s), timeout: 20000, packages: true }); busy($('#run'), false); out.textContent = r.out || '(no output)'; out.className = `out ${r.ok ? '' : 'err'}`; S.lastRun = r; track('lab_run', null, { ok: r.ok }); };
   setCtx('lab', 'Code Lab', () => `STUDENT CODE:\n${code.value}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}`);
   $('#stuck').onclick = () => { openAlan('Review my code: is it correct, what would you improve, and explain any error.', 'stuck'); };
 }
