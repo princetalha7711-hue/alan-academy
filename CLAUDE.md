@@ -155,6 +155,10 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-23 (v15): the owner's 128 uploaded books sorted in the database: real titles and authors, track, level (1 Beginner, 3 Intermediate,
+  5 Master), cheat sheets/notes/reports as kind 'article', all shared. 6 exact copies (same file fingerprint) and one off-topic report left
+  private. School library on the Books tab now groups by track, then Beginner / Intermediate / Master, then "Cheat sheets and notes", and
+  follows the track filter. Mapping script: gen/books/fix.py (outside the repo). 4 files could not be identified from their names (titles say so).
 - 2026-12-22 (v14, bulk upload): choose or drop many PDFs at once (`bulkSheet` in js/app.js). Titles come from file names with download-site
   tags, ISBNs and copy numbers removed (`titleFromFile`); type and level are shared, title and track are per file; files upload one after
   another with a per-file result and a total. Admins can share the whole batch with every student. Shared books also appear in a
