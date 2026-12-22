@@ -147,7 +147,7 @@ function viewLanding(root) {
     <div class="hero-top"><div class="wrap">${brand()}<nav class="navlinks-dark" style="flex:1;margin-left:24px"><a href="#catalogue">Courses</a><a href="#how">How it works</a><a href="#alan">Alan</a><a href="#faq">Questions</a></nav><button class="btn light sm magnet" data-auth="in" style="margin-left:auto">Sign in</button></div></div>
     <div class="wrap"><div class="eyebrow" style="color:#b8b3a8"><span class="glow-dot"></span>&nbsp; Six tracks · beginner to master</div>
       <h1 class="display" style="margin-top:18px">Learn machine intelligence the way it is practised.</h1>
-      <p class="lede">Long-form lessons, runnable code and graded projects in AI, machine learning, deep learning, ML engineering and Apache Spark, with Alan, a tutor that explains the paper you are stuck on.</p>
+      <p class="lede">Long-form lessons, runnable code and graded projects in data science, AI, machine learning, deep learning, ML engineering and Apache Spark, with Alan, a tutor that explains the paper you are stuck on.</p>
       <div class="row" style="margin-top:28px"><button class="btn amber magnet" data-auth="up">Start learning, free ${I('arrow')}</button><button class="btn line magnet" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" data-auth="in">I have an account</button></div>
       <div class="hero-strip">${COURSES.map((c, i) => `<div class="${i ? '' : 'on'}">${esc(c.title)}</div>`).join('')}</div></div>
     <span class="scroll-cue" aria-hidden="true"></span></header>
@@ -176,7 +176,7 @@ function viewLanding(root) {
   <section class="section" id="faq" style="padding-top:0"><div class="wrap split"><div><div class="eyebrow">Questions</div><h2 class="h1" style="margin-top:12px">Before you start</h2></div><div class="faq">
     ${[['Do I need to install anything?', 'No. Lessons, the code lab and the PDF reader all run in the browser, and the app installs to a phone home screen.'], ['What level should I start at?', 'Foundations assumes school maths and no programming. If you already train models, start at Practitioner; each lesson lists its prerequisites.'], ['Where do the books and papers come from?', 'Openly licensed books and arXiv papers, stored with the app so they open in the reader. You can upload your own PDFs as well.'], ['Is my progress saved?', 'Yes. Lessons, quiz scores, reading position and study time are saved to your account and follow you between phone and laptop.'], ['How deep do the lessons go?', 'Levels 1 and 2 of every track are full chapters of 2,000 to 3,000 words, written with AI assistance and checked line by line, with every code exercise tested with figures, worked examples, code and case studies. Levels 3 to 5 are drafted by Alan in the same format on first open, and marked as drafts.']].map(([q, a], i) => `<details ${i ? '' : 'open'}><summary>${q} ${I('plus')}</summary><p>${a}</p></details>`).join('')}
   </div></div></section>
-  <footer class="site"><div class="wrap row between"><span>Alan Academy</span><span>AI · Machine Learning · Deep Learning · ML Engineering · Apache Spark</span></div></footer>`;
+  <footer class="site"><div class="wrap row between"><span>Alan Academy</span><span>Data Science, AI, Machine Learning, Deep Learning, ML Engineering and Apache Spark</span></div></footer>`;
   $$('[data-auth]', root).forEach((b) => b.onclick = (e) => { e.preventDefault(); authSheet(b.dataset.auth); });
   const stop = heroField($('.field', root)); S.stopHero = stop;
   // A short scripted exchange plays when the Alan band scrolls into view.
