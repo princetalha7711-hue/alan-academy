@@ -113,6 +113,8 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 6. Run the code editor upgrade (CodeMirror) if students ask for syntax highlighting.
 
 ## Lessons learned
+- Book collections on GitHub are usually pirated, whatever licence the repo shows. Only list such books, and link free editions to the
+  author's or publisher's own site. Alan may quote only openly licensed text (see the credits in the Books tab).
 - Groq's free plan is shared by the whole school (about 8,000 tokens a minute on the large model, per the v8 audit). Keep Alan's
   context to the part on screen, and keep max_tokens small: the request size counts toward the per-minute limit.
 - When a lesson has parts, everything Alan is told must name the part on screen; a stale context makes him answer confidently about the wrong thing.
@@ -153,6 +155,15 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v10, books): the Books shelf has 193 books (`BOOKS` in content/library.js), every real book from the owner's three GitHub
+  collections (mdnuruzzamanKALLOL/Machine-Learning-Book-Collections, Data-Science-Book-Collections, aniketpotabatti/Data-Science-EBooks)
+  with titles, authors and editions corrected by hand. Those repos hold mostly commercial PDFs shared without permission, so no file from
+  them is hosted or searched: free books link to the official free edition (39, each link checked), paid ones are listed with "Upload my
+  copy". Skipped: duplicates, translations, cheat sheets, vendor reports, off-topic titles and files whose book could not be identified.
+  Six core books per track (`K()`), shown first with a "Core" badge; filters by track and free editions. Alan: gets the six core books of the
+  student's track (client sends `track`) and up to two passages from openly licensed books found by BM25 (`api/_booksearch.js` over
+  `api/_bookdata.js`, 8,396 passages from D2L, ML Systems vol. I, Think Python 3e, Think Stats 3e, Python Data Science Handbook, the NLTK
+  book and the Spark guides; rebuild with `python3 tests/build_books.py` after cloning the sources). Credits and licences in the Books tab.
 - 2026-12-22 (v9, fixes from the third audit, which scored v8 68/100): Alan gets the lesson outline plus the full text of the part
   on screen (case study, mistakes, practice with the student's code, quiz) instead of the whole lesson, about half the tokens;
   the hint button no longer pins him to the exercise; hidden tests are never sent; "stuck" gives one hint and no corrected code;

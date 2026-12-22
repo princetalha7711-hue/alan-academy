@@ -9,7 +9,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 import { COURSES, ALL_MODULES } from '../content/courses.js';
 import { LESSONS_A } from '../content/lessons-a.js';
 import { LESSONS_B } from '../content/lessons-b.js';
-import { LIBRARY } from '../content/library.js';
+import { LIBRARY, BOOKS } from '../content/library.js';
 import { RESEARCH_Q, UNIVERSITY, paperMap, tierOf } from '../content/research.js';
 
 const L = { ...LESSONS_A, ...LESSONS_B };
@@ -50,5 +50,14 @@ const arx = new Set(LIBRARY.map((b) => b.arxiv)); ok(arx.size === LIBRARY.length
 for (const [id, qs] of Object.entries(RESEARCH_Q)) { ok(arx.has(id), `research source ${id}`); for (const r of qs) ok(arx.has(r.paper) && r.page > 0 && r.q && r.how, `research follow-up ${id} -> ${r.paper}`); }
 for (const b of LIBRARY) { const m = paperMap(b.arxiv); ok([...m.first, ...m.next, ...m.similar].every((x) => arx.has(x) && x !== b.arxiv), `paper map ${b.arxiv}`); ok(['beginner', 'intermediate', 'advanced'].includes(tierOf(b)), `tier ${b.arxiv}`); }
 for (const u of UNIVERSITY) ok(/^https:\/\//.test(u.url) && u.title && u.course, `university ${u.code}`);
-console.log(fail ? `${fail} check(s) failed` : `All checks passed (${Object.keys(L).length} lessons, ${ALL_MODULES.length} modules, ${LIBRARY.length} library items)`);
+// Books shelf: valid fields, no duplicate titles, six core books per track.
+{ const tracks = new Set(COURSES.map((c) => c.id)), seen = new Set();
+  for (const b of BOOKS) {
+    if (!b.title || !b.by || !tracks.has(b.course) || ![1, 2, 3].includes(b.level) || !['free', 'paid'].includes(b.access)) { console.error('bad book', b.title); fail++; }
+    if (b.url && !/^https?:\/\//.test(b.url)) { console.error('bad book url', b.title); fail++; }
+    const k = b.title.toLowerCase(); if (seen.has(k)) { console.error('duplicate book', b.title); fail++; } seen.add(k);
+  }
+  for (const t of tracks) { const n = BOOKS.filter((b) => b.core && b.course === t).length; if (n !== 6) { console.error(`track ${t} has ${n} core books, want 6`); fail++; } }
+}
+console.log(fail ? `${fail} check(s) failed` : `All checks passed (${Object.keys(L).length} lessons, ${ALL_MODULES.length} modules, ${LIBRARY.length} library items, ${BOOKS.length} books)`);
 process.exit(fail ? 1 : 0);
