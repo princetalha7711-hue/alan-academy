@@ -155,6 +155,13 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v13, Observatory look): the owner rejected v12's bright palette and chose "Option A · Observatory" from six mockups.
+  Tokens: navy #0A1A33 ink and night panels, teal #0D8A7E accent, gold #F2B23D actions, cool paper #F4F6F9; every track uses the
+  same teal (`--t-*`), the covers carry each track's identity. Covers: glowing 3D maths on navy, drawn by tests/build_covers.py
+  (loss surface for ML, 3D bar chart for DS, network planes for DL, knowledge-graph sphere for AI, pipeline cubes for MLE,
+  partitions for Spark, stacked cubes for projects). Interactives (js/visuals.js) recoloured to teal and gold.
+  Rejected alternatives (Bauhaus, Riso print and its variants, Observatory variants A1-A3) were mockups only; their
+  generator scripts are not in the repo.
 - 2026-12-22 (v12, colour and covers): new palette in styles.css tokens: cool paper #F3F5FA instead of cream, deep-indigo ink and night
   panels, brand blue #3355FF, sunflower #FFB224 for actions, and one colour per track (`--t-ds` teal, `--t-ai` violet, `--t-ml` blue,
   `--t-dl` magenta, `--t-mle` green, `--t-spark` orange) used on course tiles, the course header, home cards and the lesson part bar

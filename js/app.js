@@ -99,7 +99,7 @@ const alan = (mode, context, extra = {}) => api('alan', { mode, context, level: 
 function confetti() {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const c = document.createElement('canvas'); c.className = 'celebrate'; c.width = innerWidth; c.height = innerHeight; document.body.append(c);
-  const x = c.getContext('2d'), P = [...Array(90)].map(() => ({ x: innerWidth / 2, y: innerHeight * 0.6, vx: (Math.random() - 0.5) * 14, vy: -Math.random() * 14 - 4, c: ['#FFB224', '#3355FF', '#0F1433', '#7B3FE4'][Math.floor(Math.random() * 4)], r: Math.random() * 6 + 3 }));
+  const x = c.getContext('2d'), P = [...Array(90)].map(() => ({ x: innerWidth / 2, y: innerHeight * 0.6, vx: (Math.random() - 0.5) * 14, vy: -Math.random() * 14 - 4, c: ['#F2B23D', '#0D8A7E', '#0A1A33', '#2DD4BF'][Math.floor(Math.random() * 4)], r: Math.random() * 6 + 3 }));
   let f = 0; (function loop() { x.clearRect(0, 0, c.width, c.height); P.forEach((p) => { p.vy += 0.4; p.x += p.vx; p.y += p.vy; x.fillStyle = p.c; x.fillRect(p.x, p.y, p.r, p.r * 0.6); }); if (++f < 110) requestAnimationFrame(loop); else c.remove(); })();
 }
 

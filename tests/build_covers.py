@@ -1,111 +1,104 @@
-# Draws the track covers (img/course-<id>.svg) and the projects cover.
-# Each cover shows what its track teaches, on the track's own colour, over faint plot-paper grid lines.
-# Run: python3 tests/build_covers.py   (deterministic: same output every run)
+# Draws the course covers (img/course-<id>.svg, img/projects.svg): navy night with glowing 3D maths, teal to gold.
+# Option A "Observatory", chosen by the owner on 22 Dec 2026. Run: python3 tests/build_covers.py (same output every run).
 import math, os, random
-
-OUT = os.path.join(os.path.dirname(__file__), '..', 'img')
 W, H = 1600, 1000
-SUN = '#FFC53D'  # the one contrast colour shared by every cover
-
-# track: (light, base, deep). Base colours match --t-<id> in styles.css.
-TRACKS = {
-    'ds': ('#2BC3AE', '#0E9F8E', '#05524A'),
-    'ai': ('#9E6BFF', '#7B3FE4', '#3A1683'),
-    'ml': ('#5C8CFF', '#2F6BFF', '#122E8A'),
-    'dl': ('#F0609C', '#D23C7A', '#6E1240'),
-    'mle': ('#4FC27A', '#2E9D53', '#114D27'),
-    'spark': ('#FF9A4D', '#F2711C', '#8A3404'),
-    'projects': ('#4E5BFF', '#2B33C9', '#0F1230'),
-}
-
-def frame(light, base, deep, body):
-    grid = ''.join(f'<line x1="{x}" y1="0" x2="{x}" y2="{H}"/>' for x in range(0, W + 1, 80)) + ''.join(f'<line x1="0" y1="{y}" x2="{W}" y2="{y}"/>' for y in range(0, H + 1, 80))
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMid slice">
-<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{light}"/><stop offset=".55" stop-color="{base}"/><stop offset="1" stop-color="{deep}"/></linearGradient>
-<radialGradient id="glow" cx=".72" cy=".38" r=".55"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>
-<rect width="{W}" height="{H}" fill="url(#bg)"/><rect width="{W}" height="{H}" fill="url(#glow)"/>
-<g stroke="#fff" stroke-opacity=".07" stroke-width="2">{grid}</g>
-<g transform="translate(-170 0)">{body}</g>
-</svg>'''
-
-R = random.Random(7)
-
-def ds():  # a bar chart with a trend line and its data points: exploring data
-    x0, y0, bw, gap = 700, 820, 90, 40
-    vals = [260, 340, 300, 430, 400, 520, 610]
-    bars = ''.join(f'<rect x="{x0 + i * (bw + gap)}" y="{y0 - v}" width="{bw}" height="{v}" rx="14" fill="#fff" fill-opacity="{.18 + i * .06:.2f}"/>' for i, v in enumerate(vals))
-    pts = [(x0 + i * (bw + gap) + bw / 2, y0 - v - 70) for i, v in enumerate(vals)]
-    path = 'M' + ' L'.join(f'{x:.0f} {y:.0f}' for x, y in pts)
-    dots = ''.join(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="16" fill="#fff"/>' for x, y in pts[:-1]) + f'<circle cx="{pts[-1][0]:.0f}" cy="{pts[-1][1]:.0f}" r="26" fill="{SUN}"/>'
-    axis = f'<path d="M{x0 - 50} 170 V{y0} H{x0 + 7 * (bw + gap) + 10}" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none" stroke-opacity=".8"/>'
-    return axis + bars + f'<path d="{path}" stroke="#fff" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' + dots
-
-def ml():  # two classes and the curved decision boundary between them
-    out = []
-    bound = lambda x: 560 - 230 * math.sin((x - 600) / 330)
+OUT = os.path.join(os.path.dirname(__file__), '..', 'img')
+# ---------------- A: Observatory — navy night, glowing 3D maths (teal to gold) ----------------
+def iso(x, y, z, s=1, ox=800, oy=500):
+    s *= 1.25
+    return ox + (x - y) * math.cos(math.radians(30)) * s, oy + (x + y) * math.sin(math.radians(30)) * s - z * s
+def lerp(c1, c2, t):
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]; b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return '#' + ''.join(f'{round(a[k] + (b[k] - a[k]) * t):02x}' for k in range(3))
+A_LO, A_HI = '#2DD4BF', '#F5B83D'
+def A_frame(body):
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMid slice"><defs>
+<radialGradient id="g" cx=".5" cy=".42" r=".75"><stop offset="0" stop-color="#14305C"/><stop offset=".6" stop-color="#0A1A33"/><stop offset="1" stop-color="#050B1A"/></radialGradient>
+<filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+<rect width="{W}" height="{H}" fill="url(#g)"/><g filter="url(#glow)">{body}</g></svg>'''
+def A_ml():  # loss surface with two valleys and a gradient-descent path
+    f = lambda x, y: 0.0011 * (x * x + y * y) - 110 * math.exp(-((x - 60) ** 2 + (y + 40) ** 2) / 9000) - 70 * math.exp(-((x + 120) ** 2 + (y - 100) ** 2) / 12000) + 60
+    out = []; N = 24; L = 200
+    for i in range(N + 1):
+        for horiz in (0, 1):
+            pts = []
+            for j in range(N + 1):
+                x, y = (-L + 2 * L * j / N, -L + 2 * L * i / N) if horiz else (-L + 2 * L * i / N, -L + 2 * L * j / N)
+                z = f(x, y); pts.append(iso(x, y, z, 1.0))
+            zz = sum(f(*((-L + 2 * L * j / N, -L + 2 * L * i / N) if horiz else (-L + 2 * L * i / N, -L + 2 * L * j / N))) for j in range(N + 1)) / (N + 1)
+            out.append(f'<polyline points="{" ".join(f"{a:.0f},{b:.0f}" for a, b in pts)}" fill="none" stroke="{lerp(A_LO, "#3B82F6", min(1, max(0, (zz - 10) / 90)))}" stroke-width="2" stroke-opacity=".75"/>')
+    x, y = 190, -170; path = []
     for _ in range(90):
-        x = R.uniform(560, 1540); y = R.uniform(120, 900); b = bound(x)
-        if abs(y - b) < 55: continue
-        if y < b: out.append(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="15" fill="#fff" fill-opacity=".9"/>')
-        else: out.append(f'<rect x="{x - 14:.0f}" y="{y - 14:.0f}" width="28" height="28" rx="6" fill="{SUN}" transform="rotate(45 {x:.0f} {y:.0f})"/>')
-    d = 'M' + ' L'.join(f'{x} {bound(x):.0f}' for x in range(100, 1801, 20))
-    return f'<path d="{d} L1800 1000 L100 1000 Z" fill="#000" fill-opacity=".1"/><path d="{d}" stroke="#fff" stroke-width="10" fill="none" stroke-dasharray="2 22" stroke-linecap="round"/>' + ''.join(out)
+        h = 1.0; gx = (f(x + h, y) - f(x - h, y)) / 2; gy = (f(x, y + h) - f(x, y - h)) / 2
+        path.append(iso(x, y, f(x, y) + 6, 1.0)); x -= 55 * gx; y -= 55 * gy
+    out.append(f'<polyline points="{" ".join(f"{a:.0f},{b:.0f}" for a, b in path)}" fill="none" stroke="{A_HI}" stroke-width="6"/>')
+    out += [f'<circle cx="{a:.0f}" cy="{b:.0f}" r="{12 if k == len(path) - 1 else 6}" fill="{A_HI}"/>' for k, (a, b) in enumerate(path) if k % 12 == 0 or k == len(path) - 1]
+    return ''.join(out)
+def A_ds():  # isometric 3D bar chart
+    out = []; R = random.Random(3)
+    cells = sorted(((i, j) for i in range(6) for j in range(4)), key=lambda t: t[0] + t[1])
+    hs = {c: 40 + R.random() * 150 + c[0] * 30 for c in cells}
+    for i, j in cells:
+        if True:
+            h = hs[(i, j)]; x, y, s = i * 62 - 180, j * 62 - 120, 46
+            top = [iso(x, y, h), iso(x + s, y, h), iso(x + s, y + s, h), iso(x, y + s, h)]
+            right = [iso(x + s, y, 0), iso(x + s, y + s, 0), iso(x + s, y + s, h), iso(x + s, y, h)]
+            left = [iso(x, y + s, 0), iso(x + s, y + s, 0), iso(x + s, y + s, h), iso(x, y + s, h)]
+            c = lerp(A_LO, A_HI, min(1, h / 330))
+            for poly, sh in ((right, .45), (left, .7), (top, 1)):
+                out.append(f'<polygon points="{" ".join(f"{a:.0f},{b:.0f}" for a, b in poly)}" fill="{lerp("#0A1A33", c, sh)}" stroke="{c}" stroke-width="1.2" stroke-opacity=".6"/>')
+    return ''.join(out)
+def A_dl():  # stacked feature-map planes with nodes and links: a deep network in depth
+    out = []; R = random.Random(5); layers = []
+    for k in range(5):
+        z = k * 70; size = 260 - k * 40; c = lerp(A_LO, A_HI, k / 4)
+        corners = [iso(-size, -size, z), iso(size, -size, z), iso(size, size, z), iso(-size, size, z)]
+        out.append(f'<polygon points="{" ".join(f"{a:.0f},{b:.0f}" for a, b in corners)}" fill="{c}" fill-opacity=".08" stroke="{c}" stroke-width="2"/>')
+        nodes = [iso(R.uniform(-size, size) * .8, R.uniform(-size, size) * .8, z) for _ in range(9 - k)]
+        layers.append((nodes, c))
+    for (a, ca), (b, cb) in zip(layers, layers[1:]):
+        for p in a:
+            for q in R.sample(b, min(2, len(b))): out.append(f'<line x1="{p[0]:.0f}" y1="{p[1]:.0f}" x2="{q[0]:.0f}" y2="{q[1]:.0f}" stroke="{cb}" stroke-opacity=".5" stroke-width="1.5"/>')
+    for nodes, c in layers: out += [f'<circle cx="{x:.0f}" cy="{y:.0f}" r="7" fill="{c}"/>' for x, y in nodes]
+    return ''.join(out)
+def A_ai():  # a knowledge graph on a sphere
+    out = []; R = random.Random(9); pts = []
+    for i in range(70):
+        t = math.acos(1 - 2 * (i + .5) / 70); p = math.pi * (1 + 5 ** .5) * i
+        x, y, z = math.sin(t) * math.cos(p), math.sin(t) * math.sin(p), math.cos(t)
+        pts.append((800 + 330 * x, 500 + 330 * z * .92 + 40 * y, y))
+    for i, a in enumerate(pts):
+        near = sorted(range(len(pts)), key=lambda j: (pts[j][0] - a[0]) ** 2 + (pts[j][1] - a[1]) ** 2)[1:4]
+        for j in near: out.append(f'<line x1="{a[0]:.0f}" y1="{a[1]:.0f}" x2="{pts[j][0]:.0f}" y2="{pts[j][1]:.0f}" stroke="{A_LO}" stroke-opacity="{.15 + .35 * (a[2] + 1) / 2:.2f}" stroke-width="1.5"/>')
+    lit = [0, 7, 20, 33, 41, 56, 69]
+    for a, b in zip(lit, lit[1:]): out.append(f'<line x1="{pts[a][0]:.0f}" y1="{pts[a][1]:.0f}" x2="{pts[b][0]:.0f}" y2="{pts[b][1]:.0f}" stroke="{A_HI}" stroke-width="4"/>')
+    out += [f'<circle cx="{x:.0f}" cy="{y:.0f}" r="{9 if i in lit else 5}" fill="{A_HI if i in lit else A_LO}" fill-opacity="{1 if i in lit else .45 + .5 * (d + 1) / 2:.2f}"/>' for i, (x, y, d) in enumerate(pts)]
+    return ''.join(out)
+def A_cube(x, y, z, s, c):
+    top = [iso(x, y, z + s), iso(x + s, y, z + s), iso(x + s, y + s, z + s), iso(x, y + s, z + s)]
+    r = [iso(x + s, y, z), iso(x + s, y + s, z), iso(x + s, y + s, z + s), iso(x + s, y, z + s)]
+    l = [iso(x, y + s, z), iso(x + s, y + s, z), iso(x + s, y + s, z + s), iso(x, y + s, z + s)]
+    return ''.join(f'<polygon points="{" ".join(f"{a:.0f},{b:.0f}" for a, b in poly)}" fill="{c}" fill-opacity="{op}" stroke="{c}" stroke-width="1.5"/>' for poly, op in ((r, .3), (l, .5), (top, .9)))
+def A_mle():  # pipeline loop of stages in isometric space
+    out = []; st = [(-260, -60), (-60, -260), (160, -60), (-60, 160)]
+    ring = [iso(-60 + 230 * math.cos(t / 40 * 2 * math.pi), -60 + 230 * math.sin(t / 40 * 2 * math.pi), 30) for t in range(41)]
+    out.append(f'<polyline points="{" ".join(f"{a:.0f},{b:.0f}" for a, b in ring)}" fill="none" stroke="{A_LO}" stroke-width="3" stroke-dasharray="14 12"/>')
+    for k, (x, y) in enumerate(st): out.append(A_cube(x + 30, y + 30, 0, 100, A_HI if k == 2 else A_LO))
+    return ''.join(out)
+def A_spark():  # one block split into partitions fanned out to workers
+    out = [A_cube(-330, -40, 0, 150, A_HI)]; R = random.Random(2)
+    for row in range(4):
+        for col in range(3):
+            x, y = 0 + col * 85, -230 + row * 120
+            a = iso(-180, 35, 75); b = iso(x, y + 30, 30)
+            if col == 0: out.append(f'<line x1="{a[0]:.0f}" y1="{a[1]:.0f}" x2="{b[0]:.0f}" y2="{b[1]:.0f}" stroke="{A_LO}" stroke-opacity=".5" stroke-width="2"/>')
+            out.append(A_cube(x, y, 0, 60, A_HI if R.random() < .25 else A_LO))
+    return ''.join(out)
+def A_projects():
+    return ''.join(A_cube(-150 + k * 60, -150 + k * 60, k * 70, 220 - k * 40, lerp(A_LO, A_HI, k / 3)) for k in range(4))
 
-def dl():  # a layered neural network, signal flowing to one output
-    layers = [4, 6, 6, 4, 2]; xs = [640, 860, 1080, 1300, 1500]
-    pos = [[(xs[i], 500 + (j - (n - 1) / 2) * 135) for j in range(n)] for i, n in enumerate(layers)]
-    edges = []
-    for i in range(len(pos) - 1):
-        for a in pos[i]:
-            for b in pos[i + 1]:
-                hot = R.random() < .14
-                edges.append(f'<line x1="{a[0]}" y1="{a[1]:.0f}" x2="{b[0]}" y2="{b[1]:.0f}" stroke="{SUN if hot else "#fff"}" stroke-opacity="{.95 if hot else .22}" stroke-width="{6 if hot else 3}"/>')
-    nodes = ''.join(f'<circle cx="{x}" cy="{y:.0f}" r="30" fill="#fff" fill-opacity="{.55 + .1 * i:.2f}"/>' for i, L in enumerate(pos) for x, y in L)
-    out = pos[-1][0]
-    return ''.join(edges) + nodes + f'<circle cx="{out[0]}" cy="{out[1]:.0f}" r="44" fill="none" stroke="{SUN}" stroke-width="8"/>'
 
-def ai():  # a search graph with the found path lit up
-    nodes = [(620, 520), (800, 300), (820, 720), (1000, 460), (1030, 840), (1180, 220), (1220, 620), (1380, 400), (1400, 800), (1520, 560)]
-    E = [(0, 1), (0, 2), (1, 3), (2, 3), (2, 4), (1, 5), (3, 6), (5, 7), (6, 7), (4, 8), (6, 8), (7, 9), (8, 9), (3, 5)]
-    path = {(0, 2), (2, 3), (3, 6), (6, 7), (7, 9)}
-    e = ''.join(f'<line x1="{nodes[a][0]}" y1="{nodes[a][1]}" x2="{nodes[b][0]}" y2="{nodes[b][1]}" stroke="{SUN if (a, b) in path else "#fff"}" stroke-width="{12 if (a, b) in path else 5}" stroke-opacity="{1 if (a, b) in path else .35}" stroke-linecap="round"/>' for a, b in E)
-    onp = {0, 2, 3, 6, 7, 9}
-    n = ''.join(f'<circle cx="{x}" cy="{y}" r="{46 if i in (0, 9) else 32}" fill="{SUN if i in (0, 9) else "#fff"}" fill-opacity="{1 if i in onp else .5}"/>' for i, (x, y) in enumerate(nodes))
-    return e + n
-
-def mle():  # the ML lifecycle as a loop: data, train, deploy, monitor
-    cx, cy, rx, ry = 1080, 500, 390, 290
-    loop = f'<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="8" stroke-dasharray="28 22"/>'
-    boxes = ''
-    for k, ang in enumerate([-90, 0, 90, 180]):
-        x = cx + rx * math.cos(math.radians(ang)); y = cy + ry * math.sin(math.radians(ang))
-        hot = k == 1
-        boxes += f'<rect x="{x - 120:.0f}" y="{y - 70:.0f}" width="240" height="140" rx="30" fill="{SUN if hot else "#fff"}" fill-opacity="{1 if hot else .92}"/>'
-        boxes += ''.join(f'<rect x="{x - 80:.0f}" y="{y - 32 + i * 26:.0f}" width="{160 - i * 40}" height="12" rx="6" fill="#000" fill-opacity=".18"/>' for i in range(3))
-    arrow = f'<path d="M{cx + rx - 20} {cy + 120} l-6 60 l-52 -30" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>'
-    return loop + boxes
-
-def spark():  # one dataset split into partitions and sent to workers
-    out = f'<rect x="560" y="380" width="230" height="240" rx="30" fill="{SUN}"/>' + ''.join(f'<rect x="590" y="{410 + i * 46}" width="170" height="28" rx="8" fill="#000" fill-opacity=".16"/>' for i in range(4))
-    for i in range(4):
-        y = 170 + i * 220
-        out += f'<path d="M800 500 C 960 500, 960 {y + 60}, 1100 {y + 60}" fill="none" stroke="#fff" stroke-width="7" stroke-opacity=".7"/>'
-        out += f'<rect x="1110" y="{y}" width="400" height="120" rx="26" fill="#fff" fill-opacity=".92"/>'
-        out += ''.join(f'<rect x="{1140 + j * 92}" y="{y + 30}" width="72" height="60" rx="12" fill="{"#000" if (i + j) % 3 else SUN}" fill-opacity="{.16 if (i + j) % 3 else 1}"/>' for j in range(4))
-    return out
-
-def projects():  # stacked project cards with a finished check
-    out = ''
-    for i in range(3):
-        x, y = 760 + i * 120, 260 + i * 110
-        out += f'<rect x="{x}" y="{y}" width="560" height="380" rx="34" fill="#fff" fill-opacity="{.35 + .3 * i:.2f}"/>'
-    x, y = 1000, 480
-    out += ''.join(f'<rect x="{x + 50}" y="{y + 60 + k * 48}" width="{380 - k * 70}" height="22" rx="11" fill="#000" fill-opacity=".14"/>' for k in range(4))
-    out += f'<circle cx="{x + 470}" cy="{y + 40}" r="70" fill="{SUN}"/><path d="M{x + 435} {y + 42} l25 25 l45 -52" fill="none" stroke="#0F1230" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>'
-    return out
-
-DRAW = {'ds': ds, 'ai': ai, 'ml': ml, 'dl': dl, 'mle': mle, 'spark': spark, 'projects': projects}
-for k, f in DRAW.items():
-    name = 'projects.svg' if k == 'projects' else f'course-{k}.svg'
-    with open(os.path.join(OUT, name), 'w') as fh: fh.write(frame(*TRACKS[k], f()))
-    print('wrote', name, os.path.getsize(os.path.join(OUT, name)), 'bytes')
+COVERS = {'ds': A_ds, 'ai': A_ai, 'ml': A_ml, 'dl': A_dl, 'mle': A_mle, 'spark': A_spark, 'projects': A_projects}
+for name, fn in COVERS.items():
+    path = os.path.join(OUT, 'projects.svg' if name == 'projects' else f'course-{name}.svg')
+    open(path, 'w').write(A_frame(fn())); print('wrote', os.path.basename(path), os.path.getsize(path), 'bytes')
