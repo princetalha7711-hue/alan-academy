@@ -290,7 +290,7 @@ async function loadChat() {
 }
 function drawChat() {
   const box = $('#msgs'); if (!box) return;
-  box.innerHTML = chat.messages.length ? chat.messages.map((m) => `<div class="msg ${m.role}">${m.role === 'user' ? esc(m.content) : md(m.content)}</div>`).join('')
+  box.innerHTML = chat.messages.length ? chat.messages.map((m) => `<div class="msg ${m.role}">${m.role === 'user' ? esc(m.content) : md(m.content)}${m.sources?.length ? `<div class="srcs"><b>From the books</b>${m.sources.map((x) => `<a href="${esc(/^https?:\/\//.test(x.url) ? x.url : '#')}" target="_blank" rel="noopener noreferrer">${esc(x.title)}: ${esc(x.chapter)}${x.section && x.section !== x.chapter ? `, ${esc(x.section)}` : ''}</a>`).join('')}</div>` : ''}</div>`).join('')
     : `<div class="msg assistant"><p>Hello ${esc(S.profile?.display_name || '')}. I'm Alan. I can see what you're studying (${esc(S.ctx.label)}). Ask me to explain something, help when you're stuck, or quiz you.</p></div>`;
   box.scrollTop = box.scrollHeight;
 }
@@ -300,7 +300,7 @@ async function ask(text, mode = 'chat') {
   const box = $('#msgs'); box.insertAdjacentHTML('beforeend', '<div class="msg assistant" id="typing"><span class="typing-dots"><i></i><i></i><i></i></span></div>'); box.scrollTop = box.scrollHeight;
   track('alan_ask', S.ctx.key, { mode });
   let failed = false;
-  try { const r = await alan(mode, ctxText, { messages: c.messages }); c.messages.push({ role: 'assistant', content: r.text }); }
+  try { const r = await alan(mode, ctxText, { messages: c.messages.map(({ role, content }) => ({ role, content })) }); c.messages.push({ role: 'assistant', content: r.text, ...(r.sources?.length ? { sources: r.sources } : {}) }); }
   catch (e) { failed = true; c.messages.push({ role: 'assistant', content: `Sorry, that didn't work: ${e.message}` }); }
   await loadMath();
   $('#typing')?.remove(); if (chat === c) drawChat();

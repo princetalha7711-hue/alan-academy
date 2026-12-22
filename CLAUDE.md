@@ -155,6 +155,9 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v11): Alan's answers list the book chapters his search found under the reply ("From the books", from the `sources` the API
+  now returns for chat/explain), instead of relying on the model to cite them; chat history sent to the API strips `sources`. Maths:
+  `$p$`, `$p=0.8$` and other short single-$ formulas starting with a letter or backslash now render; prices like $5 stay text.
 - 2026-12-22 (v10, books): the Books shelf has 193 books (`BOOKS` in content/library.js), every real book from the owner's three GitHub
   collections (mdnuruzzamanKALLOL/Machine-Learning-Book-Collections, Data-Science-Book-Collections, aniketpotabatti/Data-Science-EBooks)
   with titles, authors and editions corrected by hand. Those repos hold mostly commercial PDFs shared without permission, so no file from
