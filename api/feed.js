@@ -21,7 +21,17 @@ const FEEDS = [
   ['YouTube · 3Blue1Brown', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw'],
   ['YouTube · StatQuest', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UCtYLUTtgS3k1Fg4y5tAhLbw'],
   ['YouTube · Andrej Karpathy', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UCXUPKJO5MZQN11PqgIvyuvQ'],
+  // Channels that build real projects end to end. The 4th field keeps only data/ML/AI videos from general channels.
+  ['YouTube · freeCodeCamp', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UC8butISFwT-Wl7EV0hUK0BQ', true],
+  ['YouTube · DeepLearning.AI', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UCcIXc5mJsHVYTZR1maL5l9w'],
+  ['YouTube · Krish Naik', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UCNU_lfiiWBdtULKOw6X0Dig'],
+  ['YouTube · codebasics', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UCh9nVJoWXmFb7sLApWGcLPQ'],
+  ['YouTube · Alex The Analyst', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UC7cs8q-gJRlGwj4A8OmCmXg'],
+  ['YouTube · sentdex', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UCfzlCWGWYyIQ0aLC5w48gBQ', true],
+  ['YouTube · Tech With Tim', 'video', 'https://www.youtube.com/feeds/videos.xml?channel_id=UC4JX40jDee_tINbkjycV4Sg', true],
 ];
+// "Build" videos: project walk-throughs, end-to-end builds and deployments, the work employers ask for.
+const BUILD = /\b(project|build|building|end[- ]to[- ]end|from scratch|deploy|portfolio|hands[- ]on|crash course|full course|bootcamp|app\b|pipeline|agent)/i;
 
 // Keyword → domain tags, used to match each student's interests.
 const DOMAINS = {
@@ -39,7 +49,7 @@ const DOMAINS = {
 const pick = (s, tag) => (s.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i')) || [])[1] || '';
 const clean = (s) => s.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 
-function parse(xml, source, kind) {
+function parse(xml, source, kind, topical) {
   const blocks = xml.match(/<(item|entry)[\s>][\s\S]*?<\/\1>/g) || [];
   return blocks.slice(0, 12).map((b) => {
     const title = clean(pick(b, 'title'));
@@ -49,15 +59,15 @@ function parse(xml, source, kind) {
     const vid = (b.match(/<yt:videoId>([^<]+)</) || [])[1];
     const text = `${title} ${summary} ${source}`;
     const tags = Object.keys(DOMAINS).filter((k) => DOMAINS[k].test(text));
-    return { title, link, summary, date: Date.parse(date) || 0, source, kind, tags, videoId: vid };
-  }).filter((x) => x.title && /^https?:/.test(x.link));
+    return { title, link, summary, date: Date.parse(date) || 0, source, kind, tags, videoId: vid, build: kind === 'video' && BUILD.test(title) };
+  }).filter((x) => x.title && /^https?:/.test(x.link) && (!topical || x.tags.length));
 }
 
 export default async function handler(req, res) {
-  const results = await Promise.allSettled(FEEDS.map(async ([name, kind, url]) => {
+  const results = await Promise.allSettled(FEEDS.map(async ([name, kind, url, topical]) => {
     const r = await fetch(url, { headers: { 'User-Agent': 'AlanAcademy/1.0 (RSS reader)' }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(r.status);
-    return parse(await r.text(), name, kind);
+    return parse(await r.text(), name, kind, topical);
   }));
   const items = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).sort((a, b) => b.date - a.date);
   const sources = FEEDS.map(([name], i) => ({ name, ok: results[i].status === 'fulfilled', count: results[i].value?.length || 0 }));

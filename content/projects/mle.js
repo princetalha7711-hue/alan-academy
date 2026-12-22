@@ -1,4 +1,5 @@
 export default {
+  level: "Intermediate", roles: ["ML engineer", "MLOps engineer"], skills: ["Reproducible pipelines", "Model artifacts and hashing", "Input validation", "Drift monitoring with PSI", "Retraining decisions", "Calibration checks"], trend: "Lenders and fintechs must monitor credit models after deployment; drift and calibration decay are what regulators and risk teams ask about first.", tools: ["MLflow", "Evidently", "FastAPI"],
   id: "proj-mle",
   course: "mle",
   title: "Ship and monitor a loan-default model",

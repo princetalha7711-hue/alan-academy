@@ -1,9 +1,24 @@
 // Reading paths: open-access books and papers (arXiv), ordered beginner → master.
 // The app downloads each PDF once into its own storage and students read it in-app.
 // level: 1 Foundations … 5 Master. after: the module to finish first.
-const P = (arxiv, title, authors, year, course, level, after, why, kind = 'paper') => ({ arxiv, title, authors, year, course, level, after, why, kind });
+const P = (arxiv, title, authors, year, course, level, after, why, kind = 'paper', gentle = false) => ({ arxiv, title, authors, year, course, level, after, why, kind, gentle });
+// G(): a gentle first paper: short, readable, written to introduce the field to newcomers.
+const G = (arxiv, title, authors, year, course, after, why) => P(arxiv, title, authors, year, course, 1, after, why, 'paper', true);
 
 export const LIBRARY = [
+  // ---- Start here: gentle first papers (all verified on arXiv) ----
+  G('2007.03606', 'Data Science: A Comprehensive Overview', 'Cao', 2017, 'ds', 'ds-1-1', 'A wide-angle tour of what data science is, where it came from and what the profession involves. Read the first sections for the big picture.'),
+  G('1206.4656', 'Machine Learning that Matters', 'Wagstaff', 2012, 'ml', 'ml-1-1', 'A short, very readable essay on choosing problems and metrics that matter in the real world. Great for building motivation.'),
+  G('1404.1100', 'A Tutorial on Principal Component Analysis', 'Shlens', 2014, 'ds', 'ds-2-3', 'The classic friendly explanation of PCA: starts with a toy physics example and builds the maths step by step.'),
+  G('1801.05894', 'Deep Learning: An Introduction for Applied Mathematicians', 'Higham, Higham', 2018, 'dl', 'dl-1-1', 'Answers three questions plainly: what a neural network is, how it is trained, and what stochastic gradient descent does.'),
+  G('1511.08458', 'An Introduction to Convolutional Neural Networks', "O'Shea, Nash", 2015, 'dl', 'dl-1-4', 'A short, gentle first read on CNNs before the heavier papers.'),
+  G('1603.07285', 'A guide to convolution arithmetic for deep learning', 'Dumoulin, Visin', 2016, 'dl', 'dl-2-3', 'Pictures that make padding, stride and output sizes obvious. Keep it open while you do the CNN lesson.'),
+  G('1810.05401', 'A Gentle Introduction to Deep Learning in Medical Image Processing', 'Maier, Syben, Lasser, Riess', 2018, 'dl', 'dl-2-3', 'From the perceptron to medical imaging applications, written for newcomers to the field.'),
+  G('1810.03993', 'Model Cards for Model Reporting', 'Mitchell et al.', 2019, 'mle', 'mle-1-1', 'Short and practical: how responsible teams document a model before shipping it.'),
+  G('1803.09010', 'Datasheets for Datasets', 'Gebru et al.', 2018, 'ds', 'ds-1-1', 'The questions every dataset should answer before you trust it. Easy to read, widely used in industry.'),
+  G('1606.03490', 'The Mythos of Model Interpretability', 'Lipton', 2016, 'ml', 'ml-1-3', 'What people really mean when they say a model is interpretable. A thoughtful, non-mathematical read.'),
+  G('1811.12560', 'An Introduction to Deep Reinforcement Learning', 'François-Lavet et al.', 2018, 'ai', 'ai-2-4', 'A book-length but approachable introduction to RL; the first chapters need only basic ML.'),
+
   // ---- Books (full open textbooks hosted on arXiv) ----
   P('2106.11342', 'Dive into Deep Learning', 'Zhang, Lipton, Li, Smola', 2021, 'dl', 1, 'dl-1-1', 'The main free deep-learning textbook, with runnable code for every chapter. Read chapters alongside the DL course.', 'book'),
   P('2102.05242', 'Patterns, Predictions, and Actions: A Story about Machine Learning', 'Hardt, Recht', 2021, 'ml', 3, 'ml-1-5', 'A graduate-level ML textbook: optimisation, generalisation, datasets, causality and decision making.', 'book'),
@@ -49,7 +64,30 @@ export const LIBRARY = [
   P('1505.06807', 'MLlib: Machine Learning in Apache Spark', 'Meng et al.', 2015, 'spark', 3, 'sp-1-3', 'How Spark\'s distributed ML library is designed.'),
 ];
 
-// Copyrighted books worth reading online (not stored in the app).
+// Essential books. Free editions open on the authors' official sites; for paid books, upload your own copy
+// (Library → Upload) to read it here with Alan. Copyrighted PDFs are never stored for everyone.
+// access: 'free' = official free online edition, 'paid' = buy from the publisher or borrow from a library.
+const B = (title, by, year, course, level, access, why, url = '') => ({ title, by, year, course, level, access, why, url });
+export const BOOKS = [
+  B('Hands-On Machine Learning with Scikit-Learn and PyTorch', 'Aurélien Géron', 2025, 'ml', 1, 'paid', 'The most popular practical introduction to ML and deep learning: an end-to-end project in chapter 2, then trees, ensembles, dimensionality reduction, neural nets, transformers and LLM fine-tuning. The companion notebooks are free.', 'https://ageron.github.io'),
+  B('Hands-On Machine Learning with Scikit-Learn, Keras, and TensorFlow (3rd edition)', 'Aurélien Géron', 2022, 'ml', 1, 'paid', 'The previous edition, built on TensorFlow and Keras. Still excellent if your team uses TensorFlow.', 'https://ageron.github.io'),
+  B('An Introduction to Statistical Learning with Applications in Python (ISLP)', 'James, Witten, Hastie, Tibshirani, Taylor', 2023, 'ml', 1, 'free', 'The gentlest rigorous introduction to statistical learning, with Python labs. Free PDF from the authors.', 'https://www.statlearning.com'),
+  B('Python for Data Analysis (3rd edition)', 'Wes McKinney', 2022, 'ds', 1, 'free', 'Written by the creator of pandas: NumPy, pandas, cleaning, groupby and time series. The open-access edition is on the author\'s site.', 'https://wesmckinney.com/book/'),
+  B('Python Data Science Handbook', 'Jake VanderPlas', 2016, 'ds', 1, 'free', 'IPython, NumPy, pandas, Matplotlib and scikit-learn in one friendly book. Full text free online.', 'https://jakevdp.github.io/PythonDataScienceHandbook/'),
+  B('Think Stats (3rd edition)', 'Allen B. Downey', 2025, 'ds', 1, 'free', 'Statistics for programmers: explore real data with Python instead of formulas. Free online version.', 'https://allendowney.github.io/ThinkStats/'),
+  B('Understanding Deep Learning', 'Simon J. D. Prince', 2023, 'dl', 2, 'free', 'A modern, beautifully illustrated deep learning textbook up to transformers and diffusion. Free PDF from the author.', 'https://udlbook.github.io/udlbook/'),
+  B('Mathematics for Machine Learning', 'Deisenroth, Faisal, Ong', 2020, 'ml', 2, 'free', 'The linear algebra, calculus and probability behind ML, explained for practitioners. Free PDF from the authors.', 'https://mml-book.github.io'),
+  B('Neural Networks and Deep Learning', 'Michael Nielsen', 2015, 'dl', 1, 'free', 'A free online book that builds a neural network from scratch, with very clear intuition.', 'http://neuralnetworksanddeeplearning.com'),
+  B('Deep Learning', 'Goodfellow, Bengio, Courville', 2016, 'dl', 3, 'free', 'The classic reference. Free to read on the authors\' site; the PDF may not be redistributed.', 'https://www.deeplearningbook.org/'),
+  B('Practical Statistics for Data Scientists (2nd edition)', 'Bruce, Bruce, Gedeck', 2020, 'ds', 1, 'paid', 'The 50 statistical ideas data scientists use daily, with Python and R. Ideal after Think Stats.'),
+  B('Storytelling with Data', 'Cole Nussbaumer Knaflic', 2015, 'ds', 1, 'paid', 'How to choose and clean up charts so a business audience acts on them. A favourite of analyst teams.'),
+  B('Designing Machine Learning Systems', 'Chip Huyen', 2022, 'mle', 2, 'paid', 'How ML systems are built and run in production: data, features, deployment, monitoring. Read alongside ML Engineering level 2.'),
+  B('AI Engineering', 'Chip Huyen', 2024, 'ai', 2, 'paid', 'Building applications on foundation models: evaluation, RAG, agents, fine-tuning and inference optimisation.'),
+  B('Build a Large Language Model (From Scratch)', 'Sebastian Raschka', 2024, 'dl', 3, 'paid', 'Code a GPT-style model step by step in PyTorch, then pre-train and fine-tune it.'),
+  B('Speech and Language Processing (3rd edition draft)', 'Jurafsky, Martin', null, 'ai', 2, 'free', 'The standard NLP textbook, kept free online by the authors as drafts are updated.', 'https://web.stanford.edu/~jurafsky/slp3/'),
+];
+
+// Copyrighted references worth reading online (not stored in the app).
 export const READ_ONLINE = [
   { title: 'Deep Learning (Goodfellow, Bengio, Courville)', url: 'https://www.deeplearningbook.org/', note: 'Free to read on the authors\' site; the PDF may not be redistributed.' },
   { title: 'Spark documentation', url: 'https://spark.apache.org/docs/latest/', note: 'The official reference for every Spark API.' },

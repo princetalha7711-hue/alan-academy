@@ -3,6 +3,7 @@
 // instructions show the equivalent PySpark for the cluster version of the pipeline.
 
 export default {
+  level: "Intermediate", roles: ["Data engineer", "Analytics engineer"], skills: ["Data cleaning at scale", "Deduplication and quarantine", "Broadcast joins", "Window functions", "Robust outlier detection", "Reconciliation reports"], trend: "Insurers and health payers process millions of claims; data engineers build these pipelines in Spark and must prove every row is accounted for.", tools: ["Apache Spark", "Delta Lake", "Databricks"],
   id: 'proj-spark',
   course: 'spark',
   title: 'Hospital claims analytics pipeline',

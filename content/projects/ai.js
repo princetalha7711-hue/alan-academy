@@ -1,5 +1,6 @@
 // Course project: course 'ai' (written with level 2).
 export default {
+  level: "Intermediate", roles: ["AI engineer", "ML engineer"], skills: ["Document chunking", "TF-IDF retrieval", "Retrieval evaluation (P@k, R@k, MRR)", "Re-ranking", "Grounded prompts with citations", "Refusal and prompt-injection handling"], trend: "Hospitals, banks and software companies are putting assistants on top of their own policies and documentation. Retrieval quality, citations and refusing out-of-scope questions decide whether such an assistant can be trusted.", tools: ["pgvector", "Elasticsearch", "LangChain"],
   id: 'proj-ai',
   course: 'ai',
   title: 'Build and evaluate a RAG retriever for a hospital policy handbook',

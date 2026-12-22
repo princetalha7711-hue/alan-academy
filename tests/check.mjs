@@ -14,7 +14,7 @@ const L = { ...LESSONS_A, ...LESSONS_B };
 let fail = 0;
 const ok = (c, msg) => { if (!c) { fail++; console.error('FAIL', msg); } };
 
-ok(COURSES.length === 5, 'five courses');
+ok(COURSES.length === 6, 'six courses');
 const ids = new Set(ALL_MODULES.map((m) => m.id));
 ok(ids.size === ALL_MODULES.length, 'unique module ids');
 for (const [id, l] of Object.entries(L)) {

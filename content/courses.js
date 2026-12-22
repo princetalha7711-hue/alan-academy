@@ -7,6 +7,32 @@ const m = (id, title, summary) => ({ id, title, summary });
 
 export const COURSES = [
   {
+    id: 'ds', title: 'Data Science & Analysis', color: '#2747D8', icon: '📊',
+    blurb: 'The entry point: pandas, EDA, statistics, A/B tests, SQL, PCA and feature analysis.',
+    levels: [
+      [m('ds-1-1', 'The data science workflow', 'Questions, data, analysis, decisions: how analysts and data scientists actually work.'),
+        m('ds-1-2', 'Python, NumPy & pandas for analysis', 'Arrays, DataFrames, groupby, joins and tidy data.'),
+        m('ds-1-3', 'Exploratory data analysis & visualisation', 'Distributions, outliers, missing data and charts that tell the truth.'),
+        m('ds-1-4', 'Statistics & probability for data science', 'Distributions, sampling, the central limit theorem and confidence intervals.')],
+      [m('ds-2-1', 'Hypothesis testing & A/B tests', 'p-values, power, sample size and experiments that companies trust.'),
+        m('ds-2-2', 'SQL for data analysis', 'SELECT to window functions: the query language every analyst job asks for.'),
+        m('ds-2-3', 'Principal Component Analysis (PCA)', 'Variance, eigenvectors, scree plots and when dimensionality reduction helps.'),
+        m('ds-2-4', 'Feature analysis: correlation, importance & selection', 'Which variables matter, how to measure it, and how not to fool yourself.')],
+      [m('ds-3-1', 'Regression analysis & interpretation', 'Coefficients, confounding, diagnostics and explaining a model to a manager.'),
+        m('ds-3-2', 'Data storytelling & dashboards', 'From analysis to a decision: KPIs, chart choice and executive summaries.'),
+        m('ds-3-3', 'Time series analysis', 'Trend, seasonality, autocorrelation and simple forecasts.'),
+        m('ds-3-4', 'Experimental and survey design', 'Randomisation, blocking, bias in surveys and sample design.')],
+      [m('ds-4-1', 'Customer analytics', 'Segmentation, RFM, cohorts, retention and customer lifetime value.'),
+        m('ds-4-2', 'Healthcare analytics', 'Clinical data, outcomes, risk adjustment and privacy in health data.'),
+        m('ds-4-3', 'Causal analysis for business', 'Difference-in-differences, matching and natural experiments.'),
+        m('ds-4-4', 'Data ethics, privacy & governance', 'Consent, anonymisation, fairness and regulation for analysts.')],
+      [m('ds-5-1', 'Analytics engineering', 'Modelling data for analysis: layers, tests, documentation and metrics.'),
+        m('ds-5-2', 'Advanced experimentation', 'CUPED, sequential testing, interference and experimentation platforms.'),
+        m('ds-5-3', 'Decision science', 'Expected value, decision trees for strategy and value of information.'),
+        m('ds-5-4', 'Capstone: an analysis that changes a decision', 'Take a real question from data to recommendation.')],
+    ],
+  },
+  {
     id: 'ai', title: 'Artificial Intelligence', color: '#8b7bff', icon: '🧠',
     blurb: 'From what AI is to agents, RAG and composite AI systems.',
     levels: [

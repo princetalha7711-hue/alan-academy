@@ -3,7 +3,8 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { COURSES, LEVELS, ALL_MODULES, moduleById, courseById } from '/content/courses.js';
 import { LESSONS_A } from '/content/lessons-a.js';
 import { LESSONS_B } from '/content/lessons-b.js';
-import { LIBRARY, READ_ONLINE } from '/content/library.js';
+import { LIBRARY, READ_ONLINE, BOOKS } from '/content/library.js';
+import { PROJECTS } from '/content/projects/index.js';
 import { mountVisual } from '/js/visuals.js';
 import { icon } from '/js/icons.js';
 import { animate, parallax, heroField, countTo } from '/js/motion.js';
@@ -117,7 +118,7 @@ function viewLanding(root) {
   const counts = COURSES.map((c) => ALL_MODULES.filter((m) => m.course === c.id).length);
   root.innerHTML = `<header class="hero" data-parallax="1"><canvas class="field" aria-hidden="true"></canvas>
     <div class="hero-top"><div class="wrap">${brand()}<nav class="navlinks-dark" style="flex:1;margin-left:24px"><a href="#catalogue">Courses</a><a href="#how">How it works</a><a href="#alan">Alan</a><a href="#faq">Questions</a></nav><button class="btn light sm magnet" data-auth="in" style="margin-left:auto">Sign in</button></div></div>
-    <div class="wrap"><div class="eyebrow" style="color:#b8b3a8"><span class="glow-dot"></span>&nbsp; Five tracks · beginner to master</div>
+    <div class="wrap"><div class="eyebrow" style="color:#b8b3a8"><span class="glow-dot"></span>&nbsp; Six tracks · beginner to master</div>
       <h1 class="display" style="margin-top:18px">Learn machine intelligence the way it is practised.</h1>
       <p class="lede">Long-form lessons, runnable code and graded projects in AI, machine learning, deep learning, ML engineering and Apache Spark, with Alan, a tutor that explains the paper you are stuck on.</p>
       <div class="row" style="margin-top:28px"><button class="btn amber magnet" data-auth="up">Start learning, free ${I('arrow')}</button><button class="btn line magnet" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" data-auth="in">I have an account</button></div>
@@ -125,16 +126,16 @@ function viewLanding(root) {
     <span class="scroll-cue" aria-hidden="true"></span></header>
   <div class="marquee" aria-hidden="true"><div class="track">${[...TOPICS, ...TOPICS].map((t) => `<span>${t}</span>`).join('')}</div></div>
   <div class="wrap"><div class="stats">
-    <div><div class="num">5</div><div class="label">Tracks from foundations to master</div></div>
+    <div><div class="num">${COURSES.length}</div><div class="label">Tracks from foundations to master</div></div>
     <div><div class="num">${ALL_MODULES.length}</div><div class="label">Modules on the full map</div></div>
     <div><div class="num">${ALL_MODULES.filter(isDeep).length}</div><div class="label">Long-form lessons with figures</div></div>
     <div><div class="num">${LIBRARY.length}</div><div class="label">Books and papers to read in the app</div></div>
-    <div><div class="num">5</div><div class="label">Guided projects with tests</div></div></div></div>
+    <div><div class="num">${PROJECTS.length}</div><div class="label">Industry projects with graded tests</div></div></div></div>
   <section class="section" id="catalogue"><div class="wrap">
-    <div class="split" style="margin-bottom:var(--s6)"><div><div class="eyebrow">The catalogue</div><h2 class="h1" style="margin-top:12px">Five tracks, one map from first principles to production.</h2></div>
+    <div class="split" style="margin-bottom:var(--s6)"><div><div class="eyebrow">The catalogue</div><h2 class="h1" style="margin-top:12px">Six tracks, one map from first data to production AI.</h2></div>
     <p class="lede" style="align-self:end">Each track has five levels. A lesson runs 25 to 45 minutes: intuition, a worked example by hand, the maths, real code, the mistakes practitioners make and a case study from medicine or business.</p></div>
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${COURSES.map((c, i) => `<a class="cover-card" href="#/" data-auth="up"><div class="cover" style="background-image:url(${COVER(c.id)})" data-parallax=".4"><span class="pill dark">5 levels · ${counts[i]} modules</span></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem">${esc(c.title)}</h3><p class="muted small" style="margin:0">${esc(c.blurb)}</p><div class="meta"><span>${I('book', 15)} ${ALL_MODULES.filter((m) => m.course === c.id && isDeep(m)).length} deep lessons</span><span>${I('award', 15)} Project</span></div></div></a>`).join('')}
-      <a class="cover-card spot" href="#/" data-auth="up" style="background:var(--night);color:var(--night-text);border-color:var(--night-line)"><div class="cover" style="background-image:url(/img/projects.webp)"></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem;color:var(--night-text)">Guided projects</h3><p class="small" style="margin:0;color:#b8b3a8">Five multi-step builds with tests: churn, loan default, diabetes screening, hospital RAG and claims analytics.</p><span class="link" style="color:var(--amber);margin-top:auto">See the projects ${I('arrow', 16)}</span></div></a></div></div></section>
+      <a class="cover-card spot" href="#/" data-auth="up" style="background:var(--night);color:var(--night-text);border-color:var(--night-line)"><div class="cover" style="background-image:url(/img/projects.webp)"></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem;color:var(--night-text)">Guided projects</h3><p class="small" style="margin:0;color:#b8b3a8">${PROJECTS.length} builds that mirror real jobs: semantic search, LLM evaluation, fraud, forecasting, recommenders, A/B tests, feature stores and more.</p><span class="link" style="color:var(--amber);margin-top:auto">See the projects ${I('arrow', 16)}</span></div></a></div></div></section>
   <section class="section" id="how" style="background:var(--surface);border-block:1px solid var(--line)"><div class="wrap">
     <div class="eyebrow">How a lesson works</div><h2 class="h1" style="margin:12px 0 var(--s6);max-width:28ch">Read it, check it, run it, ship it.</h2>
     <div class="steps4">
@@ -225,7 +226,7 @@ function accountMenu() {
 }
 async function searchSheet() {
   const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true);
-  const items = [...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...COURSES.map((c) => ({ t: `${c.title} project`, s: 'Guided project', h: `#/project/${c.id}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
+  const items = [...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...PROJECTS.map((p) => ({ t: p.title, s: `Project · ${p.level} · ${p.skills.slice(0, 4).join(', ')}`, h: `#/project/${p.slug}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
   const draw = (q) => { const w = q.toLowerCase().split(/\s+/).filter(Boolean); const r = items.filter((x) => w.every((k) => `${x.t} ${x.s}`.toLowerCase().includes(k))).slice(0, 30); $('#qr', m).innerHTML = r.map((x) => `<a class="list-row" href="${x.h}">${I(x.i)}<div class="grow"><div class="t">${esc(x.t)}</div><div class="muted small">${esc(x.s.slice(0, 120))}</div></div></a>`).join('') || '<p class="muted">No matches.</p>'; $$('a', m).forEach((a) => a.onclick = () => m.close()); };
   $('#q', m).oninput = (e) => draw(e.target.value); draw(''); setTimeout(() => $('#q', m).focus(), 30);
 }
@@ -344,7 +345,7 @@ async function viewHome(main) {
     <div class="grid g2" style="margin-top:var(--s7)">
       <div class="card"><div class="row between"><h3 class="h3" style="margin:0">Up next in ${esc(cc.title)} · Level ${cont.level}</h3><span class="muted small">${lvlDone} of ${levelMods.length} done</span></div><div style="margin-top:8px">${levelMods.map((m, i) => { const st = S.progress.get(m.id)?.status; return `<a class="list-row" href="#/lesson/${m.id}"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : i + 1}</span><div class="grow"><div class="t">${esc(m.title)}</div><div class="muted small">${st === 'started' ? 'In progress' : esc(m.summary.slice(0, 70))}</div></div>${I('chevron')}</a>`; }).join('')}</div></div>
       <div class="card" style="display:flex;flex-direction:column;gap:8px"><div class="row between"><h3 class="h3" style="margin:0">From the reading list</h3><a class="link small" href="#/library">Library</a></div><div id="reads"><div class="skeleton"></div></div>
-        <a class="list-row spot" href="#/project/${cont.course}" style="margin-top:auto">${I('trophy')}<div class="grow"><div class="t">${esc(cc.title)} project</div><div class="muted small">A multi-step build with graded tests</div></div>${I('chevron')}</a></div></div>`;
+        <a class="list-row spot" href="#/projects/${cont.course}" style="margin-top:auto">${I('trophy')}<div class="grow"><div class="t">${esc(cc.title)} projects</div><div class="muted small">Industry builds with graded tests</div></div>${I('chevron')}</a></div></div>`;
   animate(main); parallax(main);
   const [act, { data: qa }, { data: rd }] = await Promise.all([activity(), sb.from('quiz_attempts').select('kind,score,total,ref').eq('user_id', S.user.id).limit(500), sb.from('reading').select('*').eq('user_id', S.user.id).order('updated_at', { ascending: false }).limit(20)]);
   if (gone(my)) return;
@@ -365,9 +366,9 @@ function setCount(sel, v, unit = '') { const el = $(sel); if (!el) return; el.in
 
 function viewCourses(main) {
   setCtx('general', 'Course catalogue', 'The student is browsing the course catalogue: ' + COURSES.map((c) => c.title).join(', '));
-  main.innerHTML = `${pagehead('Catalogue', 'Courses', 'Five tracks, each from Foundations to Master. Levels 1 and 2 are long-form chapters with figures, worked examples, code and case studies; levels 3 to 5 are drafted by Alan in the same format.')}
+  main.innerHTML = `${pagehead('Catalogue', 'Courses', 'Six tracks, each from Foundations to Master. New to the field? Start with Data Science & Analysis. Levels 1 and 2 are long-form chapters with figures, worked examples, code and case studies; levels 3 to 5 are drafted by Alan in the same format.')}
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">${COURSES.map((c) => { const p = courseProgress(c.id); return `<a class="course-tile" href="#/course/${c.id}" style="background-image:url(${COVER(c.id)})"><span class="pill dark" style="position:absolute;top:18px;left:18px">${ALL_MODULES.filter((m) => m.course === c.id).length} modules</span><h2 class="h2" style="margin:0">${esc(c.title)}</h2><p class="small" style="color:#cfcabf;margin:6px 0 14px;max-width:40ch">${esc(c.blurb)}</p><div class="bar"><i style="--w:${p.pct}%"></i></div><div class="row between small" style="margin-top:8px;color:#b8b3a8"><span>${p.done} of ${p.total} complete</span><span class="link" style="color:var(--amber)">Open ${I('arrow', 16)}</span></div></a>`; }).join('')}
-    <a class="course-tile" href="#/projects" style="background-image:url(/img/projects.webp)"><h2 class="h2" style="margin:0">Guided projects</h2><p class="small" style="color:#cfcabf;margin:6px 0 0">Five multi-step builds with graded tests.</p></a></div>`;
+    <a class="course-tile" href="#/projects" style="background-image:url(/img/projects.webp)"><h2 class="h2" style="margin:0">Guided projects</h2><p class="small" style="color:#cfcabf;margin:6px 0 0">${PROJECTS.length} industry builds with graded tests.</p></a></div>`;
   animate(main);
 }
 
@@ -378,7 +379,7 @@ function viewCourse(main, id) {
   const p = courseProgress(id);
   main.innerHTML = `<div class="course-hero panel-dark spot"><div class="txt"><a class="link small" href="#/courses" style="color:#cfcabf">${I('arrowLeft', 16)} All courses</a><div class="eyebrow">Track · 5 levels</div><h1 class="display" style="font-size:clamp(2.4rem,5vw,4rem);color:var(--night-text)">${esc(c.title)}</h1><p style="color:#cfcabf;max-width:46ch;margin:0">${esc(c.blurb)}</p>
       <div class="row" style="margin-top:8px"><span class="num" style="font-size:2.6rem;color:var(--night-text)">${p.pct}<small>%</small></span><span class="small" style="color:#b8b3a8">${p.done} of ${p.total} modules complete</span></div>
-      <div class="row"><a class="btn amber magnet" href="#/lesson/${(ALL_MODULES.find((m) => m.course === id && S.progress.get(m.id)?.status !== 'completed') || ALL_MODULES.find((m) => m.course === id)).id}">Continue ${I('arrow')}</a><a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="#/project/${id}">${I('trophy')}Project</a></div></div>
+      <div class="row"><a class="btn amber magnet" href="#/lesson/${(ALL_MODULES.find((m) => m.course === id && S.progress.get(m.id)?.status !== 'completed') || ALL_MODULES.find((m) => m.course === id)).id}">Continue ${I('arrow')}</a><a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="#/projects/${id}">${I('trophy')}Projects</a></div></div>
     <div class="art" data-parallax=".6" style="background-image:url(${COVER(id)})"></div></div>
     ${c.levels.map((mods, i) => `<details class="level" ${i < 2 ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${LEVELS[i]}</h2><div class="muted small">${mods.length} modules · ${i < 2 ? 'long-form lessons' : 'drafted by Alan on first open'}</div></div>${I('chevronDown')}</summary>
       <div style="margin-top:var(--s4)">${mods.map((m, k) => { const st = S.progress.get(m.id)?.status; return `<a class="module-row" href="#/lesson/${m.id}"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : k + 1}</span></span><div><div class="t">${esc(m.title)}</div><div class="muted small">${esc(m.summary)}</div></div><span class="tag ${i < 2 ? 'deep' : 'ai'}">${i < 2 ? 'Deep' : 'Alan draft'}</span></a>`; }).join('')}</div></details>`).join('')}
@@ -487,26 +488,47 @@ function bindCode({ code, run, out, reset, stuck, starter, build, ref, ctx, onPa
 }
 function nextLink(id, dark = false) {
   const i = ALL_MODULES.findIndex((m) => m.id === id); const n = ALL_MODULES[i + 1]; const paper = LIBRARY.find((b) => b.after === id);
-  return `${n && n.course === ALL_MODULES[i].course ? `<a class="btn ${dark ? 'amber' : ''} magnet" href="#/lesson/${n.id}">Next: ${esc(n.title)} ${I('arrow')}</a>` : `<a class="btn ${dark ? 'amber' : ''}" href="#/project/${ALL_MODULES[i].course}">${I('trophy')}Course project</a>`}${paper ? `<a class="btn ${dark ? 'light' : 'line'}" href="#/read/arxiv:${paper.arxiv}">${I('book')}Read: ${esc(paper.title.slice(0, 36))}${paper.title.length > 36 ? '…' : ''}</a>` : ''}`;
+  return `${n && n.course === ALL_MODULES[i].course ? `<a class="btn ${dark ? 'amber' : ''} magnet" href="#/lesson/${n.id}">Next: ${esc(n.title)} ${I('arrow')}</a>` : `<a class="btn ${dark ? 'amber' : ''}" href="#/projects/${ALL_MODULES[i].course}">${I('trophy')}Projects for this track</a>`}${paper ? `<a class="btn ${dark ? 'light' : 'line'}" href="#/read/arxiv:${paper.arxiv}">${I('book')}Read: ${esc(paper.title.slice(0, 36))}${paper.title.length > 36 ? '…' : ''}</a>` : ''}`;
 }
 
 // ---------- projects ----------
-async function viewProjects(main) {
-  setCtx('projects', 'Projects', 'The student is browsing guided projects.');
-  const my = S.seq; const ps = await Promise.all(COURSES.map((c) => loadProject(c.id))); if (gone(my)) return;
-  main.innerHTML = `${pagehead('Portfolio', 'Guided projects', 'Each project is a realistic brief from a stakeholder, built in graded steps. Every step runs real Python against hidden tests, and later steps build on your earlier code.')}
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">${ps.map((p, i) => { if (!p) return ''; const done = p.steps.filter((_, k) => S.progress.get(`${p.id}:${k + 1}`)?.status === 'completed').length; return `<a class="course-tile" href="#/project/${COURSES[i].id}" style="background-image:url(${COVER(COURSES[i].id)})"><span class="pill dark" style="position:absolute;top:18px;left:18px">${esc(COURSES[i].title)} · ${p.steps.length} steps · ${Math.round(p.minutes / 60 * 10) / 10} h</span><h2 class="h2" style="margin:0">${esc(p.title)}</h2><p class="small" style="color:#cfcabf;margin:6px 0 14px">${esc(p.domain)}</p><div class="bar"><i style="--w:${(done / p.steps.length) * 100}%"></i></div><div class="small" style="margin-top:8px;color:#b8b3a8">${done} of ${p.steps.length} steps passed</div></a>`; }).join('')}</div>`;
-  animate(main);
+async function viewProjects(main, only = '') {
+  setCtx('projects', 'Projects', 'The student is browsing industry projects: ' + PROJECTS.map((p) => p.title).join('; '));
+  const f = { course: COURSES.some((c) => c.id === only) ? only : 'all', level: 'all', q: '' };
+  const done = (p) => [...Array(p.steps)].filter((_, k) => S.progress.get(`${p.id}:${k + 1}`)?.status === 'completed').length;
+  main.innerHTML = `${pagehead('Portfolio', 'Industry projects', `${PROJECTS.length} projects modelled on what data teams, software houses and big tech companies ask new hires to build. Each is a stakeholder brief, built in graded steps that run real Python against hidden tests; later steps build on your earlier code.`)}
+    <div class="row" style="margin-bottom:var(--s4)"><div class="chips" id="pc"><button class="${f.course === 'all' ? 'on' : ''}" data-c="all">All tracks</button>${COURSES.map((c) => `<button class="${f.course === c.id ? 'on' : ''}" data-c="${c.id}">${esc(c.title)}</button>`).join('')}</div></div>
+    <div class="row between" style="margin-bottom:var(--s5)"><div class="seg" id="pl">${['all', 'Beginner', 'Intermediate', 'Advanced'].map((l) => `<button class="${l === 'all' ? 'on' : ''}" data-l="${l}">${l === 'all' ? 'All levels' : l}</button>`).join('')}</div><label class="sr" for="pq">Filter projects</label><input id="pq" placeholder="Filter by skill or role, e.g. SQL, RAG, MLOps" style="max-width:360px"></div>
+    <div id="plist" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))"></div>`;
+  const draw = () => {
+    const q = f.q.toLowerCase();
+    const list = PROJECTS.filter((p) => (f.course === 'all' || p.course === f.course) && (f.level === 'all' || p.level === f.level) && (!q || `${p.title} ${p.skills.join(' ')} ${p.roles.join(' ')} ${p.tools.join(' ')} ${p.domain}`.toLowerCase().includes(q)));
+    $('#plist').innerHTML = list.map((p) => { const d = done(p), c = courseById(p.course); return `<a class="card spot" href="#/project/${p.slug}" style="color:inherit;text-decoration:none;display:flex;flex-direction:column;gap:12px;padding:0;overflow:hidden">
+      <div style="aspect-ratio:21/8;background:var(--night) url(${COVER(p.course)}) center/cover;position:relative"><span class="pill dark" style="position:absolute;left:14px;top:14px">${esc(c?.title || p.course)}</span><span class="pill ${p.level === 'Advanced' ? 'amber' : p.level === 'Beginner' ? 'good' : 'accent'}" style="position:absolute;right:14px;top:14px">${esc(p.level)}</span></div>
+      <div style="padding:0 var(--s5) var(--s5);display:flex;flex-direction:column;gap:10px;flex:1"><h3 class="h2" style="margin:0;font-size:1.4rem">${esc(p.title)}</h3>
+      ${p.trend ? `<p class="small muted" style="margin:0">${esc(p.trend.length > 190 ? p.trend.slice(0, 190) + '…' : p.trend)}</p>` : ''}
+      <div class="chip-row">${p.skills.slice(0, 4).map((k) => `<span class="tag">${esc(k)}</span>`).join('')}</div>
+      <div class="row between small muted" style="margin-top:auto"><span>${I('clock', 15)} ${Math.round(p.minutes / 6) / 10} h · ${p.steps} steps${p.roles.length ? ` · ${esc(p.roles.slice(0, 2).join(', '))}` : ''}</span><span>${d}/${p.steps}</span></div>
+      <div class="bar accent"><i style="--w:${(d / p.steps) * 100}%"></i></div></div></a>`; }).join('') || '<p class="muted">No projects match these filters.</p>';
+    animate($('#plist'));
+  };
+  $$('#pc button').forEach((b) => b.onclick = () => { f.course = b.dataset.c; $$('#pc button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
+  $$('#pl button').forEach((b) => b.onclick = () => { f.level = b.dataset.l; $$('#pl button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
+  $('#pq').oninput = (e) => { f.q = e.target.value.trim(); draw(); };
+  draw(); animate(main);
 }
 async function viewProject(main, cid) {
-  const my = S.seq; const c = courseById(cid); const P = c && (await loadProject(cid)); if (gone(my)) return; if (!P) return viewNotFound(main);
+  if (!/^[a-z0-9-]+$/.test(cid || '')) return viewNotFound(main);
+  const my = S.seq; const P = await loadProject(cid); if (gone(my)) return; if (!P) return viewNotFound(main);
+  const c = courseById(P.course) || COURSES[0];
   setCtx(`project:${cid}`, `Project: ${P.title}`, `PROJECT BRIEF:\n${P.brief}\n\nDATA:\n${P.data}`.slice(0, 12000));
   const st = (k) => S.progress.get(`${P.id}:${k}`)?.status === 'completed';
   const key = (k) => `proj:${P.id}:${k}`;
   const saved = (k) => { try { return localStorage.getItem(key(k)); } catch { return null; } };
-  main.innerHTML = `<div class="course-hero panel-dark spot"><div class="txt"><a class="link small" href="#/projects" style="color:#cfcabf">${I('arrowLeft', 16)} All projects</a><div class="eyebrow">${esc(c.title)} · ${esc(P.domain)} · about ${Math.round(P.minutes / 60 * 10) / 10} h</div><h1 class="display" style="font-size:clamp(2.2rem,4.4vw,3.6rem);color:var(--night-text)">${esc(P.title)}</h1>
-      <div class="row"><span class="num" style="font-size:2.6rem;color:var(--night-text)" id="pdone">${P.steps.filter((_, k) => st(k + 1)).length}<small>/ ${P.steps.length} steps</small></span></div></div><div class="art" data-parallax=".6" style="background-image:url(/img/projects.webp)"></div></div>
+  main.innerHTML = `<div class="course-hero panel-dark spot"><div class="txt"><a class="link small" href="#/projects" style="color:#cfcabf">${I('arrowLeft', 16)} All projects</a><div class="eyebrow">${esc(c.title)} · ${esc(P.level || 'Intermediate')} · ${esc(P.domain)} · about ${Math.round(P.minutes / 60 * 10) / 10} h</div><h1 class="display" style="font-size:clamp(2.2rem,4.4vw,3.6rem);color:var(--night-text)">${esc(P.title)}</h1>
+      <div class="row"><span class="num" style="font-size:2.6rem;color:var(--night-text)" id="pdone">${P.steps.filter((_, k) => st(k + 1)).length}<small>/ ${P.steps.length} steps</small></span></div></div><div class="art" data-parallax=".6" style="background-image:url(${COVER(P.course)})"></div></div>
     <div class="lesson-shell proj"><article class="article" style="max-width:820px">
+      ${P.trend || P.skills?.length ? `<div class="grid g2" style="margin-bottom:var(--s6)">${P.trend ? `<div class="card"><div class="eyebrow">Why companies build this</div><p style="margin:10px 0 0;color:var(--ink-2)">${esc(P.trend)}</p>${P.roles?.length ? `<p class="small muted" style="margin:10px 0 0">Roles that do this work: ${esc(P.roles.join(', '))}</p>` : ''}</div>` : ''}${P.skills?.length ? `<div class="card"><div class="eyebrow">Skills you practise</div><div class="chip-row" style="margin-top:12px">${P.skills.map((k) => `<span class="tag">${esc(k)}</span>`).join('')}</div>${P.tools?.length ? `<p class="small muted" style="margin:12px 0 0">In production teams use: ${esc(P.tools.join(', '))}</p>` : ''}</div>` : ''}</div>` : ''}
       <h2 class="h2">The brief</h2><div class="prose">${md(P.brief)}</div>
       <div class="callout case"><div class="eyebrow">The data</div><div class="prose" style="font-size:1.02rem">${md(P.data)}</div></div>
       ${P.steps.map((s, k) => `<details class="proj-step ${st(k + 1) ? 'done' : ''}" id="step${k + 1}" ${!st(k + 1) && P.steps.slice(0, k).every((_, j) => st(j + 1)) ? 'open' : ''}><summary><span class="sn">${k + 1}</span><div><div class="h3" style="margin:0">${esc(s.h)}</div><div class="muted small">${st(k + 1) ? 'Passed' : k && !st(k) ? 'Pass the previous step first' : 'Ready'}</div></div>${st(k + 1) ? `<span class="pill good">${I('check', 14)} Passed</span>` : I('chevronDown')}</summary>
@@ -531,48 +553,81 @@ async function viewProject(main, cid) {
 }
 
 // ---------- library + reader ----------
+const myTitles = () => { try { return JSON.parse(localStorage.getItem('arxivTitles') || '{}'); } catch { return {}; } };
+function uploadSheet(prefill = {}, file = null) {
+  const m = modal(`<h2 class="h2">Upload to your library</h2><p class="muted small" style="margin:0">Books, papers, articles or notes as PDF, up to 50 MB. You get the same reader, page checks and Alan explanations.</p><form id="uf"><label for="ufile">PDF file</label><input id="ufile" type="file" accept="application/pdf" required><label for="ut">Title</label><input id="ut" required value="${esc(prefill.title || '')}"><div class="grid g2" style="gap:12px"><div><label for="uk">Type</label><select id="uk"><option value="book" ${prefill.kind === 'book' ? 'selected' : ''}>Book</option><option value="paper" ${prefill.kind === 'paper' ? 'selected' : ''}>Paper</option><option value="article">Article or notes</option></select></div><div><label for="ul">Level</label><select id="ul">${LEVELS.map((l, i) => `<option value="${i + 1}" ${prefill.level === i + 1 ? 'selected' : ''}>${i + 1} · ${l}</option>`).join('')}</select></div></div><label for="uc">Track</label><select id="uc">${COURSES.map((c) => `<option value="${c.id}" ${prefill.course === c.id ? 'selected' : ''}>${c.title}</option>`).join('')}</select>${S.profile.role === 'admin' ? '<label><input type="checkbox" id="upub" style="width:auto"> Share with all students (only for material you have the right to share)</label>' : ''}<p class="small muted">Private uploads are visible only to you. Only upload material you own or have the right to use.</p><div class="row"><button class="btn" id="ugo">${I('upload', 16)}Upload</button><button type="button" class="btn ghost" id="ucancel">Cancel</button></div><div class="err" id="uerr"></div></form>`);
+  if (file) { const dt = new DataTransfer(); dt.items.add(file); $('#ufile', m).files = dt.files; if (!$('#ut', m).value) $('#ut', m).value = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '); }
+  $('#ufile', m).onchange = (e) => { const f = e.target.files[0]; if (f && !$('#ut', m).value) $('#ut', m).value = f.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '); };
+  $('#ucancel', m).onclick = () => m.close();
+  $('#uf', m).onsubmit = async (e) => {
+    e.preventDefault(); const f = $('#ufile', m).files[0];
+    if (!f || f.type !== 'application/pdf') return ($('#uerr', m).textContent = 'Choose a PDF file.');
+    if (f.size > 50 * 1048576) return ($('#uerr', m).textContent = 'File is larger than 50 MB.');
+    $('#ugo', m).disabled = true; $('#ugo', m).textContent = 'Uploading';
+    const path = `${S.user.id}/${crypto.randomUUID()}.pdf`;
+    const { error } = await sb.storage.from('uploads').upload(path, f, { contentType: 'application/pdf' });
+    if (error) { $('#uerr', m).textContent = error.message; $('#ugo', m).disabled = false; return; }
+    const { data: row, error: e2 } = await sb.from('library_items').insert({ owner: S.user.id, title: $('#ut', m).value.trim().slice(0, 200), kind: $('#uk', m).value, level: +$('#ul', m).value, course: $('#uc', m).value, storage_path: path, is_public: !!$('#upub', m)?.checked }).select('id').single();
+    if (e2) { $('#uerr', m).textContent = e2.message; $('#ugo', m).disabled = false; return; }
+    m.close(); toast('Uploaded. Opening it now.'); location.hash = `#/read/up:${row.id}`;
+  };
+}
+function arxivSheet() {
+  const m = modal(`<h2 class="h2">Add a paper from arXiv</h2><p class="muted small" style="margin:0">Paste an arXiv link or ID, for example https://arxiv.org/abs/1404.1100. It is downloaded once and opens in the reader with page checks and Alan.</p><form id="af"><label for="aid">arXiv link or ID</label><input id="aid" required placeholder="https://arxiv.org/abs/…"><label for="atl">Title (optional)</label><input id="atl"><div class="row" style="margin-top:14px"><button class="btn">Open in reader</button><button type="button" class="btn ghost" id="acancel">Cancel</button></div><div class="err" id="aerr"></div></form>`);
+  $('#acancel', m).onclick = () => m.close();
+  $('#af', m).onsubmit = (e) => {
+    e.preventDefault(); const v = $('#aid', m).value.trim();
+    const id = (v.match(/(\d{4}\.\d{4,5})(v\d+)?/) || [])[1];
+    if (!id) return ($('#aerr', m).textContent = 'That does not look like an arXiv ID (e.g. 1404.1100).');
+    const t = $('#atl', m).value.trim(); if (t) { const all = myTitles(); all[id] = t.slice(0, 200); try { localStorage.setItem('arxivTitles', JSON.stringify(all)); } catch { /* ignore */ } }
+    m.close(); location.hash = `#/read/arxiv:${id}`;
+  };
+}
 async function viewLibrary(main) {
   setCtx('library', 'Library', 'The student is browsing the library of books and papers.');
   const my = S.seq;
-  const { data: ups } = await sb.from('library_items').select('*').order('created_at', { ascending: false });
+  const [{ data: ups }, { data: rd }] = await Promise.all([sb.from('library_items').select('*').order('created_at', { ascending: false }), sb.from('reading').select('doc_id,page,pages_read,total_pages').eq('user_id', S.user.id)]);
   if (gone(my)) return;
   const f = { course: 'all', kind: 'all' };
-  main.innerHTML = `${pagehead('In-app reading', 'Library', 'Books and research papers, ordered from beginner to master. Everything opens inside the app, with page checks and Alan beside you.', `<button class="btn magnet" id="up">${I('upload')}Upload a PDF</button>`)}
+  const titles = myTitles();
+  const added = (rd || []).filter((r) => r.doc_id.startsWith('arxiv:') && !LIBRARY.some((b) => `arxiv:${b.arxiv}` === r.doc_id));
+  const paperCard = (b) => `<a class="card spot" href="#/read/arxiv:${b.arxiv}" style="color:inherit;text-decoration:none;display:flex;gap:16px"><span class="ix" style="width:44px;height:44px;border-radius:12px;background:${b.kind === 'book' ? 'var(--ink)' : 'var(--accent-soft)'};color:${b.kind === 'book' ? 'var(--paper)' : 'var(--accent-ink)'};display:grid;place-items:center;flex:none">${I(b.kind === 'book' ? 'book' : 'file')}</span><div><div class="h3" style="margin:0 0 4px">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${esc(courseById(b.course)?.title || '')}</div><div class="small" style="color:var(--ink-2);margin-top:6px">${esc(b.why)}</div></div></a>`;
+  main.innerHTML = `${pagehead('In-app reading', 'Library', 'Start with the gentle first papers and the essential books, then follow the reading path from beginner to master. Everything opens inside the app, with page checks and Alan beside you.', `<button class="btn line" id="addarx">${I('plus')}Add arXiv paper</button><button class="btn magnet" id="up">${I('upload')}Upload PDF</button>`)}
+    <div class="eyebrow">Start here</div><h2 class="h2" style="margin:8px 0 6px">Gentle first papers</h2><p class="muted" style="margin:0 0 var(--s4);max-width:70ch">Short, friendly papers written to introduce a topic to newcomers. Read one of these before the landmark papers further down.</p>
+    <div class="grid g2">${LIBRARY.filter((b) => b.gentle).map(paperCard).join('')}</div>
+    <div class="eyebrow" style="margin-top:var(--s8)">The shelf every data scientist knows</div><h2 class="h2" style="margin:8px 0 6px">Essential books</h2><p class="muted" style="margin:0 0 var(--s4);max-width:70ch">Free books open on the authors' official sites. For paid books, buy or borrow a copy and upload the PDF to read it here with Alan; copyrighted books are never shared with other students.</p>
+    <div class="grid g3" id="books">${BOOKS.map((b, i) => `<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row between"><span class="pill ${b.access === 'free' ? 'good' : 'amber'}">${b.access === 'free' ? 'Free edition' : 'Paid book'}</span><span class="muted tiny">${esc(courseById(b.course)?.title || '')} · Level ${b.level}</span></div><div class="h3" style="margin:0;font-family:var(--serif);font-weight:400;font-size:1.3rem;line-height:1.25">${esc(b.title)}</div><div class="muted small">${esc(b.by)}${b.year ? ` · ${b.year}` : ''}</div><p class="small" style="margin:0;color:var(--ink-2)">${esc(b.why)}</p><div class="row" style="margin-top:auto">${b.url ? `<a class="btn sm ${b.access === 'free' ? '' : 'line'}" href="${esc(b.url)}" target="_blank" rel="noopener">${I('external', 15)}${b.access === 'free' ? 'Read free online' : 'Companion site'}</a>` : ''}<button class="btn sm line" data-upbook="${i}">${I('upload', 15)}Upload my copy</button></div></div>`).join('')}</div>
+    <div class="row between" style="margin:var(--s8) 0 var(--s4)"><div><div class="eyebrow">Reading path</div><h2 class="h2" style="margin:8px 0 0">Books and papers by level</h2></div></div>
     <div class="row" style="margin-bottom:var(--s5)"><div class="chips" id="fc"><button class="on" data-c="all">All tracks</button>${COURSES.map((c) => `<button data-c="${c.id}">${esc(c.title)}</button>`).join('')}</div><span class="grow" style="flex:1"></span><div class="seg" id="fk"><button class="on" data-k="all">All</button><button data-k="book">Books</button><button data-k="paper">Papers</button></div></div>
     <div id="lst"></div>
-    <div class="split" style="margin-top:var(--s8)"><div><div class="eyebrow">Your shelf</div><h2 class="h2" style="margin-top:10px">Your uploads${S.profile.role === 'admin' ? ' and the school library' : ''}</h2><p class="muted small">PDFs you upload get the same reader, page checks and Alan explanations.</p></div><div>${(ups || []).map((u) => `<a class="list-row" href="#/read/up:${u.id}"><span class="ix">${u.level || '–'}</span><div class="grow"><div class="t">${esc(u.title)}</div><div class="muted small">${u.kind}${u.course ? ' · ' + esc(courseById(u.course)?.title || u.course) : ''}${u.is_public ? ' · shared with all students' : ' · private'}</div></div>${I('chevron')}</a>`).join('') || '<p class="muted">Nothing uploaded yet.</p>'}</div></div>
-    <div class="split" style="margin-top:var(--s7)"><div><div class="eyebrow">Read online</div><h2 class="h2" style="margin-top:10px">Classics we can't host</h2></div><div>${READ_ONLINE.map((r) => `<a class="list-row" href="${esc(r.url)}" target="_blank" rel="noopener">${I('external')}<div class="grow"><div class="t">${esc(r.title)}</div><div class="muted small">${esc(r.note)}</div></div></a>`).join('')}</div></div>`;
+    <div class="split" style="margin-top:var(--s8)"><div><div class="eyebrow">Your shelf</div><h2 class="h2" style="margin-top:10px">Your uploads and added papers${S.profile.role === 'admin' ? ', and the school library' : ''}</h2><p class="muted small">Drop a PDF on the box to upload it. Reading progress is saved for every document.</p>
+      <div id="drop" class="card flat" style="border-style:dashed;text-align:center;padding:var(--s6);cursor:pointer;margin-top:var(--s4)">${I('upload', 26)}<p style="margin:10px 0 0"><b>Drop a PDF here</b> or click to choose</p><p class="muted small" style="margin:4px 0 0">Books, research papers, articles, lecture notes</p></div></div>
+      <div>${(ups || []).map((u) => `<a class="list-row" href="#/read/up:${u.id}"><span class="ix">${u.level || '–'}</span><div class="grow"><div class="t">${esc(u.title)}</div><div class="muted small">${esc(u.kind)}${u.course ? ' · ' + esc(courseById(u.course)?.title || u.course) : ''}${u.is_public ? ' · shared with all students' : ' · private'}</div></div>${I('chevron')}</a>`).join('')}
+        ${added.map((r) => { const id = r.doc_id.slice(6); return `<a class="list-row" href="#/read/${esc(r.doc_id)}"><span class="ix">${I('file', 15)}</span><div class="grow"><div class="t">${esc(titles[id] || `arXiv ${id}`)}</div><div class="muted small">Added from arXiv · page ${r.page} of ${r.total_pages || '?'}</div></div>${I('chevron')}</a>`; }).join('')}
+        ${!(ups || []).length && !added.length ? '<p class="muted">Nothing here yet. Upload a PDF or add an arXiv paper.</p>' : ''}</div></div>
+    <div class="split" style="margin-top:var(--s7)"><div><div class="eyebrow">Read online</div><h2 class="h2" style="margin-top:10px">References we link to</h2></div><div>${READ_ONLINE.map((r) => `<a class="list-row" href="${esc(r.url)}" target="_blank" rel="noopener">${I('external')}<div class="grow"><div class="t">${esc(r.title)}</div><div class="muted small">${esc(r.note)}</div></div></a>`).join('')}</div></div>`;
+  $('#up').onclick = () => uploadSheet(); $('#addarx').onclick = arxivSheet;
+  $$('[data-upbook]').forEach((b) => b.onclick = () => { const k = BOOKS[+b.dataset.upbook]; uploadSheet({ title: k.title, kind: 'book', level: k.level, course: k.course }); });
+  const drop = $('#drop');
+  drop.onclick = () => uploadSheet();
+  drop.ondragover = (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent)'; };
+  drop.ondragleave = () => { drop.style.borderColor = ''; };
+  drop.ondrop = (e) => { e.preventDefault(); drop.style.borderColor = ''; const file = [...e.dataTransfer.files].find((x) => x.type === 'application/pdf'); file ? uploadSheet({}, file) : toast('Drop a PDF file.'); };
   const draw = () => {
     const items = LIBRARY.filter((b) => (f.course === 'all' || b.course === f.course) && (f.kind === 'all' || b.kind === f.kind)).sort((a, b) => a.level - b.level);
-    $('#lst').innerHTML = LEVELS.map((lv, i) => { const it = items.filter((b) => b.level === i + 1); return it.length ? `<div class="level" style="padding-bottom:0"><div style="display:grid;grid-template-columns:72px 1fr;gap:16px;align-items:center"><span class="lvn">${i + 1}</span><h3 class="h2" style="margin:0">${lv}</h3></div></div><div class="grid g2" style="margin:var(--s4) 0 var(--s5)">${it.map((b) => `<a class="card spot" href="#/read/arxiv:${b.arxiv}" style="color:inherit;text-decoration:none;display:flex;gap:16px"><span class="ix" style="width:44px;height:44px;border-radius:12px;background:${b.kind === 'book' ? 'var(--ink)' : 'var(--accent-soft)'};color:${b.kind === 'book' ? 'var(--paper)' : 'var(--accent-ink)'};display:grid;place-items:center;flex:none">${I(b.kind === 'book' ? 'book' : 'file')}</span><div><div class="h3" style="margin:0 0 4px">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${esc(courseById(b.course).title)}</div><div class="small" style="color:var(--ink-2);margin-top:6px">${esc(b.why)}</div></div></a>`).join('')}</div>` : ''; }).join('');
+    $('#lst').innerHTML = LEVELS.map((lv, i) => { const it = items.filter((b) => b.level === i + 1); return it.length ? `<div class="level" style="padding-bottom:0"><div style="display:grid;grid-template-columns:72px 1fr;gap:16px;align-items:center"><span class="lvn">${i + 1}</span><h3 class="h2" style="margin:0">${lv}</h3></div></div><div class="grid g2" style="margin:var(--s4) 0 var(--s5)">${it.map((b) => paperCard(b)).join('')}</div>` : ''; }).join('');
     animate($('#lst'));
   };
   $$('#fc button').forEach((b) => b.onclick = () => { f.course = b.dataset.c; $$('#fc button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   $$('#fk button').forEach((b) => b.onclick = () => { f.kind = b.dataset.k; $$('#fk button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   draw(); animate(main);
-  $('#up').onclick = () => {
-    const m = modal(`<h2 class="h2">Upload a PDF</h2><form id="uf"><label for="ut">Title</label><input id="ut" required><div class="grid g2" style="gap:12px"><div><label for="uk">Type</label><select id="uk"><option value="book">Book</option><option value="paper">Paper</option><option value="article">Article</option></select></div><div><label for="ul">Level</label><select id="ul">${LEVELS.map((l, i) => `<option value="${i + 1}">${i + 1} · ${l}</option>`).join('')}</select></div></div><label for="uc">Course</label><select id="uc">${COURSES.map((c) => `<option value="${c.id}">${c.title}</option>`).join('')}</select><label for="ufile">PDF file (max 50 MB)</label><input id="ufile" type="file" accept="application/pdf" required>${S.profile.role === 'admin' ? '<label><input type="checkbox" id="upub" checked style="width:auto"> Share with all students</label>' : ''}<p class="small muted">Only upload material you have the right to share.</p><div class="row"><button class="btn" id="ugo">Upload</button><button type="button" class="btn ghost" id="ucancel">Cancel</button></div><div class="err" id="uerr"></div></form>`);
-    $('#ucancel', m).onclick = () => m.close();
-    $('#uf', m).onsubmit = async (e) => {
-      e.preventDefault(); const file = $('#ufile', m).files[0];
-      if (!file || file.type !== 'application/pdf') return ($('#uerr', m).textContent = 'Choose a PDF file.');
-      if (file.size > 50 * 1048576) return ($('#uerr', m).textContent = 'File is larger than 50 MB.');
-      $('#ugo', m).disabled = true; $('#ugo', m).textContent = 'Uploading';
-      const path = `${S.user.id}/${crypto.randomUUID()}.pdf`;
-      const { error } = await sb.storage.from('uploads').upload(path, file, { contentType: 'application/pdf' });
-      if (error) { $('#uerr', m).textContent = error.message; $('#ugo', m).disabled = false; return; }
-      const { error: e2 } = await sb.from('library_items').insert({ owner: S.user.id, title: $('#ut', m).value.trim().slice(0, 200), kind: $('#uk', m).value, level: +$('#ul', m).value, course: $('#uc', m).value, storage_path: path, is_public: !!$('#upub', m)?.checked });
-      if (e2) { $('#uerr', m).textContent = e2.message; $('#ugo', m).disabled = false; return; }
-      m.close(); toast('Uploaded.'); route();
-    };
-  };
 }
 
 async function viewRead(main, ref) {
   const my = S.seq;
   const [kind, id] = ref.split(':');
   let title, bucket, path;
-  if (kind === 'arxiv') { const b = LIBRARY.find((x) => x.arxiv === id); title = b?.title || `arXiv ${id}`; bucket = 'library'; path = `arxiv/${id}.pdf`; }
+  if (kind === 'arxiv') { const b = LIBRARY.find((x) => x.arxiv === id); title = b?.title || myTitles()[id] || `arXiv ${id}`; bucket = 'library'; path = `arxiv/${id}.pdf`; }
   else { const { data } = await sb.from('library_items').select('*').eq('id', id).maybeSingle(); if (gone(my)) return; if (!data) return viewNotFound(main); title = data.title; bucket = 'uploads'; path = data.storage_path; }
   main.innerHTML = `${pagehead('Reader', esc(title))}<div class="card pad-lg empty" id="rload"><span class="typing-dots"><i></i><i></i><i></i></span><p>Preparing your copy</p></div>`;
   try {
@@ -631,14 +686,14 @@ let feedCache;
 async function viewNews(main) {
   setCtx('news', 'Insights feed', 'The student is browsing the latest articles, papers and videos.');
   const mine = new Set(S.profile.interests || []);
-  main.innerHTML = `${pagehead('Insights', 'What the field is publishing', 'The latest from MIT, Berkeley, Stanford, Harvard Data Science Review, Medium, arXiv and YouTube, matched to your interests.')}
-    <div class="seg" style="margin-bottom:14px">${['For you', 'Articles', 'Papers', 'Videos'].map((t, i) => `<button data-t="${i}" class="${i ? '' : 'on'}">${t}</button>`).join('')}</div>
+  main.innerHTML = `${pagehead('Insights', 'What the field is publishing', 'The latest from MIT, Berkeley, Stanford, Harvard Data Science Review, Medium, arXiv and twelve YouTube channels, matched to your interests. Build-along shows project walk-throughs and end-to-end builds.')}
+    <div class="seg" style="margin-bottom:14px">${['For you', 'Articles', 'Papers', 'Videos', 'Build-along'].map((t, i) => `<button data-t="${i}" class="${i ? '' : 'on'}">${t}</button>`).join('')}</div>
     <div class="chips" style="margin:0 0 var(--s5)">${Object.entries(DOMAINS).map(([k, v]) => `<button data-d="${k}" class="${mine.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div><div id="feed" class="grid g3"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`;
   let tab = 0; const my = S.seq;
   try { feedCache = feedCache || (await api('feed')); if (gone(my)) return; } catch (e) { if (gone(my)) return; $('#feed').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const draw = () => {
     let it = feedCache.items;
-    if (tab === 0) it = it.filter((x) => x.tags.some((t) => mine.has(t))); else it = it.filter((x) => x.kind === ['', 'article', 'paper', 'video'][tab]);
+    if (tab === 0) it = it.filter((x) => x.tags.some((t) => mine.has(t))); else if (tab === 4) it = it.filter((x) => x.build); else it = it.filter((x) => x.kind === ['', 'article', 'paper', 'video'][tab]);
     if (tab && mine.size) it = it.filter((x) => !x.tags.length || x.tags.some((t) => mine.has(t)));
     $('#feed').innerHTML = it.slice(0, 42).map((x, i) => `<div class="card feed-card">${x.videoId ? `<div class="thumb" style="background-image:url(https://i.ytimg.com/vi/${esc(x.videoId)}/hqdefault.jpg)"></div>` : ''}<span class="eyebrow">${esc(x.source)}${x.date ? ' · ' + new Date(x.date).toLocaleDateString() : ''}</span><h3><a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">${esc(x.title)}</a></h3><p class="small muted" style="margin:0">${esc(x.summary.slice(0, 200))}${x.summary.length > 200 ? '…' : ''}</p><div class="chip-row">${x.tags.slice(0, 3).map((t) => `<span class="tag">${DOMAINS[t]}</span>`).join('')}</div><div class="row" style="margin-top:auto"><button class="btn sm line" data-ins="${i}">${I('spark', 15)}Alan's take</button>${x.videoId ? `<a class="btn sm" href="#/video/${esc(x.videoId)}">${I('play', 15)}Study it</a>` : ''}</div><div class="ins small"></div></div>`).join('') || `<div class="empty"><p>Nothing here for your interests yet. Pick more topics above.</p></div>`;
     $$('[data-ins]').forEach((b) => b.onclick = async () => { const x = it[+b.dataset.ins]; const box = b.closest('.card').querySelector('.ins'); box.innerHTML = '<span class="typing-dots"><i></i><i></i><i></i></span>'; track('insight', x.link); try { const r = await alan('insight', `Title: ${x.title}\nSource: ${x.source}\nSummary: ${x.summary}\nStudent interests: ${[...mine].map((k) => DOMAINS[k]).join(', ')}`); box.innerHTML = md(r.text); } catch (e) { box.textContent = e.message; } });

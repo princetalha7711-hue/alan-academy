@@ -1,5 +1,6 @@
 // Deep Learning course project: a numpy MLP for diabetes-risk screening.
 export default {
+  level: "Intermediate", roles: ["ML engineer", "Data scientist (health)"], skills: ["Neural network from scratch", "Backpropagation and gradient checks", "Adam optimiser", "Recall-targeted thresholds", "Honest comparison with a baseline"], trend: "Screening models in health systems must meet a recall target and be compared honestly against simple baselines before anyone trusts a neural network.", tools: ["PyTorch", "scikit-learn"],
   id: 'proj-dl',
   course: 'dl',
   title: `A neural network from scratch for diabetes-risk screening`,

@@ -1,4 +1,5 @@
 export default {
+  level: "Beginner", roles: ["Data scientist", "Analytics engineer"], skills: ["Leakage detection", "scikit-learn Pipelines", "Cross-validated model comparison", "Cost-based thresholds", "Stakeholder summaries"], trend: "Retention teams in telecoms, subscriptions and banking run churn models every month. The hard parts are leakage, choosing a threshold from business costs and explaining the result to a manager.", tools: ["scikit-learn", "MLflow"],
   id: 'proj-ml', course: 'ml', title: 'Customer churn model for a telecom', domain: 'business', minutes: 150,
   brief: `You are the data scientist on the retention team of a mid-sized mobile and broadband operator. About one customer in four leaves within a quarter, and the head of customer retention, Dana, has a budget for retention offers: a discount or a free upgrade that costs the company about 60 per customer who receives it.
 

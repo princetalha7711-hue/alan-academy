@@ -6,7 +6,7 @@ Update the **Changelog** and **Lessons learned** sections every time you change 
 
 ## What it is
 A web + phone (installable PWA) learning app for five courses, beginner → master:
-AI, Machine Learning, Deep Learning, ML Engineering, Apache Spark. Students sign in with
+Data Science & Analysis, AI, Machine Learning, Deep Learning, ML Engineering, Apache Spark. Students sign in with
 username + password, study interactive lessons, run Python in the browser, read books/papers
 inside the app with page-by-page understanding checks, get personalised articles/videos, analyse
 YouTube lectures, and ask **Alan** (the AI tutor) anything at any point.
@@ -111,6 +111,7 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 6. Run the code editor upgrade (CodeMirror) if students ask for syntax highlighting.
 
 ## Lessons learned
+- Run `OMP_NUM_THREADS=1 node tests/check_long.mjs ...`: HistGradientBoosting oversubscribes threads in this container and runs several times slower otherwise.
 - Reference solutions (tests/solutions*, tests/solutions/) are NOT committed to the public GitHub repo
   (they are the answer key); they live in the release zip. Keep them out of git.
 - Never use a `data-r` attribute for motion: the router already uses `data-r` on nav links.
@@ -134,6 +135,14 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v3): new sixth track **Data Science & Analysis** (`ds`, first in the catalogue; 8 long-form lessons in
+  content/long/ds-l1.js and ds-l2.js incl. PCA, feature analysis/selection, SQL with sqlite3, A/B tests). Projects are now a
+  catalogue of 25 industry projects (`content/projects/<slug>.js`, metadata in generated `content/projects/index.js`; run
+  `node tests/build_index.mjs` after editing any project). Project spec: content/PROJECT_SPEC.md. Library: 11 verified gentle
+  first papers (`G()` in content/library.js), an Essential books shelf (`BOOKS`: free official editions link out; paid books such as
+  Géron are never hosted, students upload their own copy privately), add-any-arXiv-paper by link, drag-and-drop PDF upload.
+  Insights: 7 more YouTube channels (freeCodeCamp, DeepLearning.AI, Krish Naik, codebasics, Alex The Analyst, sentdex, Tech With Tim;
+  general channels filtered to data/AI topics) and a Build-along tab for project walk-throughs.
 - 2026-12-22: v2 "premium" release. New design system (styles.css tokens: ivory paper, ink, ink-blue accent,
   amber CTA, dark "tech" panels; Newsreader + Inter + JetBrains Mono; Lucide icons in js/icons.js; generated
   cover art in img/ from a numpy/Pillow script). Motion layer js/motion.js (scroll reveals, split-word
