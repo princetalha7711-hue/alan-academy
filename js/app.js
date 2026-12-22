@@ -5,6 +5,7 @@ import { LESSONS_A } from '/content/lessons-a.js';
 import { LESSONS_B } from '/content/lessons-b.js';
 import { LIBRARY, READ_ONLINE, BOOKS } from '/content/library.js';
 import { PROJECTS } from '/content/projects/index.js';
+import { TIERS, tierOf, paperMap, paperById, UNIVERSITY } from '/content/research.js';
 import { mountVisual } from '/js/visuals.js';
 import { icon } from '/js/icons.js';
 import { animate, parallax, heroField, countTo } from '/js/motion.js';
@@ -384,7 +385,7 @@ function viewCourse(main, id) {
     ${c.levels.map((mods, i) => `<details class="level" ${i < 2 ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${LEVELS[i]}</h2><div class="muted small">${mods.length} modules · ${i < 2 ? 'long-form lessons' : 'drafted by Alan on first open'}</div></div>${I('chevronDown')}</summary>
       <div style="margin-top:var(--s4)">${mods.map((m, k) => { const st = S.progress.get(m.id)?.status; return `<a class="module-row" href="#/lesson/${m.id}"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : k + 1}</span></span><div><div class="t">${esc(m.title)}</div><div class="muted small">${esc(m.summary)}</div></div><span class="tag ${i < 2 ? 'deep' : 'ai'}">${i < 2 ? 'Deep' : 'Alan draft'}</span></a>`; }).join('')}</div></details>`).join('')}
     <div class="split" style="margin-top:var(--s8)"><div><div class="eyebrow">Read alongside</div><h2 class="h1" style="margin-top:10px">Reading path</h2><p class="muted">Read in this order. Each one opens inside the app with page checks.</p></div>
-      <div>${reads.map((b) => `<a class="list-row" href="#/read/arxiv:${b.arxiv}"><span class="ix">${b.level}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${b.kind}</div><div class="small" style="color:var(--ink-2)">${esc(b.why)}</div></div>${I('chevron')}</a>`).join('') || '<p class="muted">Coming soon.</p>'}</div></div>`;
+      <div>${reads.map((b) => `<a class="list-row" href="#/read/arxiv:${b.arxiv}"><span class="ix">${b.level}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${b.kind}</div><div class="small" style="color:var(--ink-2)">${esc(b.why)}</div></div>${I('chevron')}</a>`).join('') || '<p class="muted">Coming soon.</p>'}</div></div>${(() => { const u = UNIVERSITY.filter((x) => x.course === id); return u.length ? `<div style="margin-top:var(--s8)"><div class="eyebrow">Free university courses</div><h2 class="h1" style="margin:10px 0 var(--s4)">Learn it the way top universities teach it</h2><div class="grid g2">${u.map(uniCard).join('')}</div></div>` : ''; })()}`;
   animate(main); parallax(main);
 }
 
@@ -583,29 +584,39 @@ function arxivSheet() {
     m.close(); location.hash = `#/read/arxiv:${id}`;
   };
 }
-async function viewLibrary(main) {
-  setCtx('library', 'Library', 'The student is browsing the library of books and papers.');
+const uniCard = (u) => `<a class="card spot" href="${esc(u.url)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none;display:flex;flex-direction:column;gap:8px"><div class="row between"><span class="pill">${esc(u.uni)} · ${esc(u.code)}</span><span class="muted tiny">${esc(TIERS.find((t) => t.id === u.tier).title)} · ${esc(courseById(u.course)?.title || '')}</span></div><div class="h3" style="margin:0;font-family:var(--serif);font-weight:400;font-size:1.25rem;line-height:1.25">${esc(u.title)}</div><p class="small" style="margin:0;color:var(--ink-2)">${esc(u.why)}</p><p class="muted tiny" style="margin:0">${I('external', 13)} ${esc(u.has)}</p></a>`;
+const paperCard = (b) => { const m = paperMap(b.arxiv); const t = TIERS.find((x) => x.id === tierOf(b)).title; return `<a class="card spot" href="#/read/arxiv:${b.arxiv}" style="color:inherit;text-decoration:none;display:flex;gap:16px"><span class="ix" style="width:44px;height:44px;border-radius:12px;background:${b.kind === 'book' ? 'var(--ink)' : 'var(--accent-soft)'};color:${b.kind === 'book' ? 'var(--paper)' : 'var(--accent-ink)'};display:grid;place-items:center;flex:none">${I(b.kind === 'book' ? 'book' : 'file')}</span><div><div class="row" style="gap:6px;margin-bottom:6px">${b.gentle ? '<span class="pill good">Start here</span>' : ''}<span class="pill">${t}</span>${m.questions.length ? `<span class="pill amber">${m.questions.length} researcher question${m.questions.length > 1 ? 's' : ''}</span>` : ''}</div><div class="h3" style="margin:0 0 4px">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${esc(courseById(b.course)?.title || '')}</div><div class="small" style="color:var(--ink-2);margin-top:6px">${esc(b.why)}</div>${m.first.length || m.next.length ? `<div class="muted tiny" style="margin-top:6px">${m.first.length ? `Read ${m.first.length} first` : 'No prerequisites'}${m.next.length ? ` · leads to ${m.next.length}` : ''}</div>` : ''}</div></a>`; };
+
+async function viewLibrary(main, arg) {
+  const tab = ['papers', 'books', 'uni', 'shelf'].includes(arg) ? arg : 'papers';
+  setCtx('library', 'Library', 'The student is browsing the library of papers, books and university courses.');
   const my = S.seq;
   const [{ data: ups }, { data: rd }] = await Promise.all([sb.from('library_items').select('*').order('created_at', { ascending: false }), sb.from('reading').select('doc_id,page,pages_read,total_pages').eq('user_id', S.user.id)]);
   if (gone(my)) return;
-  const f = { course: 'all', kind: 'all' };
+  const f = { course: 'all' };
   const titles = myTitles();
   const added = (rd || []).filter((r) => r.doc_id.startsWith('arxiv:') && !LIBRARY.some((b) => `arxiv:${b.arxiv}` === r.doc_id));
-  const paperCard = (b) => `<a class="card spot" href="#/read/arxiv:${b.arxiv}" style="color:inherit;text-decoration:none;display:flex;gap:16px"><span class="ix" style="width:44px;height:44px;border-radius:12px;background:${b.kind === 'book' ? 'var(--ink)' : 'var(--accent-soft)'};color:${b.kind === 'book' ? 'var(--paper)' : 'var(--accent-ink)'};display:grid;place-items:center;flex:none">${I(b.kind === 'book' ? 'book' : 'file')}</span><div><div class="h3" style="margin:0 0 4px">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${esc(courseById(b.course)?.title || '')}</div><div class="small" style="color:var(--ink-2);margin-top:6px">${esc(b.why)}</div></div></a>`;
-  main.innerHTML = `${pagehead('In-app reading', 'Library', 'Start with the gentle first papers and the essential books, then follow the reading path from beginner to master. Everything opens inside the app, with page checks and Alan beside you.', `<button class="btn line" id="addarx">${I('plus')}Add arXiv paper</button><button class="btn magnet" id="up">${I('upload')}Upload PDF</button>`)}
-    <div class="eyebrow">Start here</div><h2 class="h2" style="margin:8px 0 6px">Gentle first papers</h2><p class="muted" style="margin:0 0 var(--s4);max-width:70ch">Short, friendly papers written to introduce a topic to newcomers. Read one of these before the landmark papers further down.</p>
-    <div class="grid g2">${LIBRARY.filter((b) => b.gentle).map(paperCard).join('')}</div>
-    <div class="eyebrow" style="margin-top:var(--s8)">The shelf every data scientist knows</div><h2 class="h2" style="margin:8px 0 6px">Essential books</h2><p class="muted" style="margin:0 0 var(--s4);max-width:70ch">Free books open on the authors' official sites. For paid books, buy or borrow a copy and upload the PDF to read it here with Alan; copyrighted books are never shared with other students.</p>
-    <div class="grid g3" id="books">${BOOKS.map((b, i) => `<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row between"><span class="pill ${b.access === 'free' ? 'good' : 'amber'}">${b.access === 'free' ? 'Free edition' : 'Paid book'}</span><span class="muted tiny">${esc(courseById(b.course)?.title || '')} · Level ${b.level}</span></div><div class="h3" style="margin:0;font-family:var(--serif);font-weight:400;font-size:1.3rem;line-height:1.25">${esc(b.title)}</div><div class="muted small">${esc(b.by)}${b.year ? ` · ${b.year}` : ''}</div><p class="small" style="margin:0;color:var(--ink-2)">${esc(b.why)}</p><div class="row" style="margin-top:auto">${b.url ? `<a class="btn sm ${b.access === 'free' ? '' : 'line'}" href="${esc(b.url)}" target="_blank" rel="noopener">${I('external', 15)}${b.access === 'free' ? 'Read free online' : 'Companion site'}</a>` : ''}<button class="btn sm line" data-upbook="${i}">${I('upload', 15)}Upload my copy</button></div></div>`).join('')}</div>
-    <div class="row between" style="margin:var(--s8) 0 var(--s4)"><div><div class="eyebrow">Reading path</div><h2 class="h2" style="margin:8px 0 0">Books and papers by level</h2></div></div>
-    <div class="row" style="margin-bottom:var(--s5)"><div class="chips" id="fc"><button class="on" data-c="all">All tracks</button>${COURSES.map((c) => `<button data-c="${c.id}">${esc(c.title)}</button>`).join('')}</div><span class="grow" style="flex:1"></span><div class="seg" id="fk"><button class="on" data-k="all">All</button><button data-k="book">Books</button><button data-k="paper">Papers</button></div></div>
-    <div id="lst"></div>
-    <div class="split" style="margin-top:var(--s8)"><div><div class="eyebrow">Your shelf</div><h2 class="h2" style="margin-top:10px">Your uploads and added papers${S.profile.role === 'admin' ? ', and the school library' : ''}</h2><p class="muted small">Drop a PDF on the box to upload it. Reading progress is saved for every document.</p>
+  const papers = LIBRARY.filter((b) => b.kind === 'paper');
+  const TABS = [['papers', `Research papers (${papers.length})`], ['books', `Books (${BOOKS.length + LIBRARY.length - papers.length})`], ['uni', `University courses (${UNIVERSITY.length})`], ['shelf', 'My shelf']];
+  main.innerHTML = `${pagehead('In-app reading', 'Library', 'Papers in three levels, the essential books, and free courses from MIT, Stanford, Harvard, Berkeley, CMU and Caltech. Papers open inside the app with questions while you read, a map of what to read before and after, and a coach that teaches you to think like a researcher.', `<button class="btn line" id="addarx">${I('plus')}Add arXiv paper</button><button class="btn magnet" id="up">${I('upload')}Upload PDF</button>`)}
+    <div class="seg" id="ltab" style="margin-bottom:var(--s6)">${TABS.map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div>
+    <section data-p="papers"><div class="row" style="margin-bottom:var(--s5)"><div class="chips" id="fc"><button class="on" data-c="all">All tracks</button>${COURSES.map((c) => `<button data-c="${c.id}">${esc(c.title)}</button>`).join('')}</div></div>
+      <div class="card flat" style="margin-bottom:var(--s6);display:flex;gap:14px;align-items:flex-start">${I('spark', 22)}<p class="small" style="margin:0;color:var(--ink-2)">New to papers? Start at <b>Beginner</b>. Each paper shows what to read first and what it led to. While you read, Alan asks short questions, and at set pages asks what research question <i>you</i> would ask, then shows the question a real researcher asked there and the paper they wrote about it.</p></div>
+      <div id="lst"></div></section>
+    <section data-p="books"><p class="muted" style="margin:0 0 var(--s4);max-width:70ch">Free books open on the authors' official sites, and books published on arXiv open right here in the reader. Paid books (for example Géron) are never copied into the app: buy or borrow a copy and upload your PDF to read it here with Alan. Your upload stays private to you.</p>
+      <div class="grid g3">${BOOKS.map((b, i) => `<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row between"><span class="pill ${b.access === 'free' ? 'good' : 'amber'}">${b.access === 'free' ? 'Free edition' : 'Paid book'}</span><span class="muted tiny">${esc(courseById(b.course)?.title || '')} · Level ${b.level}</span></div><div class="h3" style="margin:0;font-family:var(--serif);font-weight:400;font-size:1.3rem;line-height:1.25">${esc(b.title)}</div><div class="muted small">${esc(b.by)}${b.year ? ` · ${b.year}` : ''}</div><p class="small" style="margin:0;color:var(--ink-2)">${esc(b.why)}</p><div class="row" style="margin-top:auto">${b.url ? `<a class="btn sm ${b.access === 'free' ? '' : 'line'}" href="${esc(b.url)}" target="_blank" rel="noopener">${I('external', 15)}${b.access === 'free' ? 'Read free online' : 'Companion site'}</a>` : ''}<button class="btn sm line" data-upbook="${i}">${I('upload', 15)}Upload my copy</button></div></div>`).join('')}</div>
+      <h2 class="h2" style="margin:var(--s7) 0 var(--s4)">Open books you can read in the app</h2><div class="grid g2">${LIBRARY.filter((b) => b.kind === 'book').map(paperCard).join('')}</div>
+      <div class="split" style="margin-top:var(--s7)"><div><div class="eyebrow">Read online</div><h2 class="h2" style="margin-top:10px">References we link to</h2></div><div>${READ_ONLINE.map((r) => `<a class="list-row" href="${esc(r.url)}" target="_blank" rel="noopener">${I('external')}<div class="grow"><div class="t">${esc(r.title)}</div><div class="muted small">${esc(r.note)}</div></div></a>`).join('')}</div></div></section>
+    <section data-p="uni"><p class="muted" style="margin:0 0 var(--s5);max-width:72ch">Real courses that top universities publish for free: lecture videos, notes, assignments and textbooks. They open on the university's own site. Take them alongside the matching track here; Alan can explain anything you meet in them.</p>
+      ${TIERS.map((t) => { const u = UNIVERSITY.filter((x) => x.tier === t.id); return u.length ? `<h2 class="h2" style="margin:var(--s5) 0 6px">${t.title}</h2><div class="grid g2" style="margin-bottom:var(--s5)">${u.map(uniCard).join('')}</div>` : ''; }).join('')}
+      <p class="muted small">New lectures from Stanford Online and MIT OpenCourseWare also appear in Insights → Videos.</p></section>
+    <section data-p="shelf"><div class="split"><div><h2 class="h2" style="margin-top:0">Your uploads and added papers${S.profile.role === 'admin' ? ', and the school library' : ''}</h2><p class="muted small">Drop a PDF on the box to upload it. Reading progress is saved for every document.</p>
       <div id="drop" class="card flat" style="border-style:dashed;text-align:center;padding:var(--s6);cursor:pointer;margin-top:var(--s4)">${I('upload', 26)}<p style="margin:10px 0 0"><b>Drop a PDF here</b> or click to choose</p><p class="muted small" style="margin:4px 0 0">Books, research papers, articles, lecture notes</p></div></div>
       <div>${(ups || []).map((u) => `<a class="list-row" href="#/read/up:${u.id}"><span class="ix">${u.level || '–'}</span><div class="grow"><div class="t">${esc(u.title)}</div><div class="muted small">${esc(u.kind)}${u.course ? ' · ' + esc(courseById(u.course)?.title || u.course) : ''}${u.is_public ? ' · shared with all students' : ' · private'}</div></div>${I('chevron')}</a>`).join('')}
         ${added.map((r) => { const id = r.doc_id.slice(6); return `<a class="list-row" href="#/read/${esc(r.doc_id)}"><span class="ix">${I('file', 15)}</span><div class="grow"><div class="t">${esc(titles[id] || `arXiv ${id}`)}</div><div class="muted small">Added from arXiv · page ${r.page} of ${r.total_pages || '?'}</div></div>${I('chevron')}</a>`; }).join('')}
-        ${!(ups || []).length && !added.length ? '<p class="muted">Nothing here yet. Upload a PDF or add an arXiv paper.</p>' : ''}</div></div>
-    <div class="split" style="margin-top:var(--s7)"><div><div class="eyebrow">Read online</div><h2 class="h2" style="margin-top:10px">References we link to</h2></div><div>${READ_ONLINE.map((r) => `<a class="list-row" href="${esc(r.url)}" target="_blank" rel="noopener">${I('external')}<div class="grow"><div class="t">${esc(r.title)}</div><div class="muted small">${esc(r.note)}</div></div></a>`).join('')}</div></div>`;
+        ${!(ups || []).length && !added.length ? '<p class="muted">Nothing here yet. Upload a PDF or add an arXiv paper.</p>' : ''}</div></div></section>`;
+  const showTab = (t) => { $$('#ltab button').forEach((x) => x.classList.toggle('on', x.dataset.t === t)); $$('section[data-p]', main).forEach((s) => { s.hidden = s.dataset.p !== t; }); animate(main); };
+  $$('#ltab button').forEach((b) => b.onclick = () => showTab(b.dataset.t));
   $('#up').onclick = () => uploadSheet(); $('#addarx').onclick = arxivSheet;
   $$('[data-upbook]').forEach((b) => b.onclick = () => { const k = BOOKS[+b.dataset.upbook]; uploadSheet({ title: k.title, kind: 'book', level: k.level, course: k.course }); });
   const drop = $('#drop');
@@ -614,13 +625,12 @@ async function viewLibrary(main) {
   drop.ondragleave = () => { drop.style.borderColor = ''; };
   drop.ondrop = (e) => { e.preventDefault(); drop.style.borderColor = ''; const file = [...e.dataTransfer.files].find((x) => x.type === 'application/pdf'); file ? uploadSheet({}, file) : toast('Drop a PDF file.'); };
   const draw = () => {
-    const items = LIBRARY.filter((b) => (f.course === 'all' || b.course === f.course) && (f.kind === 'all' || b.kind === f.kind)).sort((a, b) => a.level - b.level);
-    $('#lst').innerHTML = LEVELS.map((lv, i) => { const it = items.filter((b) => b.level === i + 1); return it.length ? `<div class="level" style="padding-bottom:0"><div style="display:grid;grid-template-columns:72px 1fr;gap:16px;align-items:center"><span class="lvn">${i + 1}</span><h3 class="h2" style="margin:0">${lv}</h3></div></div><div class="grid g2" style="margin:var(--s4) 0 var(--s5)">${it.map((b) => paperCard(b)).join('')}</div>` : ''; }).join('');
+    const items = papers.filter((b) => f.course === 'all' || b.course === f.course).sort((a, b) => (b.gentle - a.gentle) || a.level - b.level || a.year - b.year);
+    $('#lst').innerHTML = TIERS.map((t, i) => { const it = items.filter((b) => tierOf(b) === t.id); return `<div class="level" style="padding-bottom:0"><div style="display:grid;grid-template-columns:72px 1fr;gap:16px;align-items:center"><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${t.title} <span class="muted" style="font-size:1rem">· ${it.length} papers</span></h2><p class="muted small" style="margin:4px 0 0">${t.blurb}</p></div></div></div><div class="grid g2" style="margin:var(--s4) 0 var(--s6)">${it.map(paperCard).join('') || '<p class="muted">No papers at this level for this track yet.</p>'}</div>`; }).join('');
     animate($('#lst'));
   };
   $$('#fc button').forEach((b) => b.onclick = () => { f.course = b.dataset.c; $$('#fc button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
-  $$('#fk button').forEach((b) => b.onclick = () => { f.kind = b.dataset.k; $$('#fk button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
-  draw(); animate(main);
+  draw(); showTab(tab);
 }
 
 async function viewRead(main, ref) {
@@ -642,9 +652,52 @@ async function viewRead(main, ref) {
     if (gone(my)) return;
     const read = new Set(rd?.pages_read || []); let page = Math.min(rd?.page || 1, N), sinceCheck = [];
     main.innerHTML = `${pagehead('Reader', esc(title), `${N} pages · <span id="rp">${read.size}</span> read`)}
-      <div class="readerbar"><button class="btn sm line" id="prev" aria-label="Previous page">${I('arrowLeft', 16)}</button><label class="sr" for="pg">Page</label><input id="pg" type="number" min="1" max="${N}" value="${page}"><span class="muted">of ${N}</span><button class="btn sm line" id="next" aria-label="Next page">${I('arrow', 16)}</button><span style="flex:1"></span><button class="btn sm" id="expl">${I('spark', 16)}Explain this page</button><button class="btn sm line" id="chk">Check my understanding</button></div>
+      <div class="readerbar"><button class="btn sm line" id="prev" aria-label="Previous page">${I('arrowLeft', 16)}</button><label class="sr" for="pg">Page</label><input id="pg" type="number" min="1" max="${N}" value="${page}"><span class="muted">of ${N}</span><button class="btn sm line" id="next" aria-label="Next page">${I('arrow', 16)}</button><span style="flex:1"></span><button class="btn sm" id="expl">${I('spark', 16)}Explain this page</button><button class="btn sm line" id="chk">Check my understanding</button><button class="btn sm line" id="rqb">${I('spark', 16)}Think like a researcher</button><button class="btn sm amber" id="fin">Finish &amp; quiz</button></div>
       <div class="bar accent static"><i id="rbar" style="--w:${(read.size / N) * 100}%"></i></div>
-      <div class="pagebox"><canvas id="cv" aria-label="PDF page"></canvas></div>`;
+      <div class="pagebox"><canvas id="cv" aria-label="PDF page"></canvas></div><div id="pmap"></div>`;
+    const arx = kind === 'arxiv' ? id : null; const pm = arx ? paperMap(arx) : { first: [], next: [], similar: [], questions: [] };
+    const mapList = (ids) => ids.map((x) => { const b = paperById(x); return `<a class="list-row" href="#/read/arxiv:${x}"><span class="ix">${I('file', 15)}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${TIERS.find((t) => t.id === tierOf(b)).title}</div></div>${I('chevron')}</a>`; }).join('');
+    if (pm.first.length || pm.next.length || pm.similar.length) $('#pmap').innerHTML = `<div class="eyebrow" style="margin-top:var(--s7)">Where this paper sits</div><h2 class="h2" style="margin:8px 0 var(--s4)">Read before, read after</h2><div class="grid g3">${[['Read first', 'The ideas this paper builds on.', pm.first], ['Read next', 'Papers that built on this one.', pm.next], ['Similar ideas', 'Other papers on the same question.', pm.similar]].filter((c) => c[2].length).map(([h, d, ids]) => `<div><h3 class="h3" style="margin:0">${h}</h3><p class="muted small" style="margin:2px 0 8px">${d}</p>${mapList(ids)}</div>`).join('')}</div>`;
+    const seen = (k) => { try { return localStorage.getItem(k); } catch { return null; } }, mark = (k) => { try { localStorage.setItem(k, '1'); } catch {} };
+    const pagesText = async (to) => { const a = Math.max(1, to - 5); const t = await Promise.all(Array.from({ length: to - a + 1 }, (_, i) => pageText(doc, a + i))); return t.map((x, i) => `[Page ${a + i}]\n${x}`).join('\n\n').slice(0, 9000); };
+    const research = async (at, rq) => {
+      const ctx = await pagesText(at); if (gone(my)) return;
+      const known = pm.questions.map((r) => `- "${paperById(r.paper)?.title}" (${paperById(r.paper)?.year}) answered: ${r.q}`).join('\n');
+      const m = modal(`<div class="eyebrow">Pages 1–${at} · Think like a researcher</div><h2 class="h2">What question could a researcher ask here?</h2><p class="muted">Researchers read looking for an assumption to test, a limit to push or a comparison nobody made. Write the question you would ask after these pages. Rough is fine.</p><form id="rqf"><label for="rqt">Your research question</label><textarea id="rqt" rows="3" placeholder="For example: does this still work when the data is small?"></textarea><div class="row" style="margin-top:12px"><button class="btn">${I('spark', 16)}Ask Alan to judge it</button><button type="button" class="btn line" id="rqidk">I don't know, show me</button><button type="button" class="btn ghost" id="rqx">Later</button></div></form><div id="rqo" style="margin-top:14px"></div>`, true);
+      track('research_prompt', docId, { page: at });
+      const reveal = () => rq ? `<div class="card flat" style="margin-top:12px"><div class="eyebrow">What a real researcher asked here</div><p style="margin:6px 0"><b>${esc(rq.q)}</b></p><p class="small" style="margin:0 0 10px;color:var(--ink-2)">${esc(rq.how)}</p><a class="list-row" href="#/read/arxiv:${rq.paper}"><span class="ix">${I('file', 15)}</span><div class="grow"><div class="t">${esc(paperById(rq.paper).title)}</div><div class="muted small">${esc(paperById(rq.paper).authors)} · ${paperById(rq.paper).year} · open it in the reader</div></div>${I('chevron')}</a></div>` : '';
+      $('#rqx', m).onclick = () => m.close();
+      $('#rqidk', m).onclick = async () => {
+        track('research_idk', docId, { page: at });
+        if (rq) { $('#rqo', m).innerHTML = reveal() + '<p class="muted small" style="margin-top:10px">Notice where the question came from: a claim on these pages that the authors assumed but did not test. Next checkpoint, try first.</p>'; return; }
+        $('#rqo', m).innerHTML = '<div class="skeleton"></div>';
+        try { const r = await api('alan', { mode: 'rqsuggest', context: ctx, level: levelOf() }); $('#rqo', m).innerHTML = `<div class="card flat prose">${marked.parse(r.text || '')}</div><p class="muted tiny">Alan's suggestions, not published work. Search Semantic Scholar to see what already exists.</p>`; }
+        catch (e) { $('#rqo', m).innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+      };
+      $('#rqf', m).onsubmit = async (e) => {
+        e.preventDefault(); const q = $('#rqt', m).value.trim(); if (q.length < 8) return toast('Write your question first, even a rough one.');
+        $('#rqo', m).innerHTML = '<div class="skeleton"></div>'; track('research_ask', docId, { page: at });
+        try {
+          const r = await api('alan', { mode: 'research', context: `Document: ${title}\n${known ? `KNOWN FOLLOW-UPS (real papers):\n${known}\n` : ''}\n${ctx}`, level: levelOf(), messages: [{ role: 'user', content: q }] });
+          const d = r.data; const lbl = { strong: ['good', 'Strong question'], promising: ['amber', 'Promising'], 'needs-work': ['', 'Worth sharpening'] }[d.rating];
+          const st = { studied: 'Already studied', 'partly-studied': 'Partly studied', 'possibly-open': 'Possibly open (Alan\'s guess)', unsure: 'Not sure yet' }[d.status];
+          $('#rqo', m).innerHTML = `<div class="card flat"><div class="row" style="gap:6px"><span class="pill ${lbl[0]}">${lbl[1]}</span><span class="pill">${st}</span></div><p style="margin:10px 0 6px"><b>${esc(d.praise)}</b></p><p class="small" style="margin:0 0 8px">${esc(d.feedback)}</p>${d.sharper ? `<p class="small" style="margin:0 0 8px"><b>Sharper:</b> ${esc(d.sharper)}</p>` : ''}<p class="small" style="margin:0 0 8px">${esc(d.status_note)}</p><p class="small" style="margin:0"><b>Try this week:</b> ${esc(d.next_step)}</p><div class="row" style="margin-top:10px"><a class="btn sm line" target="_blank" rel="noopener" href="https://www.semanticscholar.org/search?q=${encodeURIComponent(q)}">${I('external', 14)}Search Semantic Scholar</a><a class="btn sm line" target="_blank" rel="noopener" href="https://scholar.google.com/scholar?q=${encodeURIComponent(q)}">${I('external', 14)}Google Scholar</a></div></div>${reveal()}`;
+          if (d.rating === 'strong') confetti();
+        } catch (er) { $('#rqo', m).innerHTML = `<p class="err">${esc(er.message)}</p>${reveal()}`; }
+      };
+    };
+    const checkpoint = (n) => { const rq = pm.questions.find((r) => r.page === n) || (!pm.questions.length && n === 4 ? null : undefined); if (rq === undefined || seen(`rq:${docId}:${n}`)) return false; mark(`rq:${docId}:${n}`); research(n, rq); return true; };
+    const finish = async () => {
+      const ctx = (S.session.pages.filter((p) => p.doc === docId).map((p) => `[Page ${p.page}]\n${p.text}`).join('\n\n') || await pagesText(page)).slice(0, 12000); if (gone(my)) return;
+      const m = modal(`<div class="eyebrow">${esc(title)}</div><h2 class="h2">Final check on this paper</h2><p class="muted">Five questions on the main ideas you read.</p><div id="fq"><div class="skeleton"></div></div><div id="fnext"></div><div class="row" style="margin-top:12px"><button class="btn ghost" id="fx">Close</button></div>`, true);
+      $('#fx', m).onclick = () => m.close();
+      try {
+        const r = await alan('quiz', ctx, { n: 5 }); const qs = (r.data.questions || []).filter((q) => q.options?.length && q.options[q.answer] !== undefined);
+        if (!qs.length) throw new Error('No questions');
+        $('#fq', m).innerHTML = quizHTML(qs, 'fq');
+        bindQuiz(m, qs, 'fq', async (score, total) => { await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: docId, kind: 'paper-final', score, total, details: { pages: read.size } }); if (pm.next.length) $('#fnext', m).innerHTML = `<h3 class="h3" style="margin:16px 0 6px">Read next</h3>${mapList(pm.next.slice(0, 3))}`; });
+      } catch (e) { $('#fq', m).innerHTML = `<p class="muted">Couldn't make questions right now (${esc(e.message)}).</p>`; }
+    };
     let timer, text = '';
     const save = () => sb.from('reading').upsert({ user_id: S.user.id, doc_id: docId, page, pages_read: [...read], total_pages: N, updated_at: new Date().toISOString() });
     const show = async (to) => {
@@ -658,7 +711,7 @@ async function viewRead(main, ref) {
         if (gone(my) || n !== page || Date.now() - T.lastActive > 60000 || read.has(page)) return;
         read.add(page); sinceCheck.push({ page, text }); S.session.pages.push({ doc: docId, page, text: text.slice(0, 3000) });
         track('page_read', docId, { page }); $('#rp').textContent = read.size; $('#rbar').style.setProperty('--w', `${(read.size / N) * 100}%`); save();
-        if (sinceCheck.length >= 2 && text.length > 200) pageCheck();
+        if (page === N && N > 2) finish(); else if (!checkpoint(page) && sinceCheck.length >= 2 && text.length > 200) pageCheck();
       }, 20000);
     };
     const pageCheck = async () => {
@@ -676,6 +729,8 @@ async function viewRead(main, ref) {
     $('#pg').onchange = (e) => show(+e.target.value);
     $('#expl').onclick = () => openAlan(`Explain page ${page} simply: what it says, what each key term or symbol means, and why it matters.`, 'explain');
     $('#chk').onclick = () => { sinceCheck = [{ page, text }]; pageCheck(); };
+    $('#rqb').onclick = () => research(page, pm.questions.filter((r) => r.page <= page).pop() || null);
+    $('#fin').onclick = finish;
     document.onkeydown = (e) => { if (!location.hash.startsWith('#/read/') || e.target.matches('input,textarea')) return; if (e.key === 'ArrowRight') show(page + 1); if (e.key === 'ArrowLeft') show(page - 1); };
     show(page);
   } catch (e) { if (gone(my) || !$('#rload')) return; $('#rload').innerHTML = `<p>Couldn't open this document: ${esc(e.message)}</p><button class="btn" onclick="location.reload()">Try again</button>`; }

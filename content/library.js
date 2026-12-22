@@ -62,6 +62,35 @@ export const LIBRARY = [
 
   // ---- Spark ----
   P('1505.06807', 'MLlib: Machine Learning in Apache Spark', 'Meng et al.', 2015, 'spark', 3, 'sp-1-3', 'How Spark\'s distributed ML library is designed.'),
+
+  // ---- Follow-up papers: each answers a question a researcher noticed in an earlier paper (see content/research.js) ----
+  P('1607.06450', 'Layer Normalization', 'Ba, Kiros, Hinton', 2016, 'dl', 2, 'dl-1-3', 'Normalise across the features of each example instead of across the batch: the norm used in every Transformer.'),
+  P('1603.05027', 'Identity Mappings in Deep Residual Networks', 'He, Zhang, Ren, Sun', 2016, 'dl', 3, 'dl-1-3', 'The ResNet authors ask what should sit on the shortcut path, and train 1,000-layer networks.'),
+  P('1805.11604', 'How Does Batch Normalization Help Optimization?', 'Santurkar, Tsipras, Ilyas, Madry', 2018, 'dl', 3, 'dl-1-3', 'Tests the original explanation of BatchNorm and finds a different one: a smoother loss landscape.'),
+  P('1904.09237', 'On the Convergence of Adam and Beyond (AMSGrad)', 'Reddi, Kale, Kumar', 2018, 'dl', 3, 'dl-1-3', 'A simple problem where Adam fails to converge, and a fix.'),
+  P('1711.05101', 'Decoupled Weight Decay Regularization (AdamW)', 'Loshchilov, Hutter', 2017, 'dl', 3, 'dl-1-3', 'Shows that L2 regularisation and weight decay are not the same under Adam; AdamW is now the default.'),
+  P('1511.06434', 'Unsupervised Representation Learning with Deep Convolutional GANs (DCGAN)', 'Radford, Metz, Chintala', 2015, 'dl', 3, 'dl-1-3', 'The architecture rules that made GAN training stable enough to use.'),
+  P('1701.07875', 'Wasserstein GAN', 'Arjovsky, Chintala, Bottou', 2017, 'dl', 4, 'dl-1-3', 'A better distance between distributions, and a training signal that does not vanish.'),
+  P('1506.02142', 'Dropout as a Bayesian Approximation', 'Gal, Ghahramani', 2015, 'dl', 4, 'dl-1-3', 'Keep dropout on at test time and you get an estimate of how unsure the network is.'),
+  P('1711.00937', 'Neural Discrete Representation Learning (VQ-VAE)', 'van den Oord, Vinyals, Kavukcuoglu', 2017, 'dl', 4, 'dl-1-3', 'A VAE with a discrete codebook: sharper samples and the basis of many image and audio tokenizers.'),
+  P('1907.11692', 'RoBERTa: A Robustly Optimized BERT Pretraining Approach', 'Liu et al.', 2019, 'dl', 4, 'dl-1-3', 'Asks whether BERT was undertrained, and beats it with the same architecture.'),
+  P('1901.07031', 'CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels', 'Irvin et al.', 2019, 'dl', 4, 'dl-1-3', 'Medical labels are often uncertain; this dataset and paper study how to train with that uncertainty.'),
+  P('2203.15556', 'Training Compute-Optimal Large Language Models (Chinchilla)', 'Hoffmann et al.', 2022, 'dl', 5, 'dl-1-3', 'For a fixed compute budget, grow data and model together: most LLMs were too big for their data.'),
+  P('2305.14314', 'QLoRA: Efficient Finetuning of Quantized LLMs', 'Dettmers, Pagnoni, Holtzman, Zettlemoyer', 2023, 'dl', 5, 'dl-1-3', 'LoRA on top of a 4-bit frozen model: fine-tune very large models on one GPU.'),
+  P('1310.4546', 'Distributed Representations of Words and Phrases and their Compositionality', 'Mikolov et al.', 2013, 'ai', 2, 'ai-1-1', 'The word2vec follow-up: negative sampling, faster training and phrases like "New York".'),
+  P('1607.06520', 'Man is to Computer Programmer as Woman is to Homemaker? Debiasing Word Embeddings', 'Bolukbasi et al.', 2016, 'ai', 3, 'ai-2-3', 'Word vectors learn human stereotypes from text; this paper measures it and tries to remove it.'),
+  P('1508.04025', 'Effective Approaches to Attention-based Neural Machine Translation', 'Luong, Pham, Manning', 2015, 'ai', 3, 'ai-2-3', 'Simpler global and local attention, compared side by side.'),
+  P('1312.5602', 'Playing Atari with Deep Reinforcement Learning (DQN)', 'Mnih et al.', 2013, 'ai', 3, 'ai-1-3', 'One network learns to play Atari games from pixels: the start of deep RL.'),
+  P('2307.03172', 'Lost in the Middle: How Language Models Use Long Contexts', 'Liu et al.', 2023, 'ai', 4, 'ai-2-3', 'Models use information at the start and end of a long prompt far better than the middle; matters for RAG.'),
+  P('2203.11171', 'Self-Consistency Improves Chain of Thought Reasoning in Language Models', 'Wang et al.', 2022, 'ai', 4, 'ai-2-3', 'Sample several reasoning chains and take a vote.'),
+  P('2205.11916', 'Large Language Models are Zero-Shot Reasoners', 'Kojima et al.', 2022, 'ai', 4, 'ai-2-3', '"Let\'s think step by step", with no worked examples at all.'),
+  P('2302.04761', 'Toolformer: Language Models Can Teach Themselves to Use Tools', 'Schick et al.', 2023, 'ai', 4, 'ai-2-3', 'A model learns when to call a calculator, search or calendar API.'),
+  P('2303.11366', 'Reflexion: Language Agents with Verbal Reinforcement Learning', 'Shinn et al.', 2023, 'ai', 4, 'ai-2-3', 'An agent writes notes on its own failures and uses them on the next try.'),
+  P('2305.18290', 'Direct Preference Optimization (DPO)', 'Rafailov et al.', 2023, 'ai', 5, 'ai-2-3', 'Learn from human preferences without a separate reward model or RL loop.'),
+  P('1706.09516', 'CatBoost: unbiased boosting with categorical features', 'Prokhorenkova et al.', 2017, 'ml', 3, 'ml-1-4', 'How to use categorical features in boosting without leaking the target.'),
+  P('1702.08608', 'Towards A Rigorous Science of Interpretable Machine Learning', 'Doshi-Velez, Kim', 2017, 'ml', 3, 'ml-1-4', 'How should we test whether an explanation is actually good?'),
+  P('1911.02508', 'Fooling LIME and SHAP: Adversarial Attacks on Post hoc Explanation Methods', 'Slack et al.', 2019, 'ml', 4, 'ml-1-4', 'A biased model can be built so that LIME and SHAP explanations look innocent.'),
+  P('1802.03426', 'UMAP: Uniform Manifold Approximation and Projection', 'McInnes, Healy, Melville', 2018, 'ds', 3, 'ds-2-3', 'Seeing curved, non-linear structure in high-dimensional data, where PCA only finds straight lines.'),
 ];
 
 // Essential books. Free editions open on the authors' official sites; for paid books, upload your own copy

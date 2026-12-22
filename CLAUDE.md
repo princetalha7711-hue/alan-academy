@@ -111,6 +111,9 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 6. Run the code editor upgrade (CodeMirror) if students ask for syntax highlighting.
 
 ## Lessons learned
+- Never let Alan invent citations: research mode may only name papers passed in as KNOWN FOLLOW-UPS; every curated follow-up must be a
+  real paper whose own text says what question it answers. Add new RESEARCH_Q entries only after checking both papers.
+- Paid books stay out of the app (copyright); only free editions link out and arXiv-hosted books open in the reader.
 - Run `OMP_NUM_THREADS=1 node tests/check_long.mjs ...`: HistGradientBoosting oversubscribes threads in this container and runs several times slower otherwise.
 - Reference solutions (tests/solutions*, tests/solutions/) are NOT committed to the public GitHub repo
   (they are the answer key); they live in the release zip. Keep them out of git.
@@ -135,6 +138,14 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v4): Research papers in three tiers (Beginner/Intermediate/Advanced via `tierOf` in content/research.js); 27 verified
+  follow-up papers added (70 library items). Paper map per paper (Read first / Read next / Similar; `paperMap()`), shown in the
+  reader and on cards. "Think like a researcher": at curated pages (`RESEARCH_Q`, real question + the paper that answered it) or page 4
+  for other papers, the student writes a research question; Alan mode `research` (JSON) judges it and may name a paper only from the
+  curated KNOWN FOLLOW-UPS list; "I don't know" reveals the real question, or Alan mode `rqsuggest` for papers without curated data.
+  Final 5-question paper quiz on the last page or "Finish & quiz". Library is now tabs: Papers / Books / University courses / My shelf
+  (`#/library/uni` etc.). 12 verified free university courses (`UNIVERSITY`: MIT, Stanford, Harvard, Berkeley, CMU, Caltech), also on
+  each track page. tests/check.mjs validates the research data.
 - 2026-12-22 (v3): new sixth track **Data Science & Analysis** (`ds`, first in the catalogue; 8 long-form lessons in
   content/long/ds-l1.js and ds-l2.js incl. PCA, feature analysis/selection, SQL with sqlite3, A/B tests). Projects are now a
   catalogue of 25 industry projects (`content/projects/<slug>.js`, metadata in generated `content/projects/index.js`; run

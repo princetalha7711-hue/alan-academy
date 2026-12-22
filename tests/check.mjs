@@ -9,6 +9,7 @@ import { COURSES, ALL_MODULES } from '../content/courses.js';
 import { LESSONS_A } from '../content/lessons-a.js';
 import { LESSONS_B } from '../content/lessons-b.js';
 import { LIBRARY } from '../content/library.js';
+import { RESEARCH_Q, UNIVERSITY, paperMap, tierOf } from '../content/research.js';
 
 const L = { ...LESSONS_A, ...LESSONS_B };
 let fail = 0;
@@ -39,5 +40,9 @@ for (const [id, l] of Object.entries(L)) {
   writeFileSync(f, `${l.practice.setup || ''}\n${l.practice.starter}\n${l.practice.tests}\n`);
   try { execFileSync('python3', ['-I', f], { stdio: 'pipe' }); ok(false, `${id} starter should fail`); } catch { /* expected */ }
 }
+const arx = new Set(LIBRARY.map((b) => b.arxiv)); ok(arx.size === LIBRARY.length, 'no duplicate library papers');
+for (const [id, qs] of Object.entries(RESEARCH_Q)) { ok(arx.has(id), `research source ${id}`); for (const r of qs) ok(arx.has(r.paper) && r.page > 0 && r.q && r.how, `research follow-up ${id} -> ${r.paper}`); }
+for (const b of LIBRARY) { const m = paperMap(b.arxiv); ok([...m.first, ...m.next, ...m.similar].every((x) => arx.has(x) && x !== b.arxiv), `paper map ${b.arxiv}`); ok(['beginner', 'intermediate', 'advanced'].includes(tierOf(b)), `tier ${b.arxiv}`); }
+for (const u of UNIVERSITY) ok(/^https:\/\//.test(u.url) && u.title && u.course, `university ${u.code}`);
 console.log(fail ? `${fail} check(s) failed` : `All checks passed (${Object.keys(L).length} lessons, ${ALL_MODULES.length} modules, ${LIBRARY.length} library items)`);
 process.exit(fail ? 1 : 0);
