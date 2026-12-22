@@ -113,6 +113,9 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 6. Run the code editor upgrade (CodeMirror) if students ask for syntax highlighting.
 
 ## Lessons learned
+- Groq's free plan is shared by the whole school (about 8,000 tokens a minute on the large model, per the v8 audit). Keep Alan's
+  context to the part on screen, and keep max_tokens small: the request size counts toward the per-minute limit.
+- When a lesson has parts, everything Alan is told must name the part on screen; a stale context makes him answer confidently about the wrong thing.
 - Supabase query builders do nothing until awaited. Every write goes through `persist()` in js/app.js (runs, retries once,
   warns on failure); success messages appear only after the save succeeded. Never call sb.from(...).upsert() bare.
 - AI model names expire: check Groq's deprecations page before assuming a model exists; keep defaults in api/alan.js current.
@@ -150,6 +153,15 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v9, fixes from the third audit, which scored v8 68/100): Alan gets the lesson outline plus the full text of the part
+  on screen (case study, mistakes, practice with the student's code, quiz) instead of the whole lesson, about half the tokens;
+  the hint button no longer pins him to the exercise; hidden tests are never sent; "stuck" gives one hint and no corrected code;
+  "Ask Alan about my mistakes" sends each wrong question with the chosen and correct answer. Server: falls back to the small model
+  on a 429/413 from the large one, max_tokens 3,000, last 8 messages, default 20 Alan requests per student per hour.
+  Phones: Next shows only "Next", parts end above Ask Alan, a part menu (select) replaces the outline at 1,200 px or less,
+  figures keep a 600 px minimum width and scroll sideways, long formulas scroll inside the chat. Focus goes to the top of a part.
+  Figures: white text on solid blue boxes (13 figures), cut-off labels fixed in dl-2-1, ml-2-3, mle-1-1. Interactives sit in the
+  part that teaches them (`visualAt`, checked by check_long); the lifecycle and API interactives were removed from mle-2-1/mle-2-3.
 - 2026-12-22 (v8, lessons in parts, Alan): a lesson shows one part at a time (each section, then case study and mistakes, practice,
   quiz) with a segmented progress bar, minutes left, Back/Next, and the outline as a part menu; it reopens on the last part
   (localStorage `lstep:<user>:<lesson>`). Alan's lesson context says which part is on screen. Alan: strong-model modes think at

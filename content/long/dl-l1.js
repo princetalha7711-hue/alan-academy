@@ -10,7 +10,7 @@ export default {
       `Connect the perceptron to logistic regression and to the neurons used in modern deep networks`,
     ],
     prerequisites: [],
-    visual: 'neuron',
+    visual: 'neuron', visualAt: 2,
     sections: [
       { h: `A neuron is a weighted vote`, md: `Before any mathematics, think about how an experienced triage nurse decides whether a patient needs to be seen urgently. They look at a handful of signals: heart rate, temperature, blood pressure, how the patient looks. Some signals count for a lot, some for a little, and some push the decision the other way. Then, somewhere in their head, there is a threshold: enough evidence and the patient goes to the front of the queue.
 
@@ -311,7 +311,7 @@ print('All tests passed!')
       `Pick the right hidden and output activations (ReLU, GELU, sigmoid, softmax) and implement them stably`,
     ],
     prerequisites: ['dl-1-1'],
-    visual: 'activations',
+    visual: 'activations', visualAt: 1,
     sections: [
       { h: `Why networks need non-linearity`, md: `In lesson 1 you saw that a hidden layer can re-represent the inputs so that a hard problem like XOR becomes easy. That only works if each layer does something a straight line cannot. Remove the activation functions and the whole network quietly turns back into a single linear model, however many layers you stack.
 
@@ -596,7 +596,7 @@ print('All tests passed!')
       `Verify a hand-written backward pass with numerical gradient checking and diagnose common training failures`,
     ],
     prerequisites: ['dl-1-1', 'dl-1-2'],
-    visual: 'backprop',
+    visual: 'backprop', visualAt: 3,
     sections: [
       { h: `The training loop in one picture`, md: `Imagine standing on a hillside in thick fog, trying to reach the valley floor. You cannot see the valley, but you can feel the slope under your feet. So you take a step downhill, feel the slope again, and repeat. The hillside is the **loss surface**: the height at each point is how badly the network performs with that particular setting of its weights. The slope is the **gradient**. The size of your step is the **learning rate**.
 

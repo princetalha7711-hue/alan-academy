@@ -10,7 +10,7 @@ export default {
       'Ask the four production questions (input, output, metric, failure) of any AI system',
     ],
     prerequisites: [],
-    visual: 'aimap',
+    visual: 'aimap', visualAt: 2,
     sections: [
       { h: 'AI is defined by the job, not the method', md: `Ask ten engineers what artificial intelligence is and you will hear "neural networks", "machine learning", "ChatGPT" and "robots". Each answer names a *method* or a *product*. The field itself is defined differently: **artificial intelligence is the study and construction of systems that perform tasks we would call intelligent if a person did them** — perceiving, reasoning, planning, deciding, communicating.
 
@@ -229,7 +229,7 @@ The lesson for you: "use AI" turned into one rule set, one classical model and o
       'Run forward and backward chaining over a small rule base and say where rule engines still win',
     ],
     prerequisites: ['ai-1-1'],
-    visual: 'search',
+    visual: 'search', visualAt: 2,
     sections: [
       { h: 'Problems as state spaces', md: `Before machine learning dominated the headlines, most of AI was **symbolic**: the system manipulates explicit symbols (places, facts, rules) and reasons over them. Two ideas carry most of that tradition, and both are still in production everywhere: **search** and **rule-based inference**. This lesson covers both.
 
@@ -528,7 +528,7 @@ print('All tests passed!')
       'Evaluate a composite system end to end and anticipate how component errors compound',
     ],
     prerequisites: ['ai-1-1', 'ai-1-2'],
-    visual: 'composite',
+    visual: 'composite', visualAt: 2,
     sections: [
       { h: 'Why one technique is rarely enough', md: `The last two lessons gave you two families of AI. Learned models find fuzzy patterns in data but give no guarantees and can be hard to explain. Symbolic methods give guarantees and traces but break on cases nobody wrote down. Real problems almost always need both, plus a few other tools.
 

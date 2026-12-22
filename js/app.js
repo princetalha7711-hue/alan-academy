@@ -335,13 +335,13 @@ function quizHTML(qs, name) {
   return qs.map((q, i) => `<div class="check" data-qi="${i}"><div class="eyebrow">${qs.length > 1 ? `Question ${i + 1} of ${qs.length}` : 'Check your understanding'}</div><div class="q">${esc(q.q)}</div><div class="opts">${q.options.map((o, j) => `<button class="opt" data-${name}="${i}:${j}"><span class="k">${KEYS[j]}</span><span>${esc(o)}</span></button>`).join('')}</div><div class="why" role="status"></div></div>`).join('');
 }
 function bindQuiz(root, qs, name, onDone) {
-  const res = new Map();
+  const res = new Map(), picks = new Map();
   $$(`[data-${name}]`, root).forEach((b) => b.onclick = () => {
     const [i, j] = b.dataset[name].split(':').map(Number); if (res.has(i)) return;
-    const q = qs[i], right = j === q.answer; res.set(i, right);
+    const q = qs[i], right = j === q.answer; res.set(i, right); picks.set(i, j);
     const box = b.closest('.check'); $$('.opt', box).forEach((o, k) => { o.disabled = true; if (k === q.answer) o.classList.add('right'); else if (k === j) o.classList.add('wrong'); });
     const w = $('.why', box); w.innerHTML = `<b>${right ? 'Right.' : 'Not quite.'}</b> ${esc(q.why || '')}`;
-    if (res.size === qs.length) onDone?.([...res.values()].filter(Boolean).length, qs.length);
+    if (res.size === qs.length) onDone?.([...res.values()].filter(Boolean).length, qs.length, picks);
   });
 }
 async function sessionQuiz() {
@@ -476,7 +476,6 @@ async function viewLesson(main, id) {
   if (L.practice?.type === 'code') { await loadCode([id]).catch(() => {}); if (gone(my)) return; }
   [...L.quiz, ...L.sections.map((x) => x.check).filter(Boolean)].forEach((q) => { q._mixed = false; }); // new order on every visit and retry
   if (!isDeep(m)) { await loadMath(); if (gone(my)) return; }
-  const allText = L.sections.map((s) => `## ${s.h}\n${s.md}`).join('\n\n');
   const done = S.progress.get(id)?.status === 'completed';
   const idx = ALL_MODULES.filter((x) => x.course === m.course && x.level === m.level).findIndex((x) => x.id === id) + 1;
   const checks = L.sections.filter((s) => s.check).length;
@@ -486,7 +485,7 @@ async function viewLesson(main, id) {
   // Minutes per part: the lesson's own estimate, shared by word count, after 10 min practice and 5 min quiz.
   const words = (t) => String(t || '').split(/\s+/).length, W = L.sections.reduce((a, x) => a + words(x.md), 0) + words([L.caseStudy?.md, ...(L.mistakes || [])].join(' '));
   const mins = (t) => Math.max(1, Math.round((Math.max(10, (L.minutes || 30) - 15) * words(t)) / W));
-  const steps = L.sections.map((s, i) => ({ k: `s${i}`, t: s.h, min: mins(s.md), html: `<section id="s${i}" data-i="${i}" class="prose"><h2><span class="sn">Part ${i + 1}</span>${esc(s.h)}</h2>${md(s.md)}${s.figure ? fig(s.figure, ++fn) : ''}${i === 0 && L.visual ? '<div class="visual" id="vis" aria-label="Interactive visual"><div class="eyebrow" style="color:var(--night-muted);margin-bottom:12px">Interactive · try the controls</div></div>' : ''}${s.check ? quizHTML([s.check], `c${i}`) : ''}<div class="sec-actions"><button class="btn ghost sm" data-ex="${i}">Explain this part another way</button></div></section>` }));
+  const steps = L.sections.map((s, i) => ({ k: `s${i}`, t: s.h, min: mins(s.md), html: `<section id="s${i}" data-i="${i}" class="prose"><h2><span class="sn">Part ${i + 1}</span>${esc(s.h)}</h2>${md(s.md)}${s.figure ? fig(s.figure, ++fn) : ''}${i === (L.visualAt ?? 0) && L.visual ? '<div class="visual" id="vis" aria-label="Interactive visual"><div class="eyebrow" style="color:var(--night-muted);margin-bottom:12px">Interactive · try the controls</div></div>' : ''}${s.check ? quizHTML([s.check], `c${i}`) : ''}<div class="sec-actions"><button class="btn ghost sm" data-ex="${i}">Explain this part another way</button></div></section>` }));
   if (L.caseStudy || L.mistakes?.length || L.interview?.length) steps.push({ k: 'apply', t: L.caseStudy ? 'Case study and mistakes' : 'Common mistakes', min: mins([L.caseStudy?.md, ...(L.mistakes || [])].join(' ')), html: `<div class="prose">
         ${L.caseStudy ? `<div class="callout case" id="case"><div class="eyebrow">Case study${L.caseStudy.domain ? ` · ${esc(L.caseStudy.domain)}` : ''}</div><p class="small muted" style="margin:6px 0 0">An illustrative case: the organisation, people and numbers are invented to show how the method is used in practice.</p><h3 class="h3" style="margin:8px 0 12px">${esc(L.caseStudy.title)}</h3><div class="prose" style="font-size:1.05rem">${md(L.caseStudy.md)}</div></div>` : ''}
         ${L.mistakes?.length ? `<div class="callout warn" id="mistakes"><div class="eyebrow" style="color:var(--amber-ink)">Common mistakes</div><ul style="margin:10px 0 0">${L.mistakes.map((x) => `<li>${md(x).replace(/^<p>|<\/p>\s*$/g, '')}</li>`).join('')}</ul></div>` : ''}
@@ -510,8 +509,8 @@ async function viewLesson(main, id) {
       ${kind === 'draft' ? '<div class="callout warn" role="note" style="margin:0 0 var(--s5)"><b>Unreviewed AI draft.</b> Alan wrote this lesson and no person has checked it. Worked examples and figures can be wrong, so test the numbers yourself.</div>' : ''}
       ${L.objectives?.length ? `<div class="objectives"><div class="eyebrow">By the end you can</div><ul>${L.objectives.map((o) => `<li>${I('check', 16)}<span>${esc(o)}</span></li>`).join('')}</ul></div>` : ''}
       </div>
-      <div class="stepper" id="stepper"><div class="row between small"><span id="stepname"></span><span class="muted" id="steptime"></span></div><div class="segs" aria-hidden="true">${steps.map((_, i) => `<i data-seg="${i}"></i>`).join('')}</div></div>
-      ${steps.map((x, i) => `<div class="step" data-step="${i}" hidden>${x.html}<nav class="step-nav" aria-label="Lesson parts">${i ? `<button class="btn line" data-go="${i - 1}">${I('arrowLeft', 16)}Back</button>` : '<span></span>'}${i < N - 1 ? `<button class="btn" data-go="${i + 1}">Next: ${esc(steps[i + 1].t)}${I('arrow', 16)}</button>` : ''}</nav></div>`).join('')}
+      <div class="stepper" id="stepper"><div class="row between small"><span id="stepname"></span><label class="sr" for="partsel">Go to part</label><select id="partsel" class="partsel">${steps.map((x, i) => `<option value="${i}">Part ${i + 1} of ${N}: ${esc(x.t)}</option>`).join('')}</select><span class="muted" id="steptime"></span></div><div class="segs" aria-hidden="true">${steps.map((_, i) => `<i data-seg="${i}"></i>`).join('')}</div></div>
+      ${steps.map((x, i) => `<div class="step" data-step="${i}" tabindex="-1" hidden>${x.html}<nav class="step-nav" aria-label="Lesson parts">${i ? `<button class="btn line" data-go="${i - 1}">${I('arrowLeft', 16)}Back</button>` : '<span></span>'}${i < N - 1 ? `<button class="btn" data-go="${i + 1}">Next<span class="nt">: ${esc(steps[i + 1].t)}</span>${I('arrow', 16)}</button>` : ''}</nav></div>`).join('')}
     </article>
     <aside class="aside"><div class="card"><div class="eyebrow">Your progress</div><div class="num" id="readpct" style="margin:10px 0 6px">0<small>%</small></div><div class="bar accent static"><i id="readbar" style="--w:0%"></i></div><p class="muted small" style="margin:10px 0 0" id="readtxt">Part 1 of ${N}</p></div>
       ${L.keyPoints?.length ? `<div class="card"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
@@ -526,14 +525,26 @@ async function viewLesson(main, id) {
     $$('[data-seg]', main).forEach((e) => { e.className = +e.dataset.seg < n ? 'done' : +e.dataset.seg === n ? 'on' : ''; });
     $$('.outline a[data-to]').forEach((a) => a.classList.toggle('on', +a.dataset.to === n));
     try { localStorage.setItem(stepKey, n); } catch {}
+    if (S.ctx.key === `lesson:${id}`) lessonCtx();
     if (scroll) window.scrollTo({ top: Math.max(0, $('.article').getBoundingClientRect().top + scrollY - 96) });
-    $(`.step[data-step="${n}"] h2`, main)?.setAttribute('tabindex', '-1'); if (scroll) $(`.step[data-step="${n}"] h2`, main)?.focus({ preventScroll: true });
+    if (scroll) $(`.step[data-step="${n}"]`, main).focus({ preventScroll: true });
+    if ($('#partsel')) $('#partsel').value = n;
   };
   $$('[data-go]', main).forEach((b) => b.onclick = () => show(+b.dataset.go));
   $$('.outline a[data-to]').forEach((a) => a.onclick = (e) => { e.preventDefault(); show(+a.dataset.to); });
+  $('#partsel').onchange = (e) => show(+e.target.value);
+  // Alan gets the outline and the full text of the part on screen only: the whole lesson cost the class's shared AI allowance
+  // and buried the part the student meant ("this case study").
+  const partText = (k) => {
+    if (k.startsWith('s')) { const x = L.sections[+k.slice(1)]; return `${x.h}\n${x.md}${x.check ? `\n\nCHECK QUESTION: ${x.check.q}\nOptions: ${x.check.options.join(' | ')}` : ''}`; }
+    if (k === 'apply') return [L.caseStudy && `CASE STUDY: ${L.caseStudy.title}\n${L.caseStudy.md}`, L.mistakes?.length && `COMMON MISTAKES:\n${L.mistakes.map((x) => `- ${x}`).join('\n')}`, L.interview?.length && `INTERVIEW QUESTIONS:\n${L.interview.map((x) => `Q: ${x.q}\nA: ${x.a}`).join('\n')}`].filter(Boolean).join('\n\n');
+    if (k === 'practice') return `EXERCISE:\n${L.practice.prompt}${$('#code') ? `\n\nSTUDENT CODE:\n${$('#code').value}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}` : ''}${$('#ans')?.value ? `\n\nSTUDENT ANSWER:\n${$('#ans').value}` : ''}`;
+    return `LESSON QUIZ:\n${L.quiz.map((q, i) => `${i + 1}. ${q.q}\n   Options: ${q.options.join(' | ')}`).join('\n')}\n(Do not give the answers to quiz questions the student has not answered yet.)`;
+  };
+  const lessonCtx = () => setCtx(`lesson:${id}`, `Lesson: ${m.title}, part ${cur + 1}`, () => `LESSON: ${m.title} (${c.title}, level ${m.level})\nPARTS: ${steps.map((x, i) => `${i + 1}. ${x.t}`).join('; ')}\n\nThe student is on part ${cur + 1}: "${steps[cur].t}". "This" or "here" means this part. Answer from it; if the question is about another part, say which one.\n\nTEXT OF PART ${cur + 1}:\n${partText(steps[cur].k)}`.slice(0, 9000));
+  lessonCtx();
+  for (let i = 0; i < cur; i++) seen.add(i);
   show(cur, false);
-  // Alan knows which part the student is on, so "this" means the part on screen.
-  setCtx(`lesson:${id}`, `Lesson: ${m.title}`, () => `The student is on part ${cur + 1} of ${N}: "${steps[cur].t}". "This" or "here" means that part.\n\n${m.title}\n${allText}`.slice(0, 20000));
   if (L.visual) mountVisual($('#vis'), L.visual);
   L.sections.forEach((s, i) => s.check && bindQuiz(main, [s.check], `c${i}`, (sc) => track('section_check', id, { i, correct: sc === 1 })));
   $$('[data-ex]').forEach((b) => b.onclick = () => { const s = L.sections[+b.dataset.ex]; openAlan(`Explain "${s.h}" in a different way, with a new analogy and a small numeric example.`, 'explain'); });
@@ -542,16 +553,17 @@ async function viewLesson(main, id) {
   const read = new Set(), timers = new Map();
   const io = new IntersectionObserver((es) => es.forEach((e) => { const i = e.target.dataset.i; if (e.isIntersecting) timers.set(i, setTimeout(() => { read.add(i); track('section_read', id, { i: +i }); $(`[data-to="${i}"]`)?.classList.add('read'); io.unobserve(e.target); }, 8000)); else clearTimeout(timers.get(i)); }), { threshold: 0.5 });
   $$('section[data-i]').forEach((s) => io.observe(s));
-  bindQuiz(main, L.quiz, 'lq', async (score, total) => {
+  bindQuiz(main, L.quiz, 'lq', async (score, total, picks) => {
     const pct = Math.round((score / total) * 100);
     persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: id, kind: 'lesson', score, total }), 'your quiz result');
     if (pct >= 60 && !(await setProgress(id, 'completed', pct))) { $('#lqres').innerHTML = `<div class="card"><b>${score} of ${total}: you passed</b>, but we couldn't save it. Check your connection, then press Save.<div class="row" style="margin-top:10px"><button class="btn sm" id="resave">Save</button></div></div>`; $('#resave').onclick = async () => { if (await setProgress(id, 'completed', pct)) { toast('Saved. Lesson complete.'); route(); } }; return; }
     if (pct >= 60) { $('#lqres').innerHTML = `<div class="result-card"><div class="eyebrow">Lesson complete</div><div class="row between" style="margin-top:8px"><span class="num" style="font-size:2.8rem;color:var(--night-text)">${score}<small>/ ${total}</small></span><div class="row">${nextLink(id, true)}</div></div></div>`; }
     else $('#lqres').innerHTML = `<div class="card"><b>${score} of ${total}.</b> Review the sections and try again; 60% completes the lesson.<div class="row" style="margin-top:10px"><button class="btn sm" id="retryq">Retry quiz</button><button class="btn sm line" id="whywrong">Ask Alan about my mistakes</button></div></div>`;
     $('#retryq')?.addEventListener('click', () => route());
-    $('#whywrong')?.addEventListener('click', () => openAlan('I just got some quiz questions wrong in this lesson. Which concepts should I review? Explain the most commonly confused one.'));
+    const wrong = [...picks].filter(([i, j]) => j !== L.quiz[i].answer).map(([i, j]) => `- ${L.quiz[i].q}\n  I chose: ${L.quiz[i].options[j]}\n  Correct: ${L.quiz[i].options[L.quiz[i].answer]}`).join('\n');
+    $('#whywrong')?.addEventListener('click', () => openAlan(`I got these quiz questions wrong:\n${wrong}\nWhat did I misunderstand in each, and which part of the lesson should I reread?`));
   });
-  if (L.practice.type === 'code') bindCode({ code: $('#code'), run: $('#run'), out: $('#out'), reset: $('#reset'), stuck: $('#stuck'), starter: L.practice.starter, build: (v) => `${L.practice.setup || ''}\n${v}\n${L.practice.tests}`, ref: id, ctx: (v) => [`lesson:${id}`, `Practice: ${m.title}`, `EXERCISE:\n${L.practice.prompt}\n\nSTUDENT CODE:\n${v}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}\n\nTESTS:\n${L.practice.tests}`] });
+  if (L.practice.type === 'code') bindCode({ code: $('#code'), run: $('#run'), out: $('#out'), reset: $('#reset'), stuck: $('#stuck'), starter: L.practice.starter, build: (v) => `${L.practice.setup || ''}\n${v}\n${L.practice.tests}`, ref: id });
   else $('#grade').onclick = async () => {
     const a = $('#ans').value.trim(); if (a.length < 20) return toast('Write a bit more first, at least a couple of sentences.');
     $('#grade').disabled = true; $('#gres').innerHTML = '<div class="skeleton" style="min-height:60px"></div>';
@@ -579,7 +591,7 @@ function bindCode({ code, run, out, reset, stuck, starter, build, ref, ctx, onPa
     track('practice_run', ref, { ok: r.ok }); S.lastRun = { code: code.value, out: r.out };
     if (r.ok && /All tests passed/.test(r.out || '')) { toast('All tests passed.'); persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref, kind: 'practice', score: 1, total: 1 }), 'your result'); onPass?.(); }
   };
-  stuck.onclick = () => { const [k, l] = ctx(''); setCtx(k, l, () => ctx(code.value)[2]); openAlan("My code isn't working. What's wrong? Give me a hint first, not the full solution.", 'stuck'); };
+  stuck.onclick = () => { if (ctx) { const [k, l] = ctx(''); setCtx(k, l, () => ctx(code.value)[2]); } openAlan("My code isn't working. What's wrong? Give me a hint first, not the full solution.", 'stuck'); };
 }
 function nextLink(id, dark = false) {
   const i = ALL_MODULES.findIndex((m) => m.id === id); const n = ALL_MODULES[i + 1]; const paper = LIBRARY.find((b) => b.after === id);
@@ -640,7 +652,7 @@ async function viewProject(main, cid) {
         const prev = P.steps.slice(0, k).map((p, j) => saved(j + 1) || p.starter);
         return [...P.steps.slice(0, k + 1).map((p) => p.setup || ''), ...prev, v, s.tests].join('\n\n');
       },
-      ctx: (v) => [`project:${cid}`, `Project step ${n}: ${s.h}`, `PROJECT: ${P.title}\nSTEP ${n}: ${s.h}\n${s.md}\n\nSTUDENT CODE:\n${v}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}\n\nTESTS:\n${s.tests}`],
+      ctx: (v) => [`project:${cid}`, `Project step ${n}: ${s.h}`, `PROJECT: ${P.title}\nSTEP ${n}: ${s.h}\n${s.md}\n\nSTUDENT CODE:\n${v}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}`],
       onPass: async () => { if (!(await setProgress(`${P.id}:${n}`, 'completed', 100))) return; const box = document.getElementById(`step${n}`); box.classList.add('done'); const all = P.steps.every((_, j) => st(j + 1)); $('#pdone').innerHTML = `${P.steps.filter((_, j) => st(j + 1)).length}<small>/ ${P.steps.length} steps</small>`; if (all) { await setProgress(P.id, 'completed', 100); confetti(); toast('Project complete. Write up your findings using the rubric below.', 6000); } else { const nx = document.getElementById(`step${n + 1}`); if (nx) { nx.open = true; nx.scrollIntoView({ behavior: 'smooth' }); } } },
     });
   });

@@ -509,7 +509,7 @@ A sentence-embedding model with a linear classifier was tested afterwards. It sc
       'Write a grounded prompt that cites sources, refuses when the context is silent, and resists instructions hidden in documents',
     ],
     prerequisites: ['ai-2-2'],
-    visual: 'rag',
+    visual: 'rag', visualAt: 1,
     sections: [
       { h: 'The problem RAG solves', md: `A language model answers from what it absorbed during training. That knowledge has three gaps that matter in every organisation.
 

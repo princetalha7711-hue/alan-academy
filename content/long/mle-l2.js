@@ -12,7 +12,6 @@ export default {
       "mle-1-1",
       "mle-1-4",
     ],
-    visual: "lifecycle",
     sections: [
       {
         h: "The question you cannot answer without tracking",
@@ -47,7 +46,7 @@ On top of tracking sits the **model registry**: a catalogue of named models, eac
         figure: {
           svg: `<svg viewBox="0 0 640 300" xmlns="http://www.w3.org/2000/svg" font-size="13" fill="none" stroke="currentColor">
 <defs><marker id="m21a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" stroke="none"/></marker></defs>
-<rect x="20" y="20" width="200" height="40" rx="8" fill="var(--fig-accent)"/><text x="120" y="45" text-anchor="middle" fill="currentColor" stroke="none">Experiment: loan-default</text>
+<rect x="20" y="20" width="200" height="40" rx="8" fill="var(--fig-accent)"/><text x="120" y="45" text-anchor="middle" fill="#fff" stroke="none">Experiment: loan-default</text>
 <rect x="20" y="100" width="90" height="36" rx="6" fill="var(--fig-soft)"/><text x="65" y="123" text-anchor="middle" fill="currentColor" stroke="none">Run a1f3</text>
 <rect x="130" y="100" width="90" height="36" rx="6" fill="var(--fig-soft)"/><text x="175" y="123" text-anchor="middle" fill="currentColor" stroke="none">Run 9c2e</text>
 <line x1="90" y1="60" x2="70" y2="98" marker-end="url(#m21a)"/><line x1="150" y1="60" x2="170" y2="98" marker-end="url(#m21a)"/>
@@ -561,9 +560,9 @@ Raising inside validate marks the task failed. Airflow then skips score, and the
           svg: `<svg viewBox="0 0 640 300" xmlns="http://www.w3.org/2000/svg" font-size="13" fill="none" stroke="currentColor">
 <defs><marker id="m22a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" stroke="none"/></marker></defs>
 <rect x="15" y="110" width="95" height="44" rx="8" fill="var(--fig-soft)"/><text x="62" y="137" text-anchor="middle" fill="currentColor" stroke="none">Extract</text>
-<rect x="140" y="110" width="105" height="44" rx="8" fill="var(--fig-accent)"/><text x="192" y="131" text-anchor="middle" fill="currentColor" stroke="none">Validate raw</text><text x="192" y="147" text-anchor="middle" fill="currentColor" stroke="none">schema, rows</text>
+<rect x="140" y="110" width="105" height="44" rx="8" fill="var(--fig-accent)"/><text x="192" y="131" text-anchor="middle" fill="#fff" stroke="none">Validate raw</text><text x="192" y="147" text-anchor="middle" fill="#fff" stroke="none">schema, rows</text>
 <rect x="275" y="110" width="100" height="44" rx="8" fill="var(--fig-soft)"/><text x="325" y="137" text-anchor="middle" fill="currentColor" stroke="none">Features</text>
-<rect x="405" y="110" width="105" height="44" rx="8" fill="var(--fig-accent)"/><text x="457" y="131" text-anchor="middle" fill="currentColor" stroke="none">Validate</text><text x="457" y="147" text-anchor="middle" fill="currentColor" stroke="none">distributions</text>
+<rect x="405" y="110" width="105" height="44" rx="8" fill="var(--fig-accent)"/><text x="457" y="131" text-anchor="middle" fill="#fff" stroke="none">Validate</text><text x="457" y="147" text-anchor="middle" fill="#fff" stroke="none">distributions</text>
 <rect x="540" y="60" width="85" height="44" rx="8" fill="var(--fig-soft)"/><text x="582" y="87" text-anchor="middle" fill="currentColor" stroke="none">Train</text>
 <rect x="540" y="160" width="85" height="44" rx="8" fill="var(--fig-soft)"/><text x="582" y="187" text-anchor="middle" fill="currentColor" stroke="none">Score</text>
 <line x1="110" y1="132" x2="138" y2="132" marker-end="url(#m22a)"/><line x1="245" y1="132" x2="273" y2="132" marker-end="url(#m22a)"/><line x1="375" y1="132" x2="403" y2="132" marker-end="url(#m22a)"/>
@@ -985,7 +984,6 @@ print('All tests passed!')
       "mle-1-2",
       "mle-2-1",
     ],
-    visual: "api",
     sections: [
       {
         h: "Two ways to deliver a prediction",
@@ -1114,7 +1112,7 @@ The interesting comparison is at load. At 500 requests per second with base = 8 
 <circle cx="60" cy="60" r="6" fill="var(--fig-accent)"/><circle cx="85" cy="60" r="6" fill="var(--fig-accent)"/>
 <circle cx="110" cy="60" r="6" fill="var(--fig-accent-2)"/><circle cx="310" cy="60" r="6" fill="var(--fig-soft)"/>
 <text x="20" y="144" fill="currentColor" stroke="none">model</text>
-<rect x="85" y="125" width="150" height="30" rx="4" fill="var(--fig-accent)"/><text x="160" y="145" text-anchor="middle" fill="currentColor" stroke="none">batch of 2</text>
+<rect x="85" y="125" width="150" height="30" rx="4" fill="var(--fig-accent)"/><text x="160" y="145" text-anchor="middle" fill="#fff" stroke="none">batch of 2</text>
 <rect x="235" y="125" width="125" height="30" rx="4" fill="var(--fig-accent-2)"/><text x="297" y="145" text-anchor="middle" fill="currentColor" stroke="none">batch of 1</text>
 <rect x="435" y="125" width="125" height="30" rx="4" fill="var(--fig-soft)"/><text x="497" y="145" text-anchor="middle" fill="currentColor" stroke="none">batch of 1</text>
 <line x1="310" y1="90" x2="435" y2="90" stroke-dasharray="4 3"/><text x="372" y="84" text-anchor="middle" fill="currentColor" stroke="none">waits w = 5</text>
@@ -1500,12 +1498,12 @@ The rule of thumb follows directly: **order instructions from least to most freq
 <rect x="40" y="205" width="240" height="30" rx="4" fill="var(--fig-soft)"/><text x="160" y="225" text-anchor="middle" fill="currentColor" stroke="none">2 system packages  (cached)</text>
 <rect x="40" y="170" width="240" height="30" rx="4" fill="var(--fig-soft)"/><text x="160" y="190" text-anchor="middle" fill="currentColor" stroke="none">3 lockfile  (cached)</text>
 <rect x="40" y="135" width="240" height="30" rx="4" fill="var(--fig-soft)"/><text x="160" y="155" text-anchor="middle" fill="currentColor" stroke="none">4 pip install  (cached, 90 s saved)</text>
-<rect x="40" y="100" width="240" height="30" rx="4" fill="var(--fig-accent)"/><text x="160" y="120" text-anchor="middle" fill="currentColor" stroke="none">5 app code  (rebuilt)</text>
-<rect x="40" y="65" width="240" height="30" rx="4" fill="var(--fig-accent)"/><text x="160" y="85" text-anchor="middle" fill="currentColor" stroke="none">6 model  (rebuilt)</text>
+<rect x="40" y="100" width="240" height="30" rx="4" fill="var(--fig-accent)"/><text x="160" y="120" text-anchor="middle" fill="#fff" stroke="none">5 app code  (rebuilt)</text>
+<rect x="40" y="65" width="240" height="30" rx="4" fill="var(--fig-accent)"/><text x="160" y="85" text-anchor="middle" fill="#fff" stroke="none">6 model  (rebuilt)</text>
 <text x="480" y="24" text-anchor="middle" fill="currentColor" stroke="none">With COPY . . before pip install</text>
 <rect x="360" y="240" width="240" height="30" rx="4" fill="var(--fig-soft)"/><text x="480" y="260" text-anchor="middle" fill="currentColor" stroke="none">1 base image  (cached)</text>
 <rect x="360" y="205" width="240" height="30" rx="4" fill="var(--fig-soft)"/><text x="480" y="225" text-anchor="middle" fill="currentColor" stroke="none">2 system packages  (cached)</text>
-<rect x="360" y="170" width="240" height="30" rx="4" fill="var(--fig-accent)"/><text x="480" y="190" text-anchor="middle" fill="currentColor" stroke="none">3 whole project  (rebuilt)</text>
+<rect x="360" y="170" width="240" height="30" rx="4" fill="var(--fig-accent)"/><text x="480" y="190" text-anchor="middle" fill="#fff" stroke="none">3 whole project  (rebuilt)</text>
 <rect x="360" y="135" width="240" height="30" rx="4" fill="var(--fig-accent-2)"/><text x="480" y="155" text-anchor="middle" fill="currentColor" stroke="none">4 pip install  (rebuilt, 90 s)</text>
 <line x1="20" y1="270" x2="20" y2="70" marker-end="url(#m24a)"/><text x="14" y="60" fill="currentColor" stroke="none">later</text>
 </svg>`,

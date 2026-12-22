@@ -9,7 +9,7 @@ export default {
       'Fit a one-feature threshold model by hand and compare it with a majority-class baseline',
     ],
     prerequisites: [],
-    visual: 'split',
+    visual: 'split', visualAt: 5,
     sections: [
       { h: 'Rules versus examples', md: `Suppose you are asked to flag fraudulent card payments. The traditional approach is to sit down with an analyst and write rules: if the amount is above 2,000 and the country differs from the card's home country and it is between 1 a.m. and 5 a.m., flag it. Rules like these work for a while. Then fraudsters adapt, the rule list grows to hundreds of lines, nobody remembers why rule 147 exists, and the false alarms pile up.
 
@@ -235,7 +235,7 @@ print('All tests passed!')
       'Interpret fitted coefficients carefully and recognise when a linear fit misleads',
     ],
     prerequisites: ['ml-1-1'],
-    visual: 'gd',
+    visual: 'gd', visualAt: 3,
     sections: [
       { h: 'Fitting a line', md: `Linear regression is the first model most practitioners learn and one they keep using for the rest of their careers. It predicts a number as a weighted sum of the features plus a constant.
 
@@ -512,7 +512,7 @@ print('All tests passed!')
       'Control overfitting with depth limits, leaf sizes and cost-complexity pruning in scikit-learn',
     ],
     prerequisites: ['ml-1-1'],
-    visual: 'tree',
+    visual: 'tree', visualAt: 5,
     sections: [
       { h: 'Twenty questions with data', md: `A **decision tree** predicts by asking a short sequence of yes/no questions about the features. "Is systolic blood pressure above 160?" If yes, "Is age above 70?" If no, "Is the patient a smoker?" Each question sends the example left or right until it reaches a **leaf**, and the leaf holds the prediction.
 
@@ -768,7 +768,7 @@ print('All tests passed!')
       'Tune and interpret a random forest in scikit-learn, including permutation importance',
     ],
     prerequisites: ['ml-1-3'],
-    visual: 'forest',
+    visual: 'forest', visualAt: 0,
     sections: [
       { h: 'Why average many trees', md: `The previous lesson ended with the main weakness of a decision tree: high variance. Train it on a slightly different sample and you may get a different root split and a different tree. Each individual tree is flexible and roughly right on average, but noisy.
 
@@ -992,7 +992,7 @@ print('All tests passed!')
       'Pick a validation scheme (k-fold, stratified, grouped, time-based) and regression metrics that match how the model will be used',
     ],
     prerequisites: ['ml-1-1', 'ml-1-4'],
-    visual: 'threshold',
+    visual: 'threshold', visualAt: 3,
     sections: [
       { h: 'Why accuracy is not enough', md: `Accuracy is the fraction of predictions that are correct. It is easy to explain and often useless.
 

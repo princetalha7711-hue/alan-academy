@@ -28,6 +28,7 @@ Reference solutions go in `tests/solutions/<course>-l<level>.py` as a dict `SOL 
   objectives: ['…', '…', '…'],       // 3–5 "you will be able to …" outcomes
   prerequisites: ['ml-1-1'],         // module ids, may be []
   visual: 'gd',                      // optional: one of the existing interactive visuals (list below) if it fits
+  visualAt: 3,                      // section index where the visual's idea is taught (default 0)
   sections: [                        // 6–9 sections, 1,800–3,200 words in total across the lesson
     { h: 'Heading', md: `markdown…`,
       check: { q, options:[4 strings], answer: 0-3, why },   // optional quick check, at least 3 in the lesson

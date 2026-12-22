@@ -9,7 +9,7 @@ export default {
       'Map the roles on an ML team to the stages they own',
     ],
     prerequisites: [],
-    visual: 'lifecycle',
+    visual: 'lifecycle', visualAt: 1,
     sections: [
       { h: 'The model is the small box', md: `In 2015 a group of Google engineers published "Hidden Technical Debt in Machine Learning Systems". Its best-known figure shows the machine learning code as a small black box in the middle of a much larger diagram. Around it sit data collection, data verification, feature extraction, configuration, resource management, serving infrastructure, analysis tools and monitoring. The point was not that models are unimportant. It was that the model is the part you can finish in a notebook, and everything around it is what keeps it working for years.
 
@@ -41,13 +41,13 @@ The arrow from monitoring back to training is what makes this a loop. A model th
 <rect x="20" y="30" width="120" height="44" rx="8" fill="var(--fig-soft)"/><text x="80" y="57" text-anchor="middle" fill="currentColor" stroke="none">1 Framing</text>
 <rect x="180" y="30" width="120" height="44" rx="8" fill="var(--fig-soft)"/><text x="240" y="57" text-anchor="middle" fill="currentColor" stroke="none">2 Data</text>
 <rect x="340" y="30" width="120" height="44" rx="8" fill="var(--fig-soft)"/><text x="400" y="57" text-anchor="middle" fill="currentColor" stroke="none">3 Experiments</text>
-<rect x="500" y="30" width="120" height="44" rx="8" fill="var(--fig-accent)"/><text x="560" y="57" text-anchor="middle" fill="currentColor" stroke="none">4 Train pipeline</text>
+<rect x="500" y="30" width="120" height="44" rx="8" fill="var(--fig-accent)"/><text x="560" y="57" text-anchor="middle" fill="#fff" stroke="none">4 Train pipeline</text>
 <rect x="500" y="200" width="120" height="44" rx="8" fill="var(--fig-soft)"/><text x="560" y="227" text-anchor="middle" fill="currentColor" stroke="none">5 Evaluate</text>
 <rect x="340" y="200" width="120" height="44" rx="8" fill="var(--fig-soft)"/><text x="400" y="227" text-anchor="middle" fill="currentColor" stroke="none">6 Deploy</text>
 <rect x="180" y="200" width="120" height="44" rx="8" fill="var(--fig-accent-2)"/><text x="240" y="227" text-anchor="middle" fill="currentColor" stroke="none">7 Monitor</text>
 <rect x="20" y="200" width="120" height="44" rx="8" fill="var(--fig-soft)"/><text x="80" y="227" text-anchor="middle" fill="currentColor" stroke="none">8 Retrain trigger</text>
 <line x1="140" y1="52" x2="178" y2="52" marker-end="url(#a11)"/><line x1="300" y1="52" x2="338" y2="52" marker-end="url(#a11)"/><line x1="460" y1="52" x2="498" y2="52" marker-end="url(#a11)"/>
-<line x1="560" y1="74" x2="560" y2="198" marker-end="url(#a11)"/><text x="568" y="140" fill="currentColor" stroke="none">model + metadata</text>
+<line x1="560" y1="74" x2="560" y2="198" marker-end="url(#a11)"/><text x="562" y="132" fill="currentColor" stroke="none">model +</text><text x="562" y="148" fill="currentColor" stroke="none">metadata</text>
 <line x1="500" y1="222" x2="462" y2="222" marker-end="url(#a11)"/><line x1="340" y1="222" x2="302" y2="222" marker-end="url(#a11)"/><line x1="180" y1="222" x2="142" y2="222" marker-end="url(#a11)"/>
 <path d="M80,200 C80,140 420,140 545,76" marker-end="url(#a11)" stroke-dasharray="5 4"/><text x="250" y="150" fill="currentColor" stroke="none">schedule, drift or performance drop</text>
 <text x="320" y="285" text-anchor="middle" fill="currentColor" stroke="none">Each arrow is a handoff of a concrete artefact; the dashed arrow closes the loop.</text>
@@ -258,7 +258,7 @@ Write a plan (about 300 to 400 words) to move this model to MLOps level 1. List 
       'Choose between batch and real-time serving from the timing of the decision',
     ],
     prerequisites: ['mle-1-1'],
-    visual: 'api',
+    visual: 'api', visualAt: 1,
     sections: [
       { h: 'Why notebooks do not survive production', md: `Notebooks are excellent for exploring: you see data, plots and errors immediately. They are poor at the three things production needs: running the same way every time, being tested, and being imported by other code.
 
@@ -301,7 +301,7 @@ A request then flows through the service like this: the client sends JSON, the s
 <defs><marker id="a12" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" stroke="none"/></marker></defs>
 <rect x="10" y="100" width="90" height="50" rx="8" fill="var(--fig-soft)"/><text x="55" y="122" text-anchor="middle" fill="currentColor" stroke="none">Client</text><text x="55" y="140" text-anchor="middle" fill="currentColor" stroke="none">JSON</text>
 <rect x="130" y="40" width="480" height="170" rx="10" stroke-dasharray="4 4"/><text x="370" y="60" text-anchor="middle" fill="currentColor" stroke="none">FastAPI service (one process, model loaded at start-up)</text>
-<rect x="150" y="100" width="100" height="50" rx="8" fill="var(--fig-accent)"/><text x="200" y="122" text-anchor="middle" fill="currentColor" stroke="none">Validate</text><text x="200" y="140" text-anchor="middle" fill="currentColor" stroke="none">schema</text>
+<rect x="150" y="100" width="100" height="50" rx="8" fill="var(--fig-accent)"/><text x="200" y="122" text-anchor="middle" fill="#fff" stroke="none">Validate</text><text x="200" y="140" text-anchor="middle" fill="#fff" stroke="none">schema</text>
 <rect x="280" y="100" width="100" height="50" rx="8" fill="var(--fig-soft)"/><text x="330" y="122" text-anchor="middle" fill="currentColor" stroke="none">features.py</text><text x="330" y="140" text-anchor="middle" fill="currentColor" stroke="none">shared</text>
 <rect x="410" y="100" width="80" height="50" rx="8" fill="var(--fig-soft)"/><text x="450" y="130" text-anchor="middle" fill="currentColor" stroke="none">Model</text>
 <rect x="515" y="100" width="85" height="50" rx="8" fill="var(--fig-soft)"/><text x="557" y="122" text-anchor="middle" fill="currentColor" stroke="none">200 risk</text><text x="557" y="140" text-anchor="middle" fill="currentColor" stroke="none">+ version</text>
@@ -596,7 +596,7 @@ print('All tests passed!')
       'Design a monitoring plan that covers service health, data quality, drift, predictions, delayed performance and business outcomes',
     ],
     prerequisites: ['mle-1-1', 'mle-1-2'],
-    visual: 'drift',
+    visual: 'drift', visualAt: 2,
     sections: [
       { h: 'Models decay quietly', md: `A model is a compressed summary of the world as it was when the training data was collected. The world keeps moving. Customers change habits, competitors change prices, a hospital replaces its scanners, a lab switches assay, a new fraud pattern spreads. The model keeps answering as if nothing happened.
 
@@ -928,7 +928,7 @@ Bit-for-bit identical results are the goal on CPU for classical models and are u
 <rect x="20" y="130" width="200" height="40" rx="8" fill="var(--fig-soft)"/><text x="120" y="155" text-anchor="middle" fill="currentColor" stroke="none">config: canonical hash</text>
 <rect x="20" y="185" width="200" height="40" rx="8" fill="var(--fig-soft)"/><text x="120" y="210" text-anchor="middle" fill="currentColor" stroke="none">environment: lockfile, image</text>
 <rect x="20" y="240" width="200" height="40" rx="8" fill="var(--fig-soft)"/><text x="120" y="265" text-anchor="middle" fill="currentColor" stroke="none">seed: 42</text>
-<rect x="300" y="115" width="130" height="60" rx="10" fill="var(--fig-accent)"/><text x="365" y="141" text-anchor="middle" fill="currentColor" stroke="none">training run</text><text x="365" y="160" text-anchor="middle" fill="currentColor" stroke="none">T( c, d, θ, e, s )</text>
+<rect x="300" y="115" width="130" height="60" rx="10" fill="var(--fig-accent)"/><text x="365" y="141" text-anchor="middle" fill="#fff" stroke="none">training run</text><text x="365" y="160" text-anchor="middle" fill="#fff" stroke="none">T( c, d, θ, e, s )</text>
 <line x1="220" y1="40" x2="298" y2="125" marker-end="url(#a14)"/><line x1="220" y1="95" x2="298" y2="135" marker-end="url(#a14)"/><line x1="220" y1="150" x2="298" y2="145" marker-end="url(#a14)"/><line x1="220" y1="205" x2="298" y2="155" marker-end="url(#a14)"/><line x1="220" y1="260" x2="298" y2="165" marker-end="url(#a14)"/>
 <line x1="430" y1="145" x2="478" y2="145" marker-end="url(#a14)"/>
 <rect x="480" y="95" width="145" height="100" rx="10" fill="var(--fig-accent-2)"/><text x="552" y="122" text-anchor="middle" fill="currentColor" stroke="none">model artefact</text><text x="552" y="145" text-anchor="middle" fill="currentColor" stroke="none">+ metadata.json</text><text x="552" y="168" text-anchor="middle" fill="currentColor" stroke="none">run_id = hash(c, d, θ)</text>

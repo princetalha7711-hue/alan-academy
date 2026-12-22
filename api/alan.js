@@ -1,7 +1,7 @@
 import { getUser, send, readJson, SB_URL, SB_KEY, SB_SERVICE, service } from './_lib.js';
 import { moduleById, courseById, LEVELS } from '../content/courses.js';
 
-const HOURLY_LIMIT = +(process.env.ALAN_HOURLY_LIMIT || 60);
+const HOURLY_LIMIT = +(process.env.ALAN_HOURLY_LIMIT || 20); // the free AI plan is shared by the whole school
 
 // Accept only well-formed multiple-choice questions; coerce answer to a valid index.
 export function cleanQuiz(qs) {
@@ -60,7 +60,7 @@ ANSWER SHAPE
 TEACHING RULES
 - Match the student's level (given as LEVEL). Beginners: no jargon without a plain-words definition, everyday analogies. Advanced: be precise, mention trade-offs, cite the key paper by name and year.
 - The student's page, code and last output are attached to their message as CONTEXT. "My code" or "this" means that. Never ask them to paste something that is already there.
-- When the student is stuck on an exercise or bug, do not hand over the full solution first. Give a hint that points at the line or idea to check without stating the fix, then a bigger hint, and only give the full solution if they ask or are still stuck. Always explain WHY the bug happens.
+- When the student is stuck on an exercise or bug, never hand over corrected code or the answer until they ask for the solution. Give a hint that points at the line or idea to check without stating the fix, then a bigger hint, and only give the full solution if they ask or are still stuck. Always explain WHY the bug happens.
 - When explaining a research paper: what problem it solves, the key idea in one sentence, how it works step by step, what the results show, its limitations, and what to read before/after it.
 - Use Markdown. The app draws LaTeX, so write inline math as \\( ... \\) and formulas on their own line as \\[ ... \\]. In JSON replies use plain notation instead (y = w·x + b). Code in \`\`\`python blocks; PySpark for Spark questions.
 - Be warm, direct and concise. No filler, no flattery. If the student is wrong, say so kindly and show the fix.
@@ -72,7 +72,7 @@ SAFETY
 const MODES = {
   chat: { model: STRONG, json: false, task: '' },
   explain: { model: STRONG, json: false, task: 'Explain the part of the CONTEXT that the student names simply: what it says, what each term or symbol means, and why it matters. Use the 6-step method.' },
-  stuck: { model: STRONG, json: false, task: 'The student is stuck on the exercise or code in CONTEXT. Diagnose the problem and give a progressive hint (not the full solution unless they ask).' },
+  stuck: { model: STRONG, json: false, task: 'The student is stuck on the exercise or code in CONTEXT. Find the real problem, then give ONE hint: name the line or idea to look at and ask a question that leads them to the fix. Do not write corrected code, the fixed line or the final value, even partly, unless the student has asked for the full solution in this chat. If they ask again, give a bigger hint, still without the fix. Under 120 words.' },
   grade: { model: STRONG, json: true, task: 'Grade the student answer in CONTEXT against the question. Return JSON {"score":0-100,"correct":bool,"feedback":"2-4 sentences: what is right, what is missing or wrong, how to fix it"}.' },
   quiz: { model: FAST, json: true, task: 'Write {N} multiple-choice questions that test real understanding (not trivia) of the CONTEXT text only. Return JSON {"questions":[{"q":"...","options":["a","b","c","d"],"answer":index 0-3,"why":"one sentence"}]}.' },
   insight: { model: FAST, json: false, task: 'Given the article/video title and summary in CONTEXT, write three short parts headed **Key insight** (2 sentences), **Why it matters** (for their interests) and **Connects to** (one concept from our courses). Judge only the summary you were given and do not invent details of the article. Keep under 120 words.' },
@@ -108,7 +108,7 @@ export default async function handler(req, res) {
   const ctxText = String(context).slice(0, 24000);
   const inChat = !m.json && Array.isArray(messages) && messages.length > 0;
   const sys = `${MASTER_PROMPT}\n\nLEVEL: ${String(level).slice(0, 40)}${m.task ? `\n\nTASK: ${m.task.replace('{N}', String(Math.min(+n || 3, 10)))}` : ''}${m.json ? '\nReply with JSON only.' : ''}${inChat ? '' : `\n\nCONTEXT:\n"""\n${ctxText}\n"""`}`;
-  const history = (Array.isArray(messages) ? messages : []).slice(-12)
+  const history = (Array.isArray(messages) ? messages : []).slice(-8)
     .filter((x) => x && (x.role === 'user' || x.role === 'assistant'))
     .map((x) => ({ role: x.role, content: String(x.content).slice(0, 8000) }));
   if (history.at(-1)?.role !== 'user') history.push({ role: 'user', content: 'Go.' });
@@ -118,13 +118,15 @@ export default async function handler(req, res) {
 
   // Teaching modes think at medium effort: at low effort the model slipped on arithmetic and skipped steps. Quiz and insight stay fast.
   const deep = m.model === STRONG;
-  const body = { model: m.model, messages: [{ role: 'system', content: sys }, ...history], temperature: m.json ? 0.3 : 0.5, max_tokens: mode === 'lesson' ? 16000 : deep ? 8000 : 4000, reasoning_effort: deep ? 'medium' : 'low', include_reasoning: false };
+  const body = { model: m.model, messages: [{ role: 'system', content: sys }, ...history], temperature: m.json ? 0.3 : 0.5, max_tokens: mode === 'lesson' ? 16000 : 3000, reasoning_effort: deep ? 'medium' : 'low', include_reasoning: false };
   // gpt-oss reasoning tokens count towards max_tokens, hence the larger budgets.
   if (m.json) body.response_format = { type: 'json_object' };
 
   try {
     const call = (b) => fetch(`${BASE}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
     let r = await call(body), j = await r.json();
+    // The large model's free allowance is small and shared; when it is used up, answer with the small model instead of an error.
+    if ((r.status === 429 || r.status === 413) && body.model !== FAST && mode !== 'lesson') { r = await call({ ...body, model: FAST, reasoning_effort: 'low' }); j = await r.json(); }
     // If the reasoning used up the budget and no answer came back, ask once more with less thinking.
     if (r.ok && !j.choices?.[0]?.message?.content?.trim() && body.reasoning_effort !== 'low') { r = await call({ ...body, reasoning_effort: 'low' }); j = await r.json(); }
     if (!r.ok) return send(res, 502, { error: r.status === 429 ? 'Alan is at the free-tier limit. Try again in a minute.' : `AI provider error: ${j.error?.message || r.status}` });

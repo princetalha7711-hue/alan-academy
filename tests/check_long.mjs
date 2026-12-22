@@ -42,6 +42,7 @@ async function checkLessons(file) {
     if (!(total >= 1800)) bad(`${w}: only ${total} words (need >= 1800)`);
     if (!(L.objectives?.length >= 3)) bad(`${w}: objectives`);
     if (L.visual && !VISUALS.has(L.visual)) bad(`${w}: unknown visual ${L.visual}`);
+    if (L.visualAt != null && !(Number.isInteger(L.visualAt) && L.visualAt >= 0 && L.visualAt < L.sections.length)) bad(`${w}: visualAt ${L.visualAt} is not a section`);
     const checks = L.sections.filter((s) => s.check); if (checks.length < 3) bad(`${w}: needs >= 3 section checks`);
     checks.forEach((s) => qOk(s.check, `${w} check`));
     const figs = L.sections.filter((s) => s.figure); if (!figs.length) bad(`${w}: needs >= 1 figure`);
