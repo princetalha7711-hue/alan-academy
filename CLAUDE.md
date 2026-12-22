@@ -155,6 +155,11 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v14, bulk upload): choose or drop many PDFs at once (`bulkSheet` in js/app.js). Titles come from file names with download-site
+  tags, ISBNs and copy numbers removed (`titleFromFile`); type and level are shared, title and track are per file; files upload one after
+  another with a per-file result and a total. Admins can share the whole batch with every student. Shared books also appear in a
+  "School library" list at the top of the Books tab. The owner said he holds licences for his books; files from the pirated GitHub
+  collections are still never fetched or hosted by us.
 - 2026-12-22 (v13, Observatory look): the owner rejected v12's bright palette and chose "Option A · Observatory" from six mockups.
   Tokens: navy #0A1A33 ink and night panels, teal #0D8A7E accent, gold #F2B23D actions, cool paper #F4F6F9; every track uses the
   same teal (`--t-*`), the covers carry each track's identity. Covers: glowing 3D maths on navy, drawn by tests/build_covers.py
