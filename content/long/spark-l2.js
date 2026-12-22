@@ -860,7 +860,7 @@ The scoring job became two lines: load the PipelineModel, transform the batch. O
       'Leaving StringIndexer at handleInvalid="error" in production, so the first new category stops the scoring job.',
     ],
     interview: [
-      { q: 'What is the difference between a Transformer and an Estimator in Spark ML?', a: 'A Transformer maps a DataFrame to a DataFrame with transform and has no learned state, for example VectorAssembler. An Estimator has fit, which learns from a DataFrame and returns a Model, and that Model is a Transformer, for example StandardScaler returning a StandardScalerModel with the means and standard deviations. A Pipeline is an Estimator whose fit returns a PipelineModel of fitted Transformers.' },
+      { q: 'What is the difference between a Transformer and an Estimator in Spark ML?', a: 'A Transformer maps a DataFrame to a DataFrame with transform. Some apply a fixed rule, such as VectorAssembler; others are fitted Models that carry learned numbers. An Estimator has fit, which learns from a DataFrame and returns a Model, and that Model is a Transformer, for example StandardScaler returning a StandardScalerModel with the means and standard deviations. A Pipeline is an Estimator whose fit returns a PipelineModel of fitted Transformers.' },
       { q: 'How many models does CrossValidator train for a grid of 12 combinations and 5 folds?', a: 'Twelve times five, 60 fits for evaluation, plus one refit of the best combination on the full training input, so 61. Each fit is the full pipeline if the pipeline is the estimator, which is what you want so preprocessing is refitted inside each fold.' },
       { q: 'Why put preprocessing inside the pipeline instead of doing it once beforehand?', a: 'Two reasons. Leakage: statistics like means, medians or category vocabularies computed on all data let validation and test rows influence training features, which inflates the evaluation. Consistency: the fitted PipelineModel applies exactly the same frozen statistics at scoring time, which prevents train/serve skew.' },
       { q: 'When would you use TrainValidationSplit instead of CrossValidator?', a: 'When the data is large enough that a single validation split gives a stable estimate, or when each fit is expensive. It trains each combination once instead of k times, so a 6-combination grid costs 7 fits rather than 19 with 3 folds. With small data or noisy metrics, cross-validation is more reliable.' },
@@ -901,7 +901,7 @@ The scoring job became two lines: load the PipelineModel, transform the batch. O
       type: 'code',
       prompt: `PySpark and MLlib do not run in the browser. You will build the same design with scikit-learn, whose Pipeline API MLlib copied. **X_train, X_test, y_train, y_test** hold a synthetic 30-day readmission dataset (numeric columns in **NUMERIC**, the ward name in **CATEGORICAL**).
 
-1. Write **build_pipeline()** returning an unfitted sklearn **Pipeline** with two steps named **"prep"** and **"clf"**:
+1. Write **build_pipeline()** returning an unfitted sklearn **Pipeline** with two steps named **"prep"** and **"clf"** (inside the ColumnTransformer, name the numeric part **"num"**; the tests look for it):
    - "prep": a ColumnTransformer that applies StandardScaler to NUMERIC (mirrors VectorAssembler + StandardScaler(withMean=True)) and OneHotEncoder(handle_unknown="ignore") to CATEGORICAL (mirrors StringIndexer(handleInvalid="keep") + OneHotEncoder).
    - "clf": LogisticRegression(max_iter=1000) (mirrors LogisticRegression).
 2. Write **tune(pipe, X, y)** returning a **fitted GridSearchCV** over clf__C in [0.01, 0.1, 1.0, 10.0], with cv=3 and scoring="roc_auc". This mirrors ParamGridBuilder + CrossValidator(numFolds=3, evaluator=BinaryClassificationEvaluator()).
@@ -1045,7 +1045,7 @@ encoder = OneHotEncoder(inputCols=["ward_idx", "discharge_idx"],
                         dropLast=True, handleInvalid="keep")
 ~~~
 
-With handleInvalid="keep" on the indexer, unseen labels already arrive as an extra index; the encoder's own handleInvalid="keep" makes it accept that index as an additional category rather than failing.
+With handleInvalid="keep" on the indexer, unseen labels already arrive as an extra index; the encoder's own handleInvalid="keep" makes it accept that index as an additional category rather than failing. That extra category is now the last one, so it is the one dropLast removes: unseen wards become the all-zero vector, and all four real wards keep a column (ER is [1, 0, 0, 0], MATERNITY is [0, 0, 0, 1]).
 
 With regularised models (a non-zero regParam), collinearity no longer prevents a unique solution, so dropLast matters less, but keeping the default is still the clearest choice for interpretation.`,
         check: { q: 'A column has 5 categories and OneHotEncoder uses dropLast=True. The category with index 4 is encoded as:',
@@ -1187,13 +1187,13 @@ After the fix the offline AUC fell to 0.74 and the next two months of live outco
     mistakes: [
       'Feeding StringIndexer output directly to a linear model. Indices are arbitrary codes; one-hot encode them, or use a tree model that reads the categorical metadata.',
       'Leaving handleInvalid="error" on StringIndexer in a scoring job, so the first unseen category stops it. Use "keep" and monitor the unseen bucket.',
-      'Forgetting that dropLast makes the least frequent category the reference level, then misreading coefficients.',
+      'Forgetting which category dropLast removes. With the default handleInvalid="error" it is the least frequent category; with handleInvalid="keep" it is the extra unseen bucket, so every real category keeps its own column. Check the vector sizes before reading coefficients.',
       'Computing history features with a groupBy over all time and joining them back, which leaks future events. Use range windows that end before the prediction time.',
       'Imputing without an indicator column, which throws away the signal that a value was missing.',
       'One-hot encoding very high-cardinality columns without grouping rare values, producing huge, unstable models and many unseen categories at scoring time.',
     ],
     interview: [
-      { q: 'How does StringIndexer assign indices by default, and why does it matter?', a: 'By descending frequency on the training data, with ties broken alphabetically, so the most common label gets 0. It matters because the mapping is learned state: a refit on new data can reorder indices, which is why the fitted model must be saved with the pipeline, and because with OneHotEncoder dropLast the least frequent label becomes the reference category.' },
+      { q: 'How does StringIndexer assign indices by default, and why does it matter?', a: 'By descending frequency on the training data, with ties broken alphabetically, so the most common label gets 0. It matters because the mapping is learned state: a refit on new data can reorder indices, which is why the fitted model must be saved with the pipeline, and because with OneHotEncoder dropLast (and the default handleInvalid) the least frequent label becomes the reference category.' },
       { q: 'Why does OneHotEncoder drop the last category by default?', a: 'With all k indicator columns present they always sum to one, which is perfectly collinear with the intercept, so an unregularised linear model has no unique solution. Dropping one makes it the reference level. With regularisation or tree models the issue is much smaller, but the default still gives interpretable coefficients.' },
       { q: 'What does (5, [0, 2], [3.0, 1.0]) mean?', a: 'A sparse vector of length 5 whose position 0 holds 3.0 and position 2 holds 1.0; every other position is 0. Sparse storage is what keeps one-hot encoding of high-cardinality columns affordable in MLlib.' },
       { q: 'How would you compute "number of admissions in the previous year" for each admission without leakage?', a: 'A window partitioned by patient, ordered by the admission timestamp cast to seconds, with rangeBetween(-365 * 86400, -1), and count over it. The range frame uses calendar time regardless of how many rows exist, and ending at -1 excludes the current admission and anything later. I would also test a sample against a direct date-filtered recomputation.' },
@@ -1224,7 +1224,7 @@ After the fix the offline AUC fell to 0.74 and the next two months of live outco
       { q: 'A feature "total claims per member" is computed with groupBy(member_id) over the full history and joined to monthly training rows. What is wrong?',
         options: ['Each row sees claims from after its own month, which leaks future information', 'groupBy cannot be used for features', 'The join will always fan out', 'Nothing, as long as the model is regularised'],
         answer: 0, why: 'A whole-history aggregate includes events after the prediction time. Use a window ending before each row\'s time.' },
-      { q: 'With OneHotEncoder(dropLast=True) after a frequencyDesc StringIndexer, which category becomes the reference level?',
+      { q: 'With OneHotEncoder(dropLast=True) and the default handleInvalid="error", after a frequencyDesc StringIndexer, which category becomes the reference level?',
         options: ['The least frequent category in training', 'The most frequent category', 'The alphabetically first category', 'A random category'],
         answer: 0, why: 'frequencyDesc gives the least frequent label the highest index, and dropLast drops the highest index.' },
       { q: 'Why might FeatureHasher be chosen over StringIndexer + OneHotEncoder for merchant ids?',

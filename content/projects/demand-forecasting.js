@@ -186,7 +186,7 @@ order = max(0, ceil(forecast × (1 + z × rel_sd) − on_hand))
 
 Write **weekly_error_sd(preds)** (standard deviation with ddof=1) and **order_quantities(week_forecast, on_hand, rel_sd, service=0.95)** returning integer orders.
 
-Then forecast the final week with a model trained on everything before 2025-06-23, assume 40 units on hand per store-item, and compare stock with actual sales. You should find rel_sd near 0.06 and every store-item covered.
+Then forecast the final week with a model trained on everything before 2025-06-23, assume 40 units on hand per store-item, and compare stock with actual sales. You should find rel_sd near 0.06 and every store-item covered in the final week. Be careful with the promise, though: across the backtest weeks this rule covers demand in only about 92% of store-weeks, not 95%, because the forecast is biased slightly low and the rule assumes it is unbiased. Adding the backtest's mean relative error to the forecast before applying the safety factor closes most of that gap; say so in your note.
 
 Three things a reviewer would raise. First, the normal approximation and 48 store-weeks are a thin basis for a safety factor; more origins or quantile models give a better estimate. Second, recorded sales are not demand: on days a shelf was empty, sales understate what customers wanted, so real systems correct for stock-outs before training. Third, the rule ignores shelf life and pack sizes, which in fresh food matter as much as the forecast.
 

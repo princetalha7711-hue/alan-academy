@@ -22,11 +22,12 @@ function py(code) {
   try { return { ok: true, out: execFileSync('python3', ['-I', f], { stdio: 'pipe', timeout: 60000 }).toString() }; }
   catch (e) { return { ok: false, out: String(e.stderr || e.message).slice(-600) }; }
 }
+let NOKEYS_NOTED = false;
 function solutionsFor(file) {
   const solFile = join(HERE, 'solutions', basename(file).replace(/\.js$/, '.py'));
   const projSol = file.includes('/projects/') ? join(HERE, 'solutions', `proj-${basename(file).replace(/\.js$/, '')}.py`) : null;
   const target = projSol || solFile;
-  if (!existsSync(target)) { bad(`missing solutions file ${target}`); return {}; }
+  if (!existsSync(target)) { if (!NOKEYS_NOTED) { console.log('note: answer keys not found (public copy), skipping solution runs'); NOKEYS_NOTED = true; } return null; }
   return JSON.parse(execFileSync('python3', ['-c', 'import json,runpy,sys; print(json.dumps(runpy.run_path(sys.argv[1])["SOL"]))', target]).toString());
 }
 
@@ -56,9 +57,9 @@ async function checkLessons(file) {
     const P = L.practice;
     if (!P || !['code', 'written'].includes(P.type)) bad(`${w}: practice type`);
     else if (P.type === 'code') {
-      if (!SOL[id]) bad(`${w}: no reference solution`);
+      if (SOL && !SOL[id]) bad(`${w}: no reference solution`);
       else {
-        const good = py(`${P.setup || ''}\n${SOL[id]}\n${P.tests}`); if (!good.ok || !good.out.includes('All tests passed')) bad(`${w}: solution fails tests: ${good.out}`);
+        if (SOL) { const good = py(`${P.setup || ''}\n${SOL[id]}\n${P.tests}`); if (!good.ok || !good.out.includes('All tests passed')) bad(`${w}: solution fails tests: ${good.out}`); }
         const st = py(`${P.setup || ''}\n${P.starter}\n${P.tests}`); if (st.ok) bad(`${w}: starter passes tests (tests too weak)`);
       }
     } else if (!(P.rubric?.length >= 3)) bad(`${w}: written practice needs rubric`);
@@ -75,6 +76,7 @@ async function checkProject(file) {
   let prev = '';
   p.steps.forEach((s, i) => {
     const key = `${p.id}:${i + 1}`;
+    if (!SOL) { if (!s.tests || !s.starter) bad(`${key}: needs starter and tests`); return; } // later steps need earlier solutions to run
     if (!SOL[key]) { bad(`${key}: no solution`); return; }
     const good = py(`${s.setup || ''}\n${prev}\n${SOL[key]}\n${s.tests}`); if (!good.ok || !good.out.includes('All tests passed')) bad(`${key}: solution fails: ${good.out}`);
     const st = py(`${s.setup || ''}\n${prev}\n${s.starter}\n${s.tests}`); if (st.ok) bad(`${key}: starter passes tests`);

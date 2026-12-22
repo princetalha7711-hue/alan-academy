@@ -47,7 +47,16 @@ const DOMAINS = {
 };
 
 const pick = (s, tag) => (s.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i')) || [])[1] || '';
-const clean = (s) => s.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', rsquo: '\u2019', lsquo: '\u2018', rdquo: '\u201d', ldquo: '\u201c', mdash: '\u2014', ndash: '\u2013', hellip: '\u2026' };
+// Feeds often escape twice (&amp;#x2019;), so decode until nothing changes.
+export function decode(t) {
+  for (let i = 0; i < 3; i++) {
+    const n = t.replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(+d)).replace(/&([a-z]+);/gi, (m, k) => NAMED[k.toLowerCase()] ?? m);
+    if (n === t) break; t = n;
+  }
+  return t;
+}
+const clean = (s) => decode(s.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
 function parse(xml, source, kind, topical) {
   const blocks = xml.match(/<(item|entry)[\s>][\s\S]*?<\/\1>/g) || [];
@@ -57,20 +66,33 @@ function parse(xml, source, kind, topical) {
     const summary = clean(pick(b, 'description') || pick(b, 'media:description') || pick(b, 'summary') || pick(b, 'content')).slice(0, 400);
     const date = clean(pick(b, 'pubDate') || pick(b, 'published') || pick(b, 'updated') || pick(b, 'dc:date'));
     const vid = (b.match(/<yt:videoId>([^<]+)</) || [])[1];
-    const text = `${title} ${summary} ${source}`;
+    const text = `${title} ${summary}`; // not the source name: "Towards Data Science" alone is not a topic
     const tags = Object.keys(DOMAINS).filter((k) => DOMAINS[k].test(text));
     return { title, link, summary, date: Date.parse(date) || 0, source, kind, tags, videoId: vid, build: kind === 'video' && BUILD.test(title) };
   }).filter((x) => x.title && /^https?:/.test(x.link) && (!topical || x.tags.length));
 }
 
+const PER_SOURCE = 6, MEDIUM_TOTAL = 12, TTL = 30 * 60000;
+let cache = null; // per warm function instance; the CDN caches too (see Cache-Control below)
 export default async function handler(req, res) {
+  if (cache && Date.now() - cache.at < TTL) { res.setHeader('Cache-Control', 's-maxage=3600, stale-while-revalidate=86400'); return send(res, 200, cache.body); }
   const results = await Promise.allSettled(FEEDS.map(async ([name, kind, url, topical]) => {
     const r = await fetch(url, { headers: { 'User-Agent': 'AlanAcademy/1.0 (RSS reader)' }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(r.status);
     return parse(await r.text(), name, kind, topical);
   }));
-  const items = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).sort((a, b) => b.date - a.date);
+  // Newest first, but no single source (or Medium as a whole) may crowd out the universities and channels.
+  const seen = new Set(), per = new Map(); let medium = 0;
+  const items = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).sort((a, b) => b.date - a.date).filter((x) => {
+    const key = x.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (seen.has(key) || seen.has(x.link)) return false;
+    const n = per.get(x.source) || 0, isMed = /medium|towards data science/i.test(x.source);
+    if (n >= PER_SOURCE || (isMed && medium >= MEDIUM_TOTAL)) return false;
+    seen.add(key); seen.add(x.link); per.set(x.source, n + 1); if (isMed) medium++;
+    return true;
+  });
   const sources = FEEDS.map(([name], i) => ({ name, ok: results[i].status === 'fulfilled', count: results[i].value?.length || 0 }));
+  cache = { at: Date.now(), body: { items, sources } };
   res.setHeader('Cache-Control', 's-maxage=3600, stale-while-revalidate=86400');
   send(res, 200, { items, sources });
 }

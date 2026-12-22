@@ -100,7 +100,7 @@ r = srm_check(int(counts['control']), int(counts['treatment']))
 assert abs(r['chi2'] - 1.5552) < 1e-4, r
 assert abs(r['p_value'] - 0.2124) < 1e-3 and r['srm'] is False
 b = srm_check(15400, 14600)
-assert abs(b['chi2'] - 21.3333) < 1e-3 and b['p_value'] < 1e-5 and b['srm'] is True
+assert abs(b['chi2'] - 21.3333) < 1e-3 and b['p_value'] < 1e-5 and bool(b['srm']) is True
 u = srm_check(9000, 1000, expected_share=0.1)
 assert u['chi2'] < 1e-9 and u['srm'] is False
 print('All tests passed!')
@@ -157,7 +157,7 @@ assert abs(r['diff'] - 1.5) < 1e-12 and abs(r['se'] - np.sqrt(5 / 3 / 4 + 2.5 / 
 c, t = DF[DF.group == 'control'], DF[DF.group == 'treatment']
 g = guardrail_check(c.load_ms, t.load_ms)
 assert abs(g['diff'] - 12.72) < 0.01 and abs(g['limit'] - 24.763) < 0.01, g
-assert g['ci'][0] > 0 and g['ci'][1] < g['limit'] and g['passes'] is True
+assert g['ci'][0] > 0 and g['ci'][1] < g['limit'] and bool(g['passes']) is True
 assert guardrail_check(c.load_ms, t.load_ms, margin_rel=0.01)['passes'] is False
 print('All tests passed!')
 `,

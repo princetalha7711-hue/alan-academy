@@ -11,6 +11,9 @@ export default async function handler(req, res) {
     const arxiv = body?.arxiv;
     if (!/^\d{4}\.\d{4,5}$/.test(arxiv || '')) return send(res, 400, { error: 'Bad arXiv id' });
 
+    const used = await fetch(`${SB_URL}/rest/v1/rpc/bump_usage`, { method: 'POST', headers: { apikey: SB_KEY, Authorization: `Bearer ${user.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_kind: 'import' }) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (typeof used !== 'number') return send(res, 503, { error: 'Could not check your usage just now. Please try again.' });
+    if (used > +(process.env.ALAN_HOURLY_LIMIT || 60)) return send(res, 429, { error: 'Too many papers opened this hour. Please try again later.' });
     const path = `arxiv/${arxiv}.pdf`;
     const exists = await fetch(`${SB_URL}/storage/v1/object/info/library/${path}`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${user.token}` } });
     if (exists.ok) return send(res, 200, { path, cached: true });

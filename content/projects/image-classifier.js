@@ -243,7 +243,7 @@ got = [predict_digit(m, X_test[i] * 16)['label'] for i in range(50)]
 assert got == list(expected[:50]), 'round trip must not change predictions'
 r = predict_digit(m, (X_test[0] * 16).reshape(8, 8).tolist())
 assert r['label'] == expected[0] and r['version'] == '2.1.0' and 0 < r['confidence'] <= 1
-assert predict_digit(m, X_test[0] * 16, review_below=1.01)['needs_review'] is True
+assert bool(predict_digit(m, X_test[0] * 16, review_below=1.01)['needs_review']) is True
 for bad in [np.zeros(63), np.full(64, np.nan), np.full(64, 20.0), -np.ones(64), np.zeros((4, 16))]:
     try:
         predict_digit(m, bad); raise AssertionError(f'should reject {bad.shape}')

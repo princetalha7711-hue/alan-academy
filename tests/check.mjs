@@ -1,4 +1,5 @@
 // Offline checks: content integrity + every code exercise passes with its reference solution.
+import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,15 +28,20 @@ for (const [id, l] of Object.entries(L)) {
 for (const item of LIBRARY) ok(/^\d{4}\.\d{4,5}$/.test(item.arxiv) && ids.has(item.after), `library ${item.title}`);
 
 const dir = mkdtempSync(join(tmpdir(), 'aa-'));
-const sols = execFileSync('python3', ['-c', `import json,sys; sys.path.insert(0,sys.argv[1]); from solutions import SOL; print(json.dumps(SOL))`, HERE]).toString();
-const SOL = JSON.parse(sols);
+// The answer key (tests/solutions.py) is kept out of the public repo. Without it, the
+// structure checks and "starter must fail" checks still run; only "solution passes" is skipped.
+const KEYS = existsSync(join(HERE, 'solutions.py'));
+const SOL = KEYS ? JSON.parse(execFileSync('python3', ['-c', `import json,sys; sys.path.insert(0,sys.argv[1]); from solutions import SOL; print(json.dumps(SOL))`, HERE]).toString()) : null;
+if (!KEYS) console.log('note: tests/solutions.py not found (public copy), skipping "solution passes" checks');
 for (const [id, l] of Object.entries(L)) {
   if (l.practice?.type !== 'code') continue;
-  ok(SOL[id], `solution exists for ${id}`);
   const f = join(dir, `${id}.py`);
-  writeFileSync(f, `${l.practice.setup || ''}\n${SOL[id] || ''}\n${l.practice.tests}\n`);
-  try { const out = execFileSync('python3', ['-I', f]).toString(); ok(out.includes('All tests passed'), `${id} tests pass`); }
-  catch (e) { ok(false, `${id} tests pass: ${e.stderr}`); }
+  if (SOL) {
+    ok(SOL[id], `solution exists for ${id}`);
+    writeFileSync(f, `${l.practice.setup || ''}\n${SOL[id] || ''}\n${l.practice.tests}\n`);
+    try { const out = execFileSync('python3', ['-I', f]).toString(); ok(out.includes('All tests passed'), `${id} tests pass`); }
+    catch (e) { ok(false, `${id} tests pass: ${e.stderr}`); }
+  }
   // starter code alone must NOT pass (tests actually test something)
   writeFileSync(f, `${l.practice.setup || ''}\n${l.practice.starter}\n${l.practice.tests}\n`);
   try { execFileSync('python3', ['-I', f], { stdio: 'pipe' }); ok(false, `${id} starter should fail`); } catch { /* expected */ }

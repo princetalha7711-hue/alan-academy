@@ -5,7 +5,7 @@ so the next person (or Claude/Codex/another agent) can keep going without re-der
 Update the **Changelog** and **Lessons learned** sections every time you change the app.
 
 ## What it is
-A web + phone (installable PWA) learning app for five courses, beginner → master:
+A web + phone (installable PWA) learning app for six tracks (122 modules), beginner → master:
 Data Science & Analysis, AI, Machine Learning, Deep Learning, ML Engineering, Apache Spark. Students sign in with
 username + password, study interactive lessons, run Python in the browser, read books/papers
 inside the app with page-by-page understanding checks, get personalised articles/videos, analyse
@@ -23,9 +23,10 @@ pages read; time/activity tracking designed to be extended (webcam attention lat
 - **Frontend**: vanilla JS hash router in `js/app.js` (all screens), `js/visuals.js` (18 interactive
   canvas/SVG concept visuals), `js/reader.js` (pdf.js, vendored in jsDelivr CDN), `js/py.js`
   (Pyodide in a Web Worker so infinite loops can be killed), `styles.css` (design tokens at top).
-- **Content**: `content/courses.js` (full 5×5-level syllabus map, 102 modules),
-  `content/lessons-a.js` + `lessons-b.js` (18 hand-written interactive lessons),
-  `content/library.js` (32 open-access books/papers on arXiv, ordered by level).
+- **Content**: `content/courses.js` (6 tracks × 5 levels, 122 modules), `content/long/<course>-l<level>.js`
+  (50 long-form lessons, levels 1–2), `content/projects/` (25 projects), `content/library.js` (70 papers/books),
+  `content/research.js` (paper map, researcher questions, university courses). `content/lessons-a.js` + `lessons-b.js`
+  are the old v1 lessons: no longer loaded by the app, kept only for tests/harness.
   Modules without a hand-written lesson are drafted by Alan on first open and cached in
   `generated_lessons` for everyone (marked "Alan-drafted" in the UI).
 - **Backend**: Supabase (Postgres + Auth + Storage). Schema + RLS in `supabase/schema.sql`.
@@ -33,8 +34,9 @@ pages read; time/activity tracking designed to be extended (webcam attention lat
   email `<username>@users.alan-academy.app` (never mailed).
 - **Serverless** (Vercel, `api/`, no npm deps): `alan.js` (LLM proxy + master prompt + modes),
   `import.js` (downloads an arXiv PDF once into the `library` bucket), `feed.js` (RSS aggregator).
-- **AI**: any OpenAI-compatible endpoint. Default free Groq: `llama-3.3-70b-versatile` (strong)
-  and `llama-3.1-8b-instant` (fast: quizzes, insights). Set via env vars.
+- **AI**: any OpenAI-compatible endpoint. Default Groq: `openai/gpt-oss-120b` (strong) and `openai/gpt-oss-20b` (fast).
+  Groq shut down the Llama 3.x models on 16 Aug 2026. gpt-oss reasons before answering and the reasoning counts
+  toward max_tokens, so budgets are 4,000 (16,000 for lessons) with reasoning_effort low (medium for lessons).
 
 ## Environment variables (Vercel)
 | name | value |
@@ -111,6 +113,16 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 6. Run the code editor upgrade (CodeMirror) if students ask for syntax highlighting.
 
 ## Lessons learned
+- Supabase query builders do nothing until awaited. Every write goes through `persist()` in js/app.js (runs, retries once,
+  warns on failure); success messages appear only after the save succeeded. Never call sb.from(...).upsert() bare.
+- AI model names expire: check Groq's deprecations page before assuming a model exists; keep defaults in api/alan.js current.
+- Quizzes: options are shuffled with the right answers spread evenly over positions (`mixAll`), so no letter passes a quiz.
+- Lesson drafting prompts are built on the server from the lesson id; never trust prompt text from the browser for shared content.
+  AI drawings pass an allow-list (js/svg.js, used by server and browser).
+- vercel.json sets a Content-Security-Policy. Inline onclick handlers are blocked: use `data-reload` or bind in JS.
+  New outside hosts (CDNs, images) must be added to the policy.
+- Local browser tests: block service workers (Playwright `service_workers='block'`), or the SW fetches real CDN files.
+- Tests run without the answer keys (public copy): `node tests/check.mjs` and check_long skip only "solution passes" checks.
 - Never let Alan invent citations: research mode may only name papers passed in as KNOWN FOLLOW-UPS; every curated follow-up must be a
   real paper whose own text says what question it answers. Add new RESEARCH_Q entries only after checking both papers.
 - Paid books stay out of the app (copyright); only free editions link out and arXiv-hosted books open in the reader.
@@ -138,6 +150,19 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v5, audit fixes, audit scored v4 49/100): Alan on gpt-oss models (C1); reading progress, video quiz and all writes
+  actually saved via persist() (C2, H4); ds-1-4 overbooking 87% and bootstrap quiz corrected (C3); quizzes balanced-shuffled (H2);
+  lesson/project/lab code stored per user in Supabase `user_code` and cleared from the browser on sign-out (H3, H5, M3);
+  completed lessons can't revert (DB trigger, H13); Python timeout starts after packages load (H6); lesson prompts server-side,
+  SVG allow-list (H7, M5); chats private, admin_read on chats dropped (H8); password change + admin temporary-password reset via
+  api/admin-reset.js (H9); native <dialog> modals, Escape leaves the code editor, reader text view + zoom (H10, H11); CI workflow and
+  key-less tests (H12); consent before AI use on private uploads, privacy copy names Groq (H14); lesson load failures show retry
+  (H15); unknown modes refused, usage check fails closed, imports counted (H16, M9); 11 lesson errors fixed (H17); 8 project test
+  fixes incl. churn cost model 0.20 threshold (H18); Insights entity decoding, per-source caps, cache (M16, M17, M24); CSP and
+  security headers (M15); phone search, menu links, key points, round Ask Alan (M11, M12); profile columns restricted (M22);
+  generated_lessons.created_by on delete set null (M7); student_overview excludes practice (M6). DB: supabase/003_audit_fixes.sql
+  (applied live 22 Dec). Design: removed count-up, parallax, magnetic buttons, cursor glow, marquee motion, pulsing dot, routine
+  confetti, sparkle icons, uppercase eyebrows; ease-out curve and press states per charles-polish / emil-design-eng.
 - 2026-12-22 (v4): Research papers in three tiers (Beginner/Intermediate/Advanced via `tierOf` in content/research.js); 27 verified
   follow-up papers added (70 library items). Paper map per paper (Read first / Read next / Similar; `paperMap()`), shown in the
   reader and on cards. "Think like a researcher": at curated pages (`RESEARCH_Q`, real question + the paper that answered it) or page 4

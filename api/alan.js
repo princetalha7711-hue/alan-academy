@@ -1,4 +1,5 @@
 import { getUser, send, readJson, SB_URL, SB_KEY, SB_SERVICE, service } from './_lib.js';
+import { moduleById, courseById, LEVELS } from '../content/courses.js';
 
 const HOURLY_LIMIT = +(process.env.ALAN_HOURLY_LIMIT || 60);
 
@@ -7,7 +8,8 @@ export function cleanQuiz(qs) {
   return (Array.isArray(qs) ? qs : []).map((q) => ({ q: String(q?.q || ''), options: Array.isArray(q?.options) ? q.options.map(String).slice(0, 6) : [], answer: Number(q?.answer), why: String(q?.why || '') }))
     .filter((q) => q.q && q.options.length >= 2 && Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.options.length);
 }
-const SAFE_SVG = (svg) => typeof svg === 'string' && /^<svg[\s\S]*<\/svg>$/.test(svg.trim()) && !/<script|foreignObject|href\s*=|\son\w+\s*=|javascript:/i.test(svg) && svg.length < 12000;
+import { SAFE_SVG } from '../js/svg.js';
+export { SAFE_SVG };
 const strs = (a, n, len = 600) => (Array.isArray(a) ? a : []).filter((x) => typeof x === 'string' && x.trim()).map((x) => x.slice(0, len)).slice(0, n);
 function cleanLesson(d) {
   const sections = (Array.isArray(d?.sections) ? d.sections : []).filter((s) => s && typeof s.h === 'string' && typeof s.md === 'string' && s.md.length > 40).map((s) => {
@@ -17,6 +19,8 @@ function cleanLesson(d) {
     return out;
   }).slice(0, 10);
   if (sections.length < 4) return null;
+  const quiz = cleanQuiz(d.quiz).slice(0, 8);
+  if (quiz.length < 4) return null; // a lesson without a real quiz could never be completed
   const cs = d.caseStudy && typeof d.caseStudy.md === 'string' && d.caseStudy.md.length > 100 ? { title: String(d.caseStudy.title || 'Case study').slice(0, 160), domain: String(d.caseStudy.domain || '').slice(0, 30), md: d.caseStudy.md.slice(0, 5000) } : null;
   return {
     minutes: Math.min(90, Math.max(10, Math.round(Number(d.minutes)) || 30)),
@@ -24,7 +28,7 @@ function cleanLesson(d) {
     mistakes: strs(d.mistakes, 8), keyPoints: strs(d.keyPoints, 10, 400),
     interview: (Array.isArray(d.interview) ? d.interview : []).filter((x) => x && typeof x.q === 'string' && typeof x.a === 'string').map((x) => ({ q: x.q.slice(0, 400), a: x.a.slice(0, 1500) })).slice(0, 6),
     reading: (Array.isArray(d.reading) ? d.reading : []).filter((x) => x && typeof x.title === 'string').map((x) => ({ title: x.title.slice(0, 200), by: String(x.by || '').slice(0, 160), note: String(x.note || '').slice(0, 300) })).slice(0, 4),
-    quiz: cleanQuiz(d.quiz).slice(0, 8),
+    quiz,
     practice: { type: 'written', prompt: String(d.practice || 'Explain the main idea of this lesson in your own words with an example.').slice(0, 2000) },
   };
 }
@@ -32,8 +36,9 @@ function cleanLesson(d) {
 // Any OpenAI-compatible endpoint works (Groq, Gemini's /openai endpoint, OpenRouter...).
 const BASE = process.env.LLM_BASE_URL || 'https://api.groq.com/openai/v1';
 const KEY = process.env.LLM_API_KEY;
-const STRONG = process.env.LLM_MODEL || 'llama-3.3-70b-versatile';
-const FAST = process.env.LLM_MODEL_FAST || 'llama-3.1-8b-instant';
+// Groq retired the Llama 3.x models on 16 Aug 2026; these are its recommended replacements.
+const STRONG = process.env.LLM_MODEL || 'openai/gpt-oss-120b';
+const FAST = process.env.LLM_MODEL_FAST || 'openai/gpt-oss-20b';
 
 // The master prompt: how Alan thinks and teaches. Free models get much better
 // when the method is spelled out instead of left to them.
@@ -78,18 +83,30 @@ export default async function handler(req, res) {
 
   const input = await readJson(req);
   if (!input) return send(res, 400, { error: 'Bad request.' });
-  const { mode = 'chat', messages = [], context = '', level = 'beginner', n = 3, lessonId } = input;
+  const { mode = 'chat', messages = [], n = 3, lessonId } = input;
+  let { context = '', level = 'beginner' } = input;
+  if (!Object.hasOwn(MODES, mode)) return send(res, 400, { error: 'Unknown request type.' });
+  if (mode === 'lesson') {
+    // Shared lessons are built from the syllabus on the server only; the browser cannot steer them.
+    const mod = moduleById(String(lessonId || ''));
+    if (!mod) return send(res, 400, { error: 'Unknown lesson.' });
+    const c = courseById(mod.course);
+    context = `Course: ${c.title}\nLevel ${mod.level}: ${LEVELS[mod.level - 1]}\nModule ${mod.id}: ${mod.title}\nSyllabus summary: ${mod.summary}`;
+    level = LEVELS[mod.level - 1];
+  }
   if (mode === 'lesson' && !SB_SERVICE) return send(res, 503, { error: 'Lesson drafting is not set up yet: the admin must add SUPABASE_SERVICE_ROLE_KEY in Vercel.' });
-  const used = await fetch(`${SB_URL}/rest/v1/rpc/bump_usage`, { method: 'POST', headers: { apikey: SB_KEY, Authorization: `Bearer ${user.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_kind: String(mode).slice(0, 20) }) }).then((r) => (r.ok ? r.json() : 0)).catch(() => 0);
+  const used = await fetch(`${SB_URL}/rest/v1/rpc/bump_usage`, { method: 'POST', headers: { apikey: SB_KEY, Authorization: `Bearer ${user.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_kind: mode }) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (typeof used !== 'number') return send(res, 503, { error: 'Alan could not check your usage just now. Please try again in a moment.' });
   if (used > HOURLY_LIMIT) return send(res, 429, { error: `You've asked Alan ${HOURLY_LIMIT} times this hour — take a short break and try again soon.` });
-  const m = MODES[mode] || MODES.chat;
+  const m = MODES[mode];
   const sys = `${MASTER_PROMPT}\n\nLEVEL: ${String(level).slice(0, 40)}${m.task ? `\n\nTASK: ${m.task.replace('{N}', String(Math.min(+n || 3, 10)))}` : ''}${m.json ? '\nReply with JSON only.' : ''}\n\nCONTEXT:\n"""\n${String(context).slice(0, 24000)}\n"""`;
   const history = (Array.isArray(messages) ? messages : []).slice(-12)
     .filter((x) => x && (x.role === 'user' || x.role === 'assistant'))
     .map((x) => ({ role: x.role, content: String(x.content).slice(0, 8000) }));
   if (!history.length) history.push({ role: 'user', content: 'Go.' });
 
-  const body = { model: m.model, messages: [{ role: 'system', content: sys }, ...history], temperature: m.json ? 0.3 : 0.5, max_tokens: mode === 'lesson' ? 8000 : 1500 };
+  const body = { model: m.model, messages: [{ role: 'system', content: sys }, ...history], temperature: m.json ? 0.3 : 0.5, max_tokens: mode === 'lesson' ? 16000 : 4000, reasoning_effort: mode === 'lesson' ? 'medium' : 'low', include_reasoning: false };
+  // gpt-oss reasoning tokens count towards max_tokens, hence the larger budgets.
   if (m.json) body.response_format = { type: 'json_object' };
 
   try {
@@ -97,6 +114,7 @@ export default async function handler(req, res) {
     const j = await r.json();
     if (!r.ok) return send(res, 502, { error: r.status === 429 ? 'Alan is at the free-tier limit. Try again in a minute.' : `AI provider error: ${j.error?.message || r.status}` });
     const text = j.choices?.[0]?.message?.content || '';
+    if (!text.trim()) return send(res, 502, { error: 'Alan ran out of room before answering. Please ask again, maybe a shorter question.' });
     if (!m.json) return send(res, 200, { text });
     let data;
     try { data = JSON.parse(text.replace(/^```(json)?|```$/g, '').trim()); } catch { return send(res, 502, { error: 'Alan returned malformed data, please retry.' }); }
@@ -109,7 +127,7 @@ export default async function handler(req, res) {
     if (mode === 'lesson') {
       data = cleanLesson(data);
       if (!data) return send(res, 502, { error: 'Alan produced an incomplete lesson, please retry.' });
-      if (/^[a-z]+-\d-\d$/.test(lessonId || '')) await service('/rest/v1/generated_lessons', { method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates' }, body: JSON.stringify({ lesson_id: lessonId, body: data, created_by: user.id }) });
+      await service('/rest/v1/generated_lessons', { method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates' }, body: JSON.stringify({ lesson_id: lessonId, body: data, created_by: user.id }) });
     }
     return send(res, 200, { data });
   } catch (e) {

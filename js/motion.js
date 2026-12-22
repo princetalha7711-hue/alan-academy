@@ -64,6 +64,7 @@ export function animate(root = document) {
 // Backgrounds marked data-parallax drift slower than the page.
 let parallaxEls = [];
 export function parallax(root = document) {
+  return; // removed after the 22 Dec audit: decorative motion that answered no question
   if (reduce) return;
   parallaxEls = [...root.querySelectorAll('[data-parallax]')];
 }
@@ -117,12 +118,4 @@ export function heroField(canvas) {
   return () => { cancelAnimationFrame(raf); ro.disconnect(); vis.disconnect(); };
 }
 
-// Buttons lean slightly toward the pointer.
-if (!reduce && matchMedia('(pointer: fine)').matches) {
-  addEventListener('pointermove', (e) => {
-    const b = e.target.closest?.('.btn.magnet'); if (!b) return;
-    const r = b.getBoundingClientRect();
-    b.style.transform = `translate(${((e.clientX - r.left) / r.width - 0.5) * 6}px, ${((e.clientY - r.top) / r.height - 0.5) * 6}px)`;
-  }, { passive: true });
-  addEventListener('pointerout', (e) => { const b = e.target.closest?.('.btn.magnet'); if (b && !b.contains(e.relatedTarget)) b.style.transform = ''; });
-}
+// (Removed: buttons that leaned toward the pointer. A target that moves itself slides off the cursor.)

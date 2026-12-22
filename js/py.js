@@ -11,6 +11,7 @@ self.onmessage = async (e) => {
   py.setStderr({ batched: (s) => { out += s + '\\n'; } });
   try {
     if (e.data.packages) await py.loadPackagesFromImports(e.data.code);
+    self.postMessage({ phase: 'running' }); // the time limit starts only now, after downloads
     const ns = py.globals.get('dict')();
     await py.runPythonAsync(e.data.code, { globals: ns });
     ns.destroy();
@@ -41,11 +42,17 @@ async function run(code, { timeout = 10000, onStatus = () => {}, packages = fals
   if (!worker) boot();
   onStatus('Loading Python (first run takes a few seconds)…');
   try { await readyP; } catch (e) { worker?.terminate(); worker = null; return { ok: false, out: e.message }; }
-  onStatus('Running…');
+  onStatus(packages ? 'Loading libraries (first time can take a minute on a slow connection)…' : 'Running…');
   const w = worker;
   return new Promise((res) => {
-    const t = setTimeout(() => { w.terminate(); if (worker === w) worker = null; res({ ok: false, out: `Stopped after ${timeout / 1000}s — is there an infinite loop?` }); }, timeout);
-    w.onmessage = (e) => { if (e.data.ready) return; clearTimeout(t); res(e.data); };
+    const stop = (msg) => { w.terminate(); if (worker === w) worker = null; res({ ok: false, out: msg }); };
+    // Downloads get a generous limit of their own; the run limit starts when the code itself starts.
+    let t = setTimeout(() => stop('Libraries took too long to download. Check your connection and run again.'), 180000);
+    w.onmessage = (e) => {
+      if (e.data.ready) return;
+      if (e.data.phase === 'running') { clearTimeout(t); onStatus('Running…'); t = setTimeout(() => stop(`Stopped after ${timeout / 1000}s of running. Is there an infinite loop?`), timeout); return; }
+      clearTimeout(t); res(e.data);
+    };
     w.postMessage({ code, packages });
   });
 }

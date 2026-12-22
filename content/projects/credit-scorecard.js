@@ -271,7 +271,7 @@ def fairness_report(scores, y, group, cutoff):
 s = np.array([500, 520, 540, 560, 580, 600.]); y = np.array([1, 0, 0, 0, 1, 0]); g = np.array(['A', 'A', 'A', 'B', 'B', 'B'])
 r = fairness_report(s, y, g, 530)
 assert abs(r['table'].loc['A', 'approval_rate'] - 1 / 3) < 1e-12 and r['table'].loc['B', 'approval_rate'] == 1.0
-assert abs(r['air'] - 1 / 3) < 1e-12 and r['flag'] is True
+assert abs(r['air'] - 1 / 3) < 1e-12 and bool(r['flag']) is True
 assert abs(r['eo_gap'] - 0.5) < 1e-12 and r['table'].loc['B', 'default_rate_approved'] == 1 / 3
 tr, te = split_applicants(make_applicants())
 maps = fit_woe(tr, tr['default'])

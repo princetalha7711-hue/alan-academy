@@ -65,7 +65,7 @@ The W3C standards give these ideas concrete names, and you will meet them in any
 
 - **RDF** (Resource Description Framework) is the triple data model. Each subject and predicate is identified by an IRI, a web-style identifier, so "aspirin" in your graph and "aspirin" in a partner's graph can be recognised as the same thing or deliberately kept apart.
 - **RDFS** adds a small schema vocabulary: rdf:type, rdfs:subClassOf, rdfs:subPropertyOf, rdfs:domain and rdfs:range.
-- **OWL** (Web Ontology Language) adds richer constraints based on description logic: disjoint classes, cardinality ("a prescription has exactly one prescriber"), inverse and transitive properties.
+- **OWL** (Web Ontology Language) adds richer axioms based on description logic: disjoint classes, cardinality ("a prescription has exactly one prescriber"), inverse and transitive properties. A reasoner uses these axioms to infer new facts or find contradictions; they do not reject bad data on load. For validation, RDF stores use **SHACL** shapes.
 - **SPARQL** is the query language for RDF.
 
 A second family, **property graphs** (Neo4j and its Cypher language, and the newer ISO GQL standard), lets edges carry their own attributes such as dose or start date. RDF can express the same thing with extra nodes or with RDF-star statements about statements. In practice teams pick property graphs for application data with rich edges and RDF when interoperability and formal semantics matter, as in life-sciences data sharing.
@@ -74,7 +74,7 @@ Designing an ontology is mostly a modelling exercise, not a coding one. Three qu
 
 1. **Class or individual?** Is "NSAID" a thing you will say facts about, or a category other things belong to? Here it is a class.
 2. **Property or node?** "Patient 42 takes warfarin 5 mg daily since March" has more than two participants. Model the prescription as its own node with edges to patient, drug, dose and start date. This pattern is called *reification* and it is what most real models end up needing.
-3. **What must always hold?** Write those as schema constraints so bad data is caught at load time instead of at query time.
+3. **What must always hold?** Write those as validation rules (SHACL shapes in an RDF store, or constraints in a property-graph database) so bad data is caught at load time instead of at query time.
 
 Reuse beats invention. In medicine, SNOMED CT, ICD-10 and RxNorm already exist; in business, schema.org covers products, organisations and events. A project that invents its own "Drug" class without mapping it to a standard terminology will struggle the first time it has to join with anyone else's data.`,
         check: { q: 'You need to record that a patient took metformin 500 mg twice daily from 1 March to 30 June. What is the best model?', options: ['A single triple (patient, takes, metformin) and drop the other details', 'A prescription node linked to the patient, the drug, the dose and the dates', 'A new class called Metformin500mgTwiceDaily', 'Store everything as one long string on the patient node'], answer: 1, why: 'A fact with more than two participants becomes a node of its own. That keeps each detail queryable and lets the same drug appear in many prescriptions.' } },
@@ -577,7 +577,7 @@ There is no universally right setting. Pick two or three candidates and compare 
 
 **Dense retrieval** represents text by an embedding from a neural model trained so that a question and a passage that answers it have similar vectors. It matches meaning across different words: "heart attack" finds "myocardial infarction". Dense passage retrieval (Karpukhin and colleagues, 2020) showed that such learned embeddings could beat BM25 on open-domain question answering.
 
-Both use cosine similarity, cos(q, c) = (q · c) / (‖q‖ ‖c‖), where q is the question vector, c a chunk vector, the dot is the sum of element-wise products and ‖·‖ is vector length. A three-dimensional example: q = (1, 1, 0), chunk a = (2, 1, 0), chunk b = (0, 1, 2).
+Dense retrieval scores with cosine similarity (BM25 has its own scoring formula, built from term frequencies and document length), cos(q, c) = (q · c) / (‖q‖ ‖c‖), where q is the question vector, c a chunk vector, the dot is the sum of element-wise products and ‖·‖ is vector length. A three-dimensional example: q = (1, 1, 0), chunk a = (2, 1, 0), chunk b = (0, 1, 2).
 
 - q · a = 2 + 1 + 0 = 3; ‖q‖ = √2 = 1.414; ‖a‖ = √5 = 2.236; cos = 3 / 3.162 = **0.949**.
 - q · b = 0 + 1 + 0 = 1; ‖b‖ = √5 = 2.236; cos = 1 / 3.162 = **0.316**.

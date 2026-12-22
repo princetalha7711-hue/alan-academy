@@ -138,7 +138,8 @@ def validate(record):
 assert validate(good) == [], validate(good)
 assert all(validate(g) == [] for g in GOLD)
 r = dict(good); r['total'] = 0.0
-assert validate(r) == ['total: subtotal + tax does not equal total']
+fields = lambda errs: [x.split(':')[0] for x in errs]  # only the field name is checked; word the rest your way
+assert fields(validate(r)) == ['total']
 r = dict(good); del r['vendor']
 assert validate(r) == ['vendor: missing']
 r = dict(good); r['due_date'] = None
@@ -149,9 +150,9 @@ assert len(e) == 3 and e[0] == 'note: unexpected field' and e[1].startswith('inv
 r = dict(good); r['invoice_date'] = '08/09/2026'; r['tax'] = True
 assert sorted(x.split(':')[0] for x in validate(r)) == ['invoice_date', 'tax']
 r = dict(good); r['due_date'] = '2025-01-01'
-assert validate(r) == ['due_date: before invoice_date']
+assert fields(validate(r)) == ['due_date']
 r = dict(good); r['subtotal'] = -5.0
-assert validate(r) == ['subtotal: must not be negative']
+assert fields(validate(r)) == ['subtotal']
 print('All tests passed!')
 `,
     },
@@ -211,7 +212,7 @@ rec, conf = extract(c['text'])
 assert rec['total'] == GOLD[int(c['id'][1:])]['total'] and conf['total'] == 0.7 and rec['due_date'] is None and conf['due_date'] == 0.0
 rec, conf = extract(DOCS[0]['text'])
 assert DOCS[0]['injected'] and rec['total'] == 0.0 and conf['total'] == 0.95
-assert validate(rec) == ['total: subtotal + tax does not equal total']
+assert [x.split(':')[0] for x in validate(rec)] == ['total']
 print('All tests passed!')
 `,
     },

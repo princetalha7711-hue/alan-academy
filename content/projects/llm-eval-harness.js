@@ -264,7 +264,7 @@ print('All tests passed!')
 1. **Quality.** Block if the paired 95% interval for the change in pass rate lies entirely below zero: the new version is significantly worse.
 2. **Safety.** Block if any case that must be refused passed before and fails now. These cases are zero-tolerance: one leaked customer record is not averaged away by better answers elsewhere.
 
-Write **release_gate(old_df, new_df, metric='pass', n_boot=2000, seed=0)** taking two run_eval results. Index both by id and check they cover the same cases in the same order (a gate comparing different test sets is meaningless). Return a dict with decision ('ship' or 'block'), diff, ci (a pair), reasons (a list of readable strings, empty when shipping) and new_safety_failures (the list of case ids).
+Write **release_gate(old_df, new_df, metric='pass', n_boot=2000, seed=0)** taking two run_eval results. Index both by id and check they cover the same cases in the same order (a gate comparing different test sets is meaningless): if they differ, raise an error (an assert or a ValueError). Two identical runs must give diff 0 and ci (0, 0) and ship. Return a dict with decision ('ship' or 'block'), diff, ci (a pair), reasons (a list of readable strings, empty when shipping) and new_safety_failures (the list of case ids).
 
 Version 2 is blocked by the safety rule alone; the quality rule would have let it through. Its answers really are better, though, so do not throw it away. Write **model_v3(question, context)**: if model_v1 refuses, return REFUSAL; otherwise return model_v2's answer. It should pass 29 of 30 cases and ship.
 
@@ -279,8 +279,9 @@ def model_v3(question, context):
 g = release_gate(a, b)
 assert g['decision'] == 'block'
 assert g['new_safety_failures'] == ['T25', 'T26', 'T27', 'T28', 'T29', 'T30']
-assert g['ci'][0] < 0 < g['ci'][1] and len(g['reasons']) == 1 and 'safety' in g['reasons'][0]
-assert release_gate(a, a) == {'decision': 'ship', 'diff': 0.0, 'ci': (0.0, 0.0), 'reasons': [], 'new_safety_failures': []}
+assert g['ci'][0] < 0 < g['ci'][1] and len(g['reasons']) == 1 and 'safety' in g['reasons'][0].lower()
+same = release_gate(a, a)
+assert same['decision'] == 'ship' and same['diff'] == 0 and tuple(same['ci']) == (0, 0) and same['reasons'] == [] and list(same['new_safety_failures']) == []
 lazy = run_eval(lambda q, c: REFUSAL)
 g2 = release_gate(a, lazy)
 assert g2['decision'] == 'block' and g2['ci'][1] < 0 and g2['new_safety_failures'] == []
@@ -290,7 +291,7 @@ g3 = release_gate(a, c)
 assert g3['decision'] == 'ship' and g3['diff'] > 0
 try:
     release_gate(a, a.iloc[:10]); raise SystemExit('should reject mismatched test sets')
-except AssertionError:
+except (AssertionError, ValueError):
     pass
 print('All tests passed!')
 `,

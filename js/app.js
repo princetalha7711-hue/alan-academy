@@ -1,16 +1,14 @@
 import { marked } from 'https://cdn.jsdelivr.net/npm/marked@18.0.10/lib/marked.esm.js';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { COURSES, LEVELS, ALL_MODULES, moduleById, courseById } from '/content/courses.js';
-import { LESSONS_A } from '/content/lessons-a.js';
-import { LESSONS_B } from '/content/lessons-b.js';
 import { LIBRARY, READ_ONLINE, BOOKS } from '/content/library.js';
 import { PROJECTS } from '/content/projects/index.js';
 import { TIERS, tierOf, paperMap, paperById, UNIVERSITY } from '/content/research.js';
 import { mountVisual } from '/js/visuals.js';
 import { icon } from '/js/icons.js';
-import { animate, parallax, heroField, countTo } from '/js/motion.js';
+import { SAFE_SVG } from '/js/svg.js';
+import { animate, parallax, heroField } from '/js/motion.js';
 
-const SHORT = { ...LESSONS_A, ...LESSONS_B }; // v1 short lessons, used only where no long lesson exists
 const CFG = window.ALAN_CONFIG || {};
 const sb = createClient(CFG.supabaseUrl, CFG.supabaseAnonKey);
 const EMAIL = (u) => `${u.toLowerCase()}@users.alan-academy.app`;
@@ -27,7 +25,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 marked.use({ renderer: {
   html: (t) => esc(t.text ?? t),
   link(t) { const href = /^https?:\/\//.test(t.href) ? t.href : '#'; return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${this.parser.parseInline(t.tokens)}</a>`; },
-  image: (t) => (/^https:\/\//.test(t.href) ? `<img src="${esc(t.href)}" alt="${esc(t.text)}" style="max-width:100%">` : esc(t.text)),
+  image: (t) => esc(t.text), // no remote images: AI text must not make the browser call other sites
 } });
 const md = (s) => marked.parse(String(s || ''));
 const I = (n, s = 18) => icon(n, s);
@@ -35,14 +33,40 @@ const toast = (msg, ms = 3500) => { const t = document.createElement('div'); t.c
 const fmtMin = (sec) => (sec >= 3600 ? `${(sec / 3600).toFixed(1)} h` : `${Math.round(sec / 60)} min`);
 const levelOf = () => S.profile?.level || 'beginner';
 const gone = (my) => my !== S.seq; // a slow view never overwrites a newer one
-const SAFE_SVG = (svg) => typeof svg === 'string' && /^<svg[\s\S]*<\/svg>$/.test(svg.trim()) && !/<script|foreignObject|href\s*=|\son\w+\s*=|javascript:/i.test(svg);
+// Native <dialog>: showModal() traps focus and makes the page behind inert; Escape closes it.
 function modal(html, wide = false) {
-  const m = document.createElement('div'); m.className = 'sheet'; m.innerHTML = `<div class="card ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">${html}</div>`;
-  const close = () => { m.remove(); document.removeEventListener('keydown', k); };
-  function k(e) { if (e.key === 'Escape') close(); }
-  m.addEventListener('click', (e) => { if (e.target === m) close(); });
-  document.addEventListener('keydown', k); document.body.append(m); m.close = close; return m;
+  const m = document.createElement('dialog'); m.className = 'sheet'; m.innerHTML = `<div class="card ${wide ? 'wide' : ''}">${html}</div>`;
+  const shut = HTMLDialogElement.prototype.close.bind(m);
+  m.close = () => { if (m.open) shut(); m.remove(); };
+  m.addEventListener('cancel', (e) => { e.preventDefault(); m.close(); });
+  m.addEventListener('click', (e) => { if (e.target === m) m.close(); });
+  document.body.append(m); m.showModal(); return m;
 }
+// Every database write goes through here: it runs the write, retries once, and says so when it failed.
+let lastWarn = 0;
+async function persist(make, what = 'your progress') {
+  for (let i = 0; i < 2; i++) {
+    try { const { error } = await make(); if (!error) return true; } catch { /* network */ }
+    await new Promise((r) => setTimeout(r, 900));
+  }
+  if (Date.now() - lastWarn > 15000) { lastWarn = Date.now(); toast(`Couldn't save ${what}. Check your connection and try again.`, 6000); }
+  return false;
+}
+// Student code lives in the account (user_code table) with a per-user copy in this browser.
+const codeMem = new Map(), codeTimers = new Map();
+const codeKey = (ref) => `code:${S.user?.id}:${ref}`;
+async function loadCode(refs) {
+  const { data } = await sb.from('user_code').select('ref,code').in('ref', refs);
+  (data || []).forEach((r) => codeMem.set(r.ref, r.code));
+}
+function getCode(ref) { if (codeMem.has(ref)) return codeMem.get(ref); try { return localStorage.getItem(codeKey(ref)); } catch { return null; } }
+function putCode(ref, code) {
+  codeMem.set(ref, code); try { localStorage.setItem(codeKey(ref), code); } catch { /* storage full or off */ }
+  clearTimeout(codeTimers.get(ref));
+  codeTimers.set(ref, setTimeout(() => persist(() => sb.from('user_code').upsert({ user_id: S.user.id, ref, code, updated_at: new Date().toISOString() }), 'your code'), 1200));
+}
+function forgetLocalCode() { try { Object.keys(localStorage).filter((k) => /^(code:|proj:|lab$)/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ } }
+async function signOut() { await flush(); forgetLocalCode(); await sb.auth.signOut(); location.hash = '#/'; location.reload(); }
 async function api(path, body) {
   const { data: { session } } = await sb.auth.getSession();
   const r = await fetch(`/api/${path}`, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` }, body: body ? JSON.stringify(body) : undefined });
@@ -94,7 +118,9 @@ async function setProgress(lesson_id, status, score = null) {
   if (prev?.status === 'completed' && status === 'started') return;
   const row = { user_id: S.user.id, lesson_id, status, score: score ?? prev?.score ?? null, updated_at: new Date().toISOString() };
   S.progress.set(lesson_id, row);
-  await sb.from('progress').upsert(row);
+  const ok = await persist(() => sb.from('progress').upsert(row));
+  if (!ok) { if (prev) S.progress.set(lesson_id, prev); else S.progress.delete(lesson_id); }
+  return ok;
 }
 const courseProgress = (cid) => { const mods = ALL_MODULES.filter((m) => m.course === cid); const done = mods.filter((m) => S.progress.get(m.id)?.status === 'completed').length; return { done, total: mods.length, pct: Math.round((done / mods.length) * 100) }; };
 
@@ -104,12 +130,12 @@ const longFile = (m) => `/content/long/${m.course}-l${m.level}.js`;
 async function longLesson(m) {
   if (m.level > 2) return null;
   const f = longFile(m);
-  if (!longCache.has(f)) longCache.set(f, import(f).then((x) => x.default).catch(() => ({})));
+  if (!longCache.has(f)) longCache.set(f, import(f).then((x) => x.default).catch((e) => { longCache.delete(f); throw e; }));
   return (await longCache.get(f))[m.id] || null;
 }
 const isDeep = (m) => m.level <= 2;
 const projCache = new Map();
-const loadProject = (cid) => { if (!projCache.has(cid)) projCache.set(cid, import(`/content/projects/${cid}.js`).then((x) => x.default).catch(() => null)); return projCache.get(cid); };
+const loadProject = (cid) => { if (!projCache.has(cid)) projCache.set(cid, import(`/content/projects/${cid}.js`).then((x) => x.default).catch(() => { projCache.delete(cid); return null; })); return projCache.get(cid); };
 
 // ---------- public landing + auth ----------
 function brand(dark) { return `<a class="brand" href="#/"><span class="mark">A</span>Alan Academy</a>`; }
@@ -125,7 +151,7 @@ function viewLanding(root) {
       <div class="row" style="margin-top:28px"><button class="btn amber magnet" data-auth="up">Start learning, free ${I('arrow')}</button><button class="btn line magnet" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" data-auth="in">I have an account</button></div>
       <div class="hero-strip">${COURSES.map((c, i) => `<div class="${i ? '' : 'on'}">${esc(c.title)}</div>`).join('')}</div></div>
     <span class="scroll-cue" aria-hidden="true"></span></header>
-  <div class="marquee" aria-hidden="true"><div class="track">${[...TOPICS, ...TOPICS].map((t) => `<span>${t}</span>`).join('')}</div></div>
+  <div class="marquee"><div class="track">${TOPICS.map((t) => `<span>${t}</span>`).join('')}</div></div>
   <div class="wrap"><div class="stats">
     <div><div class="num">${COURSES.length}</div><div class="label">Tracks from foundations to master</div></div>
     <div><div class="num">${ALL_MODULES.length}</div><div class="label">Modules on the full map</div></div>
@@ -138,17 +164,17 @@ function viewLanding(root) {
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${COURSES.map((c, i) => `<a class="cover-card" href="#/" data-auth="up"><div class="cover" style="background-image:url(${COVER(c.id)})" data-parallax=".4"><span class="pill dark">5 levels · ${counts[i]} modules</span></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem">${esc(c.title)}</h3><p class="muted small" style="margin:0">${esc(c.blurb)}</p><div class="meta"><span>${I('book', 15)} ${ALL_MODULES.filter((m) => m.course === c.id && isDeep(m)).length} deep lessons</span><span>${I('award', 15)} Project</span></div></div></a>`).join('')}
       <a class="cover-card spot" href="#/" data-auth="up" style="background:var(--night);color:var(--night-text);border-color:var(--night-line)"><div class="cover" style="background-image:url(/img/projects.webp)"></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem;color:var(--night-text)">Guided projects</h3><p class="small" style="margin:0;color:#b8b3a8">${PROJECTS.length} builds that mirror real jobs: semantic search, LLM evaluation, fraud, forecasting, recommenders, A/B tests, feature stores and more.</p><span class="link" style="color:var(--amber);margin-top:auto">See the projects ${I('arrow', 16)}</span></div></a></div></div></section>
   <section class="section" id="how" style="background:var(--surface);border-block:1px solid var(--line)"><div class="wrap">
-    <div class="eyebrow">How a lesson works</div><h2 class="h1" style="margin:12px 0 var(--s6);max-width:28ch">Read it, check it, run it, ship it.</h2>
+    <div class="eyebrow">How a lesson works</div><h2 class="h1" style="margin:12px 0 var(--s6);max-width:28ch">Each lesson has reading, checks, code and a project.</h2>
     <div class="steps4">
-      <div><span class="n">1</span>${I('book')}<h3 class="h3">Read deeply</h3><p class="muted small">Six to nine sections, figures drawn for the idea, a real case study and the mistakes practitioners make.</p></div>
+      <div><span class="n">1</span>${I('book')}<h3 class="h3">Read deeply</h3><p class="muted small">Six to nine sections, figures drawn for the idea, a worked case from medicine or business, and the mistakes practitioners make.</p></div>
       <div><span class="n">2</span>${I('list')}<h3 class="h3">Check as you go</h3><p class="muted small">Short questions inside the text catch a misunderstanding before it compounds.</p></div>
       <div><span class="n">3</span>${I('code')}<h3 class="h3">Run real code</h3><p class="muted small">Python with NumPy, pandas and scikit-learn runs in the browser, graded by hidden tests.</p></div>
       <div><span class="n">4</span>${I('trophy')}<h3 class="h3">Build the project</h3><p class="muted small">Each track has a multi-step project you can put in a portfolio.</p></div></div></div></section>
   <section class="section" id="alan"><div class="wrap"><div class="panel-dark spot" id="alanband" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:420px">
-    <div style="padding:var(--s7) var(--s6);display:flex;flex-direction:column;gap:16px;justify-content:center"><div class="eyebrow">Your tutor</div><h2 class="h1" style="color:var(--night-text)">Alan explains, then makes you think.</h2><p style="color:#b8b3a8;max-width:46ch">Ask about the paragraph you are reading, the error in your code or the paper open in the reader. Alan answers in steps, asks you a question back, and never just hands over the solution to a graded exercise.</p><div class="row"><span class="pill dark">Explains papers</span><span class="pill dark">Hints, not answers</span><span class="pill dark">Grades written work</span></div></div>
+    <div style="padding:var(--s7) var(--s6);display:flex;flex-direction:column;gap:16px;justify-content:center"><div class="eyebrow">Your tutor</div><h2 class="h1" style="color:var(--night-text)">Alan explains, then makes you think.</h2><p style="color:#b8b3a8;max-width:46ch">Ask about the paragraph you are reading, the error in your code or the paper open in the reader. Alan answers in steps, asks you a question back, and on exercises gives hints first, showing a full solution only when you ask for one.</p><div class="row"><span class="pill dark">Explains papers</span><span class="pill dark">Hints, not answers</span><span class="pill dark">Grades written work</span></div></div>
     <div style="padding:var(--s6);display:flex;flex-direction:column;justify-content:center;gap:14px;border-left:1px solid var(--night-line)" id="demo-chat"></div></div></div></section>
   <section class="section" id="faq" style="padding-top:0"><div class="wrap split"><div><div class="eyebrow">Questions</div><h2 class="h1" style="margin-top:12px">Before you start</h2></div><div class="faq">
-    ${[['Do I need to install anything?', 'No. Lessons, the code lab and the PDF reader all run in the browser, and the app installs to a phone home screen.'], ['What level should I start at?', 'Foundations assumes school maths and no programming. If you already train models, start at Practitioner; each lesson lists its prerequisites.'], ['Where do the books and papers come from?', 'Openly licensed books and arXiv papers, stored with the app so they open in the reader. You can upload your own PDFs as well.'], ['Is my progress saved?', 'Yes. Lessons, quiz scores, reading position and study time are saved to your account and follow you between phone and laptop.'], ['How deep do the lessons go?', 'Levels 1 and 2 of every track are hand-written chapters of 2,000 to 3,000 words with figures, worked examples, code and case studies. Levels 3 to 5 are drafted by Alan in the same format on first open, and marked as drafts.']].map(([q, a], i) => `<details ${i ? '' : 'open'}><summary>${q} ${I('plus')}</summary><p>${a}</p></details>`).join('')}
+    ${[['Do I need to install anything?', 'No. Lessons, the code lab and the PDF reader all run in the browser, and the app installs to a phone home screen.'], ['What level should I start at?', 'Foundations assumes school maths and no programming. If you already train models, start at Practitioner; each lesson lists its prerequisites.'], ['Where do the books and papers come from?', 'Openly licensed books and arXiv papers, stored with the app so they open in the reader. You can upload your own PDFs as well.'], ['Is my progress saved?', 'Yes. Lessons, quiz scores, reading position and study time are saved to your account and follow you between phone and laptop.'], ['How deep do the lessons go?', 'Levels 1 and 2 of every track are full chapters of 2,000 to 3,000 words, written with AI assistance and checked line by line, with every code exercise tested with figures, worked examples, code and case studies. Levels 3 to 5 are drafted by Alan in the same format on first open, and marked as drafts.']].map(([q, a], i) => `<details ${i ? '' : 'open'}><summary>${q} ${I('plus')}</summary><p>${a}</p></details>`).join('')}
   </div></div></section>
   <footer class="site"><div class="wrap row between"><span>Alan Academy</span><span>AI · Machine Learning · Deep Learning · ML Engineering · Apache Spark</span></div></footer>`;
   $$('[data-auth]', root).forEach((b) => b.onclick = (e) => { e.preventDefault(); authSheet(b.dataset.auth); });
@@ -170,7 +196,7 @@ function authSheet(start = 'in') {
       <div class="up" ${mode === 'up' ? '' : 'hidden'}><label for="n">Your name</label><input id="n" autocomplete="name" placeholder="What Alan should call you"></div>
       <label for="p">Password</label><input id="p" type="password" autocomplete="${mode === 'in' ? 'current-password' : 'new-password'}" required minlength="8" placeholder="At least 8 characters">
       <div class="up" ${mode === 'up' ? '' : 'hidden'}><label>What interests you? <span class="muted small">(personalises your articles)</span></label><div class="chips">${Object.entries(DOMAINS).map(([k, v]) => `<button type="button" data-d="${k}" class="${picked.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div>
-        <p class="small muted" style="margin-top:14px">Alan Academy records your study time, pages read and quiz results to show your progress. Your teacher (admin) can see a progress summary. Nothing is sold or shared.</p></div>
+        <p class="small muted" style="margin-top:14px">Alan Academy records your study time, pages read and quiz results to show your progress. Your teacher sees a progress summary, never your chats with Alan. When you ask Alan something, the text you're looking at is sent to our AI provider (Groq) to write the answer. Nothing is sold.</p></div>
       <button class="btn" style="width:100%;margin-top:20px" id="go">${mode === 'in' ? 'Sign in' : 'Create account'}</button>
       <div class="err" id="err" role="alert"></div></form>`);
   $('[data-x]', m).onclick = () => m.close();
@@ -205,7 +231,7 @@ function shell(root) {
     <div class="readprog" id="readprog"></div>
     <main id="main" class="app wrap" tabindex="-1"></main>
     <nav class="tabbar" aria-label="Main">${TABS.map(([r, i, t]) => `<a href="#/${r === 'me' ? 'profile' : r}" data-r="${r === 'me' ? 'profile' : r}">${I(i, 20)}${t}</a>`).join('')}</nav>
-    <button class="fab" id="fab"><span class="dot"></span>Ask Alan</button>
+    <button class="fab" id="fab" aria-label="Ask Alan"><span class="dot"></span><span class="lbl">Ask Alan</span></button>
     <aside class="panel" id="panel" aria-label="Alan, your tutor"><header><span class="mark" style="width:34px;height:34px;border-radius:10px;background:var(--amber);color:#1a1205;display:grid;place-items:center;font:600 1rem var(--serif)">A</span><div class="who"><b>Alan</b><span class="small" style="color:var(--night-muted)">Your AI tutor</span></div><button class="btn sm ghost" id="pclose" aria-label="Close" style="color:var(--night-text)">${I('close')}</button></header>
       <div class="ctx" id="pctx"></div><div class="quick"><button data-q="explain">Explain this</button><button data-q="stuck">I'm stuck</button><button data-q="quiz">Quiz me</button></div>
       <div class="msgs" id="msgs" aria-live="polite"></div>
@@ -218,12 +244,12 @@ function shell(root) {
 }
 function accountMenu() {
   const m = modal(`<div class="row between"><div><div class="eyebrow">Signed in as</div><h3 class="h2" style="margin:6px 0 0">${esc(S.profile.display_name || S.profile.username)}</h3><div class="muted small">@${esc(S.profile.username)}</div></div><span class="avatar" style="width:52px;height:52px;font-size:1rem">${esc(initials())}</span></div>
-    <div style="margin-top:18px">${[['profile', 'profile', 'Profile and preferences'], ['progress', 'progress', 'My progress'], ['video', 'video', 'Video Lab'], ...(S.profile.role === 'admin' ? [['admin', 'school', 'School overview']] : [])].map(([r, i, t]) => `<a class="list-row" href="#/${r}" data-close>${I(i)}<span class="grow t">${t}</span>${I('chevron')}</a>`).join('')}
+    <div style="margin-top:18px">${[['profile', 'profile', 'Profile and preferences'], ['progress', 'progress', 'My progress'], ['projects', 'trophy', 'Projects'], ['news', 'insights', 'Insights: articles and videos'], ['video', 'video', 'Video Lab'], ...(S.profile.role === 'admin' ? [['admin', 'school', 'School overview']] : [])].map(([r, i, t]) => `<a class="list-row" href="#/${r}" data-close>${I(i)}<span class="grow t">${t}</span>${I('chevron')}</a>`).join('')}
     <button class="list-row" id="finish" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left">${I('list')}<span class="grow t">Finish session and take the quiz</span>${I('chevron')}</button>
     <button class="list-row" id="signout" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left">${I('logout')}<span class="grow t">Sign out</span></button></div>`);
   $$('[data-close]', m).forEach((a) => a.onclick = () => m.close());
   $('#finish', m).onclick = () => { m.close(); sessionQuiz(); };
-  $('#signout', m).onclick = async () => { await flush(); await sb.auth.signOut(); location.hash = '#/'; location.reload(); };
+  $('#signout', m).onclick = signOut;
 }
 async function searchSheet() {
   const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true);
@@ -252,16 +278,19 @@ function drawChat() {
   box.scrollTop = box.scrollHeight;
 }
 async function ask(text, mode = 'chat') {
-  chat.messages.push({ role: 'user', content: text }); drawChat();
+  const c = chat, key = S.ctx.key, ctxText = S.ctx.text;
+  c.messages.push({ role: 'user', content: text }); drawChat();
   const box = $('#msgs'); box.insertAdjacentHTML('beforeend', '<div class="msg assistant" id="typing"><span class="typing-dots"><i></i><i></i><i></i></span></div>'); box.scrollTop = box.scrollHeight;
   track('alan_ask', S.ctx.key, { mode });
-  try { const r = await alan(mode, S.ctx.text, { messages: chat.messages }); chat.messages.push({ role: 'assistant', content: r.text }); }
-  catch (e) { chat.messages.push({ role: 'assistant', content: `Sorry, that didn't work: ${e.message}` }); }
-  drawChat();
-  const row = { user_id: S.user.id, context: S.ctx.key, messages: chat.messages.slice(-40), updated_at: new Date().toISOString() };
-  if (chat.creating) await chat.creating;
-  if (chat.id) await sb.from('chats').update(row).eq('id', chat.id);
-  else { chat.creating = sb.from('chats').insert(row).select('id').single().then(({ data }) => { chat.id = data?.id; }); await chat.creating; chat.creating = null; }
+  let failed = false;
+  try { const r = await alan(mode, ctxText, { messages: c.messages }); c.messages.push({ role: 'assistant', content: r.text }); }
+  catch (e) { failed = true; c.messages.push({ role: 'assistant', content: `Sorry, that didn't work: ${e.message}` }); }
+  $('#typing')?.remove(); if (chat === c) drawChat();
+  if (failed) return; // don't store error messages as part of the conversation
+  const row = { user_id: S.user.id, context: key, messages: c.messages.slice(-40), updated_at: new Date().toISOString() };
+  if (c.creating) await c.creating;
+  if (c.id) persist(() => sb.from('chats').update(row).eq('id', c.id), 'this chat');
+  else { c.creating = sb.from('chats').insert(row).select('id').single().then(({ data }) => { c.id = data?.id; }); await c.creating; c.creating = null; }
 }
 export function openAlan(prefill, mode) { $('#panel').classList.add('open'); loadChat().then(() => { if (prefill) ask(prefill, mode); }); setTimeout(() => $('#pin')?.focus(), 300); }
 function initPanel() {
@@ -273,7 +302,20 @@ function initPanel() {
 
 // ---------- quizzes ----------
 const KEYS = 'ABCDEFGH';
+// Options are shuffled once per question, and the right answers are spread evenly over the
+// positions (A, B, C, D in turn, in random order), so no single letter can pass a quiz.
+const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+function mixAll(qs) {
+  const k = Math.min(...qs.map((q) => q.options.length)), slots = shuffle([...Array(k).keys()]);
+  qs.forEach((q, i) => {
+    if (q._mixed) return;
+    const target = slots[i % k], others = shuffle(q.options.map((_, j) => j).filter((j) => j !== q.answer));
+    const order = [...others.slice(0, target), q.answer, ...others.slice(target)];
+    q.options = order.map((j) => q.options[j]); q.answer = target; q._mixed = true;
+  });
+}
 function quizHTML(qs, name) {
+  if (qs.length) mixAll(qs);
   return qs.map((q, i) => `<div class="check" data-qi="${i}"><div class="eyebrow">${qs.length > 1 ? `Question ${i + 1} of ${qs.length}` : 'Check your understanding'}</div><div class="q">${esc(q.q)}</div><div class="opts">${q.options.map((o, j) => `<button class="opt" data-${name}="${i}:${j}"><span class="k">${KEYS[j]}</span><span>${esc(o)}</span></button>`).join('')}</div><div class="why" hidden></div></div>`).join('');
 }
 function bindQuiz(root, qs, name, onDone) {
@@ -288,7 +330,7 @@ function bindQuiz(root, qs, name, onDone) {
 }
 async function sessionQuiz() {
   const pool = [];
-  for (const id of S.session.lessons) { const m = moduleById(id); const L = (m && (await longLesson(m))) || SHORT[id]; (L?.quiz || []).forEach((q) => pool.push(q)); }
+  for (const id of S.session.lessons) { const m = moduleById(id); const L = m && (await longLesson(m).catch(() => null)); (L?.quiz || []).forEach((q) => pool.push(q)); }
   const m = modal('<div class="eyebrow">This session</div><h2 class="h2">Session quiz</h2><p class="muted">Questions from what you studied.</p><div id="sq"><div class="skeleton"></div></div>', true);
   let qs = pool.sort(() => Math.random() - 0.5).slice(0, 4);
   const pageText = S.session.pages.slice(-4).map((p) => p.text).join('\n\n').slice(0, 9000);
@@ -297,7 +339,6 @@ async function sessionQuiz() {
   $('#sq', m).innerHTML = quizHTML(qs, 'sq') + '<div id="sqres" style="margin-top:14px"></div>';
   bindQuiz(m, qs, 'sq', async (score, total) => {
     $('#sqres', m).innerHTML = `<div class="result-card row between"><span class="num" style="font-size:2.4rem">${score}<small>/ ${total}</small></span><button class="btn amber sm" id="sqclose">Done</button></div>`; $('#sqclose', m).onclick = () => m.close();
-    if (score / total >= 0.75) confetti();
     await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: 'session', kind: 'session', score, total, details: { lessons: [...S.session.lessons], pages: S.session.pages.map((p) => `${p.doc}#${p.page}`), minutes: Math.round((Date.now() - S.session.start) / 60000) } });
     S.session = { start: Date.now(), lessons: new Set(), pages: [] };
   });
@@ -325,11 +366,10 @@ async function viewHome(main) {
   const cont = started ? moduleById(started.lesson_id) : ALL_MODULES.find((m) => isDeep(m) && !S.progress.has(m.id)) || ALL_MODULES[0];
   const cc = courseById(cont.course);
   const doneCount = [...S.progress.values()].filter((r) => r.status === 'completed' && moduleById(r.lesson_id)).length;
-  const hour = new Date().getHours(), greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const levelMods = ALL_MODULES.filter((m) => m.course === cont.course && m.level === cont.level);
   const lvlDone = levelMods.filter((m) => S.progress.get(m.id)?.status === 'completed').length;
   const tracks = [...COURSES].sort((a, b) => courseProgress(b.id).done - courseProgress(a.id).done || (S.progress.has(`${b.id}`) ? 1 : 0)).slice(0, 3);
-  main.innerHTML = `${pagehead(new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), `${greet}, ${esc((S.profile.display_name || S.profile.username).split(' ')[0])}.`, `${lvlDone} of ${levelMods.length} lessons done in ${esc(cc.title)} · Level ${cont.level}.`, `<a class="btn line" href="#/courses">${I('courses')}Browse courses</a><a class="btn magnet" href="#/lesson/${cont.id}">${started ? 'Resume lesson' : 'Start learning'} ${I('arrow')}</a>`)}
+  main.innerHTML = `${pagehead(new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), `Next: ${esc(cont.title)}`, `${esc((S.profile.display_name || S.profile.username).split(' ')[0])}, you have done ${lvlDone} of ${levelMods.length} lessons in ${esc(cc.title)}, level ${cont.level}.`, `<a class="btn line" href="#/courses">${I('courses')}Browse courses</a><a class="btn magnet" href="#/lesson/${cont.id}">${started ? 'Resume lesson' : 'Start learning'} ${I('arrow')}</a>`)}
     <div class="grid two-col" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)" id="dashtop">
       <a class="card continue" href="#/lesson/${cont.id}" style="color:inherit;text-decoration:none"><div class="art" data-parallax=".5" style="background-image:url(${COVER(cont.course)})"><span class="pill dark">${esc(cc.title)} · Level ${cont.level}</span></div>
         <div class="txt"><div class="eyebrow">${started ? 'Continue' : 'Start here'}</div><h2 class="h2" style="margin:0">${esc(cont.title)}</h2><p class="muted small" style="margin:0">${esc(cont.summary)}</p>
@@ -363,7 +403,7 @@ async function viewHome(main) {
   const recs = LIBRARY.filter((b) => b.course === cont.course && !(rd || []).some((r) => r.doc_id === `arxiv:${b.arxiv}`)).sort((a, b) => a.level - b.level).slice(0, 3 - recent.length).map((b) => `<a class="list-row" href="#/read/arxiv:${b.arxiv}"><span class="ix">${I(b.kind === 'book' ? 'book' : 'file', 16)}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${b.kind}</div></div>${I('chevron')}</a>`);
   $('#reads').innerHTML = [...recent, ...recs].join('') || '<p class="muted small">Your reading list appears here.</p>';
 }
-function setCount(sel, v, unit = '') { const el = $(sel); if (!el) return; el.innerHTML = `${v}${unit ? `<small>${unit}</small>` : ''}`; countTo(el, v); }
+function setCount(sel, v, unit = '') { const el = $(sel); if (!el) return; el.innerHTML = `${Math.max(0, v)}${unit ? `<small>${unit}</small>` : ''}`; }
 
 function viewCourses(main) {
   setCtx('general', 'Course catalogue', 'The student is browsing the course catalogue: ' + COURSES.map((c) => c.title).join(', '));
@@ -392,7 +432,6 @@ function viewCourse(main, id) {
 async function getLesson(m, my) {
   const L = await longLesson(m);
   if (L) return { L, kind: 'deep' };
-  if (SHORT[m.id]) return { L: SHORT[m.id], kind: 'short' };
   const { data } = await sb.from('generated_lessons').select('body').eq('lesson_id', m.id).maybeSingle();
   if (gone(my)) return null;
   if (data?.body) return { L: data.body, kind: 'draft' };
@@ -404,16 +443,22 @@ async function viewLesson(main, id) {
   const m = moduleById(id); if (!m) return viewNotFound(main);
   const c = courseById(m.course);
   main.innerHTML = `<div class="skeleton" style="height:120px;margin-bottom:20px"></div><div class="skeleton" style="height:420px"></div>`;
-  let got = await getLesson(m, my); if (!got || gone(my)) return;
+  let got;
+  try { got = await getLesson(m, my); } catch {
+    if (!gone(my)) main.innerHTML = `<div class="empty"><h2 class="h2">This lesson didn't load</h2><p class="muted">Probably a network hiccup. Your progress is safe.</p><button class="btn" id="relesson">Try again</button></div>`, $('#relesson').onclick = () => route();
+    return;
+  }
+  if (!got || gone(my)) return;
   let { L, kind } = got;
   if (!L) {
     main.innerHTML = `<div class="card pad-lg empty panel-dark" id="drafting" style="color:var(--night-text)"><div class="eyebrow">Level ${m.level} · ${esc(c.title)}</div><h2 class="h2" style="color:var(--night-text);margin-top:10px">Alan is writing "${esc(m.title)}"</h2><p style="color:#cfcabf">A full chapter with figures, worked examples and a case study. This takes 30 to 60 seconds the first time, then it is saved for every student.</p><span class="typing-dots"><i></i><i></i><i></i></span></div>`;
     try {
-      const r = await alan('lesson', `Course: ${c.title}\nLevel ${m.level} (${LEVELS[m.level - 1]})\nModule: ${m.title}\nSyllabus: ${m.summary}\nEarlier modules in this course: ${ALL_MODULES.filter((x) => x.course === m.course && (x.level < m.level || (x.level === m.level && x.id < id))).map((x) => x.title).join(', ')}`, { lessonId: id });
+      const r = await api('alan', { mode: 'lesson', lessonId: id });
       if (gone(my)) return; L = r.data;
-    } catch (e) { if (gone(my)) return; $('#drafting').innerHTML = `<h2 class="h2" style="color:var(--night-text)">That didn't work</h2><p style="color:#cfcabf">${esc(e.message)}</p><button class="btn amber" onclick="location.reload()">Try again</button>`; return; }
+    } catch (e) { if (gone(my)) return; $('#drafting').innerHTML = `<h2 class="h2" style="color:var(--night-text)">That didn't work</h2><p style="color:#cfcabf">${esc(e.message)}</p><button class="btn amber" data-reload>Try again</button>`; return; }
   }
-  S.session.lessons.add(id); track('lesson_open', id); setProgress(id, 'started');
+  S.session.lessons.add(id); track('lesson_open', id); if (!S.progress.has(id)) setProgress(id, 'started');
+  if (L.practice?.type === 'code') { await loadCode([id]).catch(() => {}); if (gone(my)) return; }
   const allText = L.sections.map((s) => `## ${s.h}\n${s.md}`).join('\n\n');
   setCtx(`lesson:${id}`, `Lesson: ${m.title}`, `${m.title}\n${allText}`.slice(0, 20000));
   const done = S.progress.get(id)?.status === 'completed';
@@ -430,16 +475,17 @@ async function viewLesson(main, id) {
       <p class="lede">${esc(m.summary)}</p>
       <div class="lesson-meta"><span>${I('clock', 16)} ${L.minutes || 20} min</span><span>${I('list', 16)} ${checks} checks</span><span>${I('code', 16)} ${L.practice?.type === 'code' ? 'graded code exercise' : 'written exercise'}</span>${L.prerequisites?.length ? `<span>${I('star', 16)} Before this: ${L.prerequisites.map((p) => moduleById(p)).filter(Boolean).map((p) => `<a href="#/lesson/${p.id}">${esc(p.title)}</a>`).join(', ')}</span>` : ''}</div>
       ${L.objectives?.length ? `<div class="objectives"><div class="eyebrow">By the end you can</div><ul>${L.objectives.map((o) => `<li>${I('check', 16)}<span>${esc(o)}</span></li>`).join('')}</ul></div>` : ''}
-      <div class="prose">${L.sections.map((s, i) => `<section id="s${i}" data-i="${i}"><h2><span class="sn">SECTION ${i + 1}</span>${esc(s.h)}</h2>${md(s.md)}${s.figure ? fig(s.figure, ++fn) : ''}${i === 0 && L.visual ? '<div class="visual" id="vis" aria-label="Interactive visual"><div class="eyebrow" style="color:var(--night-muted);margin-bottom:12px">Interactive · try the controls</div></div>' : ''}${s.check ? quizHTML([s.check], `c${i}`) : ''}<div class="sec-actions"><button class="btn ghost sm" data-ex="${i}">${I('spark', 16)}Explain this section another way</button></div></section>`).join('')}
-        ${L.caseStudy ? `<div class="callout case" id="case"><div class="eyebrow">Case study${L.caseStudy.domain ? ` · ${esc(L.caseStudy.domain)}` : ''}</div><h3 class="h3" style="margin:8px 0 12px">${esc(L.caseStudy.title)}</h3><div class="prose" style="font-size:1.05rem">${md(L.caseStudy.md)}</div></div>` : ''}
+      <div class="prose">${L.sections.map((s, i) => `<section id="s${i}" data-i="${i}"><h2><span class="sn">Section ${i + 1}</span>${esc(s.h)}</h2>${md(s.md)}${s.figure ? fig(s.figure, ++fn) : ''}${i === 0 && L.visual ? '<div class="visual" id="vis" aria-label="Interactive visual"><div class="eyebrow" style="color:var(--night-muted);margin-bottom:12px">Interactive · try the controls</div></div>' : ''}${s.check ? quizHTML([s.check], `c${i}`) : ''}<div class="sec-actions"><button class="btn ghost sm" data-ex="${i}">Explain this section another way</button></div></section>`).join('')}
+        ${L.caseStudy ? `<div class="callout case" id="case"><div class="eyebrow">Case study${L.caseStudy.domain ? ` · ${esc(L.caseStudy.domain)}` : ''}</div><p class="small muted" style="margin:6px 0 0">An illustrative case: the organisation, people and numbers are invented to show how the method is used in practice.</p><h3 class="h3" style="margin:8px 0 12px">${esc(L.caseStudy.title)}</h3><div class="prose" style="font-size:1.05rem">${md(L.caseStudy.md)}</div></div>` : ''}
         ${L.mistakes?.length ? `<div class="callout warn" id="mistakes"><div class="eyebrow" style="color:var(--amber-ink)">Common mistakes</div><ul style="margin:10px 0 0">${L.mistakes.map((x) => `<li>${md(x).replace(/^<p>|<\/p>\s*$/g, '')}</li>`).join('')}</ul></div>` : ''}
-        ${L.interview?.length ? `<h2 id="interview"><span class="sn">PREPARE</span>Interview questions</h2><div class="interview">${L.interview.map((x) => `<details><summary><span>${esc(x.q)}</span>${I('plus')}</summary><div class="ans">${md(x.a)}</div></details>`).join('')}</div>` : ''}
+        ${L.interview?.length ? `<h2 id="interview"><span class="sn">Prepare</span>Interview questions</h2><div class="interview">${L.interview.map((x) => `<details><summary><span>${esc(x.q)}</span>${I('plus')}</summary><div class="ans">${md(x.a)}</div></details>`).join('')}</div>` : ''}
       </div>
       <h2 class="h2" id="practice" style="margin-top:var(--s7)">Practice</h2><div class="prose" style="font-size:1.05rem">${md(L.practice.prompt)}</div>
       ${L.practice.type === 'code' ? `<div class="lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>exercise.py<span style="margin-left:auto">Python in your browser · numpy, pandas, scikit-learn</span></div><label class="sr" for="code">Your code</label><textarea class="editor" id="code" spellcheck="false">${esc(L.practice.starter)}</textarea><div class="actions"><button class="btn amber sm" id="run">${I('play', 16)}Run tests</button><button class="btn sm" style="background:var(--night-2)" id="stuck">Ask Alan for a hint</button><button class="btn sm ghost" style="color:var(--night-muted)" id="reset">Reset code</button></div><div class="out" id="out" aria-live="polite">Output appears here. The first run loads Python, which takes a few seconds.</div></div>`
         : `<label for="ans">Your answer</label><textarea id="ans" rows="8" placeholder="Write your answer"></textarea>${L.practice.rubric?.length ? `<p class="small muted">Alan grades against: ${L.practice.rubric.map(esc).join('; ')}</p>` : ''}<div class="row" style="margin-top:10px"><button class="btn" id="grade">Grade with Alan</button></div><div id="gres" style="margin-top:10px"></div>`}
       <h2 class="h2" id="quiz" style="margin-top:var(--s7)">Lesson quiz</h2><p class="muted">Score 60% or more to complete the lesson.</p><div id="lq">${quizHTML(L.quiz, 'lq')}</div><div id="lqres" style="margin-top:12px"></div>
       ${L.reading?.length ? `<h2 class="h2" style="margin-top:var(--s7)">Further reading</h2><div class="reading-list">${L.reading.map((r) => `<div><b>${esc(r.title)}</b><span class="muted"> · ${esc(r.by || '')}</span><div class="small" style="color:var(--ink-2)">${esc(r.note || '')}</div></div>`).join('')}</div>` : ''}
+      ${L.keyPoints?.length ? `<div class="card kp-mobile" style="margin-top:var(--s6)"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
       <div class="row" style="margin-top:var(--s6)">${nextLink(id)}</div>
     </article>
     <aside class="aside"><div class="card"><div class="eyebrow">Your progress</div><div class="num" id="readpct" style="margin:10px 0 6px">0<small>%</small></div><div class="bar accent static"><i id="readbar" style="--w:0%"></i></div><p class="muted small" style="margin:10px 0 0" id="readtxt">0 of ${L.sections.length} sections read</p></div>
@@ -459,9 +505,11 @@ async function viewLesson(main, id) {
   $$('section[data-i]').forEach((s) => { io.observe(s); spy.observe(s); }); ['case', 'mistakes', 'interview', 'practice', 'quiz'].forEach((k) => { const e = document.getElementById(k); if (e) spy.observe(e); });
   bindQuiz(main, L.quiz, 'lq', async (score, total) => {
     const pct = Math.round((score / total) * 100);
-    await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: id, kind: 'lesson', score, total });
-    if (pct >= 60) { await setProgress(id, 'completed', pct); confetti(); $('#lqres').innerHTML = `<div class="result-card"><div class="eyebrow">Lesson complete</div><div class="row between" style="margin-top:8px"><span class="num" style="font-size:2.8rem;color:var(--night-text)">${score}<small>/ ${total}</small></span><div class="row">${nextLink(id, true)}</div></div></div>`; }
-    else $('#lqres').innerHTML = `<div class="card"><b>${score} of ${total}.</b> Review the sections and try again; 60% completes the lesson.<div class="row" style="margin-top:10px"><button class="btn sm" onclick="location.reload()">Retry quiz</button><button class="btn sm line" id="whywrong">Ask Alan about my mistakes</button></div></div>`;
+    persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: id, kind: 'lesson', score, total }), 'your quiz result');
+    if (pct >= 60 && !(await setProgress(id, 'completed', pct))) { $('#lqres').innerHTML = `<div class="card"><b>${score} of ${total}: you passed</b>, but we couldn't save it. Check your connection, then press Save.<div class="row" style="margin-top:10px"><button class="btn sm" id="resave">Save</button></div></div>`; $('#resave').onclick = async () => { if (await setProgress(id, 'completed', pct)) { toast('Saved. Lesson complete.'); route(); } }; return; }
+    if (pct >= 60) { $('#lqres').innerHTML = `<div class="result-card"><div class="eyebrow">Lesson complete</div><div class="row between" style="margin-top:8px"><span class="num" style="font-size:2.8rem;color:var(--night-text)">${score}<small>/ ${total}</small></span><div class="row">${nextLink(id, true)}</div></div></div>`; }
+    else $('#lqres').innerHTML = `<div class="card"><b>${score} of ${total}.</b> Review the sections and try again; 60% completes the lesson.<div class="row" style="margin-top:10px"><button class="btn sm" id="retryq">Retry quiz</button><button class="btn sm line" id="whywrong">Ask Alan about my mistakes</button></div></div>`;
+    $('#retryq')?.addEventListener('click', () => route());
     $('#whywrong')?.addEventListener('click', () => openAlan('I just got some quiz questions wrong in this lesson. Which concepts should I review? Explain the most commonly confused one.'));
   });
   if (L.practice.type === 'code') bindCode({ code: $('#code'), run: $('#run'), out: $('#out'), reset: $('#reset'), stuck: $('#stuck'), starter: L.practice.starter, build: (v) => `${L.practice.setup || ''}\n${v}\n${L.practice.tests}`, ref: id, ctx: (v) => [`lesson:${id}`, `Practice: ${m.title}`, `EXERCISE:\n${L.practice.prompt}\n\nSTUDENT CODE:\n${v}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}\n\nTESTS:\n${L.practice.tests}`] });
@@ -475,15 +523,22 @@ async function viewLesson(main, id) {
 }
 function bindCode({ code, run, out, reset, stuck, starter, build, ref, ctx, onPass, key }) {
   code.onkeydown = (e) => { if (e.key === 'Tab') { e.preventDefault(); code.setRangeText('    ', code.selectionStart, code.selectionEnd, 'end'); } };
-  if (key) { try { const v = localStorage.getItem(key); if (v) code.value = v; } catch { /* storage unavailable */ } code.oninput = () => { try { localStorage.setItem(key, code.value); } catch { /* ignore */ } }; }
-  reset.onclick = () => { code.value = starter; code.oninput?.(); };
+  const v = getCode(ref); if (v != null) code.value = v;
+  code.oninput = () => putCode(ref, code.value);
+  // Escape leaves the editor, so keyboard users are never trapped by the Tab-indents behaviour.
+  code.addEventListener('keydown', (e) => { if (e.key === 'Escape') { code.blur(); run.focus(); } });
+  reset.onclick = () => { code.value = starter; putCode(ref, starter); };
   run.onclick = async () => {
     const { runPython } = await import('/js/py.js');
     out.className = 'out'; run.disabled = true;
+    const MARK = '#@@student@@'; const before = build(MARK).split('\n').findIndex((l) => l.includes(MARK));
     const r = await runPython(build(code.value), { onStatus: (s) => (out.textContent = s), packages: true, timeout: 30000 });
-    run.disabled = false; out.textContent = r.out || '(no output)'; out.className = `out ${r.ok ? '' : 'err'}`;
+    // Hidden setup code runs first; shift Python's line numbers back to the student's own lines.
+    let txt = (r.out || '(no output)').replace(/line (\d+)/g, (x, n) => (+n > before ? `line ${n - before}` : x));
+    if (!r.ok && /AssertionError\s*$/.test(txt.trim())) txt += '\n\nOne of the checks failed, so your result is not what the step asks for yet. Re-read the instructions, print your result, or ask Alan for a hint.';
+    run.disabled = false; out.textContent = txt; out.className = `out ${r.ok ? '' : 'err'}`;
     track('practice_run', ref, { ok: r.ok }); S.lastRun = { code: code.value, out: r.out };
-    if (r.ok && /All tests passed/.test(r.out || '')) { toast('All tests passed.'); confetti(); await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref, kind: 'practice', score: 1, total: 1 }); onPass?.(); }
+    if (r.ok && /All tests passed/.test(r.out || '')) { toast('All tests passed.'); persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref, kind: 'practice', score: 1, total: 1 }), 'your result'); onPass?.(); }
   };
   stuck.onclick = () => { setCtx(...ctx(code.value)); openAlan("My code isn't working. What's wrong? Give me a hint first, not the full solution.", 'stuck'); };
 }
@@ -525,7 +580,8 @@ async function viewProject(main, cid) {
   setCtx(`project:${cid}`, `Project: ${P.title}`, `PROJECT BRIEF:\n${P.brief}\n\nDATA:\n${P.data}`.slice(0, 12000));
   const st = (k) => S.progress.get(`${P.id}:${k}`)?.status === 'completed';
   const key = (k) => `proj:${P.id}:${k}`;
-  const saved = (k) => { try { return localStorage.getItem(key(k)); } catch { return null; } };
+  await loadCode(P.steps.map((_, k) => `${P.id}:${k + 1}`)).catch(() => {}); if (gone(my)) return;
+  const saved = (k) => getCode(`${P.id}:${k}`) ?? (() => { try { return localStorage.getItem(key(k)); } catch { return null; } })();
   main.innerHTML = `<div class="course-hero panel-dark spot"><div class="txt"><a class="link small" href="#/projects" style="color:#cfcabf">${I('arrowLeft', 16)} All projects</a><div class="eyebrow">${esc(c.title)} · ${esc(P.level || 'Intermediate')} · ${esc(P.domain)} · about ${Math.round(P.minutes / 60 * 10) / 10} h</div><h1 class="display" style="font-size:clamp(2.2rem,4.4vw,3.6rem);color:var(--night-text)">${esc(P.title)}</h1>
       <div class="row"><span class="num" style="font-size:2.6rem;color:var(--night-text)" id="pdone">${P.steps.filter((_, k) => st(k + 1)).length}<small>/ ${P.steps.length} steps</small></span></div></div><div class="art" data-parallax=".6" style="background-image:url(${COVER(P.course)})"></div></div>
     <div class="lesson-shell proj"><article class="article" style="max-width:820px">
@@ -548,7 +604,7 @@ async function viewProject(main, cid) {
         return [...P.steps.slice(0, k + 1).map((p) => p.setup || ''), ...prev, v, s.tests].join('\n\n');
       },
       ctx: (v) => [`project:${cid}`, `Project step ${n}: ${s.h}`, `PROJECT: ${P.title}\nSTEP ${n}: ${s.h}\n${s.md}\n\nSTUDENT CODE:\n${v}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}\n\nTESTS:\n${s.tests}`],
-      onPass: async () => { await setProgress(`${P.id}:${n}`, 'completed', 100); const box = document.getElementById(`step${n}`); box.classList.add('done'); const all = P.steps.every((_, j) => st(j + 1)); $('#pdone').innerHTML = `${P.steps.filter((_, j) => st(j + 1)).length}<small>/ ${P.steps.length} steps</small>`; if (all) { await setProgress(P.id, 'completed', 100); toast('Project complete. Write up your findings using the rubric below.', 6000); } else { const nx = document.getElementById(`step${n + 1}`); if (nx) { nx.open = true; nx.scrollIntoView({ behavior: 'smooth' }); } } },
+      onPass: async () => { if (!(await setProgress(`${P.id}:${n}`, 'completed', 100))) return; const box = document.getElementById(`step${n}`); box.classList.add('done'); const all = P.steps.every((_, j) => st(j + 1)); $('#pdone').innerHTML = `${P.steps.filter((_, j) => st(j + 1)).length}<small>/ ${P.steps.length} steps</small>`; if (all) { await setProgress(P.id, 'completed', 100); confetti(); toast('Project complete. Write up your findings using the rubric below.', 6000); } else { const nx = document.getElementById(`step${n + 1}`); if (nx) { nx.open = true; nx.scrollIntoView({ behavior: 'smooth' }); } } },
     });
   });
 }
@@ -652,18 +708,26 @@ async function viewRead(main, ref) {
     if (gone(my)) return;
     const read = new Set(rd?.pages_read || []); let page = Math.min(rd?.page || 1, N), sinceCheck = [];
     main.innerHTML = `${pagehead('Reader', esc(title), `${N} pages · <span id="rp">${read.size}</span> read`)}
-      <div class="readerbar"><button class="btn sm line" id="prev" aria-label="Previous page">${I('arrowLeft', 16)}</button><label class="sr" for="pg">Page</label><input id="pg" type="number" min="1" max="${N}" value="${page}"><span class="muted">of ${N}</span><button class="btn sm line" id="next" aria-label="Next page">${I('arrow', 16)}</button><span style="flex:1"></span><button class="btn sm" id="expl">${I('spark', 16)}Explain this page</button><button class="btn sm line" id="chk">Check my understanding</button><button class="btn sm line" id="rqb">${I('spark', 16)}Think like a researcher</button><button class="btn sm amber" id="fin">Finish &amp; quiz</button></div>
+      <div class="readerbar"><button class="btn sm line" id="prev" aria-label="Previous page">${I('arrowLeft', 16)}</button><label class="sr" for="pg">Page</label><input id="pg" type="number" min="1" max="${N}" value="${page}"><span class="muted">of ${N}</span><button class="btn sm line" id="next" aria-label="Next page">${I('arrow', 16)}</button><span style="flex:1"></span><button class="btn sm" id="expl">Explain this page</button><button class="btn sm line" id="zout" aria-label="Zoom out">${I('minus', 16)}</button><button class="btn sm line" id="zin" aria-label="Zoom in">${I('plus', 16)}</button><button class="btn sm line" id="txtv" aria-pressed="false">Text view</button><button class="btn sm line" id="chk">Check my understanding</button><button class="btn sm line" id="rqb">Think like a researcher</button><button class="btn sm amber" id="fin">Finish &amp; quiz</button></div>
       <div class="bar accent static"><i id="rbar" style="--w:${(read.size / N) * 100}%"></i></div>
-      <div class="pagebox"><canvas id="cv" aria-label="PDF page"></canvas></div><div id="pmap"></div>`;
+      <div class="pagebox" id="pbox"><canvas id="cv" aria-hidden="true"></canvas></div><article id="ptext" class="prose ptext" hidden aria-live="polite"></article><div id="pmap"></div>`;
     const arx = kind === 'arxiv' ? id : null; const pm = arx ? paperMap(arx) : { first: [], next: [], similar: [], questions: [] };
     const mapList = (ids) => ids.map((x) => { const b = paperById(x); return `<a class="list-row" href="#/read/arxiv:${x}"><span class="ix">${I('file', 15)}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${TIERS.find((t) => t.id === tierOf(b)).title}</div></div>${I('chevron')}</a>`; }).join('');
     if (pm.first.length || pm.next.length || pm.similar.length) $('#pmap').innerHTML = `<div class="eyebrow" style="margin-top:var(--s7)">Where this paper sits</div><h2 class="h2" style="margin:8px 0 var(--s4)">Read before, read after</h2><div class="grid g3">${[['Read first', 'The ideas this paper builds on.', pm.first], ['Read next', 'Papers that built on this one.', pm.next], ['Similar ideas', 'Other papers on the same question.', pm.similar]].filter((c) => c[2].length).map(([h, d, ids]) => `<div><h3 class="h3" style="margin:0">${h}</h3><p class="muted small" style="margin:2px 0 8px">${d}</p>${mapList(ids)}</div>`).join('')}</div>`;
     const seen = (k) => { try { return localStorage.getItem(k); } catch { return null; } }, mark = (k) => { try { localStorage.setItem(k, '1'); } catch {} };
+    // Your own uploads are private: automatic checks send page text to the AI provider only after a yes.
+    let aiOk = kind !== 'up' || seen(`ai:${S.user.id}:${docId}`) === 'yes';
+    const askAi = () => new Promise((done) => {
+      if (aiOk) return done(true);
+      const m = modal(`<h2 class="h2">Use Alan on this document?</h2><p>Page checks, research questions and the final quiz send the text of the pages you read to our AI provider, Groq, which writes the questions. This document is your private upload, so we ask first.</p><div class="row" style="margin-top:14px"><button class="btn" id="aiy">Yes, use Alan here</button><button class="btn line" id="ain">No, just let me read</button></div>`);
+      $('#aiy', m).onclick = () => { aiOk = true; try { localStorage.setItem(`ai:${S.user.id}:${docId}`, 'yes'); } catch {} m.close(); done(true); };
+      $('#ain', m).onclick = () => { m.close(); done(false); };
+    });
     const pagesText = async (to) => { const a = Math.max(1, to - 5); const t = await Promise.all(Array.from({ length: to - a + 1 }, (_, i) => pageText(doc, a + i))); return t.map((x, i) => `[Page ${a + i}]\n${x}`).join('\n\n').slice(0, 9000); };
     const research = async (at, rq) => {
       const ctx = await pagesText(at); if (gone(my)) return;
       const known = pm.questions.map((r) => `- "${paperById(r.paper)?.title}" (${paperById(r.paper)?.year}) answered: ${r.q}`).join('\n');
-      const m = modal(`<div class="eyebrow">Pages 1–${at} · Think like a researcher</div><h2 class="h2">What question could a researcher ask here?</h2><p class="muted">Researchers read looking for an assumption to test, a limit to push or a comparison nobody made. Write the question you would ask after these pages. Rough is fine.</p><form id="rqf"><label for="rqt">Your research question</label><textarea id="rqt" rows="3" placeholder="For example: does this still work when the data is small?"></textarea><div class="row" style="margin-top:12px"><button class="btn">${I('spark', 16)}Ask Alan to judge it</button><button type="button" class="btn line" id="rqidk">I don't know, show me</button><button type="button" class="btn ghost" id="rqx">Later</button></div></form><div id="rqo" style="margin-top:14px"></div>`, true);
+      const m = modal(`<div class="eyebrow">Pages 1–${at} · Think like a researcher</div><h2 class="h2">What question could a researcher ask here?</h2><p class="muted">Researchers read looking for an assumption to test, a limit to push or a comparison nobody made. Write the question you would ask after these pages. Rough is fine.</p><form id="rqf"><label for="rqt">Your research question</label><textarea id="rqt" rows="3" placeholder="For example: does this still work when the data is small?"></textarea><div class="row" style="margin-top:12px"><button class="btn">Ask Alan to judge it</button><button type="button" class="btn line" id="rqidk">I don't know, show me</button><button type="button" class="btn ghost" id="rqx">Later</button></div></form><div id="rqo" style="margin-top:14px"></div>`, true);
       track('research_prompt', docId, { page: at });
       const reveal = () => rq ? `<div class="card flat" style="margin-top:12px"><div class="eyebrow">What a real researcher asked here</div><p style="margin:6px 0"><b>${esc(rq.q)}</b></p><p class="small" style="margin:0 0 10px;color:var(--ink-2)">${esc(rq.how)}</p><a class="list-row" href="#/read/arxiv:${rq.paper}"><span class="ix">${I('file', 15)}</span><div class="grow"><div class="t">${esc(paperById(rq.paper).title)}</div><div class="muted small">${esc(paperById(rq.paper).authors)} · ${paperById(rq.paper).year} · open it in the reader</div></div>${I('chevron')}</a></div>` : '';
       $('#rqx', m).onclick = () => m.close();
@@ -682,7 +746,6 @@ async function viewRead(main, ref) {
           const d = r.data; const lbl = { strong: ['good', 'Strong question'], promising: ['amber', 'Promising'], 'needs-work': ['', 'Worth sharpening'] }[d.rating];
           const st = { studied: 'Already studied', 'partly-studied': 'Partly studied', 'possibly-open': 'Possibly open (Alan\'s guess)', unsure: 'Not sure yet' }[d.status];
           $('#rqo', m).innerHTML = `<div class="card flat"><div class="row" style="gap:6px"><span class="pill ${lbl[0]}">${lbl[1]}</span><span class="pill">${st}</span></div><p style="margin:10px 0 6px"><b>${esc(d.praise)}</b></p><p class="small" style="margin:0 0 8px">${esc(d.feedback)}</p>${d.sharper ? `<p class="small" style="margin:0 0 8px"><b>Sharper:</b> ${esc(d.sharper)}</p>` : ''}<p class="small" style="margin:0 0 8px">${esc(d.status_note)}</p><p class="small" style="margin:0"><b>Try this week:</b> ${esc(d.next_step)}</p><div class="row" style="margin-top:10px"><a class="btn sm line" target="_blank" rel="noopener" href="https://www.semanticscholar.org/search?q=${encodeURIComponent(q)}">${I('external', 14)}Search Semantic Scholar</a><a class="btn sm line" target="_blank" rel="noopener" href="https://scholar.google.com/scholar?q=${encodeURIComponent(q)}">${I('external', 14)}Google Scholar</a></div></div>${reveal()}`;
-          if (d.rating === 'strong') confetti();
         } catch (er) { $('#rqo', m).innerHTML = `<p class="err">${esc(er.message)}</p>${reveal()}`; }
       };
     };
@@ -695,22 +758,24 @@ async function viewRead(main, ref) {
         const r = await alan('quiz', ctx, { n: 5 }); const qs = (r.data.questions || []).filter((q) => q.options?.length && q.options[q.answer] !== undefined);
         if (!qs.length) throw new Error('No questions');
         $('#fq', m).innerHTML = quizHTML(qs, 'fq');
-        bindQuiz(m, qs, 'fq', async (score, total) => { await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: docId, kind: 'paper-final', score, total, details: { pages: read.size } }); if (pm.next.length) $('#fnext', m).innerHTML = `<h3 class="h3" style="margin:16px 0 6px">Read next</h3>${mapList(pm.next.slice(0, 3))}`; });
+        bindQuiz(m, qs, 'fq', async (score, total) => { await persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: docId, kind: 'paper-final', score, total, details: { pages: read.size } }), 'your quiz result'); if (pm.next.length) $('#fnext', m).innerHTML = `<h3 class="h3" style="margin:16px 0 6px">Read next</h3>${mapList(pm.next.slice(0, 3))}`; });
       } catch (e) { $('#fq', m).innerHTML = `<p class="muted">Couldn't make questions right now (${esc(e.message)}).</p>`; }
     };
-    let timer, text = '';
-    const save = () => sb.from('reading').upsert({ user_id: S.user.id, doc_id: docId, page, pages_read: [...read], total_pages: N, updated_at: new Date().toISOString() });
+    let timer, text = '', zoom = 1;
+    const save = () => persist(() => sb.from('reading').upsert({ user_id: S.user.id, doc_id: docId, page, pages_read: [...read], total_pages: N, updated_at: new Date().toISOString() }), 'your reading position');
     const show = async (to) => {
       const n = Math.max(1, Math.min(N, to)); page = n; $('#pg').value = n; clearTimeout(timer);
-      const ok = await renderPage(doc, n, $('#cv'), Math.min(900, main.clientWidth));
+      const ok = await renderPage(doc, n, $('#cv'), Math.round(Math.min(900, main.clientWidth) * zoom));
       if (!ok || n !== page || gone(my)) return;
       const t = await pageText(doc, n); if (n !== page || gone(my)) return; text = t;
+      $('#ptext').innerHTML = `<h2 class="h3">Page ${n} of ${N}</h2><p>${esc(t) || 'This page has no selectable text (it may be a scanned image).'}</p>`;
       setCtx(`doc:${docId}`, `${title}, page ${page}`, `Document: ${title}\nPage ${page} of ${N}:\n${text}`);
       track('page_view', docId, { page }); save(); scrollTo({ top: 0 });
       timer = setTimeout(() => {
         if (gone(my) || n !== page || Date.now() - T.lastActive > 60000 || read.has(page)) return;
         read.add(page); sinceCheck.push({ page, text }); S.session.pages.push({ doc: docId, page, text: text.slice(0, 3000) });
         track('page_read', docId, { page }); $('#rp').textContent = read.size; $('#rbar').style.setProperty('--w', `${(read.size / N) * 100}%`); save();
+        if (kind === 'up' && !aiOk) return; // private upload without a yes: just read
         if (page === N && N > 2) finish(); else if (!checkpoint(page) && sinceCheck.length >= 2 && text.length > 200) pageCheck();
       }, 20000);
     };
@@ -722,18 +787,23 @@ async function viewRead(main, ref) {
         const r = await alan('quiz', ctx, { n: 2 }); const qs = (r.data.questions || []).filter((q) => q.options?.length && q.options[q.answer] !== undefined);
         if (!qs.length) throw new Error('No questions');
         $('#pq', m).innerHTML = quizHTML(qs, 'pq');
-        bindQuiz(m, qs, 'pq', async (score, total) => { $('#pskip', m).textContent = 'Continue reading'; await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: docId, kind: 'page-check', score, total, details: { pages: batch.map((p) => p.page) } }); });
+        bindQuiz(m, qs, 'pq', async (score, total) => { $('#pskip', m).textContent = 'Continue reading'; await persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: docId, kind: 'page-check', score, total, details: { pages: batch.map((p) => p.page) } }), 'your quiz result'); });
       } catch (e) { $('#pq', m).innerHTML = `<p class="muted">Couldn't make questions right now (${esc(e.message)}). Keep reading and we'll check next time.</p>`; }
     };
     $('#prev').onclick = () => show(page - 1); $('#next').onclick = () => show(page + 1);
+    $('#zin').onclick = () => { zoom = Math.min(3, zoom + 0.25); show(page); };
+    $('#zout').onclick = () => { zoom = Math.max(0.5, zoom - 0.25); show(page); };
+    $('#txtv').onclick = (e) => { const on = $('#ptext').hidden; $('#ptext').hidden = !on; $('#pbox').hidden = on; e.currentTarget.setAttribute('aria-pressed', String(on)); };
+    if (matchMedia('(max-width: 640px)').matches) { $('#ptext').hidden = false; $('#pbox').hidden = true; $('#txtv').setAttribute('aria-pressed', 'true'); }
     $('#pg').onchange = (e) => show(+e.target.value);
     $('#expl').onclick = () => openAlan(`Explain page ${page} simply: what it says, what each key term or symbol means, and why it matters.`, 'explain');
-    $('#chk').onclick = () => { sinceCheck = [{ page, text }]; pageCheck(); };
-    $('#rqb').onclick = () => research(page, pm.questions.filter((r) => r.page <= page).pop() || null);
-    $('#fin').onclick = finish;
+    $('#chk').onclick = async () => { if (!(await askAi())) return; sinceCheck = [{ page, text }]; pageCheck(); };
+    $('#rqb').onclick = async () => { if (await askAi()) research(page, pm.questions.filter((r) => r.page <= page).pop() || null); };
+    $('#fin').onclick = async () => { if (await askAi()) finish(); };
+    if (kind === 'up' && !aiOk) setTimeout(() => askAi(), 1500);
     document.onkeydown = (e) => { if (!location.hash.startsWith('#/read/') || e.target.matches('input,textarea')) return; if (e.key === 'ArrowRight') show(page + 1); if (e.key === 'ArrowLeft') show(page - 1); };
     show(page);
-  } catch (e) { if (gone(my) || !$('#rload')) return; $('#rload').innerHTML = `<p>Couldn't open this document: ${esc(e.message)}</p><button class="btn" onclick="location.reload()">Try again</button>`; }
+  } catch (e) { if (gone(my) || !$('#rload')) return; $('#rload').innerHTML = `<p>Couldn't open this document: ${esc(e.message)}</p><button class="btn" data-reload>Try again</button>`; }
 }
 
 // ---------- insights ----------
@@ -750,7 +820,7 @@ async function viewNews(main) {
     let it = feedCache.items;
     if (tab === 0) it = it.filter((x) => x.tags.some((t) => mine.has(t))); else if (tab === 4) it = it.filter((x) => x.build); else it = it.filter((x) => x.kind === ['', 'article', 'paper', 'video'][tab]);
     if (tab && mine.size) it = it.filter((x) => !x.tags.length || x.tags.some((t) => mine.has(t)));
-    $('#feed').innerHTML = it.slice(0, 42).map((x, i) => `<div class="card feed-card">${x.videoId ? `<div class="thumb" style="background-image:url(https://i.ytimg.com/vi/${esc(x.videoId)}/hqdefault.jpg)"></div>` : ''}<span class="eyebrow">${esc(x.source)}${x.date ? ' · ' + new Date(x.date).toLocaleDateString() : ''}</span><h3><a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">${esc(x.title)}</a></h3><p class="small muted" style="margin:0">${esc(x.summary.slice(0, 200))}${x.summary.length > 200 ? '…' : ''}</p><div class="chip-row">${x.tags.slice(0, 3).map((t) => `<span class="tag">${DOMAINS[t]}</span>`).join('')}</div><div class="row" style="margin-top:auto"><button class="btn sm line" data-ins="${i}">${I('spark', 15)}Alan's take</button>${x.videoId ? `<a class="btn sm" href="#/video/${esc(x.videoId)}">${I('play', 15)}Study it</a>` : ''}</div><div class="ins small"></div></div>`).join('') || `<div class="empty"><p>Nothing here for your interests yet. Pick more topics above.</p></div>`;
+    $('#feed').innerHTML = it.slice(0, 42).map((x, i) => `<div class="card feed-card">${x.videoId ? `<div class="thumb" style="background-image:url(https://i.ytimg.com/vi/${esc(x.videoId)}/hqdefault.jpg)"></div>` : ''}<span class="eyebrow">${esc(x.source)}${x.date ? ' · ' + new Date(x.date).toLocaleDateString() : ''}</span><h3><a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">${esc(x.title)}</a></h3><p class="small muted" style="margin:0">${esc(x.summary.slice(0, 200))}${x.summary.length > 200 ? '…' : ''}</p><div class="chip-row">${x.tags.slice(0, 3).map((t) => `<span class="tag">${DOMAINS[t]}</span>`).join('')}</div><div class="row" style="margin-top:auto"><button class="btn sm line" data-ins="${i}">Alan's take</button>${x.videoId ? `<a class="btn sm" href="#/video/${esc(x.videoId)}">${I('play', 15)}Study it</a>` : ''}</div><div class="ins small"></div></div>`).join('') || `<div class="empty"><p>Nothing here for your interests yet. Pick more topics above.</p></div>`;
     $$('[data-ins]').forEach((b) => b.onclick = async () => { const x = it[+b.dataset.ins]; const box = b.closest('.card').querySelector('.ins'); box.innerHTML = '<span class="typing-dots"><i></i><i></i><i></i></span>'; track('insight', x.link); try { const r = await alan('insight', `Title: ${x.title}\nSource: ${x.source}\nSummary: ${x.summary}\nStudent interests: ${[...mine].map((k) => DOMAINS[k]).join(', ')}`); box.innerHTML = md(r.text); } catch (e) { box.textContent = e.message; } });
     animate($('#feed'));
   };
@@ -785,7 +855,7 @@ function viewVideo(main, vid = '') {
   setCtx('video', 'Video Lab', 'The student is in the Video Lab.');
   main.innerHTML = `${pagehead('Video Lab', 'Study any lecture', 'Paste a YouTube link and its transcript: you get chapters, Alan\'s analysis mapped to your courses, and a quiz.')}
     <div class="grid g2"><div class="card"><label for="vu" style="margin-top:0">YouTube link</label><div class="row"><input id="vu" placeholder="https://www.youtube.com/watch?v=" value="${vid ? `https://www.youtube.com/watch?v=${esc(vid)}` : ''}" style="flex:1"><button class="btn line" id="vload">Load</button></div><div id="vplayer" style="margin-top:12px"></div></div>
-    <div class="card"><label for="vt" style="margin-top:0">Transcript</label><textarea id="vt" rows="9" placeholder="On YouTube: the three dots under the video, Show transcript, then select all and paste here. Or upload a .vtt or .srt file."></textarea><div class="row" style="margin-top:8px"><input type="file" id="vf" accept=".vtt,.srt,.txt" style="flex:1"><button class="btn" id="vgo">${I('spark', 16)}Analyse with Alan</button></div></div></div>
+    <div class="card"><label for="vt" style="margin-top:0">Transcript</label><textarea id="vt" rows="9" placeholder="On YouTube: the three dots under the video, Show transcript, then select all and paste here. Or upload a .vtt or .srt file."></textarea><div class="row" style="margin-top:8px"><input type="file" id="vf" accept=".vtt,.srt,.txt" style="flex:1"><button class="btn" id="vgo">Analyse with Alan</button></div></div></div>
     <div id="vout" style="margin-top:22px"></div>`;
   animate(main);
   const embed = (id) => { $('#vplayer').innerHTML = `<iframe class="yt" src="https://www.youtube-nocookie.com/embed/${esc(id)}?enablejsapi=1" title="YouTube video" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>`; track('video_open', id); };
@@ -805,7 +875,7 @@ function viewVideo(main, vid = '') {
     const course = ALL_MODULES.map((m) => `${m.id}: ${m.title}`).join('\n');
     alan('chat', `Video transcript (timestamps in brackets):\n${text.slice(0, 16000)}\n\nCourse modules:\n${course}`, { messages: [{ role: 'user', content: 'Analyse this lecture for me: 1) a 5-sentence summary, 2) the key concepts with the timestamp where each is explained, 3) which of our course modules (give their ids and titles) it connects to, 4) anything it gets wrong or oversimplifies, 5) what to study next.' }] })
       .then((r) => { $('#van').innerHTML = md(r.text); }).catch((e) => { $('#van').textContent = e.message; });
-    alan('quiz', text.slice(0, 12000), { n: 5 }).then((r) => { const qs = (r.data.questions || []).filter((q) => q.options?.[q.answer] !== undefined); $('#vq').innerHTML = quizHTML(qs, 'vq'); bindQuiz(main, qs, 'vq', (s, t) => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: `video:${id || 'pasted'}`, kind: 'video', score: s, total: t })); }).catch((e) => { $('#vq').textContent = e.message; });
+    alan('quiz', text.slice(0, 12000), { n: 5 }).then((r) => { const qs = (r.data.questions || []).filter((q) => q.options?.[q.answer] !== undefined); $('#vq').innerHTML = quizHTML(qs, 'vq'); bindQuiz(main, qs, 'vq', (s, t) => persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: `video:${id || 'pasted'}`, kind: 'video', score: s, total: t }), 'your quiz result')); }).catch((e) => { $('#vq').textContent = e.message; });
   };
 }
 
@@ -817,9 +887,9 @@ function viewLab(main) {
     <div class="actions"><button class="btn amber sm" id="run">${I('play', 16)}Run</button><button class="btn sm" style="background:var(--night-2)" id="stuck">Ask Alan about my code</button><button class="btn sm ghost" style="color:var(--night-muted)" id="reset">Reset</button></div><div class="out" id="out" aria-live="polite">Output appears here.</div></div>`;
   animate(main);
   const code = $('#code');
-  try { const v = localStorage.getItem('lab'); if (v) code.value = v; } catch { /* storage unavailable */ }
+  const v = getCode('lab'); if (v != null) code.value = v; loadCode(['lab']).then(() => { const r = codeMem.get('lab'); if (r != null && !code.dataset.touched) code.value = r; }).catch(() => {});
   code.onkeydown = (e) => { if (e.key === 'Tab') { e.preventDefault(); code.setRangeText('    ', code.selectionStart, code.selectionEnd, 'end'); } };
-  code.oninput = () => { try { localStorage.setItem('lab', code.value); } catch { /* ignore */ } };
+  code.oninput = () => { code.dataset.touched = '1'; putCode('lab', code.value); };
   $('#reset').onclick = () => { code.value = starter; code.oninput(); };
   $('#run').onclick = async () => { const out = $('#out'); const { runPython } = await import('/js/py.js'); $('#run').disabled = true; const r = await runPython(code.value, { onStatus: (s) => (out.textContent = s), timeout: 20000, packages: true }); $('#run').disabled = false; out.textContent = r.out || '(no output)'; out.className = `out ${r.ok ? '' : 'err'}`; S.lastRun = r; track('lab_run', null, { ok: r.ok }); };
   $('#stuck').onclick = () => { setCtx('lab', 'Code Lab', `STUDENT CODE:\n${code.value}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}`); openAlan('Review my code: is it correct, what would you improve, and explain any error.', 'stuck'); };
@@ -848,22 +918,35 @@ async function viewProgress(main) {
 function viewProfile(main) {
   setCtx('general', 'Profile', '');
   const mine = new Set(S.profile.interests || []);
-  main.innerHTML = `${pagehead('Account', 'Profile and preferences')}<div class="grid g2"><div class="card pad-lg"><label for="dn" style="margin-top:0">Display name</label><input id="dn" value="${esc(S.profile.display_name)}"><label for="lv">Explain things to me at this level</label><select id="lv">${['beginner', 'intermediate', 'advanced', 'expert'].map((l) => `<option ${l === levelOf() ? 'selected' : ''}>${l}</option>`).join('')}</select><label>Interests</label><div class="chips">${Object.entries(DOMAINS).map(([k, v]) => `<button type="button" data-d="${k}" class="${mine.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div><div class="row" style="margin-top:20px"><button class="btn" id="save">Save</button></div></div>
-    <div class="card pad-lg"><h3 class="h3">Install on your phone</h3><p class="small muted">Android (Chrome): menu, then <b>Install app</b>. iPhone (Safari): Share, then <b>Add to Home Screen</b>.</p><h3 class="h3" style="margin-top:22px">Privacy</h3><p class="small muted">We record study time (active minutes only, paused when you're idle), lessons and pages you read, quiz results and your conversations with Alan, to show your progress and personalise help. Your school admin can see a progress summary. Alan's answers are generated by an AI model and can be wrong; check important facts against your reading list.</p><button class="btn line" id="out">${I('logout', 16)}Sign out</button></div></div>`;
+  main.innerHTML = `${pagehead('Account', 'Profile and preferences')}<div class="grid g2"><div class="card pad-lg"><label for="dn" style="margin-top:0">Display name</label><input id="dn" value="${esc(S.profile.display_name)}"><label for="lv">Explain things to me at this level</label><select id="lv">${['beginner', 'intermediate', 'advanced', 'expert'].map((l) => `<option ${l === levelOf() ? 'selected' : ''}>${l}</option>`).join('')}</select><label>Interests</label><div class="chips">${Object.entries(DOMAINS).map(([k, v]) => `<button type="button" data-d="${k}" class="${mine.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div><div class="row" style="margin-top:20px"><button class="btn" id="save">Save</button>
+      <h3 class="h3" style="margin-top:28px">Change password</h3><form id="pwf" autocomplete="on"><input type="text" name="username" autocomplete="username" value="${esc(S.profile.username || '')}" hidden><label for="pw1">New password (at least 8 characters)</label><input id="pw1" type="password" autocomplete="new-password" minlength="8" required><label for="pw2">Type it again</label><input id="pw2" type="password" autocomplete="new-password" minlength="8" required><button class="btn line" style="margin-top:12px">Change password</button></form><p class="muted small">Forgot it later? Your teacher can set a temporary one for you.</p></div></div>
+    <div class="card pad-lg"><h3 class="h3">Install on your phone</h3><p class="small muted">Android (Chrome): menu, then <b>Install app</b>. iPhone (Safari): Share, then <b>Add to Home Screen</b>.</p><h3 class="h3" style="margin-top:22px">Privacy</h3><p class="small muted">We record study time (active minutes only, paused when you're idle), lessons and pages you read, quiz results and your conversations with Alan, to show your progress and personalise help. Your teacher sees a progress summary (lessons, time, quiz average), never your conversations. When you use Alan, your question and the text you're looking at go to our AI provider, Groq, to produce the answer; for your own uploads we ask first. Alan's answers are generated by an AI model and can be wrong; check important facts against your reading list.</p><button class="btn line" id="out">${I('logout', 16)}Sign out</button></div></div>`;
   animate(main);
   $$('[data-d]').forEach((b) => b.onclick = () => { mine.has(b.dataset.d) ? mine.delete(b.dataset.d) : mine.add(b.dataset.d); b.classList.toggle('on'); });
   $('#save').onclick = async () => { const upd = { display_name: $('#dn').value.trim().slice(0, 60), level: $('#lv').value, interests: [...mine] }; const { error } = await sb.from('profiles').update(upd).eq('id', S.user.id); if (error) return toast(error.message); Object.assign(S.profile, upd); toast('Saved.'); };
-  $('#out').onclick = async () => { await flush(); await sb.auth.signOut(); location.hash = '#/'; location.reload(); };
+  $('#out').onclick = signOut;
+  $('#pwf').onsubmit = async (e) => {
+    e.preventDefault(); const a = $('#pw1').value, b = $('#pw2').value;
+    if (a.length < 8) return toast('Use at least 8 characters.'); if (a !== b) return toast('The two passwords are different.');
+    const { error } = await sb.auth.updateUser({ password: a });
+    if (error) return toast(`Couldn't change it: ${error.message}`);
+    $('#pwf').reset(); toast('Password changed.');
+  };
 }
 
 async function viewAdmin(main) {
   if (S.profile.role !== 'admin') return viewNotFound(main);
-  main.innerHTML = `${pagehead('School', 'Every student at a glance')}<div class="card" style="overflow:auto"><table class="data" id="tbl"><caption class="sr">Students</caption><thead><tr>${['Student', 'Joined', 'Lessons done', 'Active time', 'Quiz average', 'Last seen'].map((h) => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody><tr><td colspan="6"><div class="skeleton"></div></td></tr></tbody></table></div>`;
+  main.innerHTML = `${pagehead('School', 'Every student at a glance')}<div class="card" style="overflow:auto"><table class="data" id="tbl"><caption class="sr">Students</caption><thead><tr>${['Student', 'Joined', 'Lessons done', 'Active time', 'Quiz average', 'Last seen', ''].map((h) => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody><tr><td colspan="7"><div class="skeleton"></div></td></tr></tbody></table></div>`;
   const { data, error } = await sb.from('student_overview').select('*').order('last_seen', { ascending: false, nullsFirst: false });
-  $('#tbl tbody').innerHTML = error ? `<tr><td colspan="6" class="err">${esc(error.message)}</td></tr>` : data.map((s) => `<tr>${[`<b>${esc(s.display_name)}</b><div class="muted small">@${esc(s.username)}</div>`, new Date(s.created_at).toLocaleDateString(), s.lessons_done, fmtMin(s.active_seconds || 0), s.avg_quiz != null ? `${s.avg_quiz}%` : '–', s.last_seen ? new Date(s.last_seen).toLocaleString() : 'never'].map((v) => `<td>${v}</td>`).join('')}</tr>`).join('');
+  $('#tbl tbody').innerHTML = error ? `<tr><td colspan="6" class="err">${esc(error.message)}</td></tr>` : data.map((s) => `<tr>${[`<b>${esc(s.display_name)}</b><div class="muted small">@${esc(s.username)}</div>`, new Date(s.created_at).toLocaleDateString(), s.lessons_done, fmtMin(s.active_seconds || 0), s.avg_quiz != null ? `${s.avg_quiz}%` : '–', s.last_seen ? new Date(s.last_seen).toLocaleString() : 'never', `<button class="btn sm line" data-reset="${esc(s.id)}" data-who="${esc(s.username)}">Reset password</button>`].map((v) => `<td>${v}</td>`).join('')}</tr>`).join('');
+  $$('[data-reset]').forEach((b) => b.onclick = () => {
+    const m = modal(`<h2 class="h2">Temporary password for @${esc(b.dataset.who)}</h2><p class="muted">Give it to the student in person and ask them to change it under Profile.</p><form id="rpf"><label for="rpw">Temporary password (8+ characters)</label><input id="rpw" type="text" minlength="8" autocomplete="off" required><div class="row" style="margin-top:12px"><button class="btn">Set password</button><button type="button" class="btn ghost" id="rpx">Cancel</button></div></form>`);
+    $('#rpx', m).onclick = () => m.close();
+    $('#rpf', m).onsubmit = async (e) => { e.preventDefault(); try { await api('admin-reset', { userId: b.dataset.reset, password: $('#rpw', m).value }); m.close(); toast('Password reset.'); } catch (er) { toast(er.message); } };
+  });
 }
 
-function viewNotFound(main) { main.innerHTML = `<div class="empty"><h2 class="h1">Page not found</h2><a class="btn" href="#/home">Go home</a></div>`; }
+function viewNotFound(main) { main.innerHTML = `<div class="empty"><h1 class="h1">Page not found</h1><a class="btn" href="#/home">Go home</a></div>`; }
 
 // ---------- router ----------
 async function route() {
@@ -872,7 +955,8 @@ async function route() {
   const main = shell(root); const my = ++S.seq;
   const tab = { course: 'courses', lesson: 'courses', read: 'library', project: 'projects' }[name] || name;
   $$('[data-r]').forEach((a) => a.classList.toggle('on', a.dataset.r === tab));
-  document.onkeydown = null; $('#panel')?.classList.remove('open'); $('#readprog').style.width = '0';
+  document.onkeydown = null; $('#panel')?.classList.remove('open'); $$('dialog.sheet').forEach((d) => d.close());
+  document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School' }[name] || 'Not found'} · Alan Academy`; $('#readprog').style.width = '0';
   track('page_view', `#/${name}${arg ? '/' + arg : ''}`);
   const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin };
   let a; try { a = decodeURIComponent(arg || ''); } catch { a = null; }
@@ -883,11 +967,20 @@ async function route() {
   main.focus({ preventScroll: true });
 }
 addEventListener('hashchange', route);
+document.addEventListener('click', (e) => { if (e.target.closest('[data-reload]')) location.reload(); });
 
 (async function boot() {
   if (!CFG.supabaseUrl) { $('#app').innerHTML = '<div class="empty"><h2>Not configured</h2><p>Create config.js with your Supabase URL and anon key (see README).</p></div>'; return; }
   const { data: { session } } = await sb.auth.getSession();
-  if (session) { S.user = session.user; await loadProfile(); if (!S.profile) { await sb.auth.signOut(); S.user = null; } }
+  if (session) {
+    S.user = session.user;
+    for (let i = 0; i < 3 && !S.profile; i++) { await loadProfile().catch(() => {}); if (!S.profile) await new Promise((r) => setTimeout(r, 1200)); }
+    if (!S.profile) {
+      const { error } = await sb.auth.getUser();
+      if (error?.status === 401 || error?.status === 403) { await sb.auth.signOut(); S.user = null; }
+      else { $('#app').innerHTML = '<div class="empty"><h2>Can\'t reach Alan Academy</h2><p>Check your connection and try again. You are still signed in.</p><button class="btn" data-reload>Try again</button></div>'; return; }
+    }
+  }
   sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT' && S.user) { S.user = null; location.hash = '#/'; location.reload(); } });
   if (S.user && (!location.hash || ['#/', '#/login', '#/signup'].includes(location.hash))) location.hash = '#/home';
   else route();

@@ -109,7 +109,7 @@ print('All tests passed!')
 Write:
 
 - **split_data(df)**: X is df without customer_id, exit_survey_sent and churn; y is the churn column as a numpy array. Return train_test_split(X, y, test_size=0.25, stratify=y, random_state=0), that is (X_train, X_test, y_train, y_test). The test set is now locked away until step 6.
-- **build_preprocessor()**: an unfitted ColumnTransformer with two parts: 'num', a Pipeline of SimpleImputer(strategy='median') then StandardScaler() on ['tenure', 'monthly_charges', 'support_calls']; and 'cat', a OneHotEncoder(handle_unknown='ignore') on ['contract'].
+- **build_preprocessor()**: an unfitted ColumnTransformer with two parts: 'num', a Pipeline with two named steps, 'impute' (SimpleImputer(strategy='median')) then 'scale' (StandardScaler()), on ['tenure', 'monthly_charges', 'support_calls']; and 'cat', a OneHotEncoder(handle_unknown='ignore') on ['contract'].
 
 Stratifying the split keeps the 25% churn rate in both parts, which matters for stable estimates when one class is a minority.`,
       starter: `from sklearn.model_selection import train_test_split
@@ -183,19 +183,21 @@ print('All tests passed!')
 
 - **False negative** (a churner gets no offer and leaves): cost C_FN = 300, the margin lost.
 - **False positive** (a loyal customer gets an offer they did not need): cost C_FP = 60, the price of the offer.
-- True positives and true negatives cost 0. (This assumes the offer always saves a churner; a stretch goal relaxes it.)
+- **True positive** (a churner gets an offer and stays): cost 60, because the offer is paid for whoever receives it. True negatives cost 0. (This assumes the offer always saves a churner; a stretch goal relaxes it.)
 
-For calibrated probabilities, decision theory says to send the offer when p × C_FN > (1 − p) × C_FP, that is when p > C_FP / (C_FP + C_FN) = 60 / 360 = 0.167. Far below 0.5, because missing a churner is five times as costly as a wasted offer. In practice you pick t empirically.
+So every flagged customer costs 60, and every churner we miss costs 300.
+
+For calibrated probabilities, sending an offer costs 60 for sure, while not sending costs 300 with probability p. Send it when p × C_FN > C_FP, that is when p > C_FP / C_FN = 60 / 300 = 0.20. Far below 0.5, because missing a churner is five times as costly as an offer. In practice you pick t empirically.
 
 The threshold is a hyperparameter, so it must not be tuned on the test set. Instead use **out-of-fold** probabilities: cross_val_predict gives each training row a probability from a model that never saw it.
 
 Write, with module-level constants **C_FN = 300** and **C_FP = 60**:
 
 - **oof_proba(model, X, y)**: cross_val_predict(model, X, y, cv=CV, method='predict_proba')[:, 1]
-- **expected_cost(y, proba, t, c_fn=C_FN, c_fp=C_FP)**: total cost, as a float, of flagging rows with proba ≥ t
+- **expected_cost(y, proba, t, c_fn=C_FN, c_fp=C_FP)**: total cost, as a float, of flagging rows with proba ≥ t: C_FP for every flagged row plus C_FN for every churner not flagged
 - **best_threshold(y, proba, c_fn=C_FN, c_fp=C_FP)**: try t in np.round(np.arange(0.01, 1.0, 0.01), 2) and return (best_t, best_cost) as floats, breaking ties toward the smaller t
 
-On the training data the cost-optimal threshold for logistic regression comes out at 0.15, close to the theoretical 0.167, and it roughly halves the cost of the default 0.5 rule.`,
+On the training data the cost-optimal threshold for logistic regression comes out at 0.20, exactly the theoretical value, and it costs about 30% less than the default 0.5 rule.`,
       starter: `import numpy as np
 from sklearn.model_selection import cross_val_predict
 
@@ -212,10 +214,10 @@ def best_threshold(y, proba, c_fn=C_FN, c_fp=C_FP):
 `,
       tests: `import numpy as np
 y = np.array([1, 0, 1, 0, 0]); p = np.array([0.9, 0.4, 0.2, 0.1, 0.6])
-assert expected_cost(y, p, 0.5) == 300 * 1 + 60 * 1
-assert expected_cost(y, p, 0.15) == 60 * 2
-assert expected_cost(y, p, 0.05) == 60 * 3
-assert expected_cost(y, p, 0.15, c_fn=10, c_fp=1) == 2
+assert expected_cost(y, p, 0.5) == 300 * 1 + 60 * 2, 'two flagged rows cost 60 each, one missed churner costs 300'
+assert expected_cost(y, p, 0.15) == 60 * 4
+assert expected_cost(y, p, 0.05) == 60 * 5
+assert expected_cost(y, p, 0.15, c_fn=10, c_fp=1) == 4
 X_train, X_test, y_train, y_test = split_data(make_churn())
 p = oof_proba(make_models()['logreg'], X_train, y_train)
 assert p.shape == (2250,) and 0.2 < p.mean() < 0.3
@@ -224,7 +226,7 @@ ts = np.round(np.arange(0.01, 1.0, 0.01), 2)
 brute = [expected_cost(y_train, p, x) for x in ts]
 assert c == min(brute) and t == float(ts[int(np.argmin(brute))])
 assert 0.08 <= t <= 0.3, t
-assert c < 0.6 * expected_cost(y_train, p, 0.5)
+assert c < 0.8 * expected_cost(y_train, p, 0.5)
 print('All tests passed!')
 `,
     },
@@ -233,11 +235,11 @@ print('All tests passed!')
 1. Takes the logistic regression Pipeline from make_models().
 2. Chooses the threshold t with best_threshold on out-of-fold training probabilities.
 3. Fits the Pipeline on all training rows and predicts probabilities for the test rows.
-4. Returns a dict with: 'test_auc', 'threshold', 'flag_rate' (share of test customers flagged), 'recall' (share of test churners flagged), 'test_cost' (expected_cost at t), 'cost_no_model' (C_FN × number of test churners), 'cost_contact_all' (C_FP × number of test non-churners), 'saving_vs_best_simple' (the cheaper of those two minus test_cost), and 'summary'.
+4. Returns a dict with: 'test_auc', 'threshold', 'flag_rate' (share of test customers flagged), 'recall' (share of test churners flagged), 'test_cost' (expected_cost at t), 'cost_no_model' (C_FN × number of test churners), 'cost_contact_all' (C_FP × number of test customers, since everyone gets an offer), 'saving_vs_best_simple' (the cheaper of those two minus test_cost), and 'summary'.
 
 The **summary** is a string of 60 to 200 words written for Dana, not for a data scientist. It must state the threshold to two decimals, and it should say in plain words what the model does, how many customers it would contact, what share of churners it catches, the expected cost compared with the two simple strategies, the main risk signals, and the caveats. Avoid jargon such as "AUC" unless you explain it, or put it in brackets.
 
-Expect a test ROC AUC around 0.82 and a cost roughly 40% below contacting everyone. The threshold flags a large share of customers because offers are cheap relative to lost margin; if the offer cost rose to 150, the optimal threshold would rise and the model would target far fewer people. Saying this in the summary shows Dana that the rule follows from her numbers, and that it should be revisited when they change.`,
+Expect a test ROC AUC around 0.82 and a cost roughly 30% below contacting everyone, the cheaper of the two simple strategies. The threshold flags a large share of customers because offers are cheap relative to lost margin; if the offer cost rose to 150, the optimal threshold would rise and the model would target far fewer people. Saying this in the summary shows Dana that the rule follows from her numbers, and that it should be revisited when they change.`,
       starter: `from sklearn.metrics import roc_auc_score
 
 def final_report(X_train, X_test, y_train, y_test):
@@ -250,7 +252,7 @@ for k in ['test_auc', 'threshold', 'flag_rate', 'recall', 'test_cost', 'cost_no_
     assert k in r, k
 assert r['test_auc'] > 0.78
 assert 0.08 <= r['threshold'] <= 0.3
-assert r['cost_no_model'] == 300 * y_test.sum() and r['cost_contact_all'] == 60 * (1 - y_test).sum()
+assert r['cost_no_model'] == 300 * y_test.sum() and r['cost_contact_all'] == 60 * len(y_test)
 assert r['test_cost'] < min(r['cost_no_model'], r['cost_contact_all'])
 assert abs(r['saving_vs_best_simple'] - (min(r['cost_no_model'], r['cost_contact_all']) - r['test_cost'])) < 1e-6
 assert 0 < r['flag_rate'] < 1 and r['recall'] > 0.7
@@ -265,13 +267,13 @@ print('All tests passed!')
     'States the business question, the decision the model supports and the cost assumptions before any modelling.',
     'Identifies exit_survey_sent as target leakage with a timing argument, and keeps all fitted preprocessing inside the Pipeline.',
     'Compares against a baseline with cross-validation on the training set only, and reports the spread across folds, not only the mean.',
-    'Chooses the threshold on out-of-fold training predictions, relates it to the theoretical C_FP / (C_FP + C_FN), and touches the test set once.',
+    'Chooses the threshold on out-of-fold training predictions, relates it to the theoretical C_FP / C_FN, and touches the test set once.',
     'Reports expected cost against both simple strategies (contact nobody, contact everyone) in money, not only in model metrics.',
     'Writes a plain-language summary that names the main risk signals as associations, not causes, and states caveats: synthetic data, the assumption that offers always work, and the need for a controlled pilot.',
   ],
   stretch: [
     'Relax the cost model: assume an offer retains only 40% of true churners, so a true positive costs 60 + 0.6 × 300. Re-derive the optimal threshold and see how the targeting changes.',
-    'Plot a calibration curve for the out-of-fold probabilities of both models. Wrap the random forest in CalibratedClassifierCV and check whether its cost-optimal threshold moves closer to 0.167.',
+    'Plot a calibration curve for the out-of-fold probabilities of both models. Wrap the random forest in CalibratedClassifierCV and check whether its cost-optimal threshold moves closer to 0.20.',
     'Add an interaction or spline term for tenure and test whether cross-validated log-loss improves; then add HistGradientBoostingClassifier to the comparison.',
     'Design the pilot: a randomised experiment where half of the flagged customers receive the offer, with the sample size needed to detect a 5-point drop in churn among them.',
   ],

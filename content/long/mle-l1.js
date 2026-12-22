@@ -947,8 +947,7 @@ A typical .gitignore for an ML repo:
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
-data/raw/
-data/processed/
+data/processed/        # data/raw/ is tracked by DVC, which writes its own .gitignore there
 models/*.joblib
 mlruns/
 .env
@@ -1118,7 +1117,7 @@ The **run ID** combines the config hash with the data hash and the git commit. I
 - Hashing str(dict) or using Python's hash(). Use canonical JSON and SHA-256.
 - Comparing two models on one seed each. Look at the spread across seeds.
 
-**Where it is required.** In **finance**, model risk management guidance for banks (in the US, the Federal Reserve and OCC guidance known as SR 11-7) expects models to be documented and independently validated, which in practice means a validator must be able to rebuild and test the model. In **medicine**, a clinical prediction model used in care is subject to governance review, and published clinical models are expected to be described well enough to be evaluated by others; internally, a hospital must be able to show which model version produced a given patient's score. In **business** more broadly, reproducibility is what makes debugging possible: when a forecast is suddenly wrong, the first question is what changed, and only recorded code, data, config, environment and seed can answer it.` },
+**Where it is required.** In **finance**, model risk management guidance for banks (in the US, the interagency guidance issued in April 2026 as Federal Reserve letter SR 26-2, which replaced the long-standing SR 11-7) expects models to be documented and independently validated, which in practice means a validator must be able to rebuild and test the model. In **medicine**, a clinical prediction model used in care is subject to governance review, and published clinical models are expected to be described well enough to be evaluated by others; internally, a hospital must be able to show which model version produced a given patient's score. In **business** more broadly, reproducibility is what makes debugging possible: when a forecast is suddenly wrong, the first question is what changed, and only recorded code, data, config, environment and seed can answer it.` },
     ],
     caseStudy: { title: 'Reproducing a credit decision from 14 months ago', domain: 'business', md: `A consumer lender scores about 250,000 loan applications a year with a gradient-boosted model. A customer disputes a rejection from 14 months earlier, and the regulator's complaint process requires the lender to show how the decision was made.
 

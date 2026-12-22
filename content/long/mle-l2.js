@@ -181,8 +181,9 @@ with mlflow.start_run(run_name="hgb-200") as run:
     mlflow.log_metric("val_auc", val_auc)
     mlflow.log_metric("p95_latency_ms", measure_p95(model, X_bench))
 
-    signature = infer_signature(X_val, model.predict_proba(X_val)[:, 1])
+    signature = infer_signature(X_val, model.predict_proba(X_val))
     mlflow.sklearn.log_model(model, "model", signature=signature,
+                             pyfunc_predict_fn="predict_proba",   # serve probabilities, not 0/1 labels
                              registered_model_name="loan-default")
 ~~~
 

@@ -239,10 +239,17 @@ assert pandas_funnel(USERS, EVENTS) == {'signups': 1949, 'activated_7d': 953, 'p
 a = pandas_arpu(USERS, EVENTS)
 assert abs(a['referral'] - 12.2914) < 1e-3 and abs(a['social'] - 5.3032) < 1e-3
 assert verify(conn, USERS, EVENTS) == {'dau': True, 'funnel': True, 'arpu': True}
-assert verify(conn, USERS, EVENTS, sql_dau=SQL_DAU.replace('COUNT(DISTINCT user_id)', 'COUNT(*)'))['dau'] is False
-assert verify(conn, USERS, EVENTS, sql_arpu=SQL_ARPU.replace('LEFT JOIN', 'JOIN'))['arpu'] is False
+# The broken queries are written out in full, so your own SQL can be phrased any way you like.
+bad_dau = """WITH daily AS (SELECT date(event_time) AS day, COUNT(*) AS dau FROM events_clean WHERE event_type = 'session' GROUP BY day)
+SELECT day, dau, ROUND(AVG(dau) OVER (ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW), 2) AS dau_7d FROM daily ORDER BY day"""
+bad_arpu = """WITH rev AS (SELECT user_id, SUM(revenue) AS revenue FROM events_clean WHERE event_type = 'purchase' GROUP BY user_id)
+SELECT u.channel, COUNT(*) AS users, COUNT(r.user_id) AS payers, ROUND(COALESCE(SUM(r.revenue), 0), 2) AS revenue,
+       ROUND(COALESCE(SUM(r.revenue), 0) / COUNT(*), 4) AS arpu, ROUND(SUM(r.revenue) / COUNT(r.user_id), 4) AS arppu
+FROM users u JOIN rev r ON r.user_id = u.user_id GROUP BY u.channel ORDER BY arpu DESC"""
+assert bool(verify(conn, USERS, EVENTS, sql_dau=bad_dau)['dau']) is False, 'COUNT(*) double-counts users with several sessions a day'
+assert bool(verify(conn, USERS, EVENTS, sql_arpu=bad_arpu)['arpu']) is False, 'an inner join drops users who never paid'
 no_filter = "SELECT COUNT(*) AS signups, 0 AS activated_7d, 0 AS purchased_30d FROM users"
-assert verify(conn, USERS, EVENTS, sql_funnel=no_filter)['funnel'] is False
+assert bool(verify(conn, USERS, EVENTS, sql_funnel=no_filter)['funnel']) is False
 print('All tests passed!')
 `,
     },

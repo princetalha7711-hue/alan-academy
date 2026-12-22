@@ -268,7 +268,7 @@ for k in ['accuracy', 'per_class_recall', 'weakest_class', 'fallback_rate', 'n_l
 assert set(rep['checks']) == {'holdout_matches_pool', 'every_class_labelled', 'min_class_recall', 'close_to_full_labels', 'fallback_rate_ok'}
 assert set(rep['per_class_recall']) == set(CATEGORIES) and rep['weakest_class'] in CATEGORIES
 assert rep['n_labels'] == 160 and 0 <= rep['fallback_rate'] <= 0.3
-assert rep['ready'] is True, rep['checks']
+assert bool(rep['ready']) is True, rep['checks']
 _, mr, idr = active_learning(D, 'random')
 rr = readiness_report(D, mr, idr, u)
 assert rr['checks']['close_to_full_labels'] is False and rr['ready'] is False
