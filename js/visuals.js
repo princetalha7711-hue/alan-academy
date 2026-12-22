@@ -2,7 +2,7 @@
 // Plain canvas/SVG, no libraries. Every visual reacts to the student's input.
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 // Visuals sit in a dark 'tech' panel: ink-blue, amber and ivory on night.
-const C = () => ({ a: '#8EA2FF', b: '#E39B2D', c: '#E9E6DE', w: '#FFC46B', bad: '#FF7A6B', text: '#E9E6DE', muted: '#8E95A3', line: '#252C3B', bg: '#0B0E14' });
+const C = () => ({ a: '#8EA2FF', b: '#FFB224', c: '#EEF0FA', w: '#FFC46B', bad: '#FF7A6B', text: '#EEF0FA', muted: '#A3A9CC', line: '#2C3270', bg: '#0F1233' });
 const rng = (s) => () => { s |= 0; s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
 
@@ -50,7 +50,7 @@ function paintRegions(x, w, ht, f) {
   }
 }
 function dots(x, w, ht, pts) {
-  for (const p of pts) { x.beginPath(); x.arc(p.x * w, p.y * ht, 4.5, 0, 7); x.fillStyle = p.c ? '#E39B2D' : '#8EA2FF'; x.fill(); x.strokeStyle = '#0B0E14'; x.lineWidth = 1.2; x.stroke(); }
+  for (const p of pts) { x.beginPath(); x.arc(p.x * w, p.y * ht, 4.5, 0, 7); x.fillStyle = p.c ? '#FFB224' : '#8EA2FF'; x.fill(); x.strokeStyle = '#0F1233'; x.lineWidth = 1.2; x.stroke(); }
 }
 
 const V = {
@@ -58,8 +58,8 @@ const V = {
     const info = { AI: 'Artificial Intelligence — any system doing tasks we call intelligent: search, planning, rules, learning. e.g. route planners, chess engines, expert systems.', ML: 'Machine Learning — AI that learns patterns from data. e.g. spam filters, credit scoring, random forests.', DL: 'Deep Learning — ML with many-layered neural networks. e.g. image recognition, speech, ChatGPT-style LLMs.' };
     const svg = h(`<svg viewBox="0 0 640 340" aria-label="Nested circles: AI contains ML contains DL">
       <circle data-k="AI" cx="320" cy="175" r="160" fill="rgba(142,162,255,.18)" stroke="#8EA2FF" stroke-width="2" style="cursor:pointer"/>
-      <circle data-k="ML" cx="320" cy="205" r="110" fill="rgba(227,155,45,.18)" stroke="#E39B2D" stroke-width="2" style="cursor:pointer"/>
-      <circle data-k="DL" cx="320" cy="235" r="62" fill="rgba(233,230,222,.25)" stroke="#E9E6DE" stroke-width="2" style="cursor:pointer"/>
+      <circle data-k="ML" cx="320" cy="205" r="110" fill="rgba(227,155,45,.18)" stroke="#FFB224" stroke-width="2" style="cursor:pointer"/>
+      <circle data-k="DL" cx="320" cy="235" r="62" fill="rgba(233,230,222,.25)" stroke="#EEF0FA" stroke-width="2" style="cursor:pointer"/>
       <text x="320" y="48" text-anchor="middle" fill="currentColor" font-size="22" font-weight="700" pointer-events="none">AI</text>
       <text x="320" y="128" text-anchor="middle" fill="currentColor" font-size="20" font-weight="700" pointer-events="none">Machine Learning</text>
       <text x="320" y="242" text-anchor="middle" fill="currentColor" font-size="18" font-weight="700" pointer-events="none">Deep Learning</text></svg>`);
@@ -78,11 +78,11 @@ const V = {
       x.clearRect(0, 0, w, ht);
       for (let i = 0; i < W; i++) for (let j = 0; j < H; j++) {
         const k = `${i},${j}`;
-        x.fillStyle = walls.has(k) ? '#252C3B' : path.includes(k) ? '#FFC46B' : seen.has(k) ? 'rgba(142,162,255,.45)' : 'rgba(255,255,255,.03)';
+        x.fillStyle = walls.has(k) ? '#2C3270' : path.includes(k) ? '#FFC46B' : seen.has(k) ? 'rgba(142,162,255,.45)' : 'rgba(255,255,255,.03)';
         x.fillRect(i * S + 1, j * S + 1, S - 2, S - 2);
       }
-      x.fillStyle = '#E39B2D'; x.fillRect(start[0] * S + 4, start[1] * S + 4, S - 8, S - 8);
-      x.fillStyle = '#E9E6DE'; x.fillRect(goal[0] * S + 4, goal[1] * S + 4, S - 8, S - 8);
+      x.fillStyle = '#FFB224'; x.fillRect(start[0] * S + 4, start[1] * S + 4, S - 8, S - 8);
+      x.fillStyle = '#EEF0FA'; x.fillRect(goal[0] * S + 4, goal[1] * S + 4, S - 8, S - 8);
     };
     let timer;
     const run = (astar) => {
@@ -111,8 +111,8 @@ const V = {
 
   composite(el) {
     const steps = [['Patient data', 'Notes, labs and vitals flow in.'], ['Deep learning', 'Predicts 30-day readmission risk from notes + labs.'], ['Knowledge graph', 'Checks drug–drug and drug–condition interactions.'], ['Rules', 'Enforces clinical policy (follow-up within 7 days on anticoagulants). Overrides the model on conflict.'], ['Optimiser', 'Schedules follow-ups under clinic capacity.'], ['LLM', 'Writes a plain-language summary grounded in the facts above.']];
-    const svg = h(`<svg viewBox="0 0 640 170">${steps.map((s, i) => `<g data-i="${i}" style="cursor:pointer"><rect x="${8 + i * 105}" y="50" width="94" height="66" rx="14" fill="rgba(142,162,255,.14)" stroke="#8EA2FF"/><text x="${55 + i * 105}" y="88" text-anchor="middle" fill="currentColor" font-size="12.5" font-weight="600">${s[0]}</text></g>${i < 5 ? `<path d="M${102 + i * 105} 83 h9" stroke="#8E95A3" stroke-width="2" marker-end="url(#ar)"/>` : ''}`).join('')}
-      <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8z" fill="#8E95A3"/></marker></defs><circle id="pulse" r="7" cy="40" fill="#E39B2D"/></svg>`);
+    const svg = h(`<svg viewBox="0 0 640 170">${steps.map((s, i) => `<g data-i="${i}" style="cursor:pointer"><rect x="${8 + i * 105}" y="50" width="94" height="66" rx="14" fill="rgba(142,162,255,.14)" stroke="#8EA2FF"/><text x="${55 + i * 105}" y="88" text-anchor="middle" fill="currentColor" font-size="12.5" font-weight="600">${s[0]}</text></g>${i < 5 ? `<path d="M${102 + i * 105} 83 h9" stroke="#A3A9CC" stroke-width="2" marker-end="url(#ar)"/>` : ''}`).join('')}
+      <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8z" fill="#A3A9CC"/></marker></defs><circle id="pulse" r="7" cy="40" fill="#FFB224"/></svg>`);
     svg.style.color = C().text; el.append(svg);
     const pulse = svg.querySelector('#pulse'); let i = 0;
     const show = (k) => { i = k; svg.querySelectorAll('rect').forEach((r, j) => r.setAttribute('fill', j === k ? 'rgba(227,155,45,.3)' : 'rgba(142,162,255,.14)')); pulse.setAttribute('cx', 55 + k * 105); say(el, `${k + 1}. ${steps[k][0]} — ${steps[k][1]}`); };
@@ -129,8 +129,8 @@ const V = {
     const q = { x: 0.43, y: 0.37 }; let s = 0;
     const draw = () => {
       x.clearRect(0, 0, w, ht); x.font = '12px Inter'; x.fillStyle = C().muted; x.fillText('Vector space of document chunks', 20, 18);
-      chunks.forEach((c, i) => { x.beginPath(); x.arc(c.x * w, c.y * ht, 6, 0, 7); x.fillStyle = s >= 2 && i < 3 ? '#E39B2D' : 'rgba(142,162,255,.6)'; x.fill(); if (s >= 2 && i < 3) { x.strokeStyle = '#E39B2D'; x.beginPath(); x.moveTo(q.x * w, q.y * ht); x.lineTo(c.x * w, c.y * ht); x.stroke(); } });
-      if (s >= 1) { x.beginPath(); x.arc(q.x * w, q.y * ht, 8, 0, 7); x.fillStyle = '#E9E6DE'; x.fill(); }
+      chunks.forEach((c, i) => { x.beginPath(); x.arc(c.x * w, c.y * ht, 6, 0, 7); x.fillStyle = s >= 2 && i < 3 ? '#FFB224' : 'rgba(142,162,255,.6)'; x.fill(); if (s >= 2 && i < 3) { x.strokeStyle = '#FFB224'; x.beginPath(); x.moveTo(q.x * w, q.y * ht); x.lineTo(c.x * w, c.y * ht); x.stroke(); } });
+      if (s >= 1) { x.beginPath(); x.arc(q.x * w, q.y * ht, 8, 0, 7); x.fillStyle = '#EEF0FA'; x.fill(); }
       const bx = 0.66 * w, by = 30; x.strokeStyle = C().line; x.strokeRect(bx, by, 0.32 * w, ht - 60);
       x.fillStyle = C().text; x.font = '600 13px Inter'; x.fillText(s >= 4 ? 'Answer' : 'Prompt', bx + 12, by + 22); x.font = '12px Inter'; x.fillStyle = C().muted;
       const lines = s < 3 ? ['(waiting for retrieval)'] : s === 3 ? ['Q: Why does ReLU help…', '[1] ReLU passes gradient 1', '[2] sigmoid ≤ 0.25 …', '[3] vanishing gradients…', 'Answer only from [1-3].'] : ['ReLU keeps gradients at 1', 'for active units [1], unlike', 'sigmoid whose derivative is', 'at most 0.25 [2], so deep', 'nets avoid vanishing', 'gradients [3].'];
@@ -150,7 +150,7 @@ const V = {
       x.fillText('Training set (80%)', 20, 20); x.fillText('Test set (20%) — touch once, at the end', 440, 20);
       x.strokeStyle = C().line; x.strokeRect(10, 30, 410, 180); x.strokeRect(430, 30, 200, 180);
       let a = 0, b = 0;
-      pts.forEach((p) => { const tr = p.set !== 'test'; const k = tr ? a++ : b++; const cx = tr ? 30 + (k % 10) * 39 : 450 + (k % 4) * 45; const cy = 55 + Math.floor(k / (tr ? 10 : 4)) * 34; x.beginPath(); x.arc(cx, cy, 11, 0, 7); x.fillStyle = p.set === 'test' ? '#E9E6DE' : p.set ? '#E39B2D' : 'rgba(142,162,255,.7)'; x.fill(); });
+      pts.forEach((p) => { const tr = p.set !== 'test'; const k = tr ? a++ : b++; const cx = tr ? 30 + (k % 10) * 39 : 450 + (k % 4) * 45; const cy = 55 + Math.floor(k / (tr ? 10 : 4)) * 34; x.beginPath(); x.arc(cx, cy, 11, 0, 7); x.fillStyle = p.set === 'test' ? '#EEF0FA' : p.set ? '#FFB224' : 'rgba(142,162,255,.7)'; x.fill(); });
     };
     const $ = controls(el, '<button class="btn sm">Shuffle & split</button>');
     $('button').onclick = () => { const r = rng(seed++); const order = pts.map((p) => [r(), p]).sort((a, b) => a[0] - b[0]).map((z) => z[1]); order.forEach((p, k) => { p.set = k < 10 ? 'test' : 'train'; }); draw(); say(el, 'Shuffled, then 10 of 50 examples (20%) held out as the test set. A new shuffle gives a different split — fix the seed for reproducibility.'); };
@@ -168,7 +168,7 @@ const V = {
       for (let i = 0; i <= 200; i++) { const vv = -2.5 + (9 * i) / 200; i ? x.lineTo(X(vv), Y(L(vv))) : x.moveTo(X(vv), Y(L(vv))); }
       x.stroke(); x.lineWidth = 1;
       hist.forEach((p, i) => { if (i) { x.strokeStyle = 'rgba(255,196,107,.7)'; x.beginPath(); x.moveTo(X(hist[i - 1]), Y(L(hist[i - 1]))); x.lineTo(X(p), Y(L(p))); x.stroke(); } });
-      x.beginPath(); x.arc(X(v), Y(Math.min(L(v), 27)), 9, 0, 7); x.fillStyle = '#E39B2D'; x.fill();
+      x.beginPath(); x.arc(X(v), Y(Math.min(L(v), 27)), 9, 0, 7); x.fillStyle = '#FFB224'; x.fill();
       x.fillStyle = C().muted; x.font = '12px Inter'; x.fillText('loss L(w) = (w − 3)² + 1   minimum at w = 3', 14, 18);
       say(el, `w = ${v.toFixed(3)}   loss = ${L(v).toFixed(3)}   gradient = ${dL(v).toFixed(3)}   steps = ${hist.length}${Math.abs(v) > 40 ? '  → diverged! learning rate too large' : ''}`);
     };
@@ -243,7 +243,7 @@ const V = {
   activations(el) {
     const { x, w, h: ht } = canvas(el, 640, 300);
     const erf = (v) => { const s = Math.sign(v), a = Math.abs(v), t = 1 / (1 + 0.3275911 * a); return s * (1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-a * a)); };
-    const F = { ReLU: [(z) => Math.max(0, z), '#E39B2D'], 'Leaky ReLU': [(z) => (z > 0 ? z : 0.1 * z), '#FFC46B'], Sigmoid: [(z) => 1 / (1 + Math.exp(-z)), '#8EA2FF'], Tanh: [Math.tanh, '#8EA2FF'], GELU: [(z) => 0.5 * z * (1 + erf(z / Math.SQRT2)), '#E9E6DE'] };
+    const F = { ReLU: [(z) => Math.max(0, z), '#FFB224'], 'Leaky ReLU': [(z) => (z > 0 ? z : 0.1 * z), '#FFC46B'], Sigmoid: [(z) => 1 / (1 + Math.exp(-z)), '#8EA2FF'], Tanh: [Math.tanh, '#8EA2FF'], GELU: [(z) => 0.5 * z * (1 + erf(z / Math.SQRT2)), '#EEF0FA'] };
     const on = new Set(['ReLU', 'Sigmoid']); let deriv = false, zz = 1;
     const X = (z) => ((z + 4) / 8) * w, Y = (v) => ht / 2 - v * (ht / 6);
     const draw = () => {
@@ -265,9 +265,9 @@ const V = {
   backprop(el) {
     const nodes = [['x = 2', 40, 50], ['w = 0.5', 40, 150], ['b = 0', 40, 250], ['z = wx + b', 230, 150], ['a = ReLU(z)', 400, 150], ['L = (a − 2)²', 570, 150]];
     const fwd = ['', '', '', 'z = 1.0', 'a = 1.0', 'L = 1.0'], bwd = ['', '∂L/∂w = −4', '∂L/∂b = −2', '∂L/∂z = −2', '∂L/∂a = −2', 'start: 1'];
-    const svg = h(`<svg viewBox="0 0 660 300"><defs><marker id="a2" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8z" fill="#8E95A3"/></marker></defs>
-      ${[[0, 3], [1, 3], [2, 3], [3, 4], [4, 5]].map(([a, b]) => `<line x1="${nodes[a][1] + 55}" y1="${nodes[a][2]}" x2="${nodes[b][1] - 55}" y2="${nodes[b][2]}" stroke="#8E95A3" stroke-width="2" marker-end="url(#a2)"/>`).join('')}
-      ${nodes.map((n, i) => `<g><rect x="${n[1] - 55}" y="${n[2] - 24}" width="110" height="48" rx="12" fill="rgba(142,162,255,.15)" stroke="#8EA2FF"/><text x="${n[1]}" y="${n[2] + 5}" text-anchor="middle" font-size="13" fill="currentColor" font-weight="600">${n[0]}</text><text class="f" data-i="${i}" x="${n[1]}" y="${n[2] - 32}" text-anchor="middle" font-size="12" fill="#E39B2D"></text><text class="b" data-i="${i}" x="${n[1]}" y="${n[2] + 42}" text-anchor="middle" font-size="12" fill="#E9E6DE"></text></g>`).join('')}</svg>`);
+    const svg = h(`<svg viewBox="0 0 660 300"><defs><marker id="a2" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8z" fill="#A3A9CC"/></marker></defs>
+      ${[[0, 3], [1, 3], [2, 3], [3, 4], [4, 5]].map(([a, b]) => `<line x1="${nodes[a][1] + 55}" y1="${nodes[a][2]}" x2="${nodes[b][1] - 55}" y2="${nodes[b][2]}" stroke="#A3A9CC" stroke-width="2" marker-end="url(#a2)"/>`).join('')}
+      ${nodes.map((n, i) => `<g><rect x="${n[1] - 55}" y="${n[2] - 24}" width="110" height="48" rx="12" fill="rgba(142,162,255,.15)" stroke="#8EA2FF"/><text x="${n[1]}" y="${n[2] + 5}" text-anchor="middle" font-size="13" fill="currentColor" font-weight="600">${n[0]}</text><text class="f" data-i="${i}" x="${n[1]}" y="${n[2] - 32}" text-anchor="middle" font-size="12" fill="#FFB224"></text><text class="b" data-i="${i}" x="${n[1]}" y="${n[2] + 42}" text-anchor="middle" font-size="12" fill="#EEF0FA"></text></g>`).join('')}</svg>`);
     svg.style.color = C().text; el.append(svg);
     const $ = controls(el, '<button class="btn sm green" data-f>Forward pass</button><button class="btn sm" data-b>Backward pass</button><button class="btn sm ghost" data-r>Reset</button>');
     const set = (cls, arr) => arr.forEach((t, i) => setTimeout(() => { svg.querySelector(`.${cls}[data-i="${cls === 'b' ? 5 - i : i}"]`).textContent = arr[cls === 'b' ? 5 - i : i]; }, i * 350));
@@ -280,7 +280,7 @@ const V = {
   lifecycle(el) {
     const st = [['Frame', 'Business goal → ML task → metric.'], ['Data', 'Ingest, validate, label, version.'], ['Experiment', 'Features + models, tracked runs.'], ['Train pipeline', 'Automated, reproducible training.'], ['Evaluate', 'Offline metrics, fairness, registry approval.'], ['Deploy', 'Batch or real-time; canary rollout.'], ['Monitor', 'Latency, drift, performance, cost.'], ['Retrain', 'Triggered by schedule or drift → back to training.']];
     const R = 115, cx = 320, cy = 160;
-    const svg = h(`<svg viewBox="0 0 640 320"><circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="#252C3B" stroke-width="2" stroke-dasharray="6 6"/>${st.map((s, i) => { const a = (i / st.length) * Math.PI * 2 - Math.PI / 2; return `<g data-i="${i}" style="cursor:pointer"><circle cx="${cx + R * Math.cos(a)}" cy="${cy + R * Math.sin(a)}" r="34" fill="rgba(255,196,107,.15)" stroke="#FFC46B"/><text x="${cx + R * Math.cos(a)}" y="${cy + R * Math.sin(a) + 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">${s[0]}</text></g>`; }).join('')}<text x="${cx}" y="${cy + 5}" text-anchor="middle" font-size="15" font-weight="700" fill="currentColor">MLOps loop</text></svg>`);
+    const svg = h(`<svg viewBox="0 0 640 320"><circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="#2C3270" stroke-width="2" stroke-dasharray="6 6"/>${st.map((s, i) => { const a = (i / st.length) * Math.PI * 2 - Math.PI / 2; return `<g data-i="${i}" style="cursor:pointer"><circle cx="${cx + R * Math.cos(a)}" cy="${cy + R * Math.sin(a)}" r="34" fill="rgba(255,196,107,.15)" stroke="#FFC46B"/><text x="${cx + R * Math.cos(a)}" y="${cy + R * Math.sin(a) + 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">${s[0]}</text></g>`; }).join('')}<text x="${cx}" y="${cy + 5}" text-anchor="middle" font-size="15" font-weight="700" fill="currentColor">MLOps loop</text></svg>`);
     svg.style.color = C().text; el.append(svg); let i = 0;
     const show = (k) => { i = k; svg.querySelectorAll('g circle').forEach((c, j) => c.setAttribute('fill', j === k ? 'rgba(255,196,107,.45)' : 'rgba(255,196,107,.15)')); say(el, `${k + 1}. ${st[k][0]} — ${st[k][1]}`); };
     svg.querySelectorAll('g[data-i]').forEach((g) => g.onclick = () => show(+g.dataset.i));
@@ -290,12 +290,12 @@ const V = {
   api(el) {
     const svg = h(`<svg viewBox="0 0 640 200"><g font-size="13" font-weight="600" fill="currentColor" text-anchor="middle">
       ${[['Client', 70], ['Validate (schema)', 250], ['Model', 430], ['Response', 580]].map(([t, x]) => `<rect x="${x - 62}" y="70" width="124" height="56" rx="14" fill="rgba(142,162,255,.12)" stroke="#8EA2FF"/><text x="${x}" y="103">${t}</text>`).join('')}</g>
-      <circle id="pk" r="9" cx="70" cy="60" fill="#E39B2D"/><text id="res" x="580" y="160" text-anchor="middle" font-size="14" font-weight="700"></text></svg>`);
+      <circle id="pk" r="9" cx="70" cy="60" fill="#FFB224"/><text id="res" x="580" y="160" text-anchor="middle" font-size="14" font-weight="700"></text></svg>`);
     svg.style.color = C().text; el.append(svg); const pk = svg.querySelector('#pk'), res = svg.querySelector('#res');
     const go = (valid) => {
-      res.textContent = ''; pk.setAttribute('fill', valid ? '#E39B2D' : '#FF7A6B');
+      res.textContent = ''; pk.setAttribute('fill', valid ? '#FFB224' : '#FF7A6B');
       const path = valid ? [70, 250, 430, 580] : [70, 250, 580]; let k = 0;
-      const t = setInterval(() => { pk.setAttribute('cx', path[k]); if (++k >= path.length) { clearInterval(t); res.textContent = valid ? '200 OK  {"risk": 0.23}' : '422  "age must be 0-120"'; res.setAttribute('fill', valid ? '#E39B2D' : '#FF7A6B'); } }, 500);
+      const t = setInterval(() => { pk.setAttribute('cx', path[k]); if (++k >= path.length) { clearInterval(t); res.textContent = valid ? '200 OK  {"risk": 0.23}' : '422  "age must be 0-120"'; res.setAttribute('fill', valid ? '#FFB224' : '#FF7A6B'); } }, 500);
       say(el, valid ? 'Valid input passes validation, reaches the model, and gets a prediction.' : 'Invalid input (age = −5) is rejected at the boundary — the model never sees it.');
     };
     controls(el, '<button class="btn sm green" data-v>Send valid request</button><button class="btn sm alt" data-i>Send age = −5</button>');
@@ -329,8 +329,8 @@ const V = {
       parts.forEach((p, i) => {
         const e = i % 4, slot = Math.floor(i / 4); const ex = 30 + e * 155, ey = 140 + slot * 60;
         const done = phase >= 1 && t > i * 4, sh = phase === 2;
-        x.fillStyle = sh ? '#FFC46B' : done ? '#E39B2D' : 'rgba(255,255,255,.08)'; x.fillRect(ex, ey, 120, 44);
-        x.fillStyle = done || sh ? '#0B0E14' : C().muted; x.fillText(sh ? `${p}: shuffle` : done ? `${p}: task ✓` : `${p}: waiting`, ex + 10, ey + 27);
+        x.fillStyle = sh ? '#FFC46B' : done ? '#FFB224' : 'rgba(255,255,255,.08)'; x.fillRect(ex, ey, 120, 44);
+        x.fillStyle = done || sh ? '#0F1233' : C().muted; x.fillText(sh ? `${p}: shuffle` : done ? `${p}: task ✓` : `${p}: waiting`, ex + 10, ey + 27);
       });
       if (phase === 2) { x.strokeStyle = 'rgba(255,196,107,.6)'; for (let i = 0; i < 10; i++) { x.beginPath(); x.moveTo(90 + (i % 4) * 155, 260); x.bezierCurveTo(200, 300, 400, 80, 90 + ((i + 2) % 4) * 155, 140); x.stroke(); } }
     };
@@ -361,7 +361,7 @@ const V = {
     const after = ['Project [hospital_id, avg_cost]', 'Aggregate by hospital_id', 'Scan claims (3 columns) PushedFilter: year = 2025'];
     const box = h('<div class="grid g2"></div>'); el.append(box); let opt = false;
     const tree = (rows, col) => rows.map((r, i) => `<div style="margin-left:${i * 18}px;padding:8px 12px;border-radius:10px;border:1px solid ${col};background:rgba(255,255,255,.03);margin-bottom:6px;font:13px var(--mono)">${i ? '└ ' : ''}${r}</div>`).join('');
-    const draw = () => { box.innerHTML = `<div><div class="small muted" style="margin-bottom:6px">Logical plan (as written)</div>${tree(before, '#8EA2FF')}</div><div style="opacity:${opt ? 1 : 0.25}"><div class="small muted" style="margin-bottom:6px">Optimised plan (Catalyst)</div>${tree(after, '#E39B2D')}</div>`; };
+    const draw = () => { box.innerHTML = `<div><div class="small muted" style="margin-bottom:6px">Logical plan (as written)</div>${tree(before, '#8EA2FF')}</div><div style="opacity:${opt ? 1 : 0.25}"><div class="small muted" style="margin-bottom:6px">Optimised plan (Catalyst)</div>${tree(after, '#FFB224')}</div>`; };
     const $ = controls(el, '<button class="btn sm">Optimise with Catalyst</button>');
     $('button').onclick = () => { opt = !opt; draw(); say(el, opt ? 'Predicate pushdown moved the filter into the Parquet scan, and column pruning reads 3 columns instead of 40 — far less data read.' : 'The plan as you wrote it.'); };
     draw(); say(el, 'The plan as you wrote it.');

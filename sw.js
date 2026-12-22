@@ -1,6 +1,6 @@
 // Offline shell: cache the app's own files; network-first so updates land immediately.
-const CACHE = 'alan-v11';
-const SHELL = ['/', '/index.html', '/styles.css', '/config.js', '/js/app.js', '/js/visuals.js', '/js/reader.js', '/js/py.js', '/js/icons.js', '/content/courses.js', '/content/library.js', '/content/research.js', '/js/svg.js', '/js/math.js', '/icon.svg'];
+const CACHE = 'alan-v12';
+const SHELL = ['/', '/index.html', '/styles.css', '/config.js', '/js/app.js', '/js/visuals.js', '/js/reader.js', '/js/py.js', '/js/icons.js', '/content/courses.js', '/content/library.js', '/content/research.js', '/js/svg.js', '/js/math.js', '/icon.svg', '/img/course-ds.svg', '/img/course-ai.svg', '/img/course-ml.svg', '/img/course-dl.svg', '/img/course-mle.svg', '/img/course-spark.svg'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener('fetch', (e) => {

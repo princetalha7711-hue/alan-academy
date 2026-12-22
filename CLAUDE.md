@@ -155,6 +155,11 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v12, colour and covers): new palette in styles.css tokens: cool paper #F3F5FA instead of cream, deep-indigo ink and night
+  panels, brand blue #3355FF, sunflower #FFB224 for actions, and one colour per track (`--t-ds` teal, `--t-ai` violet, `--t-ml` blue,
+  `--t-dl` magenta, `--t-mle` green, `--t-spark` orange) used on course tiles, the course header, home cards and the lesson part bar
+  (`--tc`). Course covers are now SVG illustrations of what each track teaches (img/course-<id>.svg, img/projects.svg), drawn by
+  `python3 tests/build_covers.py`; the old dark line-art .webp covers are gone. Interactives and confetti use the new colours.
 - 2026-12-22 (v11): Alan's answers list the book chapters his search found under the reply ("From the books", from the `sources` the API
   now returns for chat/explain), instead of relying on the model to cite them; chat history sent to the API strips `sources`. Maths:
   `$p$`, `$p=0.8$` and other short single-$ formulas starting with a letter or backslash now render; prices like $5 stay text.
@@ -219,7 +224,7 @@ per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/00
   general channels filtered to data/AI topics) and a Build-along tab for project walk-throughs.
 - 2026-12-22: v2 "premium" release. New design system (styles.css tokens: ivory paper, ink, ink-blue accent,
   amber CTA, dark "tech" panels; Newsreader + Inter + JetBrains Mono; Lucide icons in js/icons.js; generated
-  cover art in img/ from a numpy/Pillow script). Motion layer js/motion.js (scroll reveals, split-word
+  cover art in img/ from a numpy/Pillow script; replaced in v12 by tests/build_covers.py SVGs). Motion layer js/motion.js (scroll reveals, split-word
   headlines, count-up numerals, parallax covers, live flow-field hero canvas, figure line-drawing, pointer
   spotlight, magnetic buttons; all off under prefers-reduced-motion). Public landing page with auth sheet.
   42 long-form lessons for levels 1-2 of all five tracks in content/long/<course>-l<level>.js (2,000-3,200
