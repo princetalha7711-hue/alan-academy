@@ -150,6 +150,12 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v8, lessons in parts, Alan): a lesson shows one part at a time (each section, then case study and mistakes, practice,
+  quiz) with a segmented progress bar, minutes left, Back/Next, and the outline as a part menu; it reopens on the last part
+  (localStorage `lstep:<user>:<lesson>`). Alan's lesson context says which part is on screen. Alan: strong-model modes think at
+  medium effort (8,000-token budget) and retry once at low effort if the answer comes back empty; the prompt asks for the answer
+  first, under ~250 words unless depth is asked for, and to name a misconception up front. Includes the v7 patch (KaTeX math in
+  Alan's replies, context sent with the newest message, research mode never calls a question open).
 - 2026-12-22 (v6, second audit, UI and UX): landing page opens with a working piece of lesson ml-1-3 instead of the particle field; js/motion.js and
   img/hero.webp deleted (v5 still counted numbers up and faded every block in on scroll). Home shows one title and one action, and a real empty state.
   Phones: 44px targets, filters slide in one row, reader tools in three groups, Alan button shows his letter. Code safety: a "dirty" mark keeps newer
@@ -199,3 +205,5 @@ per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/00
 - 2026-12-21: v1. 5 courses mapped (102 modules), 18 interactive lessons with 18 visuals and
   13 auto-graded Python exercises, 32-item reading library, Alan tutor, page checks, session
   quizzes, Insights feed (19 sources; Stanford feed returns 0), Video Lab, Code Lab, progress, admin view, PWA.
+
+- `js/math.js` draws the LaTeX in Alan's replies (KaTeX, MathML output). `setCtx` accepts a function when the text can change, such as code in an editor.

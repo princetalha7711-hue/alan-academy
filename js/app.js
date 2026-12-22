@@ -7,6 +7,7 @@ import { TIERS, tierOf, paperMap, paperById, UNIVERSITY } from '/content/researc
 import { mountVisual } from '/js/visuals.js';
 import { icon } from '/js/icons.js';
 import { SAFE_SVG } from '/js/svg.js';
+import { mathExtensions, loadMath } from '/js/math.js';
 
 const CFG = window.ALAN_CONFIG || {};
 const sb = createClient(CFG.supabaseUrl, CFG.supabaseAnonKey);
@@ -22,10 +23,11 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Markdown from lessons and from Alan: raw HTML is escaped and only http(s) links/images survive.
 marked.use({ renderer: {
-  html: (t) => esc(t.text ?? t),
+  html: (t) => (/^<br\s*\/?>$/i.test((t.text ?? t).trim()) ? '<br>' : esc(t.text ?? t)), // models write <br> inside table cells
   link(t) { const href = /^https?:\/\//.test(t.href) ? t.href : '#'; return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${this.parser.parseInline(t.tokens)}</a>`; },
   image: (t) => esc(t.text), // no remote images: AI text must not make the browser call other sites
 } });
+marked.use({ extensions: mathExtensions });
 const md = (s) => marked.parse(String(s || ''));
 const I = (n, s = 18) => icon(n, s);
 const toast = (msg, ms = 3500) => { const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = msg; document.body.append(t); setTimeout(() => t.remove(), ms); };
@@ -281,6 +283,7 @@ async function loadChat() {
   chat = { id: null, key: S.ctx.key, messages: [] };
   const { data } = await sb.from('chats').select('id,messages').eq('user_id', S.user.id).eq('context', S.ctx.key).order('updated_at', { ascending: false }).limit(1);
   if (data?.[0]) chat = { id: data[0].id, key: S.ctx.key, messages: data[0].messages };
+  await loadMath();
   drawChat();
 }
 function drawChat() {
@@ -290,13 +293,14 @@ function drawChat() {
   box.scrollTop = box.scrollHeight;
 }
 async function ask(text, mode = 'chat') {
-  const c = chat, key = S.ctx.key, ctxText = S.ctx.text;
+  const c = chat, key = S.ctx.key, ctxText = typeof S.ctx.text === 'function' ? S.ctx.text() : S.ctx.text; // editors pass a function, so Alan gets the code as it is now
   c.messages.push({ role: 'user', content: text }); drawChat();
   const box = $('#msgs'); box.insertAdjacentHTML('beforeend', '<div class="msg assistant" id="typing"><span class="typing-dots"><i></i><i></i><i></i></span></div>'); box.scrollTop = box.scrollHeight;
   track('alan_ask', S.ctx.key, { mode });
   let failed = false;
   try { const r = await alan(mode, ctxText, { messages: c.messages }); c.messages.push({ role: 'assistant', content: r.text }); }
   catch (e) { failed = true; c.messages.push({ role: 'assistant', content: `Sorry, that didn't work: ${e.message}` }); }
+  await loadMath();
   $('#typing')?.remove(); if (chat === c) drawChat();
   if (failed) return; // don't store error messages as part of the conversation
   const row = { user_id: S.user.id, context: key, messages: c.messages.slice(-40), updated_at: new Date().toISOString() };
@@ -471,50 +475,73 @@ async function viewLesson(main, id) {
   S.session.lessons.add(id); track('lesson_open', id); if (!S.progress.has(id)) setProgress(id, 'started');
   if (L.practice?.type === 'code') { await loadCode([id]).catch(() => {}); if (gone(my)) return; }
   [...L.quiz, ...L.sections.map((x) => x.check).filter(Boolean)].forEach((q) => { q._mixed = false; }); // new order on every visit and retry
+  if (!isDeep(m)) { await loadMath(); if (gone(my)) return; }
   const allText = L.sections.map((s) => `## ${s.h}\n${s.md}`).join('\n\n');
-  setCtx(`lesson:${id}`, `Lesson: ${m.title}`, `${m.title}\n${allText}`.slice(0, 20000));
   const done = S.progress.get(id)?.status === 'completed';
   const idx = ALL_MODULES.filter((x) => x.course === m.course && x.level === m.level).findIndex((x) => x.id === id) + 1;
   const checks = L.sections.filter((s) => s.check).length;
-  const toc = [...L.sections.map((s, i) => [`s${i}`, s.h]), ...(L.caseStudy ? [['case', 'Case study']] : []), ...(L.mistakes?.length ? [['mistakes', 'Common mistakes']] : []), ...(L.interview?.length ? [['interview', 'Interview questions']] : []), ['practice', 'Practice'], ['quiz', 'Lesson quiz']];
   const fig = (f, n) => (f && (kind === 'deep' || SAFE_SVG(f.svg)) ? `<figure class="figure">${f.svg}<figcaption><b>Figure ${n}.</b> ${esc(f.caption || '')}</figcaption></figure>` : '');
   let fn = 0;
+  // One part on screen at a time: each section, then the applied material, practice and the quiz. A long page put students off.
+  // Minutes per part: the lesson's own estimate, shared by word count, after 10 min practice and 5 min quiz.
+  const words = (t) => String(t || '').split(/\s+/).length, W = L.sections.reduce((a, x) => a + words(x.md), 0) + words([L.caseStudy?.md, ...(L.mistakes || [])].join(' '));
+  const mins = (t) => Math.max(1, Math.round((Math.max(10, (L.minutes || 30) - 15) * words(t)) / W));
+  const steps = L.sections.map((s, i) => ({ k: `s${i}`, t: s.h, min: mins(s.md), html: `<section id="s${i}" data-i="${i}" class="prose"><h2><span class="sn">Part ${i + 1}</span>${esc(s.h)}</h2>${md(s.md)}${s.figure ? fig(s.figure, ++fn) : ''}${i === 0 && L.visual ? '<div class="visual" id="vis" aria-label="Interactive visual"><div class="eyebrow" style="color:var(--night-muted);margin-bottom:12px">Interactive · try the controls</div></div>' : ''}${s.check ? quizHTML([s.check], `c${i}`) : ''}<div class="sec-actions"><button class="btn ghost sm" data-ex="${i}">Explain this part another way</button></div></section>` }));
+  if (L.caseStudy || L.mistakes?.length || L.interview?.length) steps.push({ k: 'apply', t: L.caseStudy ? 'Case study and mistakes' : 'Common mistakes', min: mins([L.caseStudy?.md, ...(L.mistakes || [])].join(' ')), html: `<div class="prose">
+        ${L.caseStudy ? `<div class="callout case" id="case"><div class="eyebrow">Case study${L.caseStudy.domain ? ` · ${esc(L.caseStudy.domain)}` : ''}</div><p class="small muted" style="margin:6px 0 0">An illustrative case: the organisation, people and numbers are invented to show how the method is used in practice.</p><h3 class="h3" style="margin:8px 0 12px">${esc(L.caseStudy.title)}</h3><div class="prose" style="font-size:1.05rem">${md(L.caseStudy.md)}</div></div>` : ''}
+        ${L.mistakes?.length ? `<div class="callout warn" id="mistakes"><div class="eyebrow" style="color:var(--amber-ink)">Common mistakes</div><ul style="margin:10px 0 0">${L.mistakes.map((x) => `<li>${md(x).replace(/^<p>|<\/p>\s*$/g, '')}</li>`).join('')}</ul></div>` : ''}
+        ${L.interview?.length ? `<h2 id="interview"><span class="sn">Prepare</span>Interview questions</h2><div class="interview">${L.interview.map((x) => `<details><summary><span>${esc(x.q)}</span>${I('plus')}</summary><div class="ans">${md(x.a)}</div></details>`).join('')}</div>` : ''}</div>` });
+  steps.push({ k: 'practice', t: 'Practice', min: 10, html: `<h2 class="h2" id="practice">Practice</h2><div class="prose" style="font-size:1.05rem">${md(L.practice.prompt)}</div>
+      ${L.practice.type === 'code' ? `<div class="lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>exercise.py<span style="margin-left:auto">Python in your browser · numpy, pandas, scikit-learn</span></div><label class="sr" for="code">Your code</label><textarea class="editor" id="code" spellcheck="false">${esc(L.practice.starter)}</textarea><div class="actions"><button class="btn amber sm" id="run">${I('play', 16)}Run tests</button><button class="btn sm" style="background:var(--night-2)" id="stuck">Ask Alan for a hint</button><button class="btn sm ghost" style="color:var(--night-muted)" id="reset">Reset code</button></div><div class="out" id="out" aria-live="polite">Output appears here. The first run loads Python, which takes a few seconds.</div></div>`
+        : `<label for="ans">Your answer</label><textarea id="ans" rows="8" placeholder="Write your answer"></textarea>${L.practice.rubric?.length ? `<p class="small muted">Alan grades against: ${L.practice.rubric.map(esc).join('; ')}</p>` : ''}<div class="row" style="margin-top:10px"><button class="btn" id="grade">Grade with Alan</button></div><div id="gres" style="margin-top:10px"></div>`}` });
+  steps.push({ k: 'quiz', t: 'Lesson quiz', min: 5, html: `<h2 class="h2" id="quiz">Lesson quiz</h2><p class="muted">Score 60% or more to complete the lesson.</p><div id="lq">${quizHTML(L.quiz, 'lq')}</div><div id="lqres" style="margin-top:12px"></div>
+      ${L.reading?.length ? `<h2 class="h2" style="margin-top:var(--s7)">Further reading</h2><div class="reading-list">${L.reading.map((r) => `<div><b>${esc(r.title)}</b><span class="muted"> · ${esc(r.by || '')}</span><div class="small" style="color:var(--ink-2)">${esc(r.note || '')}</div></div>`).join('')}</div>` : ''}
+      ${L.keyPoints?.length ? `<div class="card kp-mobile" style="margin-top:var(--s6)"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
+      <div class="row" style="margin-top:var(--s6)">${nextLink(id)}</div>` });
+  const N = steps.length;
   main.innerHTML = `<div class="lesson-shell">
-    <aside class="outline"><a class="link small" href="#/course/${c.id}" style="margin-bottom:16px">${I('arrowLeft', 16)}${esc(c.title)} · Level ${m.level}</a><div class="eyebrow" style="margin:18px 0 8px">In this lesson</div>${toc.map(([k, t]) => `<a href="#/lesson/${id}" data-to="${k}"><span class="d"></span>${esc(t)}</a>`).join('')}</aside>
+    <aside class="outline"><a class="link small" href="#/course/${c.id}" style="margin-bottom:16px">${I('arrowLeft', 16)}${esc(c.title)} · Level ${m.level}</a><div class="eyebrow" style="margin:18px 0 8px">In this lesson</div>${steps.map((x, i) => `<a href="#/lesson/${id}" data-to="${i}"><span class="d"></span>${esc(x.t)}</a>`).join('')}</aside>
     <article class="article">
+      <div id="intro">
       <div class="row"><span class="pill accent">${esc(c.title)}</span><span class="pill">Level ${m.level} · Lesson ${idx}</span>${kind === 'draft' ? '<span class="pill amber">AI draft</span>' : ''}${done ? `<span class="pill good">${I('check', 14)} Completed</span>` : ''}</div>
       <h1 class="h1" style="margin-top:18px;font-size:clamp(2.2rem,4vw,3.3rem)">${esc(m.title)}</h1>
       <p class="lede">${esc(m.summary)}</p>
-      <div class="lesson-meta"><span>${I('clock', 16)} ${L.minutes || 20} min</span><span>${I('list', 16)} ${checks} checks</span><span>${I('code', 16)} ${L.practice?.type === 'code' ? 'graded code exercise' : 'written exercise'}</span>${L.prerequisites?.length ? `<span>${I('star', 16)} Before this: ${L.prerequisites.map((p) => moduleById(p)).filter(Boolean).map((p) => `<a href="#/lesson/${p.id}">${esc(p.title)}</a>`).join(', ')}</span>` : ''}</div>
+      <div class="lesson-meta"><span>${I('clock', 16)} ${L.minutes || 20} min in ${N} parts</span><span>${I('list', 16)} ${checks} checks</span><span>${I('code', 16)} ${L.practice?.type === 'code' ? 'graded code exercise' : 'written exercise'}</span>${L.prerequisites?.length ? `<span>${I('star', 16)} Before this: ${L.prerequisites.map((p) => moduleById(p)).filter(Boolean).map((p) => `<a href="#/lesson/${p.id}">${esc(p.title)}</a>`).join(', ')}</span>` : ''}</div>
       ${kind === 'draft' ? '<div class="callout warn" role="note" style="margin:0 0 var(--s5)"><b>Unreviewed AI draft.</b> Alan wrote this lesson and no person has checked it. Worked examples and figures can be wrong, so test the numbers yourself.</div>' : ''}
       ${L.objectives?.length ? `<div class="objectives"><div class="eyebrow">By the end you can</div><ul>${L.objectives.map((o) => `<li>${I('check', 16)}<span>${esc(o)}</span></li>`).join('')}</ul></div>` : ''}
-      <div class="prose">${L.sections.map((s, i) => `<section id="s${i}" data-i="${i}"><h2><span class="sn">Section ${i + 1}</span>${esc(s.h)}</h2>${md(s.md)}${s.figure ? fig(s.figure, ++fn) : ''}${i === 0 && L.visual ? '<div class="visual" id="vis" aria-label="Interactive visual"><div class="eyebrow" style="color:var(--night-muted);margin-bottom:12px">Interactive · try the controls</div></div>' : ''}${s.check ? quizHTML([s.check], `c${i}`) : ''}<div class="sec-actions"><button class="btn ghost sm" data-ex="${i}">Explain this section another way</button></div></section>`).join('')}
-        ${L.caseStudy ? `<div class="callout case" id="case"><div class="eyebrow">Case study${L.caseStudy.domain ? ` · ${esc(L.caseStudy.domain)}` : ''}</div><p class="small muted" style="margin:6px 0 0">An illustrative case: the organisation, people and numbers are invented to show how the method is used in practice.</p><h3 class="h3" style="margin:8px 0 12px">${esc(L.caseStudy.title)}</h3><div class="prose" style="font-size:1.05rem">${md(L.caseStudy.md)}</div></div>` : ''}
-        ${L.mistakes?.length ? `<div class="callout warn" id="mistakes"><div class="eyebrow" style="color:var(--amber-ink)">Common mistakes</div><ul style="margin:10px 0 0">${L.mistakes.map((x) => `<li>${md(x).replace(/^<p>|<\/p>\s*$/g, '')}</li>`).join('')}</ul></div>` : ''}
-        ${L.interview?.length ? `<h2 id="interview"><span class="sn">Prepare</span>Interview questions</h2><div class="interview">${L.interview.map((x) => `<details><summary><span>${esc(x.q)}</span>${I('plus')}</summary><div class="ans">${md(x.a)}</div></details>`).join('')}</div>` : ''}
       </div>
-      <h2 class="h2" id="practice" style="margin-top:var(--s7)">Practice</h2><div class="prose" style="font-size:1.05rem">${md(L.practice.prompt)}</div>
-      ${L.practice.type === 'code' ? `<div class="lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>exercise.py<span style="margin-left:auto">Python in your browser · numpy, pandas, scikit-learn</span></div><label class="sr" for="code">Your code</label><textarea class="editor" id="code" spellcheck="false">${esc(L.practice.starter)}</textarea><div class="actions"><button class="btn amber sm" id="run">${I('play', 16)}Run tests</button><button class="btn sm" style="background:var(--night-2)" id="stuck">Ask Alan for a hint</button><button class="btn sm ghost" style="color:var(--night-muted)" id="reset">Reset code</button></div><div class="out" id="out" aria-live="polite">Output appears here. The first run loads Python, which takes a few seconds.</div></div>`
-        : `<label for="ans">Your answer</label><textarea id="ans" rows="8" placeholder="Write your answer"></textarea>${L.practice.rubric?.length ? `<p class="small muted">Alan grades against: ${L.practice.rubric.map(esc).join('; ')}</p>` : ''}<div class="row" style="margin-top:10px"><button class="btn" id="grade">Grade with Alan</button></div><div id="gres" style="margin-top:10px"></div>`}
-      <h2 class="h2" id="quiz" style="margin-top:var(--s7)">Lesson quiz</h2><p class="muted">Score 60% or more to complete the lesson.</p><div id="lq">${quizHTML(L.quiz, 'lq')}</div><div id="lqres" style="margin-top:12px"></div>
-      ${L.reading?.length ? `<h2 class="h2" style="margin-top:var(--s7)">Further reading</h2><div class="reading-list">${L.reading.map((r) => `<div><b>${esc(r.title)}</b><span class="muted"> · ${esc(r.by || '')}</span><div class="small" style="color:var(--ink-2)">${esc(r.note || '')}</div></div>`).join('')}</div>` : ''}
-      ${L.keyPoints?.length ? `<div class="card kp-mobile" style="margin-top:var(--s6)"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
-      <div class="row" style="margin-top:var(--s6)">${nextLink(id)}</div>
+      <div class="stepper" id="stepper"><div class="row between small"><span id="stepname"></span><span class="muted" id="steptime"></span></div><div class="segs" aria-hidden="true">${steps.map((_, i) => `<i data-seg="${i}"></i>`).join('')}</div></div>
+      ${steps.map((x, i) => `<div class="step" data-step="${i}" hidden>${x.html}<nav class="step-nav" aria-label="Lesson parts">${i ? `<button class="btn line" data-go="${i - 1}">${I('arrowLeft', 16)}Back</button>` : '<span></span>'}${i < N - 1 ? `<button class="btn" data-go="${i + 1}">Next: ${esc(steps[i + 1].t)}${I('arrow', 16)}</button>` : ''}</nav></div>`).join('')}
     </article>
-    <aside class="aside"><div class="card"><div class="eyebrow">Your progress</div><div class="num" id="readpct" style="margin:10px 0 6px">0<small>%</small></div><div class="bar accent static"><i id="readbar" style="--w:0%"></i></div><p class="muted small" style="margin:10px 0 0" id="readtxt">0 of ${L.sections.length} sections read</p></div>
+    <aside class="aside"><div class="card"><div class="eyebrow">Your progress</div><div class="num" id="readpct" style="margin:10px 0 6px">0<small>%</small></div><div class="bar accent static"><i id="readbar" style="--w:0%"></i></div><p class="muted small" style="margin:10px 0 0" id="readtxt">Part 1 of ${N}</p></div>
       ${L.keyPoints?.length ? `<div class="card"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
       <div class="card panel-dark" style="border:0"><div class="eyebrow">Stuck?</div><p style="margin:8px 0 14px;color:#cfcabf;font-size:.92rem">Alan has read this lesson and can explain any paragraph a second way.</p><button class="btn amber sm" id="askside">Ask about this lesson</button></div></aside></div>`;
+  const stepKey = `lstep:${S.user.id}:${id}`;
+  const seen = new Set(); let cur = 0; try { cur = Math.min(N - 1, Math.max(0, +localStorage.getItem(stepKey) || 0)); } catch {}
+  const show = (n, scroll = true) => {
+    cur = n; seen.add(n); $('#readpct').innerHTML = `${Math.round((seen.size / N) * 100)}<small>%</small>`; $('#readbar').style.setProperty('--w', `${(seen.size / N) * 100}%`); $('#readtxt').textContent = `Part ${n + 1} of ${N} · ${seen.size} opened`;
+    $$('.step', main).forEach((e) => { e.hidden = +e.dataset.step !== n; }); $('#intro').hidden = n > 0;
+    $('#stepname').textContent = `Part ${n + 1} of ${N} · ${steps[n].t}`;
+    const left = steps.slice(n).reduce((a, x) => a + x.min, 0); $('#steptime').textContent = `about ${left} min left`;
+    $$('[data-seg]', main).forEach((e) => { e.className = +e.dataset.seg < n ? 'done' : +e.dataset.seg === n ? 'on' : ''; });
+    $$('.outline a[data-to]').forEach((a) => a.classList.toggle('on', +a.dataset.to === n));
+    try { localStorage.setItem(stepKey, n); } catch {}
+    if (scroll) window.scrollTo({ top: Math.max(0, $('.article').getBoundingClientRect().top + scrollY - 96) });
+    $(`.step[data-step="${n}"] h2`, main)?.setAttribute('tabindex', '-1'); if (scroll) $(`.step[data-step="${n}"] h2`, main)?.focus({ preventScroll: true });
+  };
+  $$('[data-go]', main).forEach((b) => b.onclick = () => show(+b.dataset.go));
+  $$('.outline a[data-to]').forEach((a) => a.onclick = (e) => { e.preventDefault(); show(+a.dataset.to); });
+  show(cur, false);
+  // Alan knows which part the student is on, so "this" means the part on screen.
+  setCtx(`lesson:${id}`, `Lesson: ${m.title}`, () => `The student is on part ${cur + 1} of ${N}: "${steps[cur].t}". "This" or "here" means that part.\n\n${m.title}\n${allText}`.slice(0, 20000));
   if (L.visual) mountVisual($('#vis'), L.visual);
   L.sections.forEach((s, i) => s.check && bindQuiz(main, [s.check], `c${i}`, (sc) => track('section_check', id, { i, correct: sc === 1 })));
-  $$('[data-to]').forEach((a) => a.onclick = (e) => { e.preventDefault(); document.getElementById(a.dataset.to)?.scrollIntoView({ behavior: 'smooth' }); });
-  $$('[data-ex]').forEach((b) => b.onclick = () => { const s = L.sections[+b.dataset.ex]; setCtx(`lesson:${id}`, `Lesson: ${m.title}, ${s.h}`, `${s.h}\n${s.md}`); openAlan(`Explain "${s.h}" in a different way, with a new analogy and a small numeric example.`, 'explain'); });
+  $$('[data-ex]').forEach((b) => b.onclick = () => { const s = L.sections[+b.dataset.ex]; openAlan(`Explain "${s.h}" in a different way, with a new analogy and a small numeric example.`, 'explain'); });
   $('#askside').onclick = () => openAlan();
   // A section counts as read after 8 s at least half on screen; the outline follows the reader.
   const read = new Set(), timers = new Map();
-  const mark = () => { const pct = Math.round((read.size / L.sections.length) * 100); $('#readpct').innerHTML = `${pct}<small>%</small>`; $('#readbar').style.setProperty('--w', `${pct}%`); $('#readtxt').textContent = `${read.size} of ${L.sections.length} sections read`; };
-  const io = new IntersectionObserver((es) => es.forEach((e) => { const i = e.target.dataset.i; if (e.isIntersecting) timers.set(i, setTimeout(() => { read.add(i); track('section_read', id, { i: +i }); $(`[data-to="s${i}"]`)?.classList.add('read'); mark(); io.unobserve(e.target); }, 8000)); else clearTimeout(timers.get(i)); }), { threshold: 0.5 });
-  const spy = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) $$('.outline a').forEach((a) => a.classList.toggle('on', a.dataset.to === e.target.id)); }), { rootMargin: '-30% 0px -60% 0px' });
-  $$('section[data-i]').forEach((s) => { io.observe(s); spy.observe(s); }); ['case', 'mistakes', 'interview', 'practice', 'quiz'].forEach((k) => { const e = document.getElementById(k); if (e) spy.observe(e); });
+  const io = new IntersectionObserver((es) => es.forEach((e) => { const i = e.target.dataset.i; if (e.isIntersecting) timers.set(i, setTimeout(() => { read.add(i); track('section_read', id, { i: +i }); $(`[data-to="${i}"]`)?.classList.add('read'); io.unobserve(e.target); }, 8000)); else clearTimeout(timers.get(i)); }), { threshold: 0.5 });
+  $$('section[data-i]').forEach((s) => io.observe(s));
   bindQuiz(main, L.quiz, 'lq', async (score, total) => {
     const pct = Math.round((score / total) * 100);
     persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: id, kind: 'lesson', score, total }), 'your quiz result');
@@ -552,7 +579,7 @@ function bindCode({ code, run, out, reset, stuck, starter, build, ref, ctx, onPa
     track('practice_run', ref, { ok: r.ok }); S.lastRun = { code: code.value, out: r.out };
     if (r.ok && /All tests passed/.test(r.out || '')) { toast('All tests passed.'); persist(() => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref, kind: 'practice', score: 1, total: 1 }), 'your result'); onPass?.(); }
   };
-  stuck.onclick = () => { setCtx(...ctx(code.value)); openAlan("My code isn't working. What's wrong? Give me a hint first, not the full solution.", 'stuck'); };
+  stuck.onclick = () => { const [k, l] = ctx(''); setCtx(k, l, () => ctx(code.value)[2]); openAlan("My code isn't working. What's wrong? Give me a hint first, not the full solution.", 'stuck'); };
 }
 function nextLink(id, dark = false) {
   const i = ALL_MODULES.findIndex((m) => m.id === id); const n = ALL_MODULES[i + 1]; const paper = LIBRARY.find((b) => b.after === id);
@@ -744,7 +771,7 @@ async function viewRead(main, ref) {
         track('research_idk', docId, { page: at });
         if (rq) { $('#rqo', m).innerHTML = reveal() + '<p class="muted small" style="margin-top:10px">Notice where the question came from: a claim on these pages that the authors assumed but did not test. Next checkpoint, try first.</p>'; return; }
         $('#rqo', m).innerHTML = '<div class="skeleton"></div>';
-        try { const r = await api('alan', { mode: 'rqsuggest', context: ctx, level: levelOf() }); $('#rqo', m).innerHTML = `<div class="card flat prose">${marked.parse(r.text || '')}</div><p class="muted tiny">Alan's suggestions, not published work. Search Semantic Scholar to see what already exists.</p>`; }
+        try { const r = await api('alan', { mode: 'rqsuggest', context: ctx, level: levelOf() }); $('#rqo', m).innerHTML = `<div class="card flat prose">${md(r.text)}</div><p class="muted tiny">Alan's suggestions, not published work. Search Semantic Scholar to see what already exists.</p>`; }
         catch (e) { $('#rqo', m).innerHTML = `<p class="err">${esc(e.message)}</p>`; }
       };
       $('#rqf', m).onsubmit = async (e) => {
@@ -790,7 +817,7 @@ async function viewRead(main, ref) {
     };
     const pageCheck = async () => {
       const batch = sinceCheck.splice(0); const ctx = batch.map((p) => `[Page ${p.page}]\n${p.text}`).join('\n\n').slice(0, 9000);
-      const m = modal(`<div class="eyebrow">Pages ${batch.map((p) => p.page).join(', ')}</div><h2 class="h2">Quick check</h2><p class="muted">Two short questions on what you just read.</p><div id="pq"><div class="skeleton"></div></div><div class="row" style="margin-top:12px"><button class="btn ghost" id="pskip">Skip for now</button></div>`, true);
+      const m = modal(`<div class="eyebrow">${batch.length > 1 ? 'Pages' : 'Page'} ${batch.map((p) => p.page).join(', ')}</div><h2 class="h2">Quick check</h2><p class="muted">Two short questions on what you just read.</p><div id="pq"><div class="skeleton"></div></div><div class="row" style="margin-top:12px"><button class="btn ghost" id="pskip">Skip for now</button></div>`, true);
       $('#pskip', m).onclick = () => { track('page_check_skipped', docId, { pages: batch.map((p) => p.page) }); m.close(); };
       try {
         const r = await alan('quiz', ctx, { n: 2 }); const qs = (r.data.questions || []).filter((q) => q.options?.length && q.options[q.answer] !== undefined);
@@ -888,7 +915,6 @@ function viewVideo(main, vid = '') {
 
 function viewLab(main) {
   const starter = '# Free coding space. Python runs right in your browser.\nimport numpy as np\n\ndef sigmoid(z):\n    return 1 / (1 + np.exp(-z))\n\nfor z in [-4, -1, 0, 1, 4]:\n    print(z, round(float(sigmoid(z)), 3))\n';
-  setCtx('lab', 'Code Lab', '');
   main.innerHTML = `${pagehead('Code Lab', 'Write and run Python', 'numpy, pandas and scikit-learn load automatically when you import them. The first run takes a few seconds.')}
     <div class="lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>scratch.py<span style="margin-left:auto">saved to your account</span></div><textarea class="editor" id="code" spellcheck="false" style="min-height:380px" aria-label="Python code">${esc(starter)}</textarea>
     <div class="actions"><button class="btn amber sm" id="run">${I('play', 16)}Run</button><button class="btn sm" style="background:var(--night-2)" id="stuck">Ask Alan about my code</button><button class="btn sm ghost" style="color:var(--night-muted)" id="reset">Reset</button></div><div class="out" id="out" aria-live="polite">Output appears here.</div></div>`;
@@ -898,7 +924,8 @@ function viewLab(main) {
   code.oninput = () => { code.dataset.touched = '1'; putCode('lab', code.value); };
   $('#reset').onclick = () => { code.value = starter; code.oninput(); };
   $('#run').onclick = async () => { const out = $('#out'); const { runPython } = await import('/js/py.js'); $('#run').disabled = true; const r = await runPython(code.value, { onStatus: (s) => (out.textContent = s), timeout: 20000, packages: true }); $('#run').disabled = false; out.textContent = r.out || '(no output)'; out.className = `out ${r.ok ? '' : 'err'}`; S.lastRun = r; track('lab_run', null, { ok: r.ok }); };
-  $('#stuck').onclick = () => { setCtx('lab', 'Code Lab', `STUDENT CODE:\n${code.value}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}`); openAlan('Review my code: is it correct, what would you improve, and explain any error.', 'stuck'); };
+  setCtx('lab', 'Code Lab', () => `STUDENT CODE:\n${code.value}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}`);
+  $('#stuck').onclick = () => { openAlan('Review my code: is it correct, what would you improve, and explain any error.', 'stuck'); };
 }
 
 async function viewProgress(main) {
@@ -956,7 +983,7 @@ function viewNotFound(main) { main.innerHTML = `<div class="empty"><h1 class="h1
 async function route() {
   const root = $('#app'); const [, name = 'home', arg] = location.hash.match(/^#\/([\w-]+)\/?(.*)$/) || [];
   if (!S.user) { if (!$('.lp', root)) viewLanding(root); else if (name === 'login') authSheet('in'); else if (name === 'signup') authSheet('up'); return; }
-  const main = shell(root); const my = ++S.seq;
+  const main = shell(root); const my = ++S.seq; S.lastRun = null;
   const tab = { course: 'courses', lesson: 'courses', read: 'library', project: 'projects' }[name] || name;
   $$('[data-r]').forEach((a) => a.classList.toggle('on', a.dataset.r === tab));
   document.onkeydown = null; $('#panel')?.classList.remove('open'); $$('dialog.sheet').forEach((d) => d.close());
