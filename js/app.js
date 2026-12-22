@@ -7,7 +7,6 @@ import { TIERS, tierOf, paperMap, paperById, UNIVERSITY } from '/content/researc
 import { mountVisual } from '/js/visuals.js';
 import { icon } from '/js/icons.js';
 import { SAFE_SVG } from '/js/svg.js';
-import { animate, parallax, heroField } from '/js/motion.js';
 
 const CFG = window.ALAN_CONFIG || {};
 const sb = createClient(CFG.supabaseUrl, CFG.supabaseAnonKey);
@@ -40,6 +39,7 @@ function modal(html, wide = false) {
   m.close = () => { if (m.open) shut(); m.remove(); };
   m.addEventListener('cancel', (e) => { e.preventDefault(); m.close(); });
   m.addEventListener('click', (e) => { if (e.target === m) m.close(); });
+  const t = m.querySelector('h1,h2,h3'); if (t) { t.id ||= `dlg${Date.now()}`; m.setAttribute('aria-labelledby', t.id); } else m.setAttribute('aria-label', 'Search');
   document.body.append(m); m.showModal(); return m;
 }
 // Every database write goes through here: it runs the write, retries once, and says so when it failed.
@@ -55,18 +55,35 @@ async function persist(make, what = 'your progress') {
 // Student code lives in the account (user_code table) with a per-user copy in this browser.
 const codeMem = new Map(), codeTimers = new Map();
 const codeKey = (ref) => `code:${S.user?.id}:${ref}`;
+// "dirty" marks code this browser has that the account does not have yet. It survives a reload or a closed tab.
+const dirtyKey = (ref) => `dirty:${S.user?.id}:${ref}`, dirtyMem = new Set();
+function dirtyRefs() { const p = dirtyKey(''), out = new Set(dirtyMem); try { Object.keys(localStorage).forEach((k) => { if (k.startsWith(p)) out.add(k.slice(p.length)); }); } catch { /* storage off */ } return out; }
+async function saveCode(ref) {
+  clearTimeout(codeTimers.get(ref)); const code = getCode(ref); if (code == null) return true;
+  const ok = await persist(() => sb.from('user_code').upsert({ user_id: S.user.id, ref, code, updated_at: new Date().toISOString() }), 'your code');
+  if (ok && getCode(ref) === code) { dirtyMem.delete(ref); try { localStorage.removeItem(dirtyKey(ref)); } catch { /* storage off */ } }
+  return ok;
+}
 async function loadCode(refs) {
+  const mine = dirtyRefs(); refs.filter((x) => mine.has(x)).forEach((x) => saveCode(x)); // unsaved work here is newer: keep it and send it
   const { data } = await sb.from('user_code').select('ref,code').in('ref', refs);
-  (data || []).forEach((r) => codeMem.set(r.ref, r.code));
+  (data || []).forEach((r) => { if (!mine.has(r.ref) && !dirtyMem.has(r.ref)) codeMem.set(r.ref, r.code); });
 }
 function getCode(ref) { if (codeMem.has(ref)) return codeMem.get(ref); try { return localStorage.getItem(codeKey(ref)); } catch { return null; } }
 function putCode(ref, code) {
-  codeMem.set(ref, code); try { localStorage.setItem(codeKey(ref), code); } catch { /* storage full or off */ }
+  codeMem.set(ref, code); dirtyMem.add(ref); try { localStorage.setItem(codeKey(ref), code); localStorage.setItem(dirtyKey(ref), '1'); } catch { /* storage full or off */ }
   clearTimeout(codeTimers.get(ref));
-  codeTimers.set(ref, setTimeout(() => persist(() => sb.from('user_code').upsert({ user_id: S.user.id, ref, code, updated_at: new Date().toISOString() }), 'your code'), 1200));
+  codeTimers.set(ref, setTimeout(() => saveCode(ref), 1200));
 }
-function forgetLocalCode() { try { Object.keys(localStorage).filter((k) => /^(code:|proj:|lab$)/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ } }
-async function signOut() { await flush(); forgetLocalCode(); await sb.auth.signOut(); location.hash = '#/'; location.reload(); }
+function forgetLocalCode() { try { Object.keys(localStorage).filter((k) => /^(code:|dirty:|proj:|lab$)/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ } }
+async function signOut(force) {
+  await flush();
+  const saved = await Promise.all([...dirtyRefs()].map(saveCode));
+  if (force !== true && saved.includes(false)) {
+    const m = modal('<h2 class="h2">Some code is not saved yet</h2><p>Your latest code could not reach your account. Signing out removes it from this device.</p><div class="row"><button class="btn" id="sostay">Stay signed in</button><button class="btn line" id="sogo">Sign out and delete it</button></div>');
+    $('#sostay', m).onclick = () => m.close(); $('#sogo', m).onclick = () => signOut(true); return;
+  }
+  forgetLocalCode(); await sb.auth.signOut(); location.hash = '#/'; location.reload(); }
 async function api(path, body) {
   const { data: { session } } = await sb.auth.getSession();
   const r = await fetch(`/api/${path}`, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` }, body: body ? JSON.stringify(body) : undefined });
@@ -139,30 +156,25 @@ const loadProject = (cid) => { if (!projCache.has(cid)) projCache.set(cid, impor
 
 // ---------- public landing + auth ----------
 function brand(dark) { return `<a class="brand" href="#/"><span class="mark">A</span>Alan Academy</a>`; }
-const TOPICS = ['Neural networks', 'Gradient boosting', 'Retrieval-augmented generation', 'Transformers', 'Feature stores', 'Random forests', 'Backpropagation', 'Spark DataFrames', 'Model monitoring', 'Knowledge graphs', 'Convolutional networks', 'Experiment tracking', 'Bias and variance', 'Data drift', 'Catalyst optimiser', 'Composite AI'];
 function viewLanding(root) {
   document.body.classList.remove('authed');
   const counts = COURSES.map((c) => ALL_MODULES.filter((m) => m.course === c.id).length);
-  root.innerHTML = `<header class="hero" data-parallax="1"><canvas class="field" aria-hidden="true"></canvas>
-    <div class="hero-top"><div class="wrap">${brand()}<nav class="navlinks-dark" style="flex:1;margin-left:24px"><a href="#catalogue">Courses</a><a href="#how">How it works</a><a href="#alan">Alan</a><a href="#faq">Questions</a></nav><button class="btn light sm magnet" data-auth="in" style="margin-left:auto">Sign in</button></div></div>
-    <div class="wrap"><div class="eyebrow" style="color:#b8b3a8"><span class="glow-dot"></span>&nbsp; Six tracks · beginner to master</div>
-      <h1 class="display" style="margin-top:18px">Learn machine intelligence the way it is practised.</h1>
-      <p class="lede">Long-form lessons, runnable code and graded projects in data science, AI, machine learning, deep learning, ML engineering and Apache Spark, with Alan, a tutor that explains the paper you are stuck on.</p>
-      <div class="row" style="margin-top:28px"><button class="btn amber magnet" data-auth="up">Start learning, free ${I('arrow')}</button><button class="btn line magnet" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" data-auth="in">I have an account</button></div>
-      <div class="hero-strip">${COURSES.map((c, i) => `<div class="${i ? '' : 'on'}">${esc(c.title)}</div>`).join('')}</div></div>
-    <span class="scroll-cue" aria-hidden="true"></span></header>
-  <div class="marquee"><div class="track">${TOPICS.map((t) => `<span>${t}</span>`).join('')}</div></div>
-  <div class="wrap"><div class="stats">
-    <div><div class="num">${COURSES.length}</div><div class="label">Tracks from foundations to master</div></div>
-    <div><div class="num">${ALL_MODULES.length}</div><div class="label">Modules on the full map</div></div>
-    <div><div class="num">${ALL_MODULES.filter(isDeep).length}</div><div class="label">Long-form lessons with figures</div></div>
-    <div><div class="num">${LIBRARY.length}</div><div class="label">Books and papers to read in the app</div></div>
-    <div><div class="num">${PROJECTS.length}</div><div class="label">Industry projects with graded tests</div></div></div></div>
+  const full = ALL_MODULES.filter(isDeep).length;
+  // The hero is a working piece of lesson ml-1-3, with the same visual and quiz code students get.
+  const taste = [{ q: 'A tree scores 100% on training data and 71% on test data. Which change is most likely to help?', options: ['Increase max_depth', 'Set min_samples_leaf to 20 or tune ccp_alpha', 'Switch from Gini to entropy', 'Standardise the features'], answer: 1, why: 'The gap says the tree memorised its training data. Larger leaves or pruning make it simpler.' }];
+  root.innerHTML = `<header class="lp"><div class="wrap lp-top">${brand()}<nav aria-label="Page"><a href="#catalogue">Courses</a><a href="#how">How it works</a><a href="#alan">Alan</a><a href="#faq">Questions</a></nav><button class="btn line sm" data-auth="in">Sign in</button></div>
+    <div class="wrap lp-grid"><div class="lp-pitch"><h1 class="display">Learn data science and AI by working through it.</h1>
+      <p class="lede">Read a section, move the numbers, answer a question, then write the Python yourself. When you are stuck, Alan, the AI tutor, explains it another way.</p>
+      <div class="row"><button class="btn" data-auth="up">Create a free account</button><a class="btn line" href="#how">How a lesson works</a></div>
+      <p class="muted small">${COURSES.length} tracks, ${full} full lessons and ${PROJECTS.length} graded projects. No email and nothing to install.</p></div>
+      <article class="lp-lesson" aria-labelledby="lpt"><p class="muted small">Try it now. From Machine Learning, lesson 3</p><h2 class="h2" id="lpt">When does a decision tree learn too much?</h2>
+        <p>A tree asks a chain of yes or no questions. Allow more questions and it fits the training points better, until it starts memorising noise. Drag the slider and watch the borders.</p>
+        <div class="visual" id="lpvis"></div><div id="lpq">${quizHTML(taste, 'lp')}</div></article></div></header>
   <section class="section" id="catalogue"><div class="wrap">
     <div class="split" style="margin-bottom:var(--s6)"><div><div class="eyebrow">The catalogue</div><h2 class="h1" style="margin-top:12px">Six tracks, one map from first data to production AI.</h2></div>
     <p class="lede" style="align-self:end">Each track has five levels. A lesson runs 25 to 45 minutes: intuition, a worked example by hand, the maths, real code, the mistakes practitioners make and a case study from medicine or business.</p></div>
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${COURSES.map((c, i) => `<a class="cover-card" href="#/" data-auth="up"><div class="cover" style="background-image:url(${COVER(c.id)})" data-parallax=".4"><span class="pill dark">5 levels · ${counts[i]} modules</span></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem">${esc(c.title)}</h3><p class="muted small" style="margin:0">${esc(c.blurb)}</p><div class="meta"><span>${I('book', 15)} ${ALL_MODULES.filter((m) => m.course === c.id && isDeep(m)).length} deep lessons</span><span>${I('award', 15)} Project</span></div></div></a>`).join('')}
-      <a class="cover-card spot" href="#/" data-auth="up" style="background:var(--night);color:var(--night-text);border-color:var(--night-line)"><div class="cover" style="background-image:url(/img/projects.webp)"></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem;color:var(--night-text)">Guided projects</h3><p class="small" style="margin:0;color:#b8b3a8">${PROJECTS.length} builds that mirror real jobs: semantic search, LLM evaluation, fraud, forecasting, recommenders, A/B tests, feature stores and more.</p><span class="link" style="color:var(--amber);margin-top:auto">See the projects ${I('arrow', 16)}</span></div></a></div></div></section>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${COURSES.map((c, i) => `<a class="cover-card" href="#/" data-auth="up"><div class="cover" style="background-image:url(${COVER(c.id)})"><span class="pill dark">5 levels · ${counts[i]} modules</span></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem">${esc(c.title)}</h3><p class="muted small" style="margin:0">${esc(c.blurb)}</p><div class="meta"><span>${I('book', 15)} ${ALL_MODULES.filter((m) => m.course === c.id && isDeep(m)).length} deep lessons</span><span>${I('award', 15)} Project</span></div></div></a>`).join('')}
+      <a class="cover-card" href="#/" data-auth="up" style="background:var(--night);color:var(--night-text);border-color:var(--night-line)"><div class="cover" style="background-image:url(/img/projects.webp)"></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem;color:var(--night-text)">Guided projects</h3><p class="small" style="margin:0;color:#b8b3a8">${PROJECTS.length} builds that mirror real jobs: semantic search, LLM evaluation, fraud, forecasting, recommenders, A/B tests, feature stores and more.</p><span class="link" style="color:var(--amber);margin-top:auto">See the projects ${I('arrow', 16)}</span></div></a></div></div></section>
   <section class="section" id="how" style="background:var(--surface);border-block:1px solid var(--line)"><div class="wrap">
     <div class="eyebrow">How a lesson works</div><h2 class="h1" style="margin:12px 0 var(--s6);max-width:28ch">Each lesson has reading, checks, code and a project.</h2>
     <div class="steps4">
@@ -170,20 +182,20 @@ function viewLanding(root) {
       <div><span class="n">2</span>${I('list')}<h3 class="h3">Check as you go</h3><p class="muted small">Short questions inside the text catch a misunderstanding before it compounds.</p></div>
       <div><span class="n">3</span>${I('code')}<h3 class="h3">Run real code</h3><p class="muted small">Python with NumPy, pandas and scikit-learn runs in the browser, graded by hidden tests.</p></div>
       <div><span class="n">4</span>${I('trophy')}<h3 class="h3">Build the project</h3><p class="muted small">Each track has a multi-step project you can put in a portfolio.</p></div></div></div></section>
-  <section class="section" id="alan"><div class="wrap"><div class="panel-dark spot" id="alanband" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:420px">
+  <section class="section" id="alan"><div class="wrap"><div class="panel-dark" id="alanband" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:420px">
     <div style="padding:var(--s7) var(--s6);display:flex;flex-direction:column;gap:16px;justify-content:center"><div class="eyebrow">Your tutor</div><h2 class="h1" style="color:var(--night-text)">Alan explains, then makes you think.</h2><p style="color:#b8b3a8;max-width:46ch">Ask about the paragraph you are reading, the error in your code or the paper open in the reader. Alan answers in steps, asks you a question back, and on exercises gives hints first, showing a full solution only when you ask for one.</p><div class="row"><span class="pill dark">Explains papers</span><span class="pill dark">Hints, not answers</span><span class="pill dark">Grades written work</span></div></div>
     <div style="padding:var(--s6);display:flex;flex-direction:column;justify-content:center;gap:14px;border-left:1px solid var(--night-line)" id="demo-chat"></div></div></div></section>
   <section class="section" id="faq" style="padding-top:0"><div class="wrap split"><div><div class="eyebrow">Questions</div><h2 class="h1" style="margin-top:12px">Before you start</h2></div><div class="faq">
-    ${[['Do I need to install anything?', 'No. Lessons, the code lab and the PDF reader all run in the browser, and the app installs to a phone home screen.'], ['What level should I start at?', 'Foundations assumes school maths and no programming. If you already train models, start at Practitioner; each lesson lists its prerequisites.'], ['Where do the books and papers come from?', 'Openly licensed books and arXiv papers, stored with the app so they open in the reader. You can upload your own PDFs as well.'], ['Is my progress saved?', 'Yes. Lessons, quiz scores, reading position and study time are saved to your account and follow you between phone and laptop.'], ['How deep do the lessons go?', 'Levels 1 and 2 of every track are full chapters of 2,000 to 3,000 words, written with AI assistance and checked line by line, with every code exercise tested with figures, worked examples, code and case studies. Levels 3 to 5 are drafted by Alan in the same format on first open, and marked as drafts.']].map(([q, a], i) => `<details ${i ? '' : 'open'}><summary>${q} ${I('plus')}</summary><p>${a}</p></details>`).join('')}
+    ${[['Do I need to install anything?', 'No. Lessons, the code lab and the PDF reader all run in the browser, and the app installs to a phone home screen.'], ['What level should I start at?', 'Foundations assumes school maths and no programming. If you already train models, start at Practitioner; each lesson lists its prerequisites.'], ['Where do the books and papers come from?', 'Openly licensed books and arXiv papers, stored with the app so they open in the reader. You can upload your own PDFs as well.'], ['Is my progress saved?', 'Yes. Lessons, quiz scores, reading position and study time are saved to your account and follow you between phone and laptop.'], ['How deep do the lessons go?', 'Levels 1 and 2 of every track are full chapters of 2,000 to 3,000 words, with figures, worked examples, code and a case study. They were written with AI assistance, and every code exercise is tested. Levels 3 to 5 are drafted by Alan when first opened. Nobody has reviewed those drafts, and each one says so.']].map(([q, a], i) => `<details ${i ? '' : 'open'}><summary>${q} ${I('plus')}</summary><p>${a}</p></details>`).join('')}
   </div></div></section>
   <footer class="site"><div class="wrap row between"><span>Alan Academy</span><span>Data Science, AI, Machine Learning, Deep Learning, ML Engineering and Apache Spark</span></div></footer>`;
+  mountVisual($('#lpvis', root), 'tree'); bindQuiz($('#lpq', root), taste, 'lp');
+  $$('.lp-top nav a, .lp-pitch a.btn', root).forEach((x) => x.onclick = (e) => { e.preventDefault(); document.getElementById(x.hash.slice(1))?.scrollIntoView(); });
   $$('[data-auth]', root).forEach((b) => b.onclick = (e) => { e.preventDefault(); authSheet(b.dataset.auth); });
-  const stop = heroField($('.field', root)); S.stopHero = stop;
   // A short scripted exchange plays when the Alan band scrolls into view.
   const chat = [['user', 'Why does a random forest overfit less than one deep tree?'], ['assistant', 'Start with what one deep tree gets wrong: it memorises noise, so its predictions swing when the data changes slightly. That swing is variance.'], ['assistant', 'A forest averages many trees, each trained on a bootstrap sample and a random subset of features, so their errors are only weakly correlated and partly cancel.'], ['assistant', '<span style="color:var(--amber)">Your turn: what happens to that benefit if every tree sees all the features?</span>']];
   const box = $('#demo-chat', root); let played = false;
   new IntersectionObserver(([e], o) => { if (!e.isIntersecting || played) return; played = true; o.disconnect(); chat.forEach(([r, t], i) => setTimeout(() => box.insertAdjacentHTML('beforeend', `<div class="msg ${r}" style="${r === 'user' ? 'align-self:flex-end' : 'color:var(--night-text)'}">${t}</div>`), 400 + i * 1100)); }, { threshold: 0.4 }).observe(box);
-  animate(root); parallax(root);
   if (location.hash === '#/login') authSheet('in'); else if (location.hash === '#/signup') authSheet('up');
 }
 function authSheet(start = 'in') {
@@ -213,7 +225,7 @@ function authSheet(start = 'in') {
       if (mode === 'up') { const { error } = await sb.rpc('app_signup', { p_username: u, p_password: p, p_name: $('#n', m).value, p_interests: [...picked] }); if (error) throw error; }
       const { data, error } = await sb.auth.signInWithPassword({ email: EMAIL(u), password: p });
       if (error) throw new Error(error.message.includes('Invalid') ? 'Wrong username or password.' : error.message);
-      S.user = data.user; await loadProfile(); m.close(); S.stopHero?.();
+      S.user = data.user; await loadProfile(); m.close();
       $('#app').innerHTML = ''; if (location.hash === '#/home') route(); else location.hash = '#/home';
     } catch (ex) { err.textContent = ex.message; go.disabled = false; }
   };
@@ -231,7 +243,7 @@ function shell(root) {
     <div class="readprog" id="readprog"></div>
     <main id="main" class="app wrap" tabindex="-1"></main>
     <nav class="tabbar" aria-label="Main">${TABS.map(([r, i, t]) => `<a href="#/${r === 'me' ? 'profile' : r}" data-r="${r === 'me' ? 'profile' : r}">${I(i, 20)}${t}</a>`).join('')}</nav>
-    <button class="fab" id="fab" aria-label="Ask Alan"><span class="dot"></span><span class="lbl">Ask Alan</span></button>
+    <button class="fab" id="fab" aria-label="Ask Alan"><span class="mk" aria-hidden="true">A</span><span class="lbl">Ask Alan</span></button>
     <aside class="panel" id="panel" aria-label="Alan, your tutor"><header><span class="mark" style="width:34px;height:34px;border-radius:10px;background:var(--amber);color:#1a1205;display:grid;place-items:center;font:600 1rem var(--serif)">A</span><div class="who"><b>Alan</b><span class="small" style="color:var(--night-muted)">Your AI tutor</span></div><button class="btn sm ghost" id="pclose" aria-label="Close" style="color:var(--night-text)">${I('close')}</button></header>
       <div class="ctx" id="pctx"></div><div class="quick"><button data-q="explain">Explain this</button><button data-q="stuck">I'm stuck</button><button data-q="quiz">Quiz me</button></div>
       <div class="msgs" id="msgs" aria-live="polite"></div>
@@ -316,7 +328,7 @@ function mixAll(qs) {
 }
 function quizHTML(qs, name) {
   if (qs.length) mixAll(qs);
-  return qs.map((q, i) => `<div class="check" data-qi="${i}"><div class="eyebrow">${qs.length > 1 ? `Question ${i + 1} of ${qs.length}` : 'Check your understanding'}</div><div class="q">${esc(q.q)}</div><div class="opts">${q.options.map((o, j) => `<button class="opt" data-${name}="${i}:${j}"><span class="k">${KEYS[j]}</span><span>${esc(o)}</span></button>`).join('')}</div><div class="why" hidden></div></div>`).join('');
+  return qs.map((q, i) => `<div class="check" data-qi="${i}"><div class="eyebrow">${qs.length > 1 ? `Question ${i + 1} of ${qs.length}` : 'Check your understanding'}</div><div class="q">${esc(q.q)}</div><div class="opts">${q.options.map((o, j) => `<button class="opt" data-${name}="${i}:${j}"><span class="k">${KEYS[j]}</span><span>${esc(o)}</span></button>`).join('')}</div><div class="why" role="status"></div></div>`).join('');
 }
 function bindQuiz(root, qs, name, onDone) {
   const res = new Map();
@@ -324,7 +336,7 @@ function bindQuiz(root, qs, name, onDone) {
     const [i, j] = b.dataset[name].split(':').map(Number); if (res.has(i)) return;
     const q = qs[i], right = j === q.answer; res.set(i, right);
     const box = b.closest('.check'); $$('.opt', box).forEach((o, k) => { o.disabled = true; if (k === q.answer) o.classList.add('right'); else if (k === j) o.classList.add('wrong'); });
-    const w = $('.why', box); w.hidden = false; w.innerHTML = `<b>${right ? 'Right.' : 'Not quite.'}</b> ${esc(q.why || '')}`;
+    const w = $('.why', box); w.innerHTML = `<b>${right ? 'Right.' : 'Not quite.'}</b> ${esc(q.why || '')}`;
     if (res.size === qs.length) onDone?.([...res.values()].filter(Boolean).length, qs.length);
   });
 }
@@ -369,12 +381,12 @@ async function viewHome(main) {
   const levelMods = ALL_MODULES.filter((m) => m.course === cont.course && m.level === cont.level);
   const lvlDone = levelMods.filter((m) => S.progress.get(m.id)?.status === 'completed').length;
   const tracks = [...COURSES].sort((a, b) => courseProgress(b.id).done - courseProgress(a.id).done || (S.progress.has(`${b.id}`) ? 1 : 0)).slice(0, 3);
-  main.innerHTML = `${pagehead(new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), `Next: ${esc(cont.title)}`, `${esc((S.profile.display_name || S.profile.username).split(' ')[0])}, you have done ${lvlDone} of ${levelMods.length} lessons in ${esc(cc.title)}, level ${cont.level}.`, `<a class="btn line" href="#/courses">${I('courses')}Browse courses</a><a class="btn magnet" href="#/lesson/${cont.id}">${started ? 'Resume lesson' : 'Start learning'} ${I('arrow')}</a>`)}
+  main.innerHTML = `${pagehead(new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), `${esc(cc.title)}, level ${cont.level}`, `${lvlDone} of ${levelMods.length} lessons done`)}
     <div class="grid two-col" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)" id="dashtop">
-      <a class="card continue" href="#/lesson/${cont.id}" style="color:inherit;text-decoration:none"><div class="art" data-parallax=".5" style="background-image:url(${COVER(cont.course)})"><span class="pill dark">${esc(cc.title)} · Level ${cont.level}</span></div>
-        <div class="txt"><div class="eyebrow">${started ? 'Continue' : 'Start here'}</div><h2 class="h2" style="margin:0">${esc(cont.title)}</h2><p class="muted small" style="margin:0">${esc(cont.summary)}</p>
-          <span class="tag ${isDeep(cont) ? 'deep' : 'ai'}" style="align-self:flex-start">${isDeep(cont) ? 'Long-form lesson' : 'Drafted by Alan'}</span>
-          <span class="link" style="margin-top:auto">${started ? 'Pick up where you stopped' : 'Open the lesson'} ${I('arrow')}</span></div></a>
+      <a class="card continue" href="#/lesson/${cont.id}" style="color:inherit;text-decoration:none"><div class="art" style="background-image:url(${COVER(cont.course)})"></div>
+        <div class="txt"><div class="eyebrow">${started ? 'In progress' : 'Start here'}</div><h2 class="h1" style="margin:0">${esc(cont.title)}</h2><p class="muted small" style="margin:0">${esc(cont.summary)}</p>
+          ${isDeep(cont) ? '' : '<span class="tag ai" style="align-self:flex-start">Unreviewed AI draft</span>'}
+          <span class="btn" style="margin-top:auto;align-self:flex-start">${started ? 'Resume lesson' : 'Start lesson'} ${I('arrow')}</span></div></a>
       <div class="card" style="display:flex;flex-direction:column;gap:14px"><div class="row between"><div class="eyebrow">This week</div><span class="pill amber" id="streak">${I('flame', 14)}–</span></div>
         <div class="row" style="gap:20px;align-items:flex-end" id="gaugebox">${gauge(0)}<div><div class="num" id="weekh">0<small>h</small></div><div class="muted small">of a 5 h weekly goal</div></div></div>
         <div class="weekbars" id="weekbars" aria-label="Study time for the last 14 days"></div><div class="row between tiny muted"><span>Two weeks ago</span><span>Today</span></div></div></div>
@@ -386,8 +398,7 @@ async function viewHome(main) {
     <div class="grid g2" style="margin-top:var(--s7)">
       <div class="card"><div class="row between"><h3 class="h3" style="margin:0">Up next in ${esc(cc.title)} · Level ${cont.level}</h3><span class="muted small">${lvlDone} of ${levelMods.length} done</span></div><div style="margin-top:8px">${levelMods.map((m, i) => { const st = S.progress.get(m.id)?.status; return `<a class="list-row" href="#/lesson/${m.id}"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : i + 1}</span><div class="grow"><div class="t">${esc(m.title)}</div><div class="muted small">${st === 'started' ? 'In progress' : esc(m.summary.slice(0, 70))}</div></div>${I('chevron')}</a>`; }).join('')}</div></div>
       <div class="card" style="display:flex;flex-direction:column;gap:8px"><div class="row between"><h3 class="h3" style="margin:0">From the reading list</h3><a class="link small" href="#/library">Library</a></div><div id="reads"><div class="skeleton"></div></div>
-        <a class="list-row spot" href="#/projects/${cont.course}" style="margin-top:auto">${I('trophy')}<div class="grow"><div class="t">${esc(cc.title)} projects</div><div class="muted small">Industry builds with graded tests</div></div>${I('chevron')}</a></div></div>`;
-  animate(main); parallax(main);
+        <a class="list-row" href="#/projects/${cont.course}" style="margin-top:auto">${I('trophy')}<div class="grow"><div class="t">${esc(cc.title)} projects</div><div class="muted small">Industry builds with graded tests</div></div>${I('chevron')}</a></div></div>`;
   const [act, { data: qa }, { data: rd }] = await Promise.all([activity(), sb.from('quiz_attempts').select('kind,score,total,ref').eq('user_id', S.user.id).limit(500), sb.from('reading').select('*').eq('user_id', S.user.id).order('updated_at', { ascending: false }).limit(20)]);
   if (gone(my)) return;
   $('#streak').innerHTML = `${I('flame', 14)}${act.streak}-day streak`;
@@ -398,6 +409,8 @@ async function viewHome(main) {
   setCount('#qavg', scored.length ? Math.round((scored.reduce((s, q) => s + q.score / q.total, 0) / scored.length) * 100) : 0, '%');
   setCount('#pages', (rd || []).reduce((s, r) => s + (r.pages_read?.length || 0), 0));
   setCount('#passed', new Set((qa || []).filter((q) => q.kind === 'practice' && q.score > 0).map((q) => q.ref)).size);
+  // Four zeros tell a new student nothing: say what will appear here instead.
+  if (!doneCount && !(qa || []).length && !(rd || []).length) { $('#kpis').className = 'card flat'; $('#kpis').style.display = 'block'; $('#kpis').innerHTML = '<p style="margin:0"><b>No scores yet.</b> <span class="muted">Pass your first lesson quiz and your lessons, quiz average, pages and exercises appear here.</span></p>'; }
   fillGauges(main);
   const recent = (rd || []).slice(0, 3).map((r) => { const b = LIBRARY.find((x) => `arxiv:${x.arxiv}` === r.doc_id); return `<a class="list-row" href="#/read/${esc(r.doc_id)}"><span class="ix">${I('file', 16)}</span><div class="grow"><div class="t">${esc(b?.title || 'Uploaded document')}</div><div class="muted small">page ${r.page} of ${r.total_pages || '?'}</div></div>${I('chevron')}</a>`; });
   const recs = LIBRARY.filter((b) => b.course === cont.course && !(rd || []).some((r) => r.doc_id === `arxiv:${b.arxiv}`)).sort((a, b) => a.level - b.level).slice(0, 3 - recent.length).map((b) => `<a class="list-row" href="#/read/arxiv:${b.arxiv}"><span class="ix">${I(b.kind === 'book' ? 'book' : 'file', 16)}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${b.kind}</div></div>${I('chevron')}</a>`);
@@ -410,7 +423,6 @@ function viewCourses(main) {
   main.innerHTML = `${pagehead('Catalogue', 'Courses', 'Six tracks, each from Foundations to Master. New to the field? Start with Data Science & Analysis. Levels 1 and 2 are long-form chapters with figures, worked examples, code and case studies; levels 3 to 5 are drafted by Alan in the same format.')}
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">${COURSES.map((c) => { const p = courseProgress(c.id); return `<a class="course-tile" href="#/course/${c.id}" style="background-image:url(${COVER(c.id)})"><span class="pill dark" style="position:absolute;top:18px;left:18px">${ALL_MODULES.filter((m) => m.course === c.id).length} modules</span><h2 class="h2" style="margin:0">${esc(c.title)}</h2><p class="small" style="color:#cfcabf;margin:6px 0 14px;max-width:40ch">${esc(c.blurb)}</p><div class="bar"><i style="--w:${p.pct}%"></i></div><div class="row between small" style="margin-top:8px;color:#b8b3a8"><span>${p.done} of ${p.total} complete</span><span class="link" style="color:var(--amber)">Open ${I('arrow', 16)}</span></div></a>`; }).join('')}
     <a class="course-tile" href="#/projects" style="background-image:url(/img/projects.webp)"><h2 class="h2" style="margin:0">Guided projects</h2><p class="small" style="color:#cfcabf;margin:6px 0 0">${PROJECTS.length} industry builds with graded tests.</p></a></div>`;
-  animate(main);
 }
 
 function viewCourse(main, id) {
@@ -418,15 +430,14 @@ function viewCourse(main, id) {
   setCtx(`course:${id}`, c.title, `Course ${c.title}. Modules: ${ALL_MODULES.filter((m) => m.course === id).map((m) => `L${m.level} ${m.title}`).join('; ')}`);
   const reads = LIBRARY.filter((b) => b.course === id).sort((a, b) => a.level - b.level);
   const p = courseProgress(id);
-  main.innerHTML = `<div class="course-hero panel-dark spot"><div class="txt"><a class="link small" href="#/courses" style="color:#cfcabf">${I('arrowLeft', 16)} All courses</a><div class="eyebrow">Track · 5 levels</div><h1 class="display" style="font-size:clamp(2.4rem,5vw,4rem);color:var(--night-text)">${esc(c.title)}</h1><p style="color:#cfcabf;max-width:46ch;margin:0">${esc(c.blurb)}</p>
+  main.innerHTML = `<div class="course-hero panel-dark"><div class="txt"><a class="link small" href="#/courses" style="color:#cfcabf">${I('arrowLeft', 16)} All courses</a><div class="eyebrow">Track · 5 levels</div><h1 class="display" style="font-size:clamp(2.4rem,5vw,4rem);color:var(--night-text)">${esc(c.title)}</h1><p style="color:#cfcabf;max-width:46ch;margin:0">${esc(c.blurb)}</p>
       <div class="row" style="margin-top:8px"><span class="num" style="font-size:2.6rem;color:var(--night-text)">${p.pct}<small>%</small></span><span class="small" style="color:#b8b3a8">${p.done} of ${p.total} modules complete</span></div>
-      <div class="row"><a class="btn amber magnet" href="#/lesson/${(ALL_MODULES.find((m) => m.course === id && S.progress.get(m.id)?.status !== 'completed') || ALL_MODULES.find((m) => m.course === id)).id}">Continue ${I('arrow')}</a><a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="#/projects/${id}">${I('trophy')}Projects</a></div></div>
-    <div class="art" data-parallax=".6" style="background-image:url(${COVER(id)})"></div></div>
+      <div class="row"><a class="btn amber" href="#/lesson/${(ALL_MODULES.find((m) => m.course === id && S.progress.get(m.id)?.status !== 'completed') || ALL_MODULES.find((m) => m.course === id)).id}">Continue ${I('arrow')}</a><a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="#/projects/${id}">${I('trophy')}Projects</a></div></div>
+    <div class="art" style="background-image:url(${COVER(id)})"></div></div>
     ${c.levels.map((mods, i) => `<details class="level" ${i < 2 ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${LEVELS[i]}</h2><div class="muted small">${mods.length} modules · ${i < 2 ? 'long-form lessons' : 'drafted by Alan on first open'}</div></div>${I('chevronDown')}</summary>
       <div style="margin-top:var(--s4)">${mods.map((m, k) => { const st = S.progress.get(m.id)?.status; return `<a class="module-row" href="#/lesson/${m.id}"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : k + 1}</span></span><div><div class="t">${esc(m.title)}</div><div class="muted small">${esc(m.summary)}</div></div><span class="tag ${i < 2 ? 'deep' : 'ai'}">${i < 2 ? 'Deep' : 'Alan draft'}</span></a>`; }).join('')}</div></details>`).join('')}
     <div class="split" style="margin-top:var(--s8)"><div><div class="eyebrow">Read alongside</div><h2 class="h1" style="margin-top:10px">Reading path</h2><p class="muted">Read in this order. Each one opens inside the app with page checks.</p></div>
       <div>${reads.map((b) => `<a class="list-row" href="#/read/arxiv:${b.arxiv}"><span class="ix">${b.level}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${b.kind}</div><div class="small" style="color:var(--ink-2)">${esc(b.why)}</div></div>${I('chevron')}</a>`).join('') || '<p class="muted">Coming soon.</p>'}</div></div>${(() => { const u = UNIVERSITY.filter((x) => x.course === id); return u.length ? `<div style="margin-top:var(--s8)"><div class="eyebrow">Free university courses</div><h2 class="h1" style="margin:10px 0 var(--s4)">Learn it the way top universities teach it</h2><div class="grid g2">${u.map(uniCard).join('')}</div></div>` : ''; })()}`;
-  animate(main); parallax(main);
 }
 
 async function getLesson(m, my) {
@@ -459,6 +470,7 @@ async function viewLesson(main, id) {
   }
   S.session.lessons.add(id); track('lesson_open', id); if (!S.progress.has(id)) setProgress(id, 'started');
   if (L.practice?.type === 'code') { await loadCode([id]).catch(() => {}); if (gone(my)) return; }
+  [...L.quiz, ...L.sections.map((x) => x.check).filter(Boolean)].forEach((q) => { q._mixed = false; }); // new order on every visit and retry
   const allText = L.sections.map((s) => `## ${s.h}\n${s.md}`).join('\n\n');
   setCtx(`lesson:${id}`, `Lesson: ${m.title}`, `${m.title}\n${allText}`.slice(0, 20000));
   const done = S.progress.get(id)?.status === 'completed';
@@ -470,10 +482,11 @@ async function viewLesson(main, id) {
   main.innerHTML = `<div class="lesson-shell">
     <aside class="outline"><a class="link small" href="#/course/${c.id}" style="margin-bottom:16px">${I('arrowLeft', 16)}${esc(c.title)} · Level ${m.level}</a><div class="eyebrow" style="margin:18px 0 8px">In this lesson</div>${toc.map(([k, t]) => `<a href="#/lesson/${id}" data-to="${k}"><span class="d"></span>${esc(t)}</a>`).join('')}</aside>
     <article class="article">
-      <div class="row"><span class="pill accent">${esc(c.title)}</span><span class="pill">Level ${m.level} · Lesson ${idx}</span>${kind === 'draft' ? '<span class="pill amber">Drafted by Alan · check key facts against the reading list</span>' : ''}${done ? `<span class="pill good">${I('check', 14)} Completed</span>` : ''}</div>
+      <div class="row"><span class="pill accent">${esc(c.title)}</span><span class="pill">Level ${m.level} · Lesson ${idx}</span>${kind === 'draft' ? '<span class="pill amber">AI draft</span>' : ''}${done ? `<span class="pill good">${I('check', 14)} Completed</span>` : ''}</div>
       <h1 class="h1" style="margin-top:18px;font-size:clamp(2.2rem,4vw,3.3rem)">${esc(m.title)}</h1>
       <p class="lede">${esc(m.summary)}</p>
       <div class="lesson-meta"><span>${I('clock', 16)} ${L.minutes || 20} min</span><span>${I('list', 16)} ${checks} checks</span><span>${I('code', 16)} ${L.practice?.type === 'code' ? 'graded code exercise' : 'written exercise'}</span>${L.prerequisites?.length ? `<span>${I('star', 16)} Before this: ${L.prerequisites.map((p) => moduleById(p)).filter(Boolean).map((p) => `<a href="#/lesson/${p.id}">${esc(p.title)}</a>`).join(', ')}</span>` : ''}</div>
+      ${kind === 'draft' ? '<div class="callout warn" role="note" style="margin:0 0 var(--s5)"><b>Unreviewed AI draft.</b> Alan wrote this lesson and no person has checked it. Worked examples and figures can be wrong, so test the numbers yourself.</div>' : ''}
       ${L.objectives?.length ? `<div class="objectives"><div class="eyebrow">By the end you can</div><ul>${L.objectives.map((o) => `<li>${I('check', 16)}<span>${esc(o)}</span></li>`).join('')}</ul></div>` : ''}
       <div class="prose">${L.sections.map((s, i) => `<section id="s${i}" data-i="${i}"><h2><span class="sn">Section ${i + 1}</span>${esc(s.h)}</h2>${md(s.md)}${s.figure ? fig(s.figure, ++fn) : ''}${i === 0 && L.visual ? '<div class="visual" id="vis" aria-label="Interactive visual"><div class="eyebrow" style="color:var(--night-muted);margin-bottom:12px">Interactive · try the controls</div></div>' : ''}${s.check ? quizHTML([s.check], `c${i}`) : ''}<div class="sec-actions"><button class="btn ghost sm" data-ex="${i}">Explain this section another way</button></div></section>`).join('')}
         ${L.caseStudy ? `<div class="callout case" id="case"><div class="eyebrow">Case study${L.caseStudy.domain ? ` · ${esc(L.caseStudy.domain)}` : ''}</div><p class="small muted" style="margin:6px 0 0">An illustrative case: the organisation, people and numbers are invented to show how the method is used in practice.</p><h3 class="h3" style="margin:8px 0 12px">${esc(L.caseStudy.title)}</h3><div class="prose" style="font-size:1.05rem">${md(L.caseStudy.md)}</div></div>` : ''}
@@ -490,9 +503,8 @@ async function viewLesson(main, id) {
     </article>
     <aside class="aside"><div class="card"><div class="eyebrow">Your progress</div><div class="num" id="readpct" style="margin:10px 0 6px">0<small>%</small></div><div class="bar accent static"><i id="readbar" style="--w:0%"></i></div><p class="muted small" style="margin:10px 0 0" id="readtxt">0 of ${L.sections.length} sections read</p></div>
       ${L.keyPoints?.length ? `<div class="card"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
-      <div class="card panel-dark spot" style="border:0"><div class="eyebrow">Stuck?</div><p style="margin:8px 0 14px;color:#cfcabf;font-size:.92rem">Alan has read this lesson and can explain any paragraph a second way.</p><button class="btn amber sm" id="askside">Ask about this lesson</button></div></aside></div>`;
+      <div class="card panel-dark" style="border:0"><div class="eyebrow">Stuck?</div><p style="margin:8px 0 14px;color:#cfcabf;font-size:.92rem">Alan has read this lesson and can explain any paragraph a second way.</p><button class="btn amber sm" id="askside">Ask about this lesson</button></div></aside></div>`;
   if (L.visual) mountVisual($('#vis'), L.visual);
-  animate(main);
   L.sections.forEach((s, i) => s.check && bindQuiz(main, [s.check], `c${i}`, (sc) => track('section_check', id, { i, correct: sc === 1 })));
   $$('[data-to]').forEach((a) => a.onclick = (e) => { e.preventDefault(); document.getElementById(a.dataset.to)?.scrollIntoView({ behavior: 'smooth' }); });
   $$('[data-ex]').forEach((b) => b.onclick = () => { const s = L.sections[+b.dataset.ex]; setCtx(`lesson:${id}`, `Lesson: ${m.title}, ${s.h}`, `${s.h}\n${s.md}`); openAlan(`Explain "${s.h}" in a different way, with a new analogy and a small numeric example.`, 'explain'); });
@@ -544,7 +556,7 @@ function bindCode({ code, run, out, reset, stuck, starter, build, ref, ctx, onPa
 }
 function nextLink(id, dark = false) {
   const i = ALL_MODULES.findIndex((m) => m.id === id); const n = ALL_MODULES[i + 1]; const paper = LIBRARY.find((b) => b.after === id);
-  return `${n && n.course === ALL_MODULES[i].course ? `<a class="btn ${dark ? 'amber' : ''} magnet" href="#/lesson/${n.id}">Next: ${esc(n.title)} ${I('arrow')}</a>` : `<a class="btn ${dark ? 'amber' : ''}" href="#/projects/${ALL_MODULES[i].course}">${I('trophy')}Projects for this track</a>`}${paper ? `<a class="btn ${dark ? 'light' : 'line'}" href="#/read/arxiv:${paper.arxiv}">${I('book')}Read: ${esc(paper.title.slice(0, 36))}${paper.title.length > 36 ? '…' : ''}</a>` : ''}`;
+  return `${n && n.course === ALL_MODULES[i].course ? `<a class="btn ${dark ? 'amber' : ''}" href="#/lesson/${n.id}">Next: ${esc(n.title)} ${I('arrow')}</a>` : `<a class="btn ${dark ? 'amber' : ''}" href="#/projects/${ALL_MODULES[i].course}">${I('trophy')}Projects for this track</a>`}${paper ? `<a class="btn ${dark ? 'light' : 'line'}" href="#/read/arxiv:${paper.arxiv}">${I('book')}Read: ${esc(paper.title.slice(0, 36))}${paper.title.length > 36 ? '…' : ''}</a>` : ''}`;
 }
 
 // ---------- projects ----------
@@ -566,12 +578,11 @@ async function viewProjects(main, only = '') {
       <div class="chip-row">${p.skills.slice(0, 4).map((k) => `<span class="tag">${esc(k)}</span>`).join('')}</div>
       <div class="row between small muted" style="margin-top:auto"><span>${I('clock', 15)} ${Math.round(p.minutes / 6) / 10} h · ${p.steps} steps${p.roles.length ? ` · ${esc(p.roles.slice(0, 2).join(', '))}` : ''}</span><span>${d}/${p.steps}</span></div>
       <div class="bar accent"><i style="--w:${(d / p.steps) * 100}%"></i></div></div></a>`; }).join('') || '<p class="muted">No projects match these filters.</p>';
-    animate($('#plist'));
   };
   $$('#pc button').forEach((b) => b.onclick = () => { f.course = b.dataset.c; $$('#pc button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   $$('#pl button').forEach((b) => b.onclick = () => { f.level = b.dataset.l; $$('#pl button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   $('#pq').oninput = (e) => { f.q = e.target.value.trim(); draw(); };
-  draw(); animate(main);
+  draw();
 }
 async function viewProject(main, cid) {
   if (!/^[a-z0-9-]+$/.test(cid || '')) return viewNotFound(main);
@@ -582,8 +593,8 @@ async function viewProject(main, cid) {
   const key = (k) => `proj:${P.id}:${k}`;
   await loadCode(P.steps.map((_, k) => `${P.id}:${k + 1}`)).catch(() => {}); if (gone(my)) return;
   const saved = (k) => getCode(`${P.id}:${k}`) ?? (() => { try { return localStorage.getItem(key(k)); } catch { return null; } })();
-  main.innerHTML = `<div class="course-hero panel-dark spot"><div class="txt"><a class="link small" href="#/projects" style="color:#cfcabf">${I('arrowLeft', 16)} All projects</a><div class="eyebrow">${esc(c.title)} · ${esc(P.level || 'Intermediate')} · ${esc(P.domain)} · about ${Math.round(P.minutes / 60 * 10) / 10} h</div><h1 class="display" style="font-size:clamp(2.2rem,4.4vw,3.6rem);color:var(--night-text)">${esc(P.title)}</h1>
-      <div class="row"><span class="num" style="font-size:2.6rem;color:var(--night-text)" id="pdone">${P.steps.filter((_, k) => st(k + 1)).length}<small>/ ${P.steps.length} steps</small></span></div></div><div class="art" data-parallax=".6" style="background-image:url(${COVER(P.course)})"></div></div>
+  main.innerHTML = `<div class="course-hero panel-dark"><div class="txt"><a class="link small" href="#/projects" style="color:#cfcabf">${I('arrowLeft', 16)} All projects</a><div class="eyebrow">${esc(c.title)} · ${esc(P.level || 'Intermediate')} · ${esc(P.domain)} · about ${Math.round(P.minutes / 60 * 10) / 10} h</div><h1 class="display" style="font-size:clamp(2.2rem,4.4vw,3.6rem);color:var(--night-text)">${esc(P.title)}</h1>
+      <div class="row"><span class="num" style="font-size:2.6rem;color:var(--night-text)" id="pdone">${P.steps.filter((_, k) => st(k + 1)).length}<small>/ ${P.steps.length} steps</small></span></div></div><div class="art" style="background-image:url(${COVER(P.course)})"></div></div>
     <div class="lesson-shell proj"><article class="article" style="max-width:820px">
       ${P.trend || P.skills?.length ? `<div class="grid g2" style="margin-bottom:var(--s6)">${P.trend ? `<div class="card"><div class="eyebrow">Why companies build this</div><p style="margin:10px 0 0;color:var(--ink-2)">${esc(P.trend)}</p>${P.roles?.length ? `<p class="small muted" style="margin:10px 0 0">Roles that do this work: ${esc(P.roles.join(', '))}</p>` : ''}</div>` : ''}${P.skills?.length ? `<div class="card"><div class="eyebrow">Skills you practise</div><div class="chip-row" style="margin-top:12px">${P.skills.map((k) => `<span class="tag">${esc(k)}</span>`).join('')}</div>${P.tools?.length ? `<p class="small muted" style="margin:12px 0 0">In production teams use: ${esc(P.tools.join(', '))}</p>` : ''}</div>` : ''}</div>` : ''}
       <h2 class="h2">The brief</h2><div class="prose">${md(P.brief)}</div>
@@ -594,7 +605,6 @@ async function viewProject(main, cid) {
           <div class="actions"><button class="btn amber sm" data-run="${k + 1}">${I('play', 16)}Run tests</button><button class="btn sm" style="background:var(--night-2)" data-stuck="${k + 1}">Ask Alan for a hint</button><button class="btn sm ghost" style="color:var(--night-muted)" data-reset="${k + 1}">Reset</button></div><div class="out" data-out="${k + 1}">Output appears here.</div></div></div></details>`).join('')}
       <div class="grid g2" style="margin-top:var(--s6)"><div class="card"><div class="eyebrow">A strong final write-up includes</div><ul class="keypoints" style="margin-top:12px">${P.rubric.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></div><div class="card"><div class="eyebrow">Stretch goals</div><ul class="keypoints" style="margin-top:12px">${P.stretch.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></div></div>
     </article><aside class="aside"><div class="card"><div class="eyebrow">Steps</div><div style="margin-top:8px">${P.steps.map((s, k) => `<a class="list-row" href="#/project/${cid}" data-to="step${k + 1}"><span class="ix ${st(k + 1) ? 'done' : ''}">${st(k + 1) ? I('check', 14) : k + 1}</span><span class="grow small">${esc(s.h)}</span></a>`).join('')}</div></div></aside></div>`;
-  animate(main); parallax(main);
   $$('[data-to]').forEach((a) => a.onclick = (e) => { e.preventDefault(); const d = document.getElementById(a.dataset.to); d.open = true; d.scrollIntoView({ behavior: 'smooth' }); });
   P.steps.forEach((s, k) => {
     const n = k + 1, sel = (a) => $(`[data-${a}="${n}"]`);
@@ -654,7 +664,7 @@ async function viewLibrary(main, arg) {
   const added = (rd || []).filter((r) => r.doc_id.startsWith('arxiv:') && !LIBRARY.some((b) => `arxiv:${b.arxiv}` === r.doc_id));
   const papers = LIBRARY.filter((b) => b.kind === 'paper');
   const TABS = [['papers', `Research papers (${papers.length})`], ['books', `Books (${BOOKS.length + LIBRARY.length - papers.length})`], ['uni', `University courses (${UNIVERSITY.length})`], ['shelf', 'My shelf']];
-  main.innerHTML = `${pagehead('In-app reading', 'Library', 'Papers in three levels, the essential books, and free courses from MIT, Stanford, Harvard, Berkeley, CMU and Caltech. Papers open inside the app with questions while you read, a map of what to read before and after, and a coach that teaches you to think like a researcher.', `<button class="btn line" id="addarx">${I('plus')}Add arXiv paper</button><button class="btn magnet" id="up">${I('upload')}Upload PDF</button>`)}
+  main.innerHTML = `${pagehead('In-app reading', 'Library', 'Papers in three levels, the essential books, and free courses from MIT, Stanford, Harvard, Berkeley, CMU and Caltech. Papers open inside the app with questions while you read, a map of what to read before and after, and a coach that teaches you to think like a researcher.', `<button class="btn line" id="addarx">${I('plus')}Add arXiv paper</button><button class="btn" id="up">${I('upload')}Upload PDF</button>`)}
     <div class="seg" id="ltab" style="margin-bottom:var(--s6)">${TABS.map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div>
     <section data-p="papers"><div class="row" style="margin-bottom:var(--s5)"><div class="chips" id="fc"><button class="on" data-c="all">All tracks</button>${COURSES.map((c) => `<button data-c="${c.id}">${esc(c.title)}</button>`).join('')}</div></div>
       <div class="card flat" style="margin-bottom:var(--s6);display:flex;gap:14px;align-items:flex-start">${I('spark', 22)}<p class="small" style="margin:0;color:var(--ink-2)">New to papers? Start at <b>Beginner</b>. Each paper shows what to read first and what it led to. While you read, Alan asks short questions, and at set pages asks what research question <i>you</i> would ask, then shows the question a real researcher asked there and the paper they wrote about it.</p></div>
@@ -671,7 +681,7 @@ async function viewLibrary(main, arg) {
       <div>${(ups || []).map((u) => `<a class="list-row" href="#/read/up:${u.id}"><span class="ix">${u.level || '–'}</span><div class="grow"><div class="t">${esc(u.title)}</div><div class="muted small">${esc(u.kind)}${u.course ? ' · ' + esc(courseById(u.course)?.title || u.course) : ''}${u.is_public ? ' · shared with all students' : ' · private'}</div></div>${I('chevron')}</a>`).join('')}
         ${added.map((r) => { const id = r.doc_id.slice(6); return `<a class="list-row" href="#/read/${esc(r.doc_id)}"><span class="ix">${I('file', 15)}</span><div class="grow"><div class="t">${esc(titles[id] || `arXiv ${id}`)}</div><div class="muted small">Added from arXiv · page ${r.page} of ${r.total_pages || '?'}</div></div>${I('chevron')}</a>`; }).join('')}
         ${!(ups || []).length && !added.length ? '<p class="muted">Nothing here yet. Upload a PDF or add an arXiv paper.</p>' : ''}</div></div></section>`;
-  const showTab = (t) => { $$('#ltab button').forEach((x) => x.classList.toggle('on', x.dataset.t === t)); $$('section[data-p]', main).forEach((s) => { s.hidden = s.dataset.p !== t; }); animate(main); };
+  const showTab = (t) => { $$('#ltab button').forEach((x) => x.classList.toggle('on', x.dataset.t === t)); $$('section[data-p]', main).forEach((s) => { s.hidden = s.dataset.p !== t; }); };
   $$('#ltab button').forEach((b) => b.onclick = () => showTab(b.dataset.t));
   $('#up').onclick = () => uploadSheet(); $('#addarx').onclick = arxivSheet;
   $$('[data-upbook]').forEach((b) => b.onclick = () => { const k = BOOKS[+b.dataset.upbook]; uploadSheet({ title: k.title, kind: 'book', level: k.level, course: k.course }); });
@@ -683,7 +693,6 @@ async function viewLibrary(main, arg) {
   const draw = () => {
     const items = papers.filter((b) => f.course === 'all' || b.course === f.course).sort((a, b) => (b.gentle - a.gentle) || a.level - b.level || a.year - b.year);
     $('#lst').innerHTML = TIERS.map((t, i) => { const it = items.filter((b) => tierOf(b) === t.id); return `<div class="level" style="padding-bottom:0"><div style="display:grid;grid-template-columns:72px 1fr;gap:16px;align-items:center"><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${t.title} <span class="muted" style="font-size:1rem">· ${it.length} papers</span></h2><p class="muted small" style="margin:4px 0 0">${t.blurb}</p></div></div></div><div class="grid g2" style="margin:var(--s4) 0 var(--s6)">${it.map(paperCard).join('') || '<p class="muted">No papers at this level for this track yet.</p>'}</div>`; }).join('');
-    animate($('#lst'));
   };
   $$('#fc button').forEach((b) => b.onclick = () => { f.course = b.dataset.c; $$('#fc button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   draw(); showTab(tab);
@@ -708,7 +717,7 @@ async function viewRead(main, ref) {
     if (gone(my)) return;
     const read = new Set(rd?.pages_read || []); let page = Math.min(rd?.page || 1, N), sinceCheck = [];
     main.innerHTML = `${pagehead('Reader', esc(title), `${N} pages · <span id="rp">${read.size}</span> read`)}
-      <div class="readerbar"><button class="btn sm line" id="prev" aria-label="Previous page">${I('arrowLeft', 16)}</button><label class="sr" for="pg">Page</label><input id="pg" type="number" min="1" max="${N}" value="${page}"><span class="muted">of ${N}</span><button class="btn sm line" id="next" aria-label="Next page">${I('arrow', 16)}</button><span style="flex:1"></span><button class="btn sm" id="expl">Explain this page</button><button class="btn sm line" id="zout" aria-label="Zoom out">${I('minus', 16)}</button><button class="btn sm line" id="zin" aria-label="Zoom in">${I('plus', 16)}</button><button class="btn sm line" id="txtv" aria-pressed="false">Text view</button><button class="btn sm line" id="chk">Check my understanding</button><button class="btn sm line" id="rqb">Think like a researcher</button><button class="btn sm amber" id="fin">Finish &amp; quiz</button></div>
+      <div class="readerbar"><div class="rb"><button class="btn sm line" id="prev" aria-label="Previous page">${I('arrowLeft', 16)}</button><label class="sr" for="pg">Page</label><input id="pg" type="number" inputmode="numeric" min="1" max="${N}" value="${page}"><span class="muted">of ${N}</span><button class="btn sm line" id="next" aria-label="Next page">${I('arrow', 16)}</button></div><div class="rb"><button class="btn sm ghost" id="txtv" aria-pressed="false">Text view</button><button class="btn sm ghost zoom" id="zout" aria-label="Zoom out">${I('minus', 16)}</button><button class="btn sm ghost zoom" id="zin" aria-label="Zoom in">${I('plus', 16)}</button></div><div class="rb acts"><button class="btn sm" id="expl">Explain this page</button><button class="btn sm line" id="chk">Check me</button><button class="btn sm line" id="rqb">Research question</button><button class="btn sm line" id="fin">Final quiz</button></div></div>
       <div class="bar accent static"><i id="rbar" style="--w:${(read.size / N) * 100}%"></i></div>
       <div class="pagebox" id="pbox"><canvas id="cv" aria-hidden="true"></canvas></div><article id="ptext" class="prose ptext" hidden aria-live="polite"></article><div id="pmap"></div>`;
     const arx = kind === 'arxiv' ? id : null; const pm = arx ? paperMap(arx) : { first: [], next: [], similar: [], questions: [] };
@@ -822,7 +831,6 @@ async function viewNews(main) {
     if (tab && mine.size) it = it.filter((x) => !x.tags.length || x.tags.some((t) => mine.has(t)));
     $('#feed').innerHTML = it.slice(0, 42).map((x, i) => `<div class="card feed-card">${x.videoId ? `<div class="thumb" style="background-image:url(https://i.ytimg.com/vi/${esc(x.videoId)}/hqdefault.jpg)"></div>` : ''}<span class="eyebrow">${esc(x.source)}${x.date ? ' · ' + new Date(x.date).toLocaleDateString() : ''}</span><h3><a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">${esc(x.title)}</a></h3><p class="small muted" style="margin:0">${esc(x.summary.slice(0, 200))}${x.summary.length > 200 ? '…' : ''}</p><div class="chip-row">${x.tags.slice(0, 3).map((t) => `<span class="tag">${DOMAINS[t]}</span>`).join('')}</div><div class="row" style="margin-top:auto"><button class="btn sm line" data-ins="${i}">Alan's take</button>${x.videoId ? `<a class="btn sm" href="#/video/${esc(x.videoId)}">${I('play', 15)}Study it</a>` : ''}</div><div class="ins small"></div></div>`).join('') || `<div class="empty"><p>Nothing here for your interests yet. Pick more topics above.</p></div>`;
     $$('[data-ins]').forEach((b) => b.onclick = async () => { const x = it[+b.dataset.ins]; const box = b.closest('.card').querySelector('.ins'); box.innerHTML = '<span class="typing-dots"><i></i><i></i><i></i></span>'; track('insight', x.link); try { const r = await alan('insight', `Title: ${x.title}\nSource: ${x.source}\nSummary: ${x.summary}\nStudent interests: ${[...mine].map((k) => DOMAINS[k]).join(', ')}`); box.innerHTML = md(r.text); } catch (e) { box.textContent = e.message; } });
-    animate($('#feed'));
   };
   $$('[data-t]').forEach((b) => b.onclick = () => { tab = +b.dataset.t; $$('[data-t]').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   $$('[data-d]').forEach((b) => b.onclick = async () => { mine.has(b.dataset.d) ? mine.delete(b.dataset.d) : mine.add(b.dataset.d); b.classList.toggle('on'); draw(); S.profile.interests = [...mine]; await sb.from('profiles').update({ interests: [...mine] }).eq('id', S.user.id); });
@@ -855,9 +863,8 @@ function viewVideo(main, vid = '') {
   setCtx('video', 'Video Lab', 'The student is in the Video Lab.');
   main.innerHTML = `${pagehead('Video Lab', 'Study any lecture', 'Paste a YouTube link and its transcript: you get chapters, Alan\'s analysis mapped to your courses, and a quiz.')}
     <div class="grid g2"><div class="card"><label for="vu" style="margin-top:0">YouTube link</label><div class="row"><input id="vu" placeholder="https://www.youtube.com/watch?v=" value="${vid ? `https://www.youtube.com/watch?v=${esc(vid)}` : ''}" style="flex:1"><button class="btn line" id="vload">Load</button></div><div id="vplayer" style="margin-top:12px"></div></div>
-    <div class="card"><label for="vt" style="margin-top:0">Transcript</label><textarea id="vt" rows="9" placeholder="On YouTube: the three dots under the video, Show transcript, then select all and paste here. Or upload a .vtt or .srt file."></textarea><div class="row" style="margin-top:8px"><input type="file" id="vf" accept=".vtt,.srt,.txt" style="flex:1"><button class="btn" id="vgo">Analyse with Alan</button></div></div></div>
+    <div class="card"><label for="vt" style="margin-top:0">Transcript</label><textarea id="vt" rows="9" placeholder="On YouTube: the three dots under the video, Show transcript, then select all and paste here. Or upload a .vtt or .srt file."></textarea><div class="row" style="margin-top:8px"><input type="file" id="vf" aria-label="Transcript file" accept=".vtt,.srt,.txt" style="flex:1"><button class="btn" id="vgo">Analyse with Alan</button></div></div></div>
     <div id="vout" style="margin-top:22px"></div>`;
-  animate(main);
   const embed = (id) => { $('#vplayer').innerHTML = `<iframe class="yt" src="https://www.youtube-nocookie.com/embed/${esc(id)}?enablejsapi=1" title="YouTube video" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>`; track('video_open', id); };
   const idOf = (u) => (u.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([\w-]{11})/) || [])[1] || (/^[\w-]{11}$/.test(u) ? u : null);
   if (vid) embed(vid);
@@ -883,12 +890,11 @@ function viewLab(main) {
   const starter = '# Free coding space. Python runs right in your browser.\nimport numpy as np\n\ndef sigmoid(z):\n    return 1 / (1 + np.exp(-z))\n\nfor z in [-4, -1, 0, 1, 4]:\n    print(z, round(float(sigmoid(z)), 3))\n';
   setCtx('lab', 'Code Lab', '');
   main.innerHTML = `${pagehead('Code Lab', 'Write and run Python', 'numpy, pandas and scikit-learn load automatically when you import them. The first run takes a few seconds.')}
-    <div class="lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>scratch.py<span style="margin-left:auto">saved in this browser</span></div><textarea class="editor" id="code" spellcheck="false" style="min-height:380px" aria-label="Python code">${esc(starter)}</textarea>
+    <div class="lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>scratch.py<span style="margin-left:auto">saved to your account</span></div><textarea class="editor" id="code" spellcheck="false" style="min-height:380px" aria-label="Python code">${esc(starter)}</textarea>
     <div class="actions"><button class="btn amber sm" id="run">${I('play', 16)}Run</button><button class="btn sm" style="background:var(--night-2)" id="stuck">Ask Alan about my code</button><button class="btn sm ghost" style="color:var(--night-muted)" id="reset">Reset</button></div><div class="out" id="out" aria-live="polite">Output appears here.</div></div>`;
-  animate(main);
   const code = $('#code');
   const v = getCode('lab'); if (v != null) code.value = v; loadCode(['lab']).then(() => { const r = codeMem.get('lab'); if (r != null && !code.dataset.touched) code.value = r; }).catch(() => {});
-  code.onkeydown = (e) => { if (e.key === 'Tab') { e.preventDefault(); code.setRangeText('    ', code.selectionStart, code.selectionEnd, 'end'); } };
+  code.onkeydown = (e) => { if (e.key === 'Escape') { $('#run').focus(); return; } if (e.key === 'Tab') { e.preventDefault(); code.setRangeText('    ', code.selectionStart, code.selectionEnd, 'end'); } };
   code.oninput = () => { code.dataset.touched = '1'; putCode('lab', code.value); };
   $('#reset').onclick = () => { code.value = starter; code.oninput(); };
   $('#run').onclick = async () => { const out = $('#out'); const { runPython } = await import('/js/py.js'); $('#run').disabled = true; const r = await runPython(code.value, { onStatus: (s) => (out.textContent = s), timeout: 20000, packages: true }); $('#run').disabled = false; out.textContent = r.out || '(no output)'; out.className = `out ${r.ok ? '' : 'err'}`; S.lastRun = r; track('lab_run', null, { ok: r.ok }); };
@@ -904,7 +910,6 @@ async function viewProgress(main) {
     <div class="grid g2" style="margin-top:var(--s5)"><div class="card"><h3 class="h3">Tracks</h3>${COURSES.map((c) => { const p = courseProgress(c.id); return `<div style="margin:16px 0"><div class="row between"><span>${esc(c.title)}</span><span class="small muted">${p.done} of ${p.total}</span></div><div class="bar accent" style="margin-top:8px"><i style="--w:${p.pct}%"></i></div></div>`; }).join('')}</div>
     <div class="card"><h3 class="h3">Reading</h3><div id="preads" class="small"><div class="skeleton"></div></div></div></div>
     <div class="card" style="margin-top:var(--s5)"><h3 class="h3">Recent quizzes and exercises</h3><table class="data"><thead><tr><th>Type</th><th>What</th><th>Score</th></tr></thead><tbody id="pq"><tr><td colspan="3"><div class="skeleton"></div></td></tr></tbody></table></div>`;
-  animate(main);
   const [act, { data: qa }, { data: rd }] = await Promise.all([activity(), sb.from('quiz_attempts').select('*').eq('user_id', S.user.id).order('created_at', { ascending: false }).limit(30), sb.from('reading').select('*').eq('user_id', S.user.id).order('updated_at', { ascending: false })]);
   if (gone(my)) return;
   setCount('#pst', act.streak); setCount('#ptoday', Math.round(act.today / 60), 'min'); setCount('#pweek', (act.week / 3600).toFixed(1), 'h');
@@ -918,10 +923,9 @@ async function viewProgress(main) {
 function viewProfile(main) {
   setCtx('general', 'Profile', '');
   const mine = new Set(S.profile.interests || []);
-  main.innerHTML = `${pagehead('Account', 'Profile and preferences')}<div class="grid g2"><div class="card pad-lg"><label for="dn" style="margin-top:0">Display name</label><input id="dn" value="${esc(S.profile.display_name)}"><label for="lv">Explain things to me at this level</label><select id="lv">${['beginner', 'intermediate', 'advanced', 'expert'].map((l) => `<option ${l === levelOf() ? 'selected' : ''}>${l}</option>`).join('')}</select><label>Interests</label><div class="chips">${Object.entries(DOMAINS).map(([k, v]) => `<button type="button" data-d="${k}" class="${mine.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div><div class="row" style="margin-top:20px"><button class="btn" id="save">Save</button>
-      <h3 class="h3" style="margin-top:28px">Change password</h3><form id="pwf" autocomplete="on"><input type="text" name="username" autocomplete="username" value="${esc(S.profile.username || '')}" hidden><label for="pw1">New password (at least 8 characters)</label><input id="pw1" type="password" autocomplete="new-password" minlength="8" required><label for="pw2">Type it again</label><input id="pw2" type="password" autocomplete="new-password" minlength="8" required><button class="btn line" style="margin-top:12px">Change password</button></form><p class="muted small">Forgot it later? Your teacher can set a temporary one for you.</p></div></div>
+  main.innerHTML = `${pagehead('Account', 'Profile and preferences')}<div class="grid g2"><div class="card pad-lg"><label for="dn" style="margin-top:0">Display name</label><input id="dn" value="${esc(S.profile.display_name)}"><label for="lv">Explain things to me at this level</label><select id="lv">${['beginner', 'intermediate', 'advanced', 'expert'].map((l) => `<option ${l === levelOf() ? 'selected' : ''}>${l}</option>`).join('')}</select><label>Interests</label><div class="chips">${Object.entries(DOMAINS).map(([k, v]) => `<button type="button" data-d="${k}" class="${mine.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div><div class="row" style="margin-top:20px"><button class="btn" id="save">Save</button></div>
+      <h3 class="h3" style="margin-top:28px">Change password</h3><form id="pwf" autocomplete="on"><input type="text" name="username" autocomplete="username" value="${esc(S.profile.username || '')}" hidden><label for="pw1">New password (at least 8 characters)</label><input id="pw1" type="password" autocomplete="new-password" minlength="8" required><label for="pw2">Type it again</label><input id="pw2" type="password" autocomplete="new-password" minlength="8" required><button class="btn line" style="margin-top:12px">Change password</button></form><p class="muted small">Forgot it later? Your teacher can set a temporary one for you.</p></div>
     <div class="card pad-lg"><h3 class="h3">Install on your phone</h3><p class="small muted">Android (Chrome): menu, then <b>Install app</b>. iPhone (Safari): Share, then <b>Add to Home Screen</b>.</p><h3 class="h3" style="margin-top:22px">Privacy</h3><p class="small muted">We record study time (active minutes only, paused when you're idle), lessons and pages you read, quiz results and your conversations with Alan, to show your progress and personalise help. Your teacher sees a progress summary (lessons, time, quiz average), never your conversations. When you use Alan, your question and the text you're looking at go to our AI provider, Groq, to produce the answer; for your own uploads we ask first. Alan's answers are generated by an AI model and can be wrong; check important facts against your reading list.</p><button class="btn line" id="out">${I('logout', 16)}Sign out</button></div></div>`;
-  animate(main);
   $$('[data-d]').forEach((b) => b.onclick = () => { mine.has(b.dataset.d) ? mine.delete(b.dataset.d) : mine.add(b.dataset.d); b.classList.toggle('on'); });
   $('#save').onclick = async () => { const upd = { display_name: $('#dn').value.trim().slice(0, 60), level: $('#lv').value, interests: [...mine] }; const { error } = await sb.from('profiles').update(upd).eq('id', S.user.id); if (error) return toast(error.message); Object.assign(S.profile, upd); toast('Saved.'); };
   $('#out').onclick = signOut;
@@ -951,7 +955,7 @@ function viewNotFound(main) { main.innerHTML = `<div class="empty"><h1 class="h1
 // ---------- router ----------
 async function route() {
   const root = $('#app'); const [, name = 'home', arg] = location.hash.match(/^#\/([\w-]+)\/?(.*)$/) || [];
-  if (!S.user) { if (!$('.hero', root)) viewLanding(root); else if (name === 'login') authSheet('in'); else if (name === 'signup') authSheet('up'); return; }
+  if (!S.user) { if (!$('.lp', root)) viewLanding(root); else if (name === 'login') authSheet('in'); else if (name === 'signup') authSheet('up'); return; }
   const main = shell(root); const my = ++S.seq;
   const tab = { course: 'courses', lesson: 'courses', read: 'library', project: 'projects' }[name] || name;
   $$('[data-r]').forEach((a) => a.classList.toggle('on', a.dataset.r === tab));

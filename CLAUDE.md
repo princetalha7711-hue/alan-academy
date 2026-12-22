@@ -150,6 +150,12 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-22 (v6, second audit, UI and UX): landing page opens with a working piece of lesson ml-1-3 instead of the particle field; js/motion.js and
+  img/hero.webp deleted (v5 still counted numbers up and faded every block in on scroll). Home shows one title and one action, and a real empty state.
+  Phones: 44px targets, filters slide in one row, reader tools in three groups, Alan button shows his letter. Code safety: a "dirty" mark keeps newer
+  code in this browser from being replaced by an older server copy, and sign-out warns before deleting unsaved code. Quiz options change order on retry.
+  Quiz feedback is a status region, dialogs have names, Escape leaves the Code Lab editor, visuals' captions match their colours. AI drafts carry a clear
+  "Unreviewed AI draft" notice. ds-1-4 and ds-2-1 effect-size examples corrected. New DB file to run once: supabase/004_score_ranges.sql.
 - 2026-12-22 (v5, audit fixes, audit scored v4 49/100): Alan on gpt-oss models (C1); reading progress, video quiz and all writes
   actually saved via persist() (C2, H4); ds-1-4 overbooking 87% and bootstrap quiz corrected (C3); quizzes balanced-shuffled (H2);
   lesson/project/lab code stored per user in Supabase `user_code` and cleared from the browser on sign-out (H3, H5, M3);

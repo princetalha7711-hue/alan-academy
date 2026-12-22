@@ -57,7 +57,7 @@ p = P( |T| ≥ |t| assuming H₀ is true ).
 Read the conditioning carefully: everything is computed in the imaginary world where the null hypothesis holds. That gives three facts worth memorising.
 
 1. **A p-value is not the probability that H₀ is true.** It describes the data given the hypothesis, not the hypothesis given the data.
-2. **A p-value is not a measure of effect size.** With 10 million users per arm, a lift of 0.01 percentage points can have p < 0.001 and be worthless. With 200 users, a lift of 5 points can have p = 0.3 and still be the most important finding of the quarter. Always report the estimated effect and its confidence interval next to the p-value.
+2. **A p-value is not a measure of effect size.** With 10 million users per arm, a lift of 0.1 percentage points (10.0% to 10.1%) has p < 0.001, yet may not pay for the engineering work. A lift ten times smaller, 0.01 points, would not even be detectable at this size (p is about 0.46). With 200 users, a lift of 5 points can have p = 0.3 and still be the most important finding of the quarter. Always report the estimated effect and its confidence interval next to the p-value.
 3. **Under H₀, p-values are uniformly distributed.** If the button truly does nothing, p falls below 0.05 in 5% of experiments, below 0.01 in 1%, and so on. That is what α means: the long-run rate of false positives you accept when there is no effect.
 
 The decision rule creates two kinds of error.

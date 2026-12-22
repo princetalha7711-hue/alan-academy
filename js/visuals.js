@@ -45,7 +45,7 @@ function paintRegions(x, w, ht, f) {
   const s = 8;
   for (let i = 0; i < w; i += s) for (let j = 0; j < ht; j += s) {
     const v = f({ x: (i + s / 2) / w, y: (j + s / 2) / ht });
-    x.fillStyle = `rgba(${Math.round(139 + (46 - 139) * v)},${Math.round(123 + (230 - 123) * v)},${Math.round(255 + (166 - 255) * v)},0.28)`;
+    x.fillStyle = `rgba(${Math.round(142 + (227 - 142) * v)},${Math.round(162 + (155 - 162) * v)},${Math.round(255 + (45 - 255) * v)},0.28)`;
     x.fillRect(i, j, s, s);
   }
 }
@@ -106,7 +106,7 @@ const V = {
     };
     const $ = controls(el, '<button class="btn sm alt" data-a="0">Run BFS</button><button class="btn sm" data-a="1">Run A*</button>');
     el.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => run(b.dataset.a === '1'));
-    draw(); say(el, 'Green = start, pink = goal. Compare how many cells each algorithm explores.');
+    draw(); say(el, 'Amber = start, white = goal. Compare how many cells each algorithm explores.');
   },
 
   composite(el) {
@@ -122,7 +122,7 @@ const V = {
   },
 
   rag(el) {
-    const steps = ['Question: "Why does ReLU help deep networks?"', 'Embed the question into a vector (the pink point).', 'Vector search: find the 3 nearest chunks (highlighted) by cosine similarity.', 'Augment: put the question + the 3 chunks + instructions into the prompt.', 'Generate: the LLM answers using only those chunks and cites them.'];
+    const steps = ['Question: "Why does ReLU help deep networks?"', 'Embed the question into a vector (the white point).', 'Vector search: find the 3 nearest chunks (highlighted) by cosine similarity.', 'Augment: put the question + the 3 chunks + instructions into the prompt.', 'Generate: the LLM answers using only those chunks and cites them.'];
     const { x, w, h: ht } = canvas(el, 640, 300); const r = rng(3);
     const chunks = Array.from({ length: 26 }, (_, i) => ({ x: 0.08 + r() * 0.5, y: 0.1 + r() * 0.8, t: i < 3 ? 'ReLU' : '' }));
     chunks[0] = { x: 0.42, y: 0.32, t: 'ReLU' }; chunks[1] = { x: 0.47, y: 0.42, t: 'grad' }; chunks[2] = { x: 0.36, y: 0.4, t: 'sigm' };
@@ -215,7 +215,7 @@ const V = {
       hn.forEach((c, i) => { x.fillStyle = 'rgba(142,162,255,.55)'; x.fillRect(i * bw, ht - 30 - (c / mx) * (ht - 60), bw - 1, (c / mx) * (ht - 60)); });
       hp.forEach((c, i) => { x.fillStyle = 'rgba(227,155,45,.55)'; x.fillRect(i * bw, ht - 30 - (c / mx) * (ht - 60), bw - 1, (c / mx) * (ht - 60)); });
       x.strokeStyle = '#FFC46B'; x.lineWidth = 3; x.beginPath(); x.moveTo(t * w, 10); x.lineTo(t * w, ht - 30); x.stroke(); x.lineWidth = 1;
-      x.fillStyle = C().muted; x.font = '12px Inter'; x.fillText('model score →', w - 100, ht - 10); x.fillText('purple = healthy, green = sick', 10, 18);
+      x.fillStyle = C().muted; x.font = '12px Inter'; x.fillText('model score →', w - 100, ht - 10); x.fillText('blue = healthy, amber = sick', 10, 18);
       const TP = pos.filter((v) => v >= t).length, FN = pos.length - TP, FP = neg.filter((v) => v >= t).length, TN = neg.length - FP;
       const P = TP / (TP + FP || 1), R = TP / (TP + FN);
       say(el, `threshold ${t.toFixed(2)} → TP ${TP}  FP ${FP}  FN ${FN}  TN ${TN}   precision ${(P * 100).toFixed(0)}%   recall ${(R * 100).toFixed(0)}%   accuracy ${(((TP + TN) / 520) * 100).toFixed(0)}%`);
