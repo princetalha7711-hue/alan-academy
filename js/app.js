@@ -5,6 +5,7 @@ import { LIBRARY, READ_ONLINE, BOOKS } from '/content/library.js';
 import { PROJECTS } from '/content/projects/index.js';
 import { TIERS, tierOf, paperMap, paperById, UNIVERSITY } from '/content/research.js';
 import { mountVisual } from '/js/visuals.js';
+import { GLANCE } from '/content/glance.js';
 import { icon } from '/js/icons.js';
 import { SAFE_SVG } from '/js/svg.js';
 import { mathExtensions, loadMath } from '/js/math.js';
@@ -267,10 +268,15 @@ function accountMenu() {
   $('#finish', m).onclick = () => { m.close(); sessionQuiz(); };
   $('#signout', m).onclick = signOut;
 }
+// Book identity: "Title — authors (edition)" → normalised full title, plus the main title before ':' when it is long enough to be specific.
+const bkeys = (t) => { const k = t.split(' — ')[0].toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9:]+/g, ' ').trim(); const full = k.replace(/[\s:]+/g, ' ').trim(), head = k.split(':')[0].trim(); return head !== full && head.split(' ').length >= 4 ? [full, head] : [full]; };
+const notUploaded = (ups) => { const keys = new Set((ups || []).filter((u) => u.is_public).flatMap((u) => bkeys(u.title))); return (b) => !bkeys(b.title).some((k) => keys.has(k)); };
+const flat = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
 async function searchSheet() {
-  const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true);
-  const items = [...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...PROJECTS.map((p) => ({ t: p.title, s: `Project · ${p.level} · ${p.skills.slice(0, 4).join(', ')}`, h: `#/project/${p.slug}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
-  const draw = (q) => { const w = q.toLowerCase().split(/\s+/).filter(Boolean); const r = items.filter((x) => w.every((k) => `${x.t} ${x.s}`.toLowerCase().includes(k))).slice(0, 30); $('#qr', m).innerHTML = r.map((x) => `<a class="list-row" href="${x.h}">${I(x.i)}<div class="grow"><div class="t">${esc(x.t)}</div><div class="muted small">${esc(x.s.slice(0, 120))}</div></div></a>`).join('') || '<p class="muted">No matches.</p>'; $$('a', m).forEach((a) => a.onclick = () => m.close()); };
+  const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, books, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true);
+  const { data: ups } = await sb.from('library_items').select('id,title,kind,course,level,is_public');
+  const items = [...(ups || []).map((u) => ({ t: u.title, s: `${u.is_public ? 'School library' : 'My shelf'} · ${courseById(u.course)?.title || ''} · ${u.kind === 'article' ? 'notes' : u.kind}`, h: `#/read/up:${u.id}`, i: u.kind === 'book' ? 'book' : 'file' })), ...BOOKS.filter(notUploaded(ups)).map((b) => ({ t: b.title, s: `Book · ${b.by} · ${courseById(b.course)?.title || ''}`, h: b.access === 'free' && b.url ? b.url : '#/library/books', x: b.access === 'free' && b.url, i: 'book' })), ...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...PROJECTS.map((p) => ({ t: p.title, s: `Project · ${p.level} · ${p.skills.slice(0, 4).join(', ')}`, h: `#/project/${p.slug}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
+  const draw = (q) => { const w = flat(q).split(' ').filter(Boolean); const r = items.filter((x) => { const h = flat(`${x.t} ${x.s}`); return w.every((k) => h.includes(k)); }).slice(0, 40); $('#qr', m).innerHTML = r.map((x) => `<a class="list-row" href="${esc(x.h)}"${x.x ? ' target="_blank" rel="noopener"' : ''}>${I(x.i)}<div class="grow"><div class="t">${esc(x.t)}</div><div class="muted small">${esc(x.s.slice(0, 120))}</div></div></a>`).join('') || '<p class="muted">No matches.</p>'; $$('a', m).forEach((a) => a.onclick = () => m.close()); };
   $('#q', m).oninput = (e) => draw(e.target.value); draw(''); setTimeout(() => $('#q', m).focus(), 30);
 }
 function pagehead(eyebrow, title, sub = '', right = '') {
@@ -451,7 +457,7 @@ async function getLesson(m, my) {
   if (L) return { L, kind: 'deep' };
   const { data } = await sb.from('generated_lessons').select('body').eq('lesson_id', m.id).maybeSingle();
   if (gone(my)) return null;
-  if (data?.body) return { L: data.body, kind: 'draft' };
+  if (data?.body?.compare) return { L: data.body, kind: 'draft' }; // drafts from before definitions and comparison tables are rewritten
   return { L: null, kind: 'draft' };
 }
 
@@ -488,6 +494,13 @@ async function viewLesson(main, id) {
   const words = (t) => String(t || '').split(/\s+/).length, W = L.sections.reduce((a, x) => a + words(x.md), 0) + words([L.caseStudy?.md, ...(L.mistakes || [])].join(' '));
   const mins = (t) => Math.max(1, Math.round((Math.max(10, (L.minutes || 30) - 15) * words(t)) / W));
   const steps = L.sections.map((s, i) => ({ k: `s${i}`, t: s.h, min: mins(s.md), html: `<section id="s${i}" data-i="${i}" class="prose"><h2><span class="sn">Part ${i + 1}</span>${esc(s.h)}</h2>${md(s.md)}${s.figure ? fig(s.figure, ++fn) : ''}${i === (L.visualAt ?? 0) && L.visual ? '<div class="visual" id="vis" aria-label="Interactive visual"><div class="eyebrow" style="color:var(--night-muted);margin-bottom:12px">Interactive · try the controls</div></div>' : ''}${s.check ? quizHTML([s.check], `c${i}`) : ''}<div class="sec-actions"><button class="btn ghost sm" data-ex="${i}">Explain this part another way</button></div></section>` }));
+  // "At a glance" opens every lesson: the definition, key terms, the comparison students most often need, and the key points.
+  const G = { ...L, ...(GLANCE[id] || {}) };
+  if (G.definition || G.compare) steps.unshift({ k: 'glance', t: 'At a glance', min: 2, html: `<section class="prose glance"><h2><span class="sn">Start here</span>At a glance</h2>
+    ${G.definition ? `<div class="callout def"><div class="eyebrow">Definition</div><p style="margin:6px 0 0">${md(G.definition).replace(/^<p>|<\/p>\s*$/g, '')}</p></div>` : ''}
+    ${G.terms?.length ? `<h3>Key terms</h3><dl class="terms">${G.terms.map(([t, d]) => `<dt>${esc(t)}</dt><dd>${md(d).replace(/^<p>|<\/p>\s*$/g, '')}</dd>`).join('')}</dl>` : ''}
+    ${G.compare ? `<h3>${esc(G.compare.title || 'How they differ')}</h3><div class="tablewrap"><table class="${G.compare.head.length > 3 ? 'wide' : ''}"><thead><tr>${G.compare.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${G.compare.rows.map((r) => `<tr>${r.map((x, j) => (j ? `<td>${esc(x)}</td>` : `<th scope="row">${esc(x)}</th>`)).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
+    ${L.keyPoints?.length ? `<h3>Main points</h3><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul>` : ''}</section>` });
   if (L.caseStudy || L.mistakes?.length || L.interview?.length) steps.push({ k: 'apply', t: L.caseStudy ? 'Case study and mistakes' : 'Common mistakes', min: mins([L.caseStudy?.md, ...(L.mistakes || [])].join(' ')), html: `<div class="prose">
         ${L.caseStudy ? `<div class="callout case" id="case"><div class="eyebrow">Case study${L.caseStudy.domain ? ` · ${esc(L.caseStudy.domain)}` : ''}</div><p class="small muted" style="margin:6px 0 0">An illustrative case: the organisation, people and numbers are invented to show how the method is used in practice.</p><h3 class="h3" style="margin:8px 0 12px">${esc(L.caseStudy.title)}</h3><div class="prose" style="font-size:1.05rem">${md(L.caseStudy.md)}</div></div>` : ''}
         ${L.mistakes?.length ? `<div class="callout warn" id="mistakes"><div class="eyebrow" style="color:var(--amber-ink)">Common mistakes</div><ul style="margin:10px 0 0">${L.mistakes.map((x) => `<li>${md(x).replace(/^<p>|<\/p>\s*$/g, '')}</li>`).join('')}</ul></div>` : ''}
@@ -539,6 +552,7 @@ async function viewLesson(main, id) {
   // and buried the part the student meant ("this case study").
   const partText = (k) => {
     if (k.startsWith('s')) { const x = L.sections[+k.slice(1)]; return `${x.h}\n${x.md}${x.check ? `\n\nCHECK QUESTION: ${x.check.q}\nOptions: ${x.check.options.join(' | ')}` : ''}`; }
+    if (k === 'glance') return [G.definition && `DEFINITION: ${G.definition}`, G.terms?.length && `KEY TERMS:\n${G.terms.map(([t, d]) => `- ${t}: ${d}`).join('\n')}`, G.compare && `${G.compare.title}:\n${[G.compare.head, ...G.compare.rows].map((r) => r.join(' | ')).join('\n')}`, L.keyPoints?.length && `MAIN POINTS:\n${L.keyPoints.map((x) => `- ${x}`).join('\n')}`].filter(Boolean).join('\n\n');
     if (k === 'apply') return [L.caseStudy && `CASE STUDY: ${L.caseStudy.title}\n${L.caseStudy.md}`, L.mistakes?.length && `COMMON MISTAKES:\n${L.mistakes.map((x) => `- ${x}`).join('\n')}`, L.interview?.length && `INTERVIEW QUESTIONS:\n${L.interview.map((x) => `Q: ${x.q}\nA: ${x.a}`).join('\n')}`].filter(Boolean).join('\n\n');
     if (k === 'practice') return `EXERCISE:\n${L.practice.prompt}${$('#code') ? `\n\nSTUDENT CODE:\n${$('#code').value}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}` : ''}${$('#ans')?.value ? `\n\nSTUDENT ANSWER:\n${$('#ans').value}` : ''}`;
     return `LESSON QUIZ:\n${L.quiz.map((q, i) => `${i + 1}. ${q.q}\n   Options: ${q.options.join(' | ')}`).join('\n')}\n(Do not give the answers to quiz questions the student has not answered yet.)`;
@@ -737,7 +751,7 @@ async function viewLibrary(main, arg) {
   const titles = myTitles();
   const added = (rd || []).filter((r) => r.doc_id.startsWith('arxiv:') && !LIBRARY.some((b) => `arxiv:${b.arxiv}` === r.doc_id));
   const papers = LIBRARY.filter((b) => b.kind === 'paper');
-  const TABS = [['papers', `Research papers (${papers.length})`], ['books', `Books (${BOOKS.length + LIBRARY.length - papers.length})`], ['uni', `University courses (${UNIVERSITY.length})`], ['shelf', 'My shelf']];
+  const TABS = [['papers', `Research papers (${papers.length})`], ['books', `Books (${BOOKS.filter(notUploaded(ups)).length + LIBRARY.length - papers.length + (ups || []).filter((u) => u.is_public && u.kind !== 'paper').length})`], ['uni', `University courses (${UNIVERSITY.length})`], ['shelf', 'My shelf']];
   main.innerHTML = `${pagehead('In-app reading', 'Library', 'Papers in three levels, the essential books, and free courses from MIT, Stanford, Harvard, Berkeley, CMU and Caltech. Papers open inside the app with questions while you read, a map of what to read before and after, and a coach that teaches you to think like a researcher.', `<button class="btn line" id="addarx">${I('plus')}Add arXiv paper</button><button class="btn" id="up">${I('upload')}Upload PDF</button>`)}
     <div class="seg" id="ltab" style="margin-bottom:var(--s6)">${TABS.map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div>
     <section data-p="papers"><div class="row" style="margin-bottom:var(--s5)"><div class="chips" id="fc"><button class="on" data-c="all">All tracks</button>${COURSES.map((c) => `<button data-c="${c.id}">${esc(c.title)}</button>`).join('')}</div></div>
@@ -771,11 +785,12 @@ async function viewLibrary(main, arg) {
     const sec = (t, xs) => xs.length ? `<h3 class="small" style="margin:var(--s4) 0 2px;color:var(--ink-2)">${t} <span class="muted">(${xs.length})</span></h3><div class="card flat" style="padding:4px 16px">${xs.map(row).join('')}</div>` : '';
     $('#school').innerHTML = pub.length ? `<h2 class="h2" style="margin:0 0 6px">School library</h2><p class="muted small" style="margin:0 0 var(--s2)">Books and notes your school has shared with every student. They open in the reader with Alan.</p>${COURSES.filter((k) => pub.some((u) => u.course === k.id)).map((k) => { const mine = pub.filter((u) => u.course === k.id).sort((a, b) => a.title.localeCompare(b.title)); return `<details class="card flat" style="margin:0 0 var(--s3)" ${c !== 'all' ? 'open' : ''}><summary class="h3" style="margin:0">${esc(k.title)} <span class="muted small">${mine.length}</span></summary>${SL.map(([a, b, t]) => sec(t, mine.filter((u) => u.kind === 'book' && (u.level || 1) >= a && (u.level || 1) <= b))).join('')}${sec('Cheat sheets and notes', mine.filter((u) => u.kind === 'article'))}</details>`; }).join('')}<div style="margin-bottom:var(--s6)"></div>` : '';
   };
+  const fresh = notUploaded(ups);
   const drawBooks = () => {
     const c = $('#bc .on')?.dataset.bc || 'all', free = $('#bfree')?.checked;
     drawSchool(c);
-    const list = BOOKS.map((b, i) => [b, i]).filter(([b]) => (c === 'all' || b.course === c) && (!free || b.access === 'free')).sort(([a], [b]) => (b.core ? 1 : 0) - (a.core ? 1 : 0) || a.level - b.level);
-    $('#bcount').textContent = `${list.length} books${c === 'all' ? '' : ` for ${courseById(c).title}`}${free ? ', free editions only' : ''}`;
+    const list = BOOKS.map((b, i) => [b, i]).filter(([b]) => fresh(b) && (c === 'all' || b.course === c) && (!free || b.access === 'free')).sort(([a], [b]) => (b.core ? 1 : 0) - (a.core ? 1 : 0) || a.level - b.level);
+    $('#bcount').textContent = `${list.length} more books${(ups || []).some((u) => u.is_public) ? ' not in the school library' : ''}${c === 'all' ? '' : ` for ${courseById(c).title}`}${free ? ', free editions only' : ''}`;
     $('#blst').innerHTML = list.map(([b, i]) => bookCard(b, i)).join('');
     $$('[data-upbook]').forEach((x) => x.onclick = () => { const k = BOOKS[+x.dataset.upbook]; uploadSheet({ title: k.title, kind: 'book', level: k.level, course: k.course }); });
   };

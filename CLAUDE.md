@@ -155,6 +155,13 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-23 (v16): every lesson opens with an "At a glance" part: a definition, 4-6 key terms, a comparison table of the ideas students
+  confuse, and the main points. Hand-written lessons get theirs from content/glance.js (checked by tests/check.mjs); Alan's drafts must
+  now return `definition`, `terms` and `compare` (cleanLesson rejects drafts without them) plus a markdown table in the sections. Drafts
+  saved before v16 have no `compare`, so the app redrafts them on next open and the server overwrites the row (merge-duplicates); the
+  server returns an existing current draft instead of paying for a new one. Search (/ or the search button) now finds the book
+  catalogue and the school library, ignoring punctuation. Catalogue books that match a shared upload (`bkeys` in js/app.js) are hidden
+  from the link-out list, so a book appears once.
 - 2026-12-23 (v15): the owner's 128 uploaded books sorted in the database: real titles and authors, track, level (1 Beginner, 3 Intermediate,
   5 Master), cheat sheets/notes/reports as kind 'article', all shared. 6 exact copies (same file fingerprint) and one off-topic report left
   private. School library on the Books tab now groups by track, then Beginner / Intermediate / Master, then "Cheat sheets and notes", and

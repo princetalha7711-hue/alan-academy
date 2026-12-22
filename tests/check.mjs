@@ -10,6 +10,8 @@ import { COURSES, ALL_MODULES } from '../content/courses.js';
 import { LESSONS_A } from '../content/lessons-a.js';
 import { LESSONS_B } from '../content/lessons-b.js';
 import { LIBRARY, BOOKS } from '../content/library.js';
+import { GLANCE } from '../content/glance.js';
+import { readdirSync } from 'node:fs';
 import { RESEARCH_Q, UNIVERSITY, paperMap, tierOf } from '../content/research.js';
 
 const L = { ...LESSONS_A, ...LESSONS_B };
@@ -58,6 +60,13 @@ for (const u of UNIVERSITY) ok(/^https:\/\//.test(u.url) && u.title && u.course,
     const k = b.title.toLowerCase(); if (seen.has(k)) { console.error('duplicate book', b.title); fail++; } seen.add(k);
   }
   for (const t of tracks) { const n = BOOKS.filter((b) => b.core && b.course === t).length; if (n !== 6) { console.error(`track ${t} has ${n} core books, want 6`); fail++; } }
+}
+// At a glance: every hand-written lesson has a definition, 4+ key terms and a well-formed comparison table.
+for (const f of readdirSync(new URL('../content/long/', import.meta.url))) {
+  const LL = Object.values(await import(`../content/long/${f}`))[0];
+  for (const id of Object.keys(LL)) { const g = GLANCE[id];
+    const good = g && g.definition?.length > 40 && g.terms?.length >= 4 && g.terms.every((t) => t.length === 2 && t[0] && t[1]) && g.compare?.head?.length >= 2 && g.compare.rows.length >= 3 && g.compare.rows.every((r) => r.length === g.compare.head.length);
+    if (!good) { console.error('at a glance missing or malformed', id); fail++; } }
 }
 console.log(fail ? `${fail} check(s) failed` : `All checks passed (${Object.keys(L).length} lessons, ${ALL_MODULES.length} modules, ${LIBRARY.length} library items, ${BOOKS.length} books)`);
 process.exit(fail ? 1 : 0);
