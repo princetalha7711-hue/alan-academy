@@ -1,0 +1,785 @@
+import { marked } from 'https://cdn.jsdelivr.net/npm/marked@18.0.10/lib/marked.esm.js';
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+import { COURSES, LEVELS, ALL_MODULES, moduleById, courseById } from '/content/courses.js';
+import { LESSONS_A } from '/content/lessons-a.js';
+import { LESSONS_B } from '/content/lessons-b.js';
+import { LIBRARY, READ_ONLINE } from '/content/library.js';
+import { mountVisual } from '/js/visuals.js';
+import { icon } from '/js/icons.js';
+import { animate, parallax, heroField, countTo } from '/js/motion.js';
+
+const SHORT = { ...LESSONS_A, ...LESSONS_B }; // v1 short lessons, used only where no long lesson exists
+const CFG = window.ALAN_CONFIG || {};
+const sb = createClient(CFG.supabaseUrl, CFG.supabaseAnonKey);
+const EMAIL = (u) => `${u.toLowerCase()}@users.alan-academy.app`;
+const DOMAINS = { 'data-analysis': 'Data analysis', 'data-science': 'Data science', 'machine-learning': 'Machine learning', 'deep-learning': 'Deep learning', 'ml-engineering': 'ML engineering', spark: 'Spark & big data', ai: 'AI & LLMs', medical: 'Data science in medicine', business: 'Data science in business' };
+const S = { seq: 0, user: null, profile: null, progress: new Map(), ctx: { key: 'general', label: 'General', text: '' }, session: { start: Date.now(), lessons: new Set(), pages: [] } };
+const WEEK_GOAL = 5 * 3600;
+const COVER = (id) => `/img/course-${id}.webp`;
+
+// ---------- helpers ----------
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Markdown from lessons and from Alan: raw HTML is escaped and only http(s) links/images survive.
+marked.use({ renderer: {
+  html: (t) => esc(t.text ?? t),
+  link(t) { const href = /^https?:\/\//.test(t.href) ? t.href : '#'; return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${this.parser.parseInline(t.tokens)}</a>`; },
+  image: (t) => (/^https:\/\//.test(t.href) ? `<img src="${esc(t.href)}" alt="${esc(t.text)}" style="max-width:100%">` : esc(t.text)),
+} });
+const md = (s) => marked.parse(String(s || ''));
+const I = (n, s = 18) => icon(n, s);
+const toast = (msg, ms = 3500) => { const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = msg; document.body.append(t); setTimeout(() => t.remove(), ms); };
+const fmtMin = (sec) => (sec >= 3600 ? `${(sec / 3600).toFixed(1)} h` : `${Math.round(sec / 60)} min`);
+const levelOf = () => S.profile?.level || 'beginner';
+const gone = (my) => my !== S.seq; // a slow view never overwrites a newer one
+const SAFE_SVG = (svg) => typeof svg === 'string' && /^<svg[\s\S]*<\/svg>$/.test(svg.trim()) && !/<script|foreignObject|href\s*=|\son\w+\s*=|javascript:/i.test(svg);
+function modal(html, wide = false) {
+  const m = document.createElement('div'); m.className = 'sheet'; m.innerHTML = `<div class="card ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">${html}</div>`;
+  const close = () => { m.remove(); document.removeEventListener('keydown', k); };
+  function k(e) { if (e.key === 'Escape') close(); }
+  m.addEventListener('click', (e) => { if (e.target === m) close(); });
+  document.addEventListener('keydown', k); document.body.append(m); m.close = close; return m;
+}
+async function api(path, body) {
+  const { data: { session } } = await sb.auth.getSession();
+  const r = await fetch(`/api/${path}`, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({ error: `Server error (${r.status})` }));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const alan = (mode, context, extra = {}) => api('alan', { mode, context, level: levelOf(), ...extra });
+function confetti() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const c = document.createElement('canvas'); c.className = 'celebrate'; c.width = innerWidth; c.height = innerHeight; document.body.append(c);
+  const x = c.getContext('2d'), P = [...Array(90)].map(() => ({ x: innerWidth / 2, y: innerHeight * 0.6, vx: (Math.random() - 0.5) * 14, vy: -Math.random() * 14 - 4, c: ['#E39B2D', '#2747D8', '#0E1726', '#E7ECFE'][Math.floor(Math.random() * 4)], r: Math.random() * 6 + 3 }));
+  let f = 0; (function loop() { x.clearRect(0, 0, c.width, c.height); P.forEach((p) => { p.vy += 0.4; p.x += p.vx; p.y += p.vy; x.fillStyle = p.c; x.fillRect(p.x, p.y, p.r, p.r * 0.6); }); if (++f < 110) requestAnimationFrame(loop); else c.remove(); })();
+}
+
+// ---------- tracking ----------
+// Every signal is a row in `events`. New trackers (e.g. webcam attention) only call track().
+const T = { queue: [], lastActive: Date.now(), idle: false };
+export function track(type, ref = null, data = {}) { T.queue.push({ type, ref, data }); }
+async function flush(keepalive = false) {
+  if (!T.queue.length || !S.user) return;
+  const rows = T.queue.splice(0);
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return;
+  fetch(`${CFG.supabaseUrl}/rest/v1/events`, { method: 'POST', keepalive, headers: { apikey: CFG.supabaseAnonKey, Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(rows) })
+    .catch(() => T.queue.unshift(...rows));
+}
+['pointermove', 'keydown', 'scroll', 'touchstart', 'wheel'].forEach((ev) => addEventListener(ev, () => { T.lastActive = Date.now(); if (T.idle) { T.idle = false; track('active', location.hash); } }, { passive: true, capture: true }));
+setInterval(() => {
+  if (!S.user) return;
+  const active = document.visibilityState === 'visible' && Date.now() - T.lastActive < 60000;
+  if (active) track('heartbeat', location.hash);
+  else if (!T.idle && document.visibilityState === 'visible') { T.idle = true; track('idle', location.hash); toast('Still there? Your study timer is paused until you continue.'); }
+  if (Date.now() - S.session.start > 25 * 60000 && !S.session.offered && (S.session.lessons.size || S.session.pages.length)) { S.session.offered = true; toast('25 minutes of focus. Open your account menu and choose "Finish session" for a quick quiz.', 7000); }
+}, 30000);
+setInterval(() => flush(), 30000);
+addEventListener('pagehide', () => flush(true));
+
+// ---------- data ----------
+async function loadProfile() {
+  const [{ data: p }, { data: pr }] = await Promise.all([
+    sb.from('profiles').select('*').eq('id', S.user.id).single(),
+    sb.from('progress').select('lesson_id,status,score,updated_at').eq('user_id', S.user.id),
+  ]);
+  S.profile = p; S.progress = new Map((pr || []).map((r) => [r.lesson_id, r]));
+}
+async function setProgress(lesson_id, status, score = null) {
+  const prev = S.progress.get(lesson_id);
+  if (prev?.status === 'completed' && status === 'started') return;
+  const row = { user_id: S.user.id, lesson_id, status, score: score ?? prev?.score ?? null, updated_at: new Date().toISOString() };
+  S.progress.set(lesson_id, row);
+  await sb.from('progress').upsert(row);
+}
+const courseProgress = (cid) => { const mods = ALL_MODULES.filter((m) => m.course === cid); const done = mods.filter((m) => S.progress.get(m.id)?.status === 'completed').length; return { done, total: mods.length, pct: Math.round((done / mods.length) * 100) }; };
+
+// Long-form lessons (levels 1–2) live in one file per course and level, loaded on demand.
+const longCache = new Map();
+const longFile = (m) => `/content/long/${m.course}-l${m.level}.js`;
+async function longLesson(m) {
+  if (m.level > 2) return null;
+  const f = longFile(m);
+  if (!longCache.has(f)) longCache.set(f, import(f).then((x) => x.default).catch(() => ({})));
+  return (await longCache.get(f))[m.id] || null;
+}
+const isDeep = (m) => m.level <= 2;
+const projCache = new Map();
+const loadProject = (cid) => { if (!projCache.has(cid)) projCache.set(cid, import(`/content/projects/${cid}.js`).then((x) => x.default).catch(() => null)); return projCache.get(cid); };
+
+// ---------- public landing + auth ----------
+function brand(dark) { return `<a class="brand" href="#/"><span class="mark">A</span>Alan Academy</a>`; }
+const TOPICS = ['Neural networks', 'Gradient boosting', 'Retrieval-augmented generation', 'Transformers', 'Feature stores', 'Random forests', 'Backpropagation', 'Spark DataFrames', 'Model monitoring', 'Knowledge graphs', 'Convolutional networks', 'Experiment tracking', 'Bias and variance', 'Data drift', 'Catalyst optimiser', 'Composite AI'];
+function viewLanding(root) {
+  document.body.classList.remove('authed');
+  const counts = COURSES.map((c) => ALL_MODULES.filter((m) => m.course === c.id).length);
+  root.innerHTML = `<header class="hero" data-parallax="1"><canvas class="field" aria-hidden="true"></canvas>
+    <div class="hero-top"><div class="wrap">${brand()}<nav class="navlinks-dark" style="flex:1;margin-left:24px"><a href="#catalogue">Courses</a><a href="#how">How it works</a><a href="#alan">Alan</a><a href="#faq">Questions</a></nav><button class="btn light sm magnet" data-auth="in" style="margin-left:auto">Sign in</button></div></div>
+    <div class="wrap"><div class="eyebrow" style="color:#b8b3a8"><span class="glow-dot"></span>&nbsp; Five tracks · beginner to master</div>
+      <h1 class="display" style="margin-top:18px">Learn machine intelligence the way it is practised.</h1>
+      <p class="lede">Long-form lessons, runnable code and graded projects in AI, machine learning, deep learning, ML engineering and Apache Spark, with Alan, a tutor that explains the paper you are stuck on.</p>
+      <div class="row" style="margin-top:28px"><button class="btn amber magnet" data-auth="up">Start learning, free ${I('arrow')}</button><button class="btn line magnet" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" data-auth="in">I have an account</button></div>
+      <div class="hero-strip">${COURSES.map((c, i) => `<div class="${i ? '' : 'on'}">${esc(c.title)}</div>`).join('')}</div></div>
+    <span class="scroll-cue" aria-hidden="true"></span></header>
+  <div class="marquee" aria-hidden="true"><div class="track">${[...TOPICS, ...TOPICS].map((t) => `<span>${t}</span>`).join('')}</div></div>
+  <div class="wrap"><div class="stats">
+    <div><div class="num">5</div><div class="label">Tracks from foundations to master</div></div>
+    <div><div class="num">${ALL_MODULES.length}</div><div class="label">Modules on the full map</div></div>
+    <div><div class="num">${ALL_MODULES.filter(isDeep).length}</div><div class="label">Long-form lessons with figures</div></div>
+    <div><div class="num">${LIBRARY.length}</div><div class="label">Books and papers to read in the app</div></div>
+    <div><div class="num">5</div><div class="label">Guided projects with tests</div></div></div></div>
+  <section class="section" id="catalogue"><div class="wrap">
+    <div class="split" style="margin-bottom:var(--s6)"><div><div class="eyebrow">The catalogue</div><h2 class="h1" style="margin-top:12px">Five tracks, one map from first principles to production.</h2></div>
+    <p class="lede" style="align-self:end">Each track has five levels. A lesson runs 25 to 45 minutes: intuition, a worked example by hand, the maths, real code, the mistakes practitioners make and a case study from medicine or business.</p></div>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${COURSES.map((c, i) => `<a class="cover-card" href="#/" data-auth="up"><div class="cover" style="background-image:url(${COVER(c.id)})" data-parallax=".4"><span class="pill dark">5 levels · ${counts[i]} modules</span></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem">${esc(c.title)}</h3><p class="muted small" style="margin:0">${esc(c.blurb)}</p><div class="meta"><span>${I('book', 15)} ${ALL_MODULES.filter((m) => m.course === c.id && isDeep(m)).length} deep lessons</span><span>${I('award', 15)} Project</span></div></div></a>`).join('')}
+      <a class="cover-card spot" href="#/" data-auth="up" style="background:var(--night);color:var(--night-text);border-color:var(--night-line)"><div class="cover" style="background-image:url(/img/projects.webp)"></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem;color:var(--night-text)">Guided projects</h3><p class="small" style="margin:0;color:#b8b3a8">Five multi-step builds with tests: churn, loan default, diabetes screening, hospital RAG and claims analytics.</p><span class="link" style="color:var(--amber);margin-top:auto">See the projects ${I('arrow', 16)}</span></div></a></div></div></section>
+  <section class="section" id="how" style="background:var(--surface);border-block:1px solid var(--line)"><div class="wrap">
+    <div class="eyebrow">How a lesson works</div><h2 class="h1" style="margin:12px 0 var(--s6);max-width:28ch">Read it, check it, run it, ship it.</h2>
+    <div class="steps4">
+      <div><span class="n">1</span>${I('book')}<h3 class="h3">Read deeply</h3><p class="muted small">Six to nine sections, figures drawn for the idea, a real case study and the mistakes practitioners make.</p></div>
+      <div><span class="n">2</span>${I('list')}<h3 class="h3">Check as you go</h3><p class="muted small">Short questions inside the text catch a misunderstanding before it compounds.</p></div>
+      <div><span class="n">3</span>${I('code')}<h3 class="h3">Run real code</h3><p class="muted small">Python with NumPy, pandas and scikit-learn runs in the browser, graded by hidden tests.</p></div>
+      <div><span class="n">4</span>${I('trophy')}<h3 class="h3">Build the project</h3><p class="muted small">Each track has a multi-step project you can put in a portfolio.</p></div></div></div></section>
+  <section class="section" id="alan"><div class="wrap"><div class="panel-dark spot" id="alanband" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:420px">
+    <div style="padding:var(--s7) var(--s6);display:flex;flex-direction:column;gap:16px;justify-content:center"><div class="eyebrow">Your tutor</div><h2 class="h1" style="color:var(--night-text)">Alan explains, then makes you think.</h2><p style="color:#b8b3a8;max-width:46ch">Ask about the paragraph you are reading, the error in your code or the paper open in the reader. Alan answers in steps, asks you a question back, and never just hands over the solution to a graded exercise.</p><div class="row"><span class="pill dark">Explains papers</span><span class="pill dark">Hints, not answers</span><span class="pill dark">Grades written work</span></div></div>
+    <div style="padding:var(--s6);display:flex;flex-direction:column;justify-content:center;gap:14px;border-left:1px solid var(--night-line)" id="demo-chat"></div></div></div></section>
+  <section class="section" id="faq" style="padding-top:0"><div class="wrap split"><div><div class="eyebrow">Questions</div><h2 class="h1" style="margin-top:12px">Before you start</h2></div><div class="faq">
+    ${[['Do I need to install anything?', 'No. Lessons, the code lab and the PDF reader all run in the browser, and the app installs to a phone home screen.'], ['What level should I start at?', 'Foundations assumes school maths and no programming. If you already train models, start at Practitioner; each lesson lists its prerequisites.'], ['Where do the books and papers come from?', 'Openly licensed books and arXiv papers, stored with the app so they open in the reader. You can upload your own PDFs as well.'], ['Is my progress saved?', 'Yes. Lessons, quiz scores, reading position and study time are saved to your account and follow you between phone and laptop.'], ['How deep do the lessons go?', 'Levels 1 and 2 of every track are hand-written chapters of 2,000 to 3,000 words with figures, worked examples, code and case studies. Levels 3 to 5 are drafted by Alan in the same format on first open, and marked as drafts.']].map(([q, a], i) => `<details ${i ? '' : 'open'}><summary>${q} ${I('plus')}</summary><p>${a}</p></details>`).join('')}
+  </div></div></section>
+  <footer class="site"><div class="wrap row between"><span>Alan Academy</span><span>AI · Machine Learning · Deep Learning · ML Engineering · Apache Spark</span></div></footer>`;
+  $$('[data-auth]', root).forEach((b) => b.onclick = (e) => { e.preventDefault(); authSheet(b.dataset.auth); });
+  const stop = heroField($('.field', root)); S.stopHero = stop;
+  // A short scripted exchange plays when the Alan band scrolls into view.
+  const chat = [['user', 'Why does a random forest overfit less than one deep tree?'], ['assistant', 'Start with what one deep tree gets wrong: it memorises noise, so its predictions swing when the data changes slightly. That swing is variance.'], ['assistant', 'A forest averages many trees, each trained on a bootstrap sample and a random subset of features, so their errors are only weakly correlated and partly cancel.'], ['assistant', '<span style="color:var(--amber)">Your turn: what happens to that benefit if every tree sees all the features?</span>']];
+  const box = $('#demo-chat', root); let played = false;
+  new IntersectionObserver(([e], o) => { if (!e.isIntersecting || played) return; played = true; o.disconnect(); chat.forEach(([r, t], i) => setTimeout(() => box.insertAdjacentHTML('beforeend', `<div class="msg ${r}" style="${r === 'user' ? 'align-self:flex-end' : 'color:var(--night-text)'}">${t}</div>`), 400 + i * 1100)); }, { threshold: 0.4 }).observe(box);
+  animate(root); parallax(root);
+  if (location.hash === '#/login') authSheet('in'); else if (location.hash === '#/signup') authSheet('up');
+}
+function authSheet(start = 'in') {
+  let mode = start; const picked = new Set(['data-science', 'machine-learning']);
+  const m = modal(`<div class="row between"><a class="brand" href="#/" style="pointer-events:none"><span class="mark">A</span>Alan Academy</a><button class="btn ghost sm" data-x aria-label="Close">${I('close')}</button></div>
+    <h2 class="h2" style="margin:22px 0 4px" id="ah">${mode === 'in' ? 'Welcome back' : 'Create your account'}</h2><p class="muted small" style="margin:0 0 14px">Username and password. No email needed.</p>
+    <div class="seg" role="tablist"><button class="${mode === 'in' ? 'on' : ''}" data-m="in" role="tab">Sign in</button><button class="${mode === 'up' ? 'on' : ''}" data-m="up" role="tab">Create account</button></div>
+    <form id="f" novalidate>
+      <label for="u">Username</label><input id="u" autocomplete="username" required minlength="3" maxlength="24" placeholder="e.g. talha_ds">
+      <div class="up" ${mode === 'up' ? '' : 'hidden'}><label for="n">Your name</label><input id="n" autocomplete="name" placeholder="What Alan should call you"></div>
+      <label for="p">Password</label><input id="p" type="password" autocomplete="${mode === 'in' ? 'current-password' : 'new-password'}" required minlength="8" placeholder="At least 8 characters">
+      <div class="up" ${mode === 'up' ? '' : 'hidden'}><label>What interests you? <span class="muted small">(personalises your articles)</span></label><div class="chips">${Object.entries(DOMAINS).map(([k, v]) => `<button type="button" data-d="${k}" class="${picked.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div>
+        <p class="small muted" style="margin-top:14px">Alan Academy records your study time, pages read and quiz results to show your progress. Your teacher (admin) can see a progress summary. Nothing is sold or shared.</p></div>
+      <button class="btn" style="width:100%;margin-top:20px" id="go">${mode === 'in' ? 'Sign in' : 'Create account'}</button>
+      <div class="err" id="err" role="alert"></div></form>`);
+  $('[data-x]', m).onclick = () => m.close();
+  $$('[data-m]', m).forEach((b) => b.onclick = () => { mode = b.dataset.m; $$('[data-m]', m).forEach((x) => x.classList.toggle('on', x === b)); $$('.up', m).forEach((x) => (x.hidden = mode === 'in')); $('#go', m).textContent = mode === 'in' ? 'Sign in' : 'Create account'; $('#ah', m).textContent = mode === 'in' ? 'Welcome back' : 'Create your account'; $('#p', m).autocomplete = mode === 'in' ? 'current-password' : 'new-password'; });
+  $$('[data-d]', m).forEach((b) => b.onclick = () => { picked.has(b.dataset.d) ? picked.delete(b.dataset.d) : picked.add(b.dataset.d); b.classList.toggle('on'); });
+  setTimeout(() => $('#u', m).focus(), 50);
+  $('#f', m).onsubmit = async (e) => {
+    e.preventDefault(); const err = $('#err', m), go = $('#go', m);
+    const u = $('#u', m).value.trim().toLowerCase(), p = $('#p', m).value;
+    if (!/^[a-z0-9_]{3,24}$/.test(u)) return (err.textContent = 'Username: 3 to 24 letters, numbers or underscores.');
+    if (p.length < 8) return (err.textContent = 'Password must be at least 8 characters.');
+    go.disabled = true; err.textContent = '';
+    try {
+      if (mode === 'up') { const { error } = await sb.rpc('app_signup', { p_username: u, p_password: p, p_name: $('#n', m).value, p_interests: [...picked] }); if (error) throw error; }
+      const { data, error } = await sb.auth.signInWithPassword({ email: EMAIL(u), password: p });
+      if (error) throw new Error(error.message.includes('Invalid') ? 'Wrong username or password.' : error.message);
+      S.user = data.user; await loadProfile(); m.close(); S.stopHero?.();
+      $('#app').innerHTML = ''; if (location.hash === '#/home') route(); else location.hash = '#/home';
+    } catch (ex) { err.textContent = ex.message; go.disabled = false; }
+  };
+}
+
+// ---------- shell ----------
+const NAV = [['home', 'home', 'Home'], ['courses', 'courses', 'Courses'], ['projects', 'trophy', 'Projects'], ['library', 'library', 'Library'], ['news', 'insights', 'Insights'], ['lab', 'lab', 'Code Lab'], ['progress', 'progress', 'Progress']];
+const TABS = [['home', 'home', 'Home'], ['courses', 'courses', 'Courses'], ['library', 'library', 'Library'], ['lab', 'lab', 'Lab'], ['me', 'profile', 'Me']];
+const initials = () => (S.profile?.display_name || S.profile?.username || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+function shell(root) {
+  if ($('#main', root)) return $('#main', root);
+  document.body.classList.add('authed');
+  root.innerHTML = `<div class="topnav"><div class="wrap">${brand()}<nav class="navlinks" aria-label="Main">${NAV.map(([r, , t]) => `<a href="#/${r}" data-r="${r}">${t}</a>`).join('')}</nav><div class="grow"></div>
+      <button class="searchbtn" id="search" aria-label="Search">${I('search', 16)}<span class="lbl">Search lessons and papers</span><kbd>/</kbd></button><button class="avatar" id="me" aria-label="Account menu">${esc(initials())}</button></div></div>
+    <div class="readprog" id="readprog"></div>
+    <main id="main" class="app wrap" tabindex="-1"></main>
+    <nav class="tabbar" aria-label="Main">${TABS.map(([r, i, t]) => `<a href="#/${r === 'me' ? 'profile' : r}" data-r="${r === 'me' ? 'profile' : r}">${I(i, 20)}${t}</a>`).join('')}</nav>
+    <button class="fab" id="fab"><span class="dot"></span>Ask Alan</button>
+    <aside class="panel" id="panel" aria-label="Alan, your tutor"><header><span class="mark" style="width:34px;height:34px;border-radius:10px;background:var(--amber);color:#1a1205;display:grid;place-items:center;font:600 1rem var(--serif)">A</span><div class="who"><b>Alan</b><span class="small" style="color:var(--night-muted)">Your AI tutor</span></div><button class="btn sm ghost" id="pclose" aria-label="Close" style="color:var(--night-text)">${I('close')}</button></header>
+      <div class="ctx" id="pctx"></div><div class="quick"><button data-q="explain">Explain this</button><button data-q="stuck">I'm stuck</button><button data-q="quiz">Quiz me</button></div>
+      <div class="msgs" id="msgs" aria-live="polite"></div>
+      <form id="pform"><label class="sr" for="pin">Message Alan</label><textarea id="pin" rows="1" placeholder="Ask Alan anything"></textarea><button class="send" aria-label="Send">${I('send', 20)}</button></form></aside>`;
+  initPanel();
+  $('#me').onclick = accountMenu; $('#search').onclick = searchSheet;
+  addEventListener('keydown', (e) => { if (e.key === '/' && !e.target.matches('input,textarea') && S.user) { e.preventDefault(); searchSheet(); } });
+  addEventListener('scroll', () => { const h = document.documentElement, p = $('#readprog'); if (p) p.style.width = location.hash.startsWith('#/lesson/') || location.hash.startsWith('#/project/') ? `${(h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight)) * 100}%` : '0'; }, { passive: true });
+  return $('#main', root);
+}
+function accountMenu() {
+  const m = modal(`<div class="row between"><div><div class="eyebrow">Signed in as</div><h3 class="h2" style="margin:6px 0 0">${esc(S.profile.display_name || S.profile.username)}</h3><div class="muted small">@${esc(S.profile.username)}</div></div><span class="avatar" style="width:52px;height:52px;font-size:1rem">${esc(initials())}</span></div>
+    <div style="margin-top:18px">${[['profile', 'profile', 'Profile and preferences'], ['progress', 'progress', 'My progress'], ['video', 'video', 'Video Lab'], ...(S.profile.role === 'admin' ? [['admin', 'school', 'School overview']] : [])].map(([r, i, t]) => `<a class="list-row" href="#/${r}" data-close>${I(i)}<span class="grow t">${t}</span>${I('chevron')}</a>`).join('')}
+    <button class="list-row" id="finish" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left">${I('list')}<span class="grow t">Finish session and take the quiz</span>${I('chevron')}</button>
+    <button class="list-row" id="signout" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left">${I('logout')}<span class="grow t">Sign out</span></button></div>`);
+  $$('[data-close]', m).forEach((a) => a.onclick = () => m.close());
+  $('#finish', m).onclick = () => { m.close(); sessionQuiz(); };
+  $('#signout', m).onclick = async () => { await flush(); await sb.auth.signOut(); location.hash = '#/'; location.reload(); };
+}
+async function searchSheet() {
+  const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true);
+  const items = [...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...COURSES.map((c) => ({ t: `${c.title} project`, s: 'Guided project', h: `#/project/${c.id}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
+  const draw = (q) => { const w = q.toLowerCase().split(/\s+/).filter(Boolean); const r = items.filter((x) => w.every((k) => `${x.t} ${x.s}`.toLowerCase().includes(k))).slice(0, 30); $('#qr', m).innerHTML = r.map((x) => `<a class="list-row" href="${x.h}">${I(x.i)}<div class="grow"><div class="t">${esc(x.t)}</div><div class="muted small">${esc(x.s.slice(0, 120))}</div></div></a>`).join('') || '<p class="muted">No matches.</p>'; $$('a', m).forEach((a) => a.onclick = () => m.close()); };
+  $('#q', m).oninput = (e) => draw(e.target.value); draw(''); setTimeout(() => $('#q', m).focus(), 30);
+}
+function pagehead(eyebrow, title, sub = '', right = '') {
+  return `<div class="pagehead"><div><div class="eyebrow">${eyebrow}</div><h1 class="h1">${title}</h1>${sub ? `<p class="muted" style="margin:0;max-width:70ch">${sub}</p>` : ''}</div>${right ? `<div class="row">${right}</div>` : ''}</div>`;
+}
+
+// ---------- Alan panel ----------
+let chat = { id: null, key: null, messages: [] };
+function setCtx(key, label, text) { S.ctx = { key, label, text }; const c = $('#pctx'); if (c) c.textContent = `Looking at: ${label}`; }
+async function loadChat() {
+  if (chat.key === S.ctx.key) return;
+  chat = { id: null, key: S.ctx.key, messages: [] };
+  const { data } = await sb.from('chats').select('id,messages').eq('user_id', S.user.id).eq('context', S.ctx.key).order('updated_at', { ascending: false }).limit(1);
+  if (data?.[0]) chat = { id: data[0].id, key: S.ctx.key, messages: data[0].messages };
+  drawChat();
+}
+function drawChat() {
+  const box = $('#msgs'); if (!box) return;
+  box.innerHTML = chat.messages.length ? chat.messages.map((m) => `<div class="msg ${m.role}">${m.role === 'user' ? esc(m.content) : md(m.content)}</div>`).join('')
+    : `<div class="msg assistant"><p>Hello ${esc(S.profile?.display_name || '')}. I'm Alan. I can see what you're studying (${esc(S.ctx.label)}). Ask me to explain something, help when you're stuck, or quiz you.</p></div>`;
+  box.scrollTop = box.scrollHeight;
+}
+async function ask(text, mode = 'chat') {
+  chat.messages.push({ role: 'user', content: text }); drawChat();
+  const box = $('#msgs'); box.insertAdjacentHTML('beforeend', '<div class="msg assistant" id="typing"><span class="typing-dots"><i></i><i></i><i></i></span></div>'); box.scrollTop = box.scrollHeight;
+  track('alan_ask', S.ctx.key, { mode });
+  try { const r = await alan(mode, S.ctx.text, { messages: chat.messages }); chat.messages.push({ role: 'assistant', content: r.text }); }
+  catch (e) { chat.messages.push({ role: 'assistant', content: `Sorry, that didn't work: ${e.message}` }); }
+  drawChat();
+  const row = { user_id: S.user.id, context: S.ctx.key, messages: chat.messages.slice(-40), updated_at: new Date().toISOString() };
+  if (chat.creating) await chat.creating;
+  if (chat.id) await sb.from('chats').update(row).eq('id', chat.id);
+  else { chat.creating = sb.from('chats').insert(row).select('id').single().then(({ data }) => { chat.id = data?.id; }); await chat.creating; chat.creating = null; }
+}
+export function openAlan(prefill, mode) { $('#panel').classList.add('open'); loadChat().then(() => { if (prefill) ask(prefill, mode); }); setTimeout(() => $('#pin')?.focus(), 300); }
+function initPanel() {
+  $('#fab').onclick = () => openAlan(); $('#pclose').onclick = () => $('#panel').classList.remove('open');
+  $('#pform').onsubmit = (e) => { e.preventDefault(); const v = $('#pin').value.trim(); if (!v) return; $('#pin').value = ''; ask(v); };
+  $('#pin').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#pform').requestSubmit(); } };
+  $$('[data-q]').forEach((b) => b.onclick = () => ask({ explain: 'Explain what I am looking at, simply, step by step.', stuck: "I'm stuck. Help me understand where I'm going wrong, hints first please.", quiz: 'Quiz me with 3 short questions on this, one at a time, and wait for my answers.' }[b.dataset.q], b.dataset.q === 'quiz' ? 'chat' : b.dataset.q));
+}
+
+// ---------- quizzes ----------
+const KEYS = 'ABCDEFGH';
+function quizHTML(qs, name) {
+  return qs.map((q, i) => `<div class="check" data-qi="${i}"><div class="eyebrow">${qs.length > 1 ? `Question ${i + 1} of ${qs.length}` : 'Check your understanding'}</div><div class="q">${esc(q.q)}</div><div class="opts">${q.options.map((o, j) => `<button class="opt" data-${name}="${i}:${j}"><span class="k">${KEYS[j]}</span><span>${esc(o)}</span></button>`).join('')}</div><div class="why" hidden></div></div>`).join('');
+}
+function bindQuiz(root, qs, name, onDone) {
+  const res = new Map();
+  $$(`[data-${name}]`, root).forEach((b) => b.onclick = () => {
+    const [i, j] = b.dataset[name].split(':').map(Number); if (res.has(i)) return;
+    const q = qs[i], right = j === q.answer; res.set(i, right);
+    const box = b.closest('.check'); $$('.opt', box).forEach((o, k) => { o.disabled = true; if (k === q.answer) o.classList.add('right'); else if (k === j) o.classList.add('wrong'); });
+    const w = $('.why', box); w.hidden = false; w.innerHTML = `<b>${right ? 'Right.' : 'Not quite.'}</b> ${esc(q.why || '')}`;
+    if (res.size === qs.length) onDone?.([...res.values()].filter(Boolean).length, qs.length);
+  });
+}
+async function sessionQuiz() {
+  const pool = [];
+  for (const id of S.session.lessons) { const m = moduleById(id); const L = (m && (await longLesson(m))) || SHORT[id]; (L?.quiz || []).forEach((q) => pool.push(q)); }
+  const m = modal('<div class="eyebrow">This session</div><h2 class="h2">Session quiz</h2><p class="muted">Questions from what you studied.</p><div id="sq"><div class="skeleton"></div></div>', true);
+  let qs = pool.sort(() => Math.random() - 0.5).slice(0, 4);
+  const pageText = S.session.pages.slice(-4).map((p) => p.text).join('\n\n').slice(0, 9000);
+  if (pageText) { try { const r = await alan('quiz', pageText, { n: 3 }); qs = qs.concat(r.data.questions || []); } catch { /* lesson questions still work */ } }
+  if (!qs.length) { $('#sq', m).innerHTML = '<p class="empty">Study a lesson or read a few pages first, then finish your session for a quiz.</p>'; return; }
+  $('#sq', m).innerHTML = quizHTML(qs, 'sq') + '<div id="sqres" style="margin-top:14px"></div>';
+  bindQuiz(m, qs, 'sq', async (score, total) => {
+    $('#sqres', m).innerHTML = `<div class="result-card row between"><span class="num" style="font-size:2.4rem">${score}<small>/ ${total}</small></span><button class="btn amber sm" id="sqclose">Done</button></div>`; $('#sqclose', m).onclick = () => m.close();
+    if (score / total >= 0.75) confetti();
+    await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: 'session', kind: 'session', score, total, details: { lessons: [...S.session.lessons], pages: S.session.pages.map((p) => `${p.doc}#${p.page}`), minutes: Math.round((Date.now() - S.session.start) / 60000) } });
+    S.session = { start: Date.now(), lessons: new Set(), pages: [] };
+  });
+}
+
+// ---------- activity ----------
+async function activity() {
+  const { data } = await sb.rpc('my_activity', { p_days: 60, p_tz: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  const by = new Map((data || []).map((r) => [r.day, Number(r.seconds)]));
+  const day = (d) => new Date(Date.now() - d * 864e5).toLocaleDateString('en-CA');
+  let streak = 0; for (let d = by.has(day(0)) ? 0 : 1; by.has(day(d)); d++) streak++;
+  const today = by.get(day(0)) || 0, week = [...Array(7)].reduce((s, _, d) => s + (by.get(day(d)) || 0), 0);
+  const last14 = [...Array(14)].map((_, i) => ({ d: day(13 - i), v: by.get(day(13 - i)) || 0 }));
+  return { by, streak, today, week, last14 };
+}
+const weekbars = (last14) => { const mx = Math.max(3600, ...last14.map((x) => x.v)); return last14.map((x, i) => `<i class="${x.v ? 'has' : ''} ${i === 13 ? 'today' : ''}" style="height:${Math.max(4, (x.v / mx) * 96)}px;--k:${i}" data-t="${x.d.slice(5)} · ${fmtMin(x.v)}"></i>`).join(''); };
+const gauge = (pct) => `<div class="gauge"><svg viewBox="0 0 150 84" aria-hidden="true"><path d="M10 78 A65 65 0 0 1 140 78" fill="none" stroke="var(--sunken)" stroke-width="10" stroke-linecap="round"/><path class="arc" d="M10 78 A65 65 0 0 1 140 78" fill="none" stroke="var(--ink)" stroke-width="10" stroke-linecap="round" pathLength="100" stroke-dasharray="0 100" data-pct="${Math.min(100, pct)}"/></svg><div class="val"><span class="num" style="font-size:1.9rem">${Math.round(pct)}<small>%</small></span></div></div>`;
+const fillGauges = (root) => $$('.arc', root).forEach((a) => requestAnimationFrame(() => a.setAttribute('stroke-dasharray', `${a.dataset.pct} 100`)));
+
+// ---------- views ----------
+async function viewHome(main) {
+  setCtx('general', 'Dashboard', 'The student is on their dashboard.');
+  const my = S.seq;
+  const started = [...S.progress.values()].filter((r) => r.status === 'started' && moduleById(r.lesson_id)).sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+  const cont = started ? moduleById(started.lesson_id) : ALL_MODULES.find((m) => isDeep(m) && !S.progress.has(m.id)) || ALL_MODULES[0];
+  const cc = courseById(cont.course);
+  const doneCount = [...S.progress.values()].filter((r) => r.status === 'completed' && moduleById(r.lesson_id)).length;
+  const hour = new Date().getHours(), greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const levelMods = ALL_MODULES.filter((m) => m.course === cont.course && m.level === cont.level);
+  const lvlDone = levelMods.filter((m) => S.progress.get(m.id)?.status === 'completed').length;
+  const tracks = [...COURSES].sort((a, b) => courseProgress(b.id).done - courseProgress(a.id).done || (S.progress.has(`${b.id}`) ? 1 : 0)).slice(0, 3);
+  main.innerHTML = `${pagehead(new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), `${greet}, ${esc((S.profile.display_name || S.profile.username).split(' ')[0])}.`, `${lvlDone} of ${levelMods.length} lessons done in ${esc(cc.title)} · Level ${cont.level}.`, `<a class="btn line" href="#/courses">${I('courses')}Browse courses</a><a class="btn magnet" href="#/lesson/${cont.id}">${started ? 'Resume lesson' : 'Start learning'} ${I('arrow')}</a>`)}
+    <div class="grid two-col" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)" id="dashtop">
+      <a class="card continue" href="#/lesson/${cont.id}" style="color:inherit;text-decoration:none"><div class="art" data-parallax=".5" style="background-image:url(${COVER(cont.course)})"><span class="pill dark">${esc(cc.title)} · Level ${cont.level}</span></div>
+        <div class="txt"><div class="eyebrow">${started ? 'Continue' : 'Start here'}</div><h2 class="h2" style="margin:0">${esc(cont.title)}</h2><p class="muted small" style="margin:0">${esc(cont.summary)}</p>
+          <span class="tag ${isDeep(cont) ? 'deep' : 'ai'}" style="align-self:flex-start">${isDeep(cont) ? 'Long-form lesson' : 'Drafted by Alan'}</span>
+          <span class="link" style="margin-top:auto">${started ? 'Pick up where you stopped' : 'Open the lesson'} ${I('arrow')}</span></div></a>
+      <div class="card" style="display:flex;flex-direction:column;gap:14px"><div class="row between"><div class="eyebrow">This week</div><span class="pill amber" id="streak">${I('flame', 14)}–</span></div>
+        <div class="row" style="gap:20px;align-items:flex-end" id="gaugebox">${gauge(0)}<div><div class="num" id="weekh">0<small>h</small></div><div class="muted small">of a 5 h weekly goal</div></div></div>
+        <div class="weekbars" id="weekbars" aria-label="Study time for the last 14 days"></div><div class="row between tiny muted"><span>Two weeks ago</span><span>Today</span></div></div></div>
+    <div class="kv card flat" style="margin-top:var(--s5);grid-template-columns:repeat(4,minmax(0,1fr))" id="kpis">
+      <div><div class="num">${doneCount}</div><div class="muted small">Lessons completed</div></div><div><div class="num" id="qavg">0<small>%</small></div><div class="muted small">Average quiz score</div></div>
+      <div><div class="num" id="pages">0</div><div class="muted small">Pages read in the library</div></div><div><div class="num" id="passed">0</div><div class="muted small">Exercises passed</div></div></div>
+    <div class="row between" style="margin:var(--s7) 0 var(--s4)"><h2 class="h2" style="margin:0">Your tracks</h2><a class="link small" href="#/courses">All courses ${I('arrow', 16)}</a></div>
+    <div class="grid g3">${tracks.map((c) => { const p = courseProgress(c.id); return `<a class="cover-card" href="#/course/${c.id}"><div class="cover" style="background-image:url(${COVER(c.id)});aspect-ratio:21/9"></div><div class="body"><div class="row between"><h3 class="h3" style="margin:0">${esc(c.title)}</h3><span class="muted small">${p.pct}%</span></div><div class="bar"><i style="--w:${p.pct}%"></i></div><p class="muted small" style="margin:0">${p.done} of ${p.total} modules</p></div></a>`; }).join('')}</div>
+    <div class="grid g2" style="margin-top:var(--s7)">
+      <div class="card"><div class="row between"><h3 class="h3" style="margin:0">Up next in ${esc(cc.title)} · Level ${cont.level}</h3><span class="muted small">${lvlDone} of ${levelMods.length} done</span></div><div style="margin-top:8px">${levelMods.map((m, i) => { const st = S.progress.get(m.id)?.status; return `<a class="list-row" href="#/lesson/${m.id}"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : i + 1}</span><div class="grow"><div class="t">${esc(m.title)}</div><div class="muted small">${st === 'started' ? 'In progress' : esc(m.summary.slice(0, 70))}</div></div>${I('chevron')}</a>`; }).join('')}</div></div>
+      <div class="card" style="display:flex;flex-direction:column;gap:8px"><div class="row between"><h3 class="h3" style="margin:0">From the reading list</h3><a class="link small" href="#/library">Library</a></div><div id="reads"><div class="skeleton"></div></div>
+        <a class="list-row spot" href="#/project/${cont.course}" style="margin-top:auto">${I('trophy')}<div class="grow"><div class="t">${esc(cc.title)} project</div><div class="muted small">A multi-step build with graded tests</div></div>${I('chevron')}</a></div></div>`;
+  animate(main); parallax(main);
+  const [act, { data: qa }, { data: rd }] = await Promise.all([activity(), sb.from('quiz_attempts').select('kind,score,total,ref').eq('user_id', S.user.id).limit(500), sb.from('reading').select('*').eq('user_id', S.user.id).order('updated_at', { ascending: false }).limit(20)]);
+  if (gone(my)) return;
+  $('#streak').innerHTML = `${I('flame', 14)}${act.streak}-day streak`;
+  $('#gaugebox').firstElementChild.outerHTML = gauge((act.week / WEEK_GOAL) * 100);
+  setCount('#weekh', (act.week / 3600).toFixed(1), 'h');
+  $('#weekbars').innerHTML = weekbars(act.last14); requestAnimationFrame(() => $('#weekbars').classList.add('in'));
+  const scored = (qa || []).filter((q) => q.total && q.kind !== 'practice');
+  setCount('#qavg', scored.length ? Math.round((scored.reduce((s, q) => s + q.score / q.total, 0) / scored.length) * 100) : 0, '%');
+  setCount('#pages', (rd || []).reduce((s, r) => s + (r.pages_read?.length || 0), 0));
+  setCount('#passed', new Set((qa || []).filter((q) => q.kind === 'practice' && q.score > 0).map((q) => q.ref)).size);
+  fillGauges(main);
+  const recent = (rd || []).slice(0, 3).map((r) => { const b = LIBRARY.find((x) => `arxiv:${x.arxiv}` === r.doc_id); return `<a class="list-row" href="#/read/${esc(r.doc_id)}"><span class="ix">${I('file', 16)}</span><div class="grow"><div class="t">${esc(b?.title || 'Uploaded document')}</div><div class="muted small">page ${r.page} of ${r.total_pages || '?'}</div></div>${I('chevron')}</a>`; });
+  const recs = LIBRARY.filter((b) => b.course === cont.course && !(rd || []).some((r) => r.doc_id === `arxiv:${b.arxiv}`)).sort((a, b) => a.level - b.level).slice(0, 3 - recent.length).map((b) => `<a class="list-row" href="#/read/arxiv:${b.arxiv}"><span class="ix">${I(b.kind === 'book' ? 'book' : 'file', 16)}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${b.kind}</div></div>${I('chevron')}</a>`);
+  $('#reads').innerHTML = [...recent, ...recs].join('') || '<p class="muted small">Your reading list appears here.</p>';
+}
+function setCount(sel, v, unit = '') { const el = $(sel); if (!el) return; el.innerHTML = `${v}${unit ? `<small>${unit}</small>` : ''}`; countTo(el, v); }
+
+function viewCourses(main) {
+  setCtx('general', 'Course catalogue', 'The student is browsing the course catalogue: ' + COURSES.map((c) => c.title).join(', '));
+  main.innerHTML = `${pagehead('Catalogue', 'Courses', 'Five tracks, each from Foundations to Master. Levels 1 and 2 are long-form chapters with figures, worked examples, code and case studies; levels 3 to 5 are drafted by Alan in the same format.')}
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">${COURSES.map((c) => { const p = courseProgress(c.id); return `<a class="course-tile" href="#/course/${c.id}" style="background-image:url(${COVER(c.id)})"><span class="pill dark" style="position:absolute;top:18px;left:18px">${ALL_MODULES.filter((m) => m.course === c.id).length} modules</span><h2 class="h2" style="margin:0">${esc(c.title)}</h2><p class="small" style="color:#cfcabf;margin:6px 0 14px;max-width:40ch">${esc(c.blurb)}</p><div class="bar"><i style="--w:${p.pct}%"></i></div><div class="row between small" style="margin-top:8px;color:#b8b3a8"><span>${p.done} of ${p.total} complete</span><span class="link" style="color:var(--amber)">Open ${I('arrow', 16)}</span></div></a>`; }).join('')}
+    <a class="course-tile" href="#/projects" style="background-image:url(/img/projects.webp)"><h2 class="h2" style="margin:0">Guided projects</h2><p class="small" style="color:#cfcabf;margin:6px 0 0">Five multi-step builds with graded tests.</p></a></div>`;
+  animate(main);
+}
+
+function viewCourse(main, id) {
+  const c = courseById(id); if (!c) return viewNotFound(main);
+  setCtx(`course:${id}`, c.title, `Course ${c.title}. Modules: ${ALL_MODULES.filter((m) => m.course === id).map((m) => `L${m.level} ${m.title}`).join('; ')}`);
+  const reads = LIBRARY.filter((b) => b.course === id).sort((a, b) => a.level - b.level);
+  const p = courseProgress(id);
+  main.innerHTML = `<div class="course-hero panel-dark spot"><div class="txt"><a class="link small" href="#/courses" style="color:#cfcabf">${I('arrowLeft', 16)} All courses</a><div class="eyebrow">Track · 5 levels</div><h1 class="display" style="font-size:clamp(2.4rem,5vw,4rem);color:var(--night-text)">${esc(c.title)}</h1><p style="color:#cfcabf;max-width:46ch;margin:0">${esc(c.blurb)}</p>
+      <div class="row" style="margin-top:8px"><span class="num" style="font-size:2.6rem;color:var(--night-text)">${p.pct}<small>%</small></span><span class="small" style="color:#b8b3a8">${p.done} of ${p.total} modules complete</span></div>
+      <div class="row"><a class="btn amber magnet" href="#/lesson/${(ALL_MODULES.find((m) => m.course === id && S.progress.get(m.id)?.status !== 'completed') || ALL_MODULES.find((m) => m.course === id)).id}">Continue ${I('arrow')}</a><a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="#/project/${id}">${I('trophy')}Project</a></div></div>
+    <div class="art" data-parallax=".6" style="background-image:url(${COVER(id)})"></div></div>
+    ${c.levels.map((mods, i) => `<details class="level" ${i < 2 ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${LEVELS[i]}</h2><div class="muted small">${mods.length} modules · ${i < 2 ? 'long-form lessons' : 'drafted by Alan on first open'}</div></div>${I('chevronDown')}</summary>
+      <div style="margin-top:var(--s4)">${mods.map((m, k) => { const st = S.progress.get(m.id)?.status; return `<a class="module-row" href="#/lesson/${m.id}"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : k + 1}</span></span><div><div class="t">${esc(m.title)}</div><div class="muted small">${esc(m.summary)}</div></div><span class="tag ${i < 2 ? 'deep' : 'ai'}">${i < 2 ? 'Deep' : 'Alan draft'}</span></a>`; }).join('')}</div></details>`).join('')}
+    <div class="split" style="margin-top:var(--s8)"><div><div class="eyebrow">Read alongside</div><h2 class="h1" style="margin-top:10px">Reading path</h2><p class="muted">Read in this order. Each one opens inside the app with page checks.</p></div>
+      <div>${reads.map((b) => `<a class="list-row" href="#/read/arxiv:${b.arxiv}"><span class="ix">${b.level}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${b.kind}</div><div class="small" style="color:var(--ink-2)">${esc(b.why)}</div></div>${I('chevron')}</a>`).join('') || '<p class="muted">Coming soon.</p>'}</div></div>`;
+  animate(main); parallax(main);
+}
+
+async function getLesson(m, my) {
+  const L = await longLesson(m);
+  if (L) return { L, kind: 'deep' };
+  if (SHORT[m.id]) return { L: SHORT[m.id], kind: 'short' };
+  const { data } = await sb.from('generated_lessons').select('body').eq('lesson_id', m.id).maybeSingle();
+  if (gone(my)) return null;
+  if (data?.body) return { L: data.body, kind: 'draft' };
+  return { L: null, kind: 'draft' };
+}
+
+async function viewLesson(main, id) {
+  const my = S.seq;
+  const m = moduleById(id); if (!m) return viewNotFound(main);
+  const c = courseById(m.course);
+  main.innerHTML = `<div class="skeleton" style="height:120px;margin-bottom:20px"></div><div class="skeleton" style="height:420px"></div>`;
+  let got = await getLesson(m, my); if (!got || gone(my)) return;
+  let { L, kind } = got;
+  if (!L) {
+    main.innerHTML = `<div class="card pad-lg empty panel-dark" id="drafting" style="color:var(--night-text)"><div class="eyebrow">Level ${m.level} · ${esc(c.title)}</div><h2 class="h2" style="color:var(--night-text);margin-top:10px">Alan is writing "${esc(m.title)}"</h2><p style="color:#cfcabf">A full chapter with figures, worked examples and a case study. This takes 30 to 60 seconds the first time, then it is saved for every student.</p><span class="typing-dots"><i></i><i></i><i></i></span></div>`;
+    try {
+      const r = await alan('lesson', `Course: ${c.title}\nLevel ${m.level} (${LEVELS[m.level - 1]})\nModule: ${m.title}\nSyllabus: ${m.summary}\nEarlier modules in this course: ${ALL_MODULES.filter((x) => x.course === m.course && (x.level < m.level || (x.level === m.level && x.id < id))).map((x) => x.title).join(', ')}`, { lessonId: id });
+      if (gone(my)) return; L = r.data;
+    } catch (e) { if (gone(my)) return; $('#drafting').innerHTML = `<h2 class="h2" style="color:var(--night-text)">That didn't work</h2><p style="color:#cfcabf">${esc(e.message)}</p><button class="btn amber" onclick="location.reload()">Try again</button>`; return; }
+  }
+  S.session.lessons.add(id); track('lesson_open', id); setProgress(id, 'started');
+  const allText = L.sections.map((s) => `## ${s.h}\n${s.md}`).join('\n\n');
+  setCtx(`lesson:${id}`, `Lesson: ${m.title}`, `${m.title}\n${allText}`.slice(0, 20000));
+  const done = S.progress.get(id)?.status === 'completed';
+  const idx = ALL_MODULES.filter((x) => x.course === m.course && x.level === m.level).findIndex((x) => x.id === id) + 1;
+  const checks = L.sections.filter((s) => s.check).length;
+  const toc = [...L.sections.map((s, i) => [`s${i}`, s.h]), ...(L.caseStudy ? [['case', 'Case study']] : []), ...(L.mistakes?.length ? [['mistakes', 'Common mistakes']] : []), ...(L.interview?.length ? [['interview', 'Interview questions']] : []), ['practice', 'Practice'], ['quiz', 'Lesson quiz']];
+  const fig = (f, n) => (f && (kind === 'deep' || SAFE_SVG(f.svg)) ? `<figure class="figure">${f.svg}<figcaption><b>Figure ${n}.</b> ${esc(f.caption || '')}</figcaption></figure>` : '');
+  let fn = 0;
+  main.innerHTML = `<div class="lesson-shell">
+    <aside class="outline"><a class="link small" href="#/course/${c.id}" style="margin-bottom:16px">${I('arrowLeft', 16)}${esc(c.title)} · Level ${m.level}</a><div class="eyebrow" style="margin:18px 0 8px">In this lesson</div>${toc.map(([k, t]) => `<a href="#/lesson/${id}" data-to="${k}"><span class="d"></span>${esc(t)}</a>`).join('')}</aside>
+    <article class="article">
+      <div class="row"><span class="pill accent">${esc(c.title)}</span><span class="pill">Level ${m.level} · Lesson ${idx}</span>${kind === 'draft' ? '<span class="pill amber">Drafted by Alan · check key facts against the reading list</span>' : ''}${done ? `<span class="pill good">${I('check', 14)} Completed</span>` : ''}</div>
+      <h1 class="h1" style="margin-top:18px;font-size:clamp(2.2rem,4vw,3.3rem)">${esc(m.title)}</h1>
+      <p class="lede">${esc(m.summary)}</p>
+      <div class="lesson-meta"><span>${I('clock', 16)} ${L.minutes || 20} min</span><span>${I('list', 16)} ${checks} checks</span><span>${I('code', 16)} ${L.practice?.type === 'code' ? 'graded code exercise' : 'written exercise'}</span>${L.prerequisites?.length ? `<span>${I('star', 16)} Before this: ${L.prerequisites.map((p) => moduleById(p)).filter(Boolean).map((p) => `<a href="#/lesson/${p.id}">${esc(p.title)}</a>`).join(', ')}</span>` : ''}</div>
+      ${L.objectives?.length ? `<div class="objectives"><div class="eyebrow">By the end you can</div><ul>${L.objectives.map((o) => `<li>${I('check', 16)}<span>${esc(o)}</span></li>`).join('')}</ul></div>` : ''}
+      <div class="prose">${L.sections.map((s, i) => `<section id="s${i}" data-i="${i}"><h2><span class="sn">SECTION ${i + 1}</span>${esc(s.h)}</h2>${md(s.md)}${s.figure ? fig(s.figure, ++fn) : ''}${i === 0 && L.visual ? '<div class="visual" id="vis" aria-label="Interactive visual"><div class="eyebrow" style="color:var(--night-muted);margin-bottom:12px">Interactive · try the controls</div></div>' : ''}${s.check ? quizHTML([s.check], `c${i}`) : ''}<div class="sec-actions"><button class="btn ghost sm" data-ex="${i}">${I('spark', 16)}Explain this section another way</button></div></section>`).join('')}
+        ${L.caseStudy ? `<div class="callout case" id="case"><div class="eyebrow">Case study${L.caseStudy.domain ? ` · ${esc(L.caseStudy.domain)}` : ''}</div><h3 class="h3" style="margin:8px 0 12px">${esc(L.caseStudy.title)}</h3><div class="prose" style="font-size:1.05rem">${md(L.caseStudy.md)}</div></div>` : ''}
+        ${L.mistakes?.length ? `<div class="callout warn" id="mistakes"><div class="eyebrow" style="color:var(--amber-ink)">Common mistakes</div><ul style="margin:10px 0 0">${L.mistakes.map((x) => `<li>${md(x).replace(/^<p>|<\/p>\s*$/g, '')}</li>`).join('')}</ul></div>` : ''}
+        ${L.interview?.length ? `<h2 id="interview"><span class="sn">PREPARE</span>Interview questions</h2><div class="interview">${L.interview.map((x) => `<details><summary><span>${esc(x.q)}</span>${I('plus')}</summary><div class="ans">${md(x.a)}</div></details>`).join('')}</div>` : ''}
+      </div>
+      <h2 class="h2" id="practice" style="margin-top:var(--s7)">Practice</h2><div class="prose" style="font-size:1.05rem">${md(L.practice.prompt)}</div>
+      ${L.practice.type === 'code' ? `<div class="lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>exercise.py<span style="margin-left:auto">Python in your browser · numpy, pandas, scikit-learn</span></div><label class="sr" for="code">Your code</label><textarea class="editor" id="code" spellcheck="false">${esc(L.practice.starter)}</textarea><div class="actions"><button class="btn amber sm" id="run">${I('play', 16)}Run tests</button><button class="btn sm" style="background:var(--night-2)" id="stuck">Ask Alan for a hint</button><button class="btn sm ghost" style="color:var(--night-muted)" id="reset">Reset code</button></div><div class="out" id="out" aria-live="polite">Output appears here. The first run loads Python, which takes a few seconds.</div></div>`
+        : `<label for="ans">Your answer</label><textarea id="ans" rows="8" placeholder="Write your answer"></textarea>${L.practice.rubric?.length ? `<p class="small muted">Alan grades against: ${L.practice.rubric.map(esc).join('; ')}</p>` : ''}<div class="row" style="margin-top:10px"><button class="btn" id="grade">Grade with Alan</button></div><div id="gres" style="margin-top:10px"></div>`}
+      <h2 class="h2" id="quiz" style="margin-top:var(--s7)">Lesson quiz</h2><p class="muted">Score 60% or more to complete the lesson.</p><div id="lq">${quizHTML(L.quiz, 'lq')}</div><div id="lqres" style="margin-top:12px"></div>
+      ${L.reading?.length ? `<h2 class="h2" style="margin-top:var(--s7)">Further reading</h2><div class="reading-list">${L.reading.map((r) => `<div><b>${esc(r.title)}</b><span class="muted"> · ${esc(r.by || '')}</span><div class="small" style="color:var(--ink-2)">${esc(r.note || '')}</div></div>`).join('')}</div>` : ''}
+      <div class="row" style="margin-top:var(--s6)">${nextLink(id)}</div>
+    </article>
+    <aside class="aside"><div class="card"><div class="eyebrow">Your progress</div><div class="num" id="readpct" style="margin:10px 0 6px">0<small>%</small></div><div class="bar accent static"><i id="readbar" style="--w:0%"></i></div><p class="muted small" style="margin:10px 0 0" id="readtxt">0 of ${L.sections.length} sections read</p></div>
+      ${L.keyPoints?.length ? `<div class="card"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
+      <div class="card panel-dark spot" style="border:0"><div class="eyebrow">Stuck?</div><p style="margin:8px 0 14px;color:#cfcabf;font-size:.92rem">Alan has read this lesson and can explain any paragraph a second way.</p><button class="btn amber sm" id="askside">Ask about this lesson</button></div></aside></div>`;
+  if (L.visual) mountVisual($('#vis'), L.visual);
+  animate(main);
+  L.sections.forEach((s, i) => s.check && bindQuiz(main, [s.check], `c${i}`, (sc) => track('section_check', id, { i, correct: sc === 1 })));
+  $$('[data-to]').forEach((a) => a.onclick = (e) => { e.preventDefault(); document.getElementById(a.dataset.to)?.scrollIntoView({ behavior: 'smooth' }); });
+  $$('[data-ex]').forEach((b) => b.onclick = () => { const s = L.sections[+b.dataset.ex]; setCtx(`lesson:${id}`, `Lesson: ${m.title}, ${s.h}`, `${s.h}\n${s.md}`); openAlan(`Explain "${s.h}" in a different way, with a new analogy and a small numeric example.`, 'explain'); });
+  $('#askside').onclick = () => openAlan();
+  // A section counts as read after 8 s at least half on screen; the outline follows the reader.
+  const read = new Set(), timers = new Map();
+  const mark = () => { const pct = Math.round((read.size / L.sections.length) * 100); $('#readpct').innerHTML = `${pct}<small>%</small>`; $('#readbar').style.setProperty('--w', `${pct}%`); $('#readtxt').textContent = `${read.size} of ${L.sections.length} sections read`; };
+  const io = new IntersectionObserver((es) => es.forEach((e) => { const i = e.target.dataset.i; if (e.isIntersecting) timers.set(i, setTimeout(() => { read.add(i); track('section_read', id, { i: +i }); $(`[data-to="s${i}"]`)?.classList.add('read'); mark(); io.unobserve(e.target); }, 8000)); else clearTimeout(timers.get(i)); }), { threshold: 0.5 });
+  const spy = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) $$('.outline a').forEach((a) => a.classList.toggle('on', a.dataset.to === e.target.id)); }), { rootMargin: '-30% 0px -60% 0px' });
+  $$('section[data-i]').forEach((s) => { io.observe(s); spy.observe(s); }); ['case', 'mistakes', 'interview', 'practice', 'quiz'].forEach((k) => { const e = document.getElementById(k); if (e) spy.observe(e); });
+  bindQuiz(main, L.quiz, 'lq', async (score, total) => {
+    const pct = Math.round((score / total) * 100);
+    await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: id, kind: 'lesson', score, total });
+    if (pct >= 60) { await setProgress(id, 'completed', pct); confetti(); $('#lqres').innerHTML = `<div class="result-card"><div class="eyebrow">Lesson complete</div><div class="row between" style="margin-top:8px"><span class="num" style="font-size:2.8rem;color:var(--night-text)">${score}<small>/ ${total}</small></span><div class="row">${nextLink(id, true)}</div></div></div>`; }
+    else $('#lqres').innerHTML = `<div class="card"><b>${score} of ${total}.</b> Review the sections and try again; 60% completes the lesson.<div class="row" style="margin-top:10px"><button class="btn sm" onclick="location.reload()">Retry quiz</button><button class="btn sm line" id="whywrong">Ask Alan about my mistakes</button></div></div>`;
+    $('#whywrong')?.addEventListener('click', () => openAlan('I just got some quiz questions wrong in this lesson. Which concepts should I review? Explain the most commonly confused one.'));
+  });
+  if (L.practice.type === 'code') bindCode({ code: $('#code'), run: $('#run'), out: $('#out'), reset: $('#reset'), stuck: $('#stuck'), starter: L.practice.starter, build: (v) => `${L.practice.setup || ''}\n${v}\n${L.practice.tests}`, ref: id, ctx: (v) => [`lesson:${id}`, `Practice: ${m.title}`, `EXERCISE:\n${L.practice.prompt}\n\nSTUDENT CODE:\n${v}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}\n\nTESTS:\n${L.practice.tests}`] });
+  else $('#grade').onclick = async () => {
+    const a = $('#ans').value.trim(); if (a.length < 20) return toast('Write a bit more first, at least a couple of sentences.');
+    $('#grade').disabled = true; $('#gres').innerHTML = '<div class="skeleton" style="min-height:60px"></div>';
+    try { const r = await alan('grade', `QUESTION:\n${L.practice.prompt}\n${L.practice.rubric ? `\nRUBRIC:\n- ${L.practice.rubric.join('\n- ')}\n` : ''}\nLESSON:\n${allText.slice(0, 8000)}\n\nSTUDENT ANSWER:\n${a}`); const d = r.data; d.score = Math.max(0, Math.min(100, Math.round(Number(d.score)) || 0)); $('#gres').innerHTML = `<div class="result-card"><span class="num" style="font-size:2.4rem;color:var(--night-text)">${d.score}<small>/ 100</small></span><p style="margin-top:8px;color:#cfcabf">${esc(d.feedback)}</p></div>`; await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: id, kind: 'practice', score: d.score, total: 100, details: { answer: a.slice(0, 4000) } }); }
+    catch (e) { $('#gres').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    $('#grade').disabled = false;
+  };
+}
+function bindCode({ code, run, out, reset, stuck, starter, build, ref, ctx, onPass, key }) {
+  code.onkeydown = (e) => { if (e.key === 'Tab') { e.preventDefault(); code.setRangeText('    ', code.selectionStart, code.selectionEnd, 'end'); } };
+  if (key) { try { const v = localStorage.getItem(key); if (v) code.value = v; } catch { /* storage unavailable */ } code.oninput = () => { try { localStorage.setItem(key, code.value); } catch { /* ignore */ } }; }
+  reset.onclick = () => { code.value = starter; code.oninput?.(); };
+  run.onclick = async () => {
+    const { runPython } = await import('/js/py.js');
+    out.className = 'out'; run.disabled = true;
+    const r = await runPython(build(code.value), { onStatus: (s) => (out.textContent = s), packages: true, timeout: 30000 });
+    run.disabled = false; out.textContent = r.out || '(no output)'; out.className = `out ${r.ok ? '' : 'err'}`;
+    track('practice_run', ref, { ok: r.ok }); S.lastRun = { code: code.value, out: r.out };
+    if (r.ok && /All tests passed/.test(r.out || '')) { toast('All tests passed.'); confetti(); await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref, kind: 'practice', score: 1, total: 1 }); onPass?.(); }
+  };
+  stuck.onclick = () => { setCtx(...ctx(code.value)); openAlan("My code isn't working. What's wrong? Give me a hint first, not the full solution.", 'stuck'); };
+}
+function nextLink(id, dark = false) {
+  const i = ALL_MODULES.findIndex((m) => m.id === id); const n = ALL_MODULES[i + 1]; const paper = LIBRARY.find((b) => b.after === id);
+  return `${n && n.course === ALL_MODULES[i].course ? `<a class="btn ${dark ? 'amber' : ''} magnet" href="#/lesson/${n.id}">Next: ${esc(n.title)} ${I('arrow')}</a>` : `<a class="btn ${dark ? 'amber' : ''}" href="#/project/${ALL_MODULES[i].course}">${I('trophy')}Course project</a>`}${paper ? `<a class="btn ${dark ? 'light' : 'line'}" href="#/read/arxiv:${paper.arxiv}">${I('book')}Read: ${esc(paper.title.slice(0, 36))}${paper.title.length > 36 ? '…' : ''}</a>` : ''}`;
+}
+
+// ---------- projects ----------
+async function viewProjects(main) {
+  setCtx('projects', 'Projects', 'The student is browsing guided projects.');
+  const my = S.seq; const ps = await Promise.all(COURSES.map((c) => loadProject(c.id))); if (gone(my)) return;
+  main.innerHTML = `${pagehead('Portfolio', 'Guided projects', 'Each project is a realistic brief from a stakeholder, built in graded steps. Every step runs real Python against hidden tests, and later steps build on your earlier code.')}
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">${ps.map((p, i) => { if (!p) return ''; const done = p.steps.filter((_, k) => S.progress.get(`${p.id}:${k + 1}`)?.status === 'completed').length; return `<a class="course-tile" href="#/project/${COURSES[i].id}" style="background-image:url(${COVER(COURSES[i].id)})"><span class="pill dark" style="position:absolute;top:18px;left:18px">${esc(COURSES[i].title)} · ${p.steps.length} steps · ${Math.round(p.minutes / 60 * 10) / 10} h</span><h2 class="h2" style="margin:0">${esc(p.title)}</h2><p class="small" style="color:#cfcabf;margin:6px 0 14px">${esc(p.domain)}</p><div class="bar"><i style="--w:${(done / p.steps.length) * 100}%"></i></div><div class="small" style="margin-top:8px;color:#b8b3a8">${done} of ${p.steps.length} steps passed</div></a>`; }).join('')}</div>`;
+  animate(main);
+}
+async function viewProject(main, cid) {
+  const my = S.seq; const c = courseById(cid); const P = c && (await loadProject(cid)); if (gone(my)) return; if (!P) return viewNotFound(main);
+  setCtx(`project:${cid}`, `Project: ${P.title}`, `PROJECT BRIEF:\n${P.brief}\n\nDATA:\n${P.data}`.slice(0, 12000));
+  const st = (k) => S.progress.get(`${P.id}:${k}`)?.status === 'completed';
+  const key = (k) => `proj:${P.id}:${k}`;
+  const saved = (k) => { try { return localStorage.getItem(key(k)); } catch { return null; } };
+  main.innerHTML = `<div class="course-hero panel-dark spot"><div class="txt"><a class="link small" href="#/projects" style="color:#cfcabf">${I('arrowLeft', 16)} All projects</a><div class="eyebrow">${esc(c.title)} · ${esc(P.domain)} · about ${Math.round(P.minutes / 60 * 10) / 10} h</div><h1 class="display" style="font-size:clamp(2.2rem,4.4vw,3.6rem);color:var(--night-text)">${esc(P.title)}</h1>
+      <div class="row"><span class="num" style="font-size:2.6rem;color:var(--night-text)" id="pdone">${P.steps.filter((_, k) => st(k + 1)).length}<small>/ ${P.steps.length} steps</small></span></div></div><div class="art" data-parallax=".6" style="background-image:url(/img/projects.webp)"></div></div>
+    <div class="lesson-shell proj"><article class="article" style="max-width:820px">
+      <h2 class="h2">The brief</h2><div class="prose">${md(P.brief)}</div>
+      <div class="callout case"><div class="eyebrow">The data</div><div class="prose" style="font-size:1.02rem">${md(P.data)}</div></div>
+      ${P.steps.map((s, k) => `<details class="proj-step ${st(k + 1) ? 'done' : ''}" id="step${k + 1}" ${!st(k + 1) && P.steps.slice(0, k).every((_, j) => st(j + 1)) ? 'open' : ''}><summary><span class="sn">${k + 1}</span><div><div class="h3" style="margin:0">${esc(s.h)}</div><div class="muted small">${st(k + 1) ? 'Passed' : k && !st(k) ? 'Pass the previous step first' : 'Ready'}</div></div>${st(k + 1) ? `<span class="pill good">${I('check', 14)} Passed</span>` : I('chevronDown')}</summary>
+        <div class="body"><div class="prose" style="font-size:1.04rem">${md(s.md)}</div>
+        <div class="lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>step_${k + 1}.py<span style="margin-left:auto">runs after your earlier steps</span></div><textarea class="editor" data-code="${k + 1}" spellcheck="false" aria-label="Step ${k + 1} code">${esc(saved(k + 1) || s.starter)}</textarea>
+          <div class="actions"><button class="btn amber sm" data-run="${k + 1}">${I('play', 16)}Run tests</button><button class="btn sm" style="background:var(--night-2)" data-stuck="${k + 1}">Ask Alan for a hint</button><button class="btn sm ghost" style="color:var(--night-muted)" data-reset="${k + 1}">Reset</button></div><div class="out" data-out="${k + 1}">Output appears here.</div></div></div></details>`).join('')}
+      <div class="grid g2" style="margin-top:var(--s6)"><div class="card"><div class="eyebrow">A strong final write-up includes</div><ul class="keypoints" style="margin-top:12px">${P.rubric.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></div><div class="card"><div class="eyebrow">Stretch goals</div><ul class="keypoints" style="margin-top:12px">${P.stretch.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></div></div>
+    </article><aside class="aside"><div class="card"><div class="eyebrow">Steps</div><div style="margin-top:8px">${P.steps.map((s, k) => `<a class="list-row" href="#/project/${cid}" data-to="step${k + 1}"><span class="ix ${st(k + 1) ? 'done' : ''}">${st(k + 1) ? I('check', 14) : k + 1}</span><span class="grow small">${esc(s.h)}</span></a>`).join('')}</div></div></aside></div>`;
+  animate(main); parallax(main);
+  $$('[data-to]').forEach((a) => a.onclick = (e) => { e.preventDefault(); const d = document.getElementById(a.dataset.to); d.open = true; d.scrollIntoView({ behavior: 'smooth' }); });
+  P.steps.forEach((s, k) => {
+    const n = k + 1, sel = (a) => $(`[data-${a}="${n}"]`);
+    bindCode({ code: sel('code'), run: sel('run'), out: sel('out'), reset: sel('reset'), stuck: sel('stuck'), starter: s.starter, key: key(n), ref: `${P.id}:${n}`,
+      build: (v) => {
+        const prev = P.steps.slice(0, k).map((p, j) => saved(j + 1) || p.starter);
+        return [...P.steps.slice(0, k + 1).map((p) => p.setup || ''), ...prev, v, s.tests].join('\n\n');
+      },
+      ctx: (v) => [`project:${cid}`, `Project step ${n}: ${s.h}`, `PROJECT: ${P.title}\nSTEP ${n}: ${s.h}\n${s.md}\n\nSTUDENT CODE:\n${v}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}\n\nTESTS:\n${s.tests}`],
+      onPass: async () => { await setProgress(`${P.id}:${n}`, 'completed', 100); const box = document.getElementById(`step${n}`); box.classList.add('done'); const all = P.steps.every((_, j) => st(j + 1)); $('#pdone').innerHTML = `${P.steps.filter((_, j) => st(j + 1)).length}<small>/ ${P.steps.length} steps</small>`; if (all) { await setProgress(P.id, 'completed', 100); toast('Project complete. Write up your findings using the rubric below.', 6000); } else { const nx = document.getElementById(`step${n + 1}`); if (nx) { nx.open = true; nx.scrollIntoView({ behavior: 'smooth' }); } } },
+    });
+  });
+}
+
+// ---------- library + reader ----------
+async function viewLibrary(main) {
+  setCtx('library', 'Library', 'The student is browsing the library of books and papers.');
+  const my = S.seq;
+  const { data: ups } = await sb.from('library_items').select('*').order('created_at', { ascending: false });
+  if (gone(my)) return;
+  const f = { course: 'all', kind: 'all' };
+  main.innerHTML = `${pagehead('In-app reading', 'Library', 'Books and research papers, ordered from beginner to master. Everything opens inside the app, with page checks and Alan beside you.', `<button class="btn magnet" id="up">${I('upload')}Upload a PDF</button>`)}
+    <div class="row" style="margin-bottom:var(--s5)"><div class="chips" id="fc"><button class="on" data-c="all">All tracks</button>${COURSES.map((c) => `<button data-c="${c.id}">${esc(c.title)}</button>`).join('')}</div><span class="grow" style="flex:1"></span><div class="seg" id="fk"><button class="on" data-k="all">All</button><button data-k="book">Books</button><button data-k="paper">Papers</button></div></div>
+    <div id="lst"></div>
+    <div class="split" style="margin-top:var(--s8)"><div><div class="eyebrow">Your shelf</div><h2 class="h2" style="margin-top:10px">Your uploads${S.profile.role === 'admin' ? ' and the school library' : ''}</h2><p class="muted small">PDFs you upload get the same reader, page checks and Alan explanations.</p></div><div>${(ups || []).map((u) => `<a class="list-row" href="#/read/up:${u.id}"><span class="ix">${u.level || '–'}</span><div class="grow"><div class="t">${esc(u.title)}</div><div class="muted small">${u.kind}${u.course ? ' · ' + esc(courseById(u.course)?.title || u.course) : ''}${u.is_public ? ' · shared with all students' : ' · private'}</div></div>${I('chevron')}</a>`).join('') || '<p class="muted">Nothing uploaded yet.</p>'}</div></div>
+    <div class="split" style="margin-top:var(--s7)"><div><div class="eyebrow">Read online</div><h2 class="h2" style="margin-top:10px">Classics we can't host</h2></div><div>${READ_ONLINE.map((r) => `<a class="list-row" href="${esc(r.url)}" target="_blank" rel="noopener">${I('external')}<div class="grow"><div class="t">${esc(r.title)}</div><div class="muted small">${esc(r.note)}</div></div></a>`).join('')}</div></div>`;
+  const draw = () => {
+    const items = LIBRARY.filter((b) => (f.course === 'all' || b.course === f.course) && (f.kind === 'all' || b.kind === f.kind)).sort((a, b) => a.level - b.level);
+    $('#lst').innerHTML = LEVELS.map((lv, i) => { const it = items.filter((b) => b.level === i + 1); return it.length ? `<div class="level" style="padding-bottom:0"><div style="display:grid;grid-template-columns:72px 1fr;gap:16px;align-items:center"><span class="lvn">${i + 1}</span><h3 class="h2" style="margin:0">${lv}</h3></div></div><div class="grid g2" style="margin:var(--s4) 0 var(--s5)">${it.map((b) => `<a class="card spot" href="#/read/arxiv:${b.arxiv}" style="color:inherit;text-decoration:none;display:flex;gap:16px"><span class="ix" style="width:44px;height:44px;border-radius:12px;background:${b.kind === 'book' ? 'var(--ink)' : 'var(--accent-soft)'};color:${b.kind === 'book' ? 'var(--paper)' : 'var(--accent-ink)'};display:grid;place-items:center;flex:none">${I(b.kind === 'book' ? 'book' : 'file')}</span><div><div class="h3" style="margin:0 0 4px">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${esc(courseById(b.course).title)}</div><div class="small" style="color:var(--ink-2);margin-top:6px">${esc(b.why)}</div></div></a>`).join('')}</div>` : ''; }).join('');
+    animate($('#lst'));
+  };
+  $$('#fc button').forEach((b) => b.onclick = () => { f.course = b.dataset.c; $$('#fc button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
+  $$('#fk button').forEach((b) => b.onclick = () => { f.kind = b.dataset.k; $$('#fk button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
+  draw(); animate(main);
+  $('#up').onclick = () => {
+    const m = modal(`<h2 class="h2">Upload a PDF</h2><form id="uf"><label for="ut">Title</label><input id="ut" required><div class="grid g2" style="gap:12px"><div><label for="uk">Type</label><select id="uk"><option value="book">Book</option><option value="paper">Paper</option><option value="article">Article</option></select></div><div><label for="ul">Level</label><select id="ul">${LEVELS.map((l, i) => `<option value="${i + 1}">${i + 1} · ${l}</option>`).join('')}</select></div></div><label for="uc">Course</label><select id="uc">${COURSES.map((c) => `<option value="${c.id}">${c.title}</option>`).join('')}</select><label for="ufile">PDF file (max 50 MB)</label><input id="ufile" type="file" accept="application/pdf" required>${S.profile.role === 'admin' ? '<label><input type="checkbox" id="upub" checked style="width:auto"> Share with all students</label>' : ''}<p class="small muted">Only upload material you have the right to share.</p><div class="row"><button class="btn" id="ugo">Upload</button><button type="button" class="btn ghost" id="ucancel">Cancel</button></div><div class="err" id="uerr"></div></form>`);
+    $('#ucancel', m).onclick = () => m.close();
+    $('#uf', m).onsubmit = async (e) => {
+      e.preventDefault(); const file = $('#ufile', m).files[0];
+      if (!file || file.type !== 'application/pdf') return ($('#uerr', m).textContent = 'Choose a PDF file.');
+      if (file.size > 50 * 1048576) return ($('#uerr', m).textContent = 'File is larger than 50 MB.');
+      $('#ugo', m).disabled = true; $('#ugo', m).textContent = 'Uploading';
+      const path = `${S.user.id}/${crypto.randomUUID()}.pdf`;
+      const { error } = await sb.storage.from('uploads').upload(path, file, { contentType: 'application/pdf' });
+      if (error) { $('#uerr', m).textContent = error.message; $('#ugo', m).disabled = false; return; }
+      const { error: e2 } = await sb.from('library_items').insert({ owner: S.user.id, title: $('#ut', m).value.trim().slice(0, 200), kind: $('#uk', m).value, level: +$('#ul', m).value, course: $('#uc', m).value, storage_path: path, is_public: !!$('#upub', m)?.checked });
+      if (e2) { $('#uerr', m).textContent = e2.message; $('#ugo', m).disabled = false; return; }
+      m.close(); toast('Uploaded.'); route();
+    };
+  };
+}
+
+async function viewRead(main, ref) {
+  const my = S.seq;
+  const [kind, id] = ref.split(':');
+  let title, bucket, path;
+  if (kind === 'arxiv') { const b = LIBRARY.find((x) => x.arxiv === id); title = b?.title || `arXiv ${id}`; bucket = 'library'; path = `arxiv/${id}.pdf`; }
+  else { const { data } = await sb.from('library_items').select('*').eq('id', id).maybeSingle(); if (gone(my)) return; if (!data) return viewNotFound(main); title = data.title; bucket = 'uploads'; path = data.storage_path; }
+  main.innerHTML = `${pagehead('Reader', esc(title))}<div class="card pad-lg empty" id="rload"><span class="typing-dots"><i></i><i></i><i></i></span><p>Preparing your copy</p></div>`;
+  try {
+    if (kind === 'arxiv') await api('import', { arxiv: id });
+    if (gone(my)) return;
+    const { data: s, error } = await sb.storage.from(bucket).createSignedUrl(path, 3600);
+    if (error) throw error;
+    const { openPdf, renderPage, pageText } = await import('/js/reader.js');
+    const doc = await openPdf(s.signedUrl);
+    const docId = ref; const N = doc.numPages;
+    const { data: rd } = await sb.from('reading').select('*').eq('user_id', S.user.id).eq('doc_id', docId).maybeSingle();
+    if (gone(my)) return;
+    const read = new Set(rd?.pages_read || []); let page = Math.min(rd?.page || 1, N), sinceCheck = [];
+    main.innerHTML = `${pagehead('Reader', esc(title), `${N} pages · <span id="rp">${read.size}</span> read`)}
+      <div class="readerbar"><button class="btn sm line" id="prev" aria-label="Previous page">${I('arrowLeft', 16)}</button><label class="sr" for="pg">Page</label><input id="pg" type="number" min="1" max="${N}" value="${page}"><span class="muted">of ${N}</span><button class="btn sm line" id="next" aria-label="Next page">${I('arrow', 16)}</button><span style="flex:1"></span><button class="btn sm" id="expl">${I('spark', 16)}Explain this page</button><button class="btn sm line" id="chk">Check my understanding</button></div>
+      <div class="bar accent static"><i id="rbar" style="--w:${(read.size / N) * 100}%"></i></div>
+      <div class="pagebox"><canvas id="cv" aria-label="PDF page"></canvas></div>`;
+    let timer, text = '';
+    const save = () => sb.from('reading').upsert({ user_id: S.user.id, doc_id: docId, page, pages_read: [...read], total_pages: N, updated_at: new Date().toISOString() });
+    const show = async (to) => {
+      const n = Math.max(1, Math.min(N, to)); page = n; $('#pg').value = n; clearTimeout(timer);
+      const ok = await renderPage(doc, n, $('#cv'), Math.min(900, main.clientWidth));
+      if (!ok || n !== page || gone(my)) return;
+      const t = await pageText(doc, n); if (n !== page || gone(my)) return; text = t;
+      setCtx(`doc:${docId}`, `${title}, page ${page}`, `Document: ${title}\nPage ${page} of ${N}:\n${text}`);
+      track('page_view', docId, { page }); save(); scrollTo({ top: 0 });
+      timer = setTimeout(() => {
+        if (gone(my) || n !== page || Date.now() - T.lastActive > 60000 || read.has(page)) return;
+        read.add(page); sinceCheck.push({ page, text }); S.session.pages.push({ doc: docId, page, text: text.slice(0, 3000) });
+        track('page_read', docId, { page }); $('#rp').textContent = read.size; $('#rbar').style.setProperty('--w', `${(read.size / N) * 100}%`); save();
+        if (sinceCheck.length >= 2 && text.length > 200) pageCheck();
+      }, 20000);
+    };
+    const pageCheck = async () => {
+      const batch = sinceCheck.splice(0); const ctx = batch.map((p) => `[Page ${p.page}]\n${p.text}`).join('\n\n').slice(0, 9000);
+      const m = modal(`<div class="eyebrow">Pages ${batch.map((p) => p.page).join(', ')}</div><h2 class="h2">Quick check</h2><p class="muted">Two short questions on what you just read.</p><div id="pq"><div class="skeleton"></div></div><div class="row" style="margin-top:12px"><button class="btn ghost" id="pskip">Skip for now</button></div>`, true);
+      $('#pskip', m).onclick = () => { track('page_check_skipped', docId, { pages: batch.map((p) => p.page) }); m.close(); };
+      try {
+        const r = await alan('quiz', ctx, { n: 2 }); const qs = (r.data.questions || []).filter((q) => q.options?.length && q.options[q.answer] !== undefined);
+        if (!qs.length) throw new Error('No questions');
+        $('#pq', m).innerHTML = quizHTML(qs, 'pq');
+        bindQuiz(m, qs, 'pq', async (score, total) => { $('#pskip', m).textContent = 'Continue reading'; await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: docId, kind: 'page-check', score, total, details: { pages: batch.map((p) => p.page) } }); });
+      } catch (e) { $('#pq', m).innerHTML = `<p class="muted">Couldn't make questions right now (${esc(e.message)}). Keep reading and we'll check next time.</p>`; }
+    };
+    $('#prev').onclick = () => show(page - 1); $('#next').onclick = () => show(page + 1);
+    $('#pg').onchange = (e) => show(+e.target.value);
+    $('#expl').onclick = () => openAlan(`Explain page ${page} simply: what it says, what each key term or symbol means, and why it matters.`, 'explain');
+    $('#chk').onclick = () => { sinceCheck = [{ page, text }]; pageCheck(); };
+    document.onkeydown = (e) => { if (!location.hash.startsWith('#/read/') || e.target.matches('input,textarea')) return; if (e.key === 'ArrowRight') show(page + 1); if (e.key === 'ArrowLeft') show(page - 1); };
+    show(page);
+  } catch (e) { if (gone(my) || !$('#rload')) return; $('#rload').innerHTML = `<p>Couldn't open this document: ${esc(e.message)}</p><button class="btn" onclick="location.reload()">Try again</button>`; }
+}
+
+// ---------- insights ----------
+let feedCache;
+async function viewNews(main) {
+  setCtx('news', 'Insights feed', 'The student is browsing the latest articles, papers and videos.');
+  const mine = new Set(S.profile.interests || []);
+  main.innerHTML = `${pagehead('Insights', 'What the field is publishing', 'The latest from MIT, Berkeley, Stanford, Harvard Data Science Review, Medium, arXiv and YouTube, matched to your interests.')}
+    <div class="seg" style="margin-bottom:14px">${['For you', 'Articles', 'Papers', 'Videos'].map((t, i) => `<button data-t="${i}" class="${i ? '' : 'on'}">${t}</button>`).join('')}</div>
+    <div class="chips" style="margin:0 0 var(--s5)">${Object.entries(DOMAINS).map(([k, v]) => `<button data-d="${k}" class="${mine.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div><div id="feed" class="grid g3"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`;
+  let tab = 0; const my = S.seq;
+  try { feedCache = feedCache || (await api('feed')); if (gone(my)) return; } catch (e) { if (gone(my)) return; $('#feed').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const draw = () => {
+    let it = feedCache.items;
+    if (tab === 0) it = it.filter((x) => x.tags.some((t) => mine.has(t))); else it = it.filter((x) => x.kind === ['', 'article', 'paper', 'video'][tab]);
+    if (tab && mine.size) it = it.filter((x) => !x.tags.length || x.tags.some((t) => mine.has(t)));
+    $('#feed').innerHTML = it.slice(0, 42).map((x, i) => `<div class="card feed-card">${x.videoId ? `<div class="thumb" style="background-image:url(https://i.ytimg.com/vi/${esc(x.videoId)}/hqdefault.jpg)"></div>` : ''}<span class="eyebrow">${esc(x.source)}${x.date ? ' · ' + new Date(x.date).toLocaleDateString() : ''}</span><h3><a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">${esc(x.title)}</a></h3><p class="small muted" style="margin:0">${esc(x.summary.slice(0, 200))}${x.summary.length > 200 ? '…' : ''}</p><div class="chip-row">${x.tags.slice(0, 3).map((t) => `<span class="tag">${DOMAINS[t]}</span>`).join('')}</div><div class="row" style="margin-top:auto"><button class="btn sm line" data-ins="${i}">${I('spark', 15)}Alan's take</button>${x.videoId ? `<a class="btn sm" href="#/video/${esc(x.videoId)}">${I('play', 15)}Study it</a>` : ''}</div><div class="ins small"></div></div>`).join('') || `<div class="empty"><p>Nothing here for your interests yet. Pick more topics above.</p></div>`;
+    $$('[data-ins]').forEach((b) => b.onclick = async () => { const x = it[+b.dataset.ins]; const box = b.closest('.card').querySelector('.ins'); box.innerHTML = '<span class="typing-dots"><i></i><i></i><i></i></span>'; track('insight', x.link); try { const r = await alan('insight', `Title: ${x.title}\nSource: ${x.source}\nSummary: ${x.summary}\nStudent interests: ${[...mine].map((k) => DOMAINS[k]).join(', ')}`); box.innerHTML = md(r.text); } catch (e) { box.textContent = e.message; } });
+    animate($('#feed'));
+  };
+  $$('[data-t]').forEach((b) => b.onclick = () => { tab = +b.dataset.t; $$('[data-t]').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
+  $$('[data-d]').forEach((b) => b.onclick = async () => { mine.has(b.dataset.d) ? mine.delete(b.dataset.d) : mine.add(b.dataset.d); b.classList.toggle('on'); draw(); S.profile.interests = [...mine]; await sb.from('profiles').update({ interests: [...mine] }).eq('id', S.user.id); });
+  draw();
+}
+
+// ---- Video Lab: transcript parsing and chapter detection ported from the yt-chapters / claude-youtube skills (MIT). ----
+function parseTranscript(raw) {
+  const cues = []; const ts = (s) => { const p = s.replace(',', '.').split(':').map(Number); return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1]; };
+  const re = /(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3})\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3})[^\n]*\n([\s\S]*?)(?=\n\s*\n|$)/g; let m;
+  while ((m = re.exec(raw))) { const t = m[3].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(); if (t && cues[cues.length - 1]?.[2] !== t) cues.push([ts(m[1]), ts(m[2]), t]); }
+  if (cues.length) return cues;
+  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean); let cur = null;
+  for (const l of lines) { const mm = l.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s*(.*)$/); if (mm) { cur = [ts(mm[1]), 0, mm[2]]; cues.push(cur); } else if (cur) cur[2] += ' ' + l; }
+  cues.forEach((c, i) => { c[1] = cues[i + 1]?.[0] ?? c[0] + 5; });
+  return cues;
+}
+function chapters(cues, target = 7) {
+  const STOP = new Set('the a an of for to in on and or is are was were be been with this that it as at by from you your we our they them but so if then than there here what which who how when where why not just really very like about into over out up can could will would should have has had get got make made going one two'.split(' '));
+  const kw = (t) => new Set((t.toLowerCase().match(/[a-z']{4,}/g) || []).filter((w) => !STOP.has(w)));
+  const dur = cues[cues.length - 1][1], cand = [];
+  for (let i = 1; i < cues.length; i++) { const gap = cues[i][0] - cues[i - 1][1]; const kb = kw(cues.slice(Math.max(0, i - 12), i).map((c) => c[2]).join(' ')), ka = kw(cues.slice(i, i + 12).map((c) => c[2]).join(' ')); const u = new Set([...kb, ...ka]); const inter = [...kb].filter((w) => ka.has(w)).length; cand.push([gap * 1.6 + (u.size ? 1 - inter / u.size : 0) * 3.2, cues[i][0]]); }
+  cand.sort((a, b) => b[0] - a[0]); const picked = [0];
+  for (const [, t] of cand) { if (picked.length >= target) break; if (picked.every((p) => Math.abs(t - p) >= Math.max(10, dur / 40)) && dur - t >= 10) picked.push(t); }
+  picked.sort((a, b) => a - b);
+  return picked.map((t, n) => ({ t, text: cues.filter((c) => c[0] >= t && c[0] < (picked[n + 1] ?? dur + 1)).map((c) => c[2]).join(' ') }));
+}
+const mmss = (t) => { t = Math.floor(t); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`; };
+function viewVideo(main, vid = '') {
+  setCtx('video', 'Video Lab', 'The student is in the Video Lab.');
+  main.innerHTML = `${pagehead('Video Lab', 'Study any lecture', 'Paste a YouTube link and its transcript: you get chapters, Alan\'s analysis mapped to your courses, and a quiz.')}
+    <div class="grid g2"><div class="card"><label for="vu" style="margin-top:0">YouTube link</label><div class="row"><input id="vu" placeholder="https://www.youtube.com/watch?v=" value="${vid ? `https://www.youtube.com/watch?v=${esc(vid)}` : ''}" style="flex:1"><button class="btn line" id="vload">Load</button></div><div id="vplayer" style="margin-top:12px"></div></div>
+    <div class="card"><label for="vt" style="margin-top:0">Transcript</label><textarea id="vt" rows="9" placeholder="On YouTube: the three dots under the video, Show transcript, then select all and paste here. Or upload a .vtt or .srt file."></textarea><div class="row" style="margin-top:8px"><input type="file" id="vf" accept=".vtt,.srt,.txt" style="flex:1"><button class="btn" id="vgo">${I('spark', 16)}Analyse with Alan</button></div></div></div>
+    <div id="vout" style="margin-top:22px"></div>`;
+  animate(main);
+  const embed = (id) => { $('#vplayer').innerHTML = `<iframe class="yt" src="https://www.youtube-nocookie.com/embed/${esc(id)}?enablejsapi=1" title="YouTube video" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>`; track('video_open', id); };
+  const idOf = (u) => (u.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([\w-]{11})/) || [])[1] || (/^[\w-]{11}$/.test(u) ? u : null);
+  if (vid) embed(vid);
+  $('#vload').onclick = () => { const id = idOf($('#vu').value.trim()); id ? embed(id) : toast('That does not look like a YouTube link.'); };
+  $('#vf').onchange = async (e) => { const f = e.target.files[0]; if (f) $('#vt').value = await f.text(); };
+  $('#vgo').onclick = async () => {
+    const raw = $('#vt').value.trim(); if (raw.length < 200) return toast('Paste the transcript first, at least a few lines.');
+    const cues = parseTranscript(raw); const id = idOf($('#vu').value.trim());
+    const ch = cues.length >= 6 ? chapters(cues) : [];
+    const text = cues.length ? cues.map((c) => `[${mmss(c[0])}] ${c[2]}`).join('\n') : raw;
+    setCtx(`video:${id || 'pasted'}`, 'Video transcript', `Video transcript:\n${text}`.slice(0, 20000));
+    $('#vout').innerHTML = `<div class="grid g2"><div class="card"><h3 class="h3">Chapters</h3>${ch.length ? ch.map((c) => `<button class="list-row" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left" data-seek="${Math.floor(c.t)}"><b style="min-width:60px">${mmss(c.t)}</b><span class="small muted">${esc(c.text.slice(0, 110))}…</span></button>`).join('') : '<p class="muted small">Paste a transcript with timestamps to get chapters.</p>'}</div><div class="card"><h3 class="h3">Alan's analysis</h3><div id="van"><span class="typing-dots"><i></i><i></i><i></i></span></div></div></div><h2 class="h2" style="margin-top:var(--s6)">Quiz on this video</h2><div id="vq"><div class="skeleton"></div></div>`;
+    $$('[data-seek]').forEach((d) => d.onclick = () => { if (id) $('#vplayer').innerHTML = `<iframe class="yt" src="https://www.youtube-nocookie.com/embed/${esc(id)}?start=${d.dataset.seek}&autoplay=1" title="YouTube video" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`; });
+    track('video_analyze', id);
+    const course = ALL_MODULES.map((m) => `${m.id}: ${m.title}`).join('\n');
+    alan('chat', `Video transcript (timestamps in brackets):\n${text.slice(0, 16000)}\n\nCourse modules:\n${course}`, { messages: [{ role: 'user', content: 'Analyse this lecture for me: 1) a 5-sentence summary, 2) the key concepts with the timestamp where each is explained, 3) which of our course modules (give their ids and titles) it connects to, 4) anything it gets wrong or oversimplifies, 5) what to study next.' }] })
+      .then((r) => { $('#van').innerHTML = md(r.text); }).catch((e) => { $('#van').textContent = e.message; });
+    alan('quiz', text.slice(0, 12000), { n: 5 }).then((r) => { const qs = (r.data.questions || []).filter((q) => q.options?.[q.answer] !== undefined); $('#vq').innerHTML = quizHTML(qs, 'vq'); bindQuiz(main, qs, 'vq', (s, t) => sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: `video:${id || 'pasted'}`, kind: 'video', score: s, total: t })); }).catch((e) => { $('#vq').textContent = e.message; });
+  };
+}
+
+function viewLab(main) {
+  const starter = '# Free coding space. Python runs right in your browser.\nimport numpy as np\n\ndef sigmoid(z):\n    return 1 / (1 + np.exp(-z))\n\nfor z in [-4, -1, 0, 1, 4]:\n    print(z, round(float(sigmoid(z)), 3))\n';
+  setCtx('lab', 'Code Lab', '');
+  main.innerHTML = `${pagehead('Code Lab', 'Write and run Python', 'numpy, pandas and scikit-learn load automatically when you import them. The first run takes a few seconds.')}
+    <div class="lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>scratch.py<span style="margin-left:auto">saved in this browser</span></div><textarea class="editor" id="code" spellcheck="false" style="min-height:380px" aria-label="Python code">${esc(starter)}</textarea>
+    <div class="actions"><button class="btn amber sm" id="run">${I('play', 16)}Run</button><button class="btn sm" style="background:var(--night-2)" id="stuck">Ask Alan about my code</button><button class="btn sm ghost" style="color:var(--night-muted)" id="reset">Reset</button></div><div class="out" id="out" aria-live="polite">Output appears here.</div></div>`;
+  animate(main);
+  const code = $('#code');
+  try { const v = localStorage.getItem('lab'); if (v) code.value = v; } catch { /* storage unavailable */ }
+  code.onkeydown = (e) => { if (e.key === 'Tab') { e.preventDefault(); code.setRangeText('    ', code.selectionStart, code.selectionEnd, 'end'); } };
+  code.oninput = () => { try { localStorage.setItem('lab', code.value); } catch { /* ignore */ } };
+  $('#reset').onclick = () => { code.value = starter; code.oninput(); };
+  $('#run').onclick = async () => { const out = $('#out'); const { runPython } = await import('/js/py.js'); $('#run').disabled = true; const r = await runPython(code.value, { onStatus: (s) => (out.textContent = s), timeout: 20000, packages: true }); $('#run').disabled = false; out.textContent = r.out || '(no output)'; out.className = `out ${r.ok ? '' : 'err'}`; S.lastRun = r; track('lab_run', null, { ok: r.ok }); };
+  $('#stuck').onclick = () => { setCtx('lab', 'Code Lab', `STUDENT CODE:\n${code.value}\n\nLAST OUTPUT:\n${S.lastRun?.out || '(not run yet)'}`); openAlan('Review my code: is it correct, what would you improve, and explain any error.', 'stuck'); };
+}
+
+async function viewProgress(main) {
+  setCtx('progress', 'My progress', '');
+  const my = S.seq;
+  main.innerHTML = `${pagehead('Progress', 'Everything you have studied')}
+    <div class="kv card flat" style="grid-template-columns:repeat(4,minmax(0,1fr))" id="kpis"><div><div class="num" id="pst">0</div><div class="muted small">Day streak</div></div><div><div class="num" id="ptoday">0<small>min</small></div><div class="muted small">Today</div></div><div><div class="num" id="pweek">0<small>h</small></div><div class="muted small">This week</div></div><div><div class="num" id="pqa">0<small>%</small></div><div class="muted small">Quiz average</div></div></div>
+    <div class="card" style="margin-top:var(--s5)"><div class="row between"><h3 class="h3" style="margin:0">Study time, last 14 days</h3><span class="muted small">Active minutes only</span></div><div class="weekbars" id="days" style="height:140px;margin-top:16px"></div></div>
+    <div class="grid g2" style="margin-top:var(--s5)"><div class="card"><h3 class="h3">Tracks</h3>${COURSES.map((c) => { const p = courseProgress(c.id); return `<div style="margin:16px 0"><div class="row between"><span>${esc(c.title)}</span><span class="small muted">${p.done} of ${p.total}</span></div><div class="bar accent" style="margin-top:8px"><i style="--w:${p.pct}%"></i></div></div>`; }).join('')}</div>
+    <div class="card"><h3 class="h3">Reading</h3><div id="preads" class="small"><div class="skeleton"></div></div></div></div>
+    <div class="card" style="margin-top:var(--s5)"><h3 class="h3">Recent quizzes and exercises</h3><table class="data"><thead><tr><th>Type</th><th>What</th><th>Score</th></tr></thead><tbody id="pq"><tr><td colspan="3"><div class="skeleton"></div></td></tr></tbody></table></div>`;
+  animate(main);
+  const [act, { data: qa }, { data: rd }] = await Promise.all([activity(), sb.from('quiz_attempts').select('*').eq('user_id', S.user.id).order('created_at', { ascending: false }).limit(30), sb.from('reading').select('*').eq('user_id', S.user.id).order('updated_at', { ascending: false })]);
+  if (gone(my)) return;
+  setCount('#pst', act.streak); setCount('#ptoday', Math.round(act.today / 60), 'min'); setCount('#pweek', (act.week / 3600).toFixed(1), 'h');
+  const scored = (qa || []).filter((q) => q.total && q.kind !== 'practice'); setCount('#pqa', scored.length ? Math.round((scored.reduce((s, q) => s + q.score / q.total, 0) / scored.length) * 100) : 0, '%');
+  $('#days').innerHTML = weekbars(act.last14); requestAnimationFrame(() => $('#days').classList.add('in'));
+  const name = (ref) => moduleById(ref)?.title || LIBRARY.find((b) => `arxiv:${b.arxiv}` === ref)?.title || (ref.startsWith('proj-') ? `Project step ${ref.split(':')[1]}` : ref);
+  $('#pq').innerHTML = (qa || []).map((q) => `<tr><td><span class="tag">${esc(q.kind)}</span></td><td>${esc(name(q.ref))}</td><td><b>${q.score}/${q.total}</b></td></tr>`).join('') || '<tr><td colspan="3" class="muted">No quizzes yet.</td></tr>';
+  $('#preads').innerHTML = (rd || []).map((r) => { const b = LIBRARY.find((x) => `arxiv:${x.arxiv}` === r.doc_id); const pct = r.total_pages ? Math.round((r.pages_read.length / r.total_pages) * 100) : 0; return `<a class="list-row" href="#/read/${esc(r.doc_id)}"><div class="grow"><div class="t">${esc(b?.title || 'Uploaded document')}</div><div class="bar static" style="margin:8px 0"><i style="--w:${pct}%"></i></div><div class="muted">${r.pages_read.length} of ${r.total_pages || '?'} pages · at page ${r.page}</div></div></a>`; }).join('') || '<p class="muted">Nothing read yet.</p>';
+}
+
+function viewProfile(main) {
+  setCtx('general', 'Profile', '');
+  const mine = new Set(S.profile.interests || []);
+  main.innerHTML = `${pagehead('Account', 'Profile and preferences')}<div class="grid g2"><div class="card pad-lg"><label for="dn" style="margin-top:0">Display name</label><input id="dn" value="${esc(S.profile.display_name)}"><label for="lv">Explain things to me at this level</label><select id="lv">${['beginner', 'intermediate', 'advanced', 'expert'].map((l) => `<option ${l === levelOf() ? 'selected' : ''}>${l}</option>`).join('')}</select><label>Interests</label><div class="chips">${Object.entries(DOMAINS).map(([k, v]) => `<button type="button" data-d="${k}" class="${mine.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div><div class="row" style="margin-top:20px"><button class="btn" id="save">Save</button></div></div>
+    <div class="card pad-lg"><h3 class="h3">Install on your phone</h3><p class="small muted">Android (Chrome): menu, then <b>Install app</b>. iPhone (Safari): Share, then <b>Add to Home Screen</b>.</p><h3 class="h3" style="margin-top:22px">Privacy</h3><p class="small muted">We record study time (active minutes only, paused when you're idle), lessons and pages you read, quiz results and your conversations with Alan, to show your progress and personalise help. Your school admin can see a progress summary. Alan's answers are generated by an AI model and can be wrong; check important facts against your reading list.</p><button class="btn line" id="out">${I('logout', 16)}Sign out</button></div></div>`;
+  animate(main);
+  $$('[data-d]').forEach((b) => b.onclick = () => { mine.has(b.dataset.d) ? mine.delete(b.dataset.d) : mine.add(b.dataset.d); b.classList.toggle('on'); });
+  $('#save').onclick = async () => { const upd = { display_name: $('#dn').value.trim().slice(0, 60), level: $('#lv').value, interests: [...mine] }; const { error } = await sb.from('profiles').update(upd).eq('id', S.user.id); if (error) return toast(error.message); Object.assign(S.profile, upd); toast('Saved.'); };
+  $('#out').onclick = async () => { await flush(); await sb.auth.signOut(); location.hash = '#/'; location.reload(); };
+}
+
+async function viewAdmin(main) {
+  if (S.profile.role !== 'admin') return viewNotFound(main);
+  main.innerHTML = `${pagehead('School', 'Every student at a glance')}<div class="card" style="overflow:auto"><table class="data" id="tbl"><caption class="sr">Students</caption><thead><tr>${['Student', 'Joined', 'Lessons done', 'Active time', 'Quiz average', 'Last seen'].map((h) => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody><tr><td colspan="6"><div class="skeleton"></div></td></tr></tbody></table></div>`;
+  const { data, error } = await sb.from('student_overview').select('*').order('last_seen', { ascending: false, nullsFirst: false });
+  $('#tbl tbody').innerHTML = error ? `<tr><td colspan="6" class="err">${esc(error.message)}</td></tr>` : data.map((s) => `<tr>${[`<b>${esc(s.display_name)}</b><div class="muted small">@${esc(s.username)}</div>`, new Date(s.created_at).toLocaleDateString(), s.lessons_done, fmtMin(s.active_seconds || 0), s.avg_quiz != null ? `${s.avg_quiz}%` : '–', s.last_seen ? new Date(s.last_seen).toLocaleString() : 'never'].map((v) => `<td>${v}</td>`).join('')}</tr>`).join('');
+}
+
+function viewNotFound(main) { main.innerHTML = `<div class="empty"><h2 class="h1">Page not found</h2><a class="btn" href="#/home">Go home</a></div>`; }
+
+// ---------- router ----------
+async function route() {
+  const root = $('#app'); const [, name = 'home', arg] = location.hash.match(/^#\/([\w-]+)\/?(.*)$/) || [];
+  if (!S.user) { if (!$('.hero', root)) viewLanding(root); else if (name === 'login') authSheet('in'); else if (name === 'signup') authSheet('up'); return; }
+  const main = shell(root); const my = ++S.seq;
+  const tab = { course: 'courses', lesson: 'courses', read: 'library', project: 'projects' }[name] || name;
+  $$('[data-r]').forEach((a) => a.classList.toggle('on', a.dataset.r === tab));
+  document.onkeydown = null; $('#panel')?.classList.remove('open'); $('#readprog').style.width = '0';
+  track('page_view', `#/${name}${arg ? '/' + arg : ''}`);
+  const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin };
+  let a; try { a = decodeURIComponent(arg || ''); } catch { a = null; }
+  main.classList.remove('page-in'); void main.offsetWidth; main.classList.add('page-in');
+  scrollTo({ top: 0 });
+  await (a === null ? viewNotFound : views[name] || viewNotFound)(main, a);
+  if (gone(my)) return;
+  main.focus({ preventScroll: true });
+}
+addEventListener('hashchange', route);
+
+(async function boot() {
+  if (!CFG.supabaseUrl) { $('#app').innerHTML = '<div class="empty"><h2>Not configured</h2><p>Create config.js with your Supabase URL and anon key (see README).</p></div>'; return; }
+  const { data: { session } } = await sb.auth.getSession();
+  if (session) { S.user = session.user; await loadProfile(); if (!S.profile) { await sb.auth.signOut(); S.user = null; } }
+  sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT' && S.user) { S.user = null; location.hash = '#/'; location.reload(); } });
+  if (S.user && (!location.hash || ['#/', '#/login', '#/signup'].includes(location.hash))) location.hash = '#/home';
+  else route();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+})();
