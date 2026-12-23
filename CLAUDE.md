@@ -158,7 +158,7 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
-- 2026-12-23 (v19, quiz options): the review found the right option was usually the longest. About 300 of the 594 quiz and check questions in
+- 2026-12-23 (v19, quiz options): the review found the right option was usually the longest. 322 of the 594 quiz and check questions in
   the 50 hand-written lessons were rewritten so wrong options are real student mistakes of the same length; the right option is now strictly
   the longest in 75 of 594 (13%, below the 25% of chance) and strictly the shortest in 117 (20%). tests/check.mjs fails if a lesson has the
   right option longest in over 60% of its questions, or over 30% overall.
