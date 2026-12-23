@@ -55,6 +55,12 @@ function glide(seg) {
   new MutationObserver(() => place(false)).observe(seg, { subtree: true, attributes: true, attributeFilter: ['class'] });
   new ResizeObserver(() => place(true)).observe(seg); place(true);
 }
+// Screen readers hear which filter or tab button is selected: aria-pressed (or aria-selected for role=tab) follows the "on" class.
+const syncPressed = (b) => { if (b.closest('.seg-ghost')) return; b.setAttribute(b.getAttribute('role') === 'tab' ? 'aria-selected' : 'aria-pressed', b.classList.contains('on')); };
+new MutationObserver((ms) => ms.forEach((m) => {
+  if (m.type === 'attributes') { if (m.target.matches?.('.seg > button, .chips > button')) syncPressed(m.target); }
+  else m.addedNodes.forEach((n) => n.querySelectorAll?.('.seg > button, .chips > button').forEach(syncPressed));
+})).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
 // Skeleton handoff: when a view swaps its skeleton for real content, the content fades up in place instead of popping in.
 function watchMain(main) {
   let hadSkel = false;
@@ -309,19 +315,52 @@ function shell(root) {
 }
 function accountMenu() {
   const m = modal(`<div class="row between"><div><div class="eyebrow">Signed in as</div><h3 class="h2" style="margin:6px 0 0">${esc(S.profile.display_name || S.profile.username)}</h3><div class="muted small">@${esc(S.profile.username)}</div></div><span class="avatar" style="width:52px;height:52px;font-size:1rem">${esc(initials())}</span></div>
-    <div style="margin-top:18px">${[['profile', 'profile', 'Profile and preferences'], ['progress', 'progress', 'My progress'], ['projects', 'trophy', 'Projects'], ['news', 'insights', 'Insights: articles and videos'], ['video', 'video', 'Video Lab'], ...(S.profile.role === 'admin' ? [['admin', 'school', 'School overview']] : [])].map(([r, i, t]) => `<a class="list-row" href="#/${r}" data-close>${I(i)}<span class="grow t">${t}</span>${I('chevron')}</a>`).join('')}
+    <div style="margin-top:18px">${[['profile', 'profile', 'Profile and preferences'], ['progress', 'progress', 'My progress'], ['projects', 'trophy', 'Projects'], ['news', 'insights', 'Insights: articles and videos'], ['video', 'video', 'Video Lab'], ...(S.profile.role === 'admin' ? [['admin', 'school', 'School overview'], ['access', 'lock', 'Book access and requests']] : [])].map(([r, i, t]) => `<a class="list-row" href="#/${r}" data-close>${I(i)}<span class="grow t">${t}</span>${I('chevron')}</a>`).join('')}
     <button class="list-row" id="finish" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left">${I('list')}<span class="grow t">Finish session and take the quiz</span>${I('chevron')}</button>
     <button class="list-row" id="signout" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;cursor:pointer;text-align:left">${I('logout')}<span class="grow t">Sign out</span></button></div>`, false, $('#me'));
   $$('[data-close]', m).forEach((a) => a.onclick = () => m.close());
   $('#finish', m).onclick = () => { m.close(); sessionQuiz(); };
   $('#signout', m).onclick = signOut;
 }
+// Book access. Shared books are "open" (free editions) or "restricted" (commercial): a restricted book is listed and
+// searchable for everyone, but opens only for its uploader, admins and the people an admin allowed (book_grants).
+// Students ask through requestSheet(); the admin answers on #/access with an optional note the student sees.
+async function loadAccess() {
+  const [{ data: g }, { data: r }] = await Promise.all([sb.from('book_grants').select('item_id').eq('user_id', S.user.id), sb.from('book_requests').select('*').eq('user_id', S.user.id).order('created_at', { ascending: false })]);
+  return { grants: new Set((g || []).map((x) => x.item_id)), reqs: r || [] };
+}
+const canRead = (u, acc) => u.owner === S.user.id || S.profile.role === 'admin' || u.access !== 'restricted' || acc.grants.has(u.id);
+const reqState = (u, acc) => acc.reqs.find((r) => r.item_id === u.id);
+const shortDate = (d) => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+function requestSheet(u, acc, after) {
+  const last = reqState(u, acc);
+  const pending = last?.status === 'pending';
+  const answer = last && last.status !== 'pending' ? `<div class="callout ${last.status === 'approved' ? 'good' : ''}" style="margin:0"><b>${last.status === 'approved' ? 'Approved' : 'Declined'}</b> on ${shortDate(last.decided_at || last.created_at)}${last.note ? `<p style="margin:6px 0 0">“${esc(last.note)}”</p>` : ''}</div>` : '';
+  const m = modal(`<h2 class="h2" style="margin-top:0">${I('lock', 20)} Ask to read this book</h2>
+    <p style="margin:0 0 4px"><b>${esc(u.title)}</b></p>
+    <p class="muted small" style="margin:0 0 var(--s4)">This is a commercial book in the school library. The head of school decides who may read it; once allowed, it opens here like any other book.</p>
+    ${answer}
+    ${pending ? `<p class="callout" style="margin:0">Request sent on ${shortDate(last.created_at)}. The answer, with any note, will show here and on the book.</p><div class="row" style="margin-top:var(--s4);justify-content:flex-end"><button class="btn line" data-close>Close</button></div>`
+      : `<label class="small" for="rqm" style="display:block;margin:var(--s4) 0 6px">Why do you want to read it? <span class="muted">(optional)</span></label><textarea id="rqm" rows="3" maxlength="500" placeholder="For example: I'm on the Deep Learning track and want chapter 10 for the RNN lesson."></textarea>
+      <p class="small" id="rqerr" role="alert" style="color:var(--bad);min-height:1em;margin:6px 0 0"></p>
+      <div class="row" style="margin-top:var(--s3);justify-content:flex-end;gap:8px"><button class="btn line" data-close>Cancel</button><button class="btn" id="rqgo">${I('send', 16)}${last ? 'Ask again' : 'Send request'}</button></div>`}`);
+  $$('[data-close]', m).forEach((b) => b.onclick = () => m.close());
+  const go = $('#rqgo', m); if (!go) return;
+  go.onclick = async () => {
+    busy(go, true);
+    const { data, error } = await sb.from('book_requests').insert({ item_id: u.id, user_id: S.user.id, message: $('#rqm', m).value.trim().slice(0, 500) || null }).select().single();
+    busy(go, false);
+    if (error) { $('#rqerr', m).textContent = /duplicate|unique/i.test(error.message) ? 'You already asked for this book; wait for the answer.' : `Not sent: ${error.message}`; return; }
+    acc.reqs.unshift(data); m.close(); toast('Request sent to the head of school.'); after?.();
+  };
+}
 // Book identity: "Title — authors (edition)" → normalised full title, plus the main title before ':' when it is long enough to be specific.
 const bkeys = (t) => { const k = t.split(' — ')[0].toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9:]+/g, ' ').trim(); const full = k.replace(/[\s:]+/g, ' ').trim(), head = k.split(':')[0].trim(); return head !== full && head.split(' ').length >= 4 ? [full, head] : [full]; };
 const notUploaded = (ups) => { const keys = new Set((ups || []).filter((u) => u.is_public).flatMap((u) => bkeys(u.title))); return (b) => !bkeys(b.title).some((k) => keys.has(k)); };
 const flat = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
-async function searchSheet() {
-  const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, books, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true, $('#search'));
+async function searchSheet(e) {
+  const from = e instanceof Event ? e.currentTarget : null; // the / key opens search at once, with no animation
+  const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, books, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true, from);
   const { data: ups } = await sb.from('library_items').select('id,title,kind,course,level,is_public');
   const items = [...(ups || []).map((u) => ({ t: u.title, s: `${u.is_public ? 'School library' : 'My shelf'} · ${courseById(u.course)?.title || ''} · ${u.kind === 'article' ? 'notes' : u.kind}`, h: `#/read/up:${u.id}`, i: u.kind === 'book' ? 'book' : 'file' })), ...BOOKS.filter(notUploaded(ups)).map((b) => ({ t: b.title, s: `Book · ${b.by} · ${courseById(b.course)?.title || ''}`, h: b.access === 'free' && b.url ? b.url : '#/library/books', x: b.access === 'free' && b.url, i: 'book' })), ...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...PROJECTS.map((p) => ({ t: p.title, s: `Project · ${p.level} · ${p.skills.slice(0, 4).join(', ')}`, h: `#/project/${p.slug}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
   const draw = (q) => { const w = flat(q).split(' ').filter(Boolean); const r = items.filter((x) => { const h = flat(`${x.t} ${x.s}`); return w.every((k) => h.includes(k)); }).slice(0, 40); $('#qr', m).innerHTML = r.map((x) => `<a class="list-row" href="${esc(x.h)}"${x.x ? ' target="_blank" rel="noopener"' : ''}>${I(x.i)}<div class="grow"><div class="t">${esc(x.t)}</div><div class="muted small">${esc(x.s.slice(0, 120))}</div></div></a>`).join('') || '<p class="muted">No matches.</p>'; $$('a', m).forEach((a) => a.onclick = () => m.close()); };
@@ -333,7 +372,7 @@ function pagehead(eyebrow, title, sub = '', right = '') {
 
 // ---------- Alan panel ----------
 let chat = { id: null, key: null, messages: [] };
-function setCtx(key, label, text) { S.ctx = { key, label, text }; const c = $('#pctx'); if (c) c.textContent = `Looking at: ${label}`; }
+function setCtx(key, label, text, priv = null) { S.ctx = { key, label, text, priv }; const c = $('#pctx'); if (c) c.textContent = `Looking at: ${label}`; }
 async function loadChat() {
   if (chat.key === S.ctx.key) return;
   chat = { id: null, key: S.ctx.key, messages: [] };
@@ -344,17 +383,21 @@ async function loadChat() {
 }
 function drawChat() {
   const box = $('#msgs'); if (!box) return;
-  box.innerHTML = chat.messages.length ? chat.messages.map((m) => `<div class="msg ${m.role}">${m.role === 'user' ? esc(m.content) : md(m.content)}${m.sources?.length ? `<div class="srcs"><b>From the books</b>${m.sources.map((x) => `<a href="${esc(/^https?:\/\//.test(x.url) ? x.url : '#')}" target="_blank" rel="noopener noreferrer">${esc(x.title)}: ${esc(x.chapter)}${x.section && x.section !== x.chapter ? `, ${esc(x.section)}` : ''}</a>`).join('')}</div>` : ''}</div>`).join('')
+  box.innerHTML = chat.messages.length ? chat.messages.map((m, i, all) => `<div class="msg ${m.role}${i === all.length - 1 ? ' new' : ''}">${m.role === 'user' ? esc(m.content) : md(m.content)}${m.sources?.length ? `<div class="srcs"><b>From the books</b>${m.sources.map((x) => `<a href="${esc(/^https?:\/\//.test(x.url) ? x.url : '#')}" target="_blank" rel="noopener noreferrer">${esc(x.title)}: ${esc(x.chapter)}${x.section && x.section !== x.chapter ? `, ${esc(x.section)}` : ''}</a>`).join('')}</div>` : ''}${m.note ? `<div class="srcs">${esc(m.note)}</div>` : ''}</div>`).join('')
     : `<div class="msg assistant"><p>Hello ${esc(S.profile?.display_name || '')}. I'm Alan. I can see what you're studying (${esc(S.ctx.label)}). Ask me to explain something, help when you're stuck, or quiz you.</p></div>`;
   box.scrollTop = box.scrollHeight;
 }
 async function ask(text, mode = 'chat') {
-  const c = chat, key = S.ctx.key, ctxText = typeof S.ctx.text === 'function' ? S.ctx.text() : S.ctx.text; // editors pass a function, so Alan gets the code as it is now
+  const c = chat, key = S.ctx.key;
+  // A private upload's text goes to the AI only after the student said yes for that document ("No, just let me read" holds everywhere).
+  let said = null; try { said = S.ctx.priv && localStorage.getItem(S.ctx.priv); } catch {}
+  const held = !!S.ctx.priv && said !== 'yes';
+  const ctxText = held ? `The student is reading "${S.ctx.label}". They chose not to send this document's text to the AI, so answer from general knowledge and say you cannot see the page.` : typeof S.ctx.text === 'function' ? S.ctx.text() : S.ctx.text; // editors pass a function, so Alan gets the code as it is now
   c.messages.push({ role: 'user', content: text }); drawChat();
   const box = $('#msgs'); box.insertAdjacentHTML('beforeend', '<div class="msg assistant" id="typing"><span class="typing-dots"><i></i><i></i><i></i></span></div>'); box.scrollTop = box.scrollHeight;
   track('alan_ask', S.ctx.key, { mode });
   let failed = false;
-  try { const r = await alan(mode, ctxText, { messages: c.messages.map(({ role, content }) => ({ role, content })) }); c.messages.push({ role: 'assistant', content: r.text, ...(r.sources?.length ? { sources: r.sources } : {}) }); }
+  try { const r = await alan(mode, ctxText, { messages: c.messages.map(({ role, content }) => ({ role, content })) }); c.messages.push({ role: 'assistant', content: r.text, ...(r.sources?.length ? { sources: r.sources } : {}), ...(r.note ? { note: r.note } : {}) }); }
   catch (e) { failed = true; c.messages.push({ role: 'assistant', content: `Sorry, that didn't work: ${e.message}` }); }
   await loadMath();
   $('#typing')?.remove(); if (chat === c) drawChat();
@@ -558,7 +601,7 @@ async function viewLesson(main, id) {
         : `<label for="ans">Your answer</label><textarea id="ans" rows="8" placeholder="Write your answer"></textarea>${L.practice.rubric?.length ? `<p class="small muted">Alan grades against: ${L.practice.rubric.map(esc).join('; ')}</p>` : ''}<div class="row" style="margin-top:10px"><button class="btn" id="grade">Grade with Alan</button></div><div id="gres" style="margin-top:10px"></div>`}` });
   steps.push({ k: 'quiz', t: 'Lesson quiz', min: 5, html: `<h2 class="h2" id="quiz">Lesson quiz</h2><p class="muted">Score 60% or more to complete the lesson.</p><div id="lq">${quizHTML(L.quiz, 'lq')}</div><div id="lqres" style="margin-top:12px"></div>
       ${L.reading?.length ? `<h2 class="h2" style="margin-top:var(--s7)">Further reading</h2><div class="reading-list">${L.reading.map((r) => `<div><b>${esc(r.title)}</b><span class="muted"> · ${esc(r.by || '')}</span><div class="small" style="color:var(--ink-2)">${esc(r.note || '')}</div></div>`).join('')}</div>` : ''}
-      ${L.keyPoints?.length ? `<div class="card kp-mobile" style="margin-top:var(--s6)"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
+      ${L.keyPoints?.length && !(GLANCE[id] || L.definition) ? `<div class="card kp-mobile" style="margin-top:var(--s6)"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
       <div class="row" style="margin-top:var(--s6)">${nextLink(id)}</div>` });
   const N = steps.length;
   main.innerHTML = `<div class="lesson-shell" style="--tc:var(--t-${c.id})">
@@ -576,11 +619,13 @@ async function viewLesson(main, id) {
       ${steps.map((x, i) => `<div class="step" data-step="${i}" tabindex="-1" hidden>${x.html}<nav class="step-nav" aria-label="Lesson parts">${i ? `<button class="btn line" data-go="${i - 1}">${I('arrowLeft', 16)}Back</button>` : '<span></span>'}${i < N - 1 ? `<button class="btn" data-go="${i + 1}">Next<span class="nt">: ${esc(steps[i + 1].t)}</span>${I('arrow', 16)}</button>` : ''}</nav></div>`).join('')}
     </article>
     <aside class="aside"><div class="card"><div class="eyebrow">Your progress</div><div class="num" id="readpct" style="margin:10px 0 6px">0<small>%</small></div><div class="bar accent static"><i id="readbar" style="--w:0%"></i></div><p class="muted small" style="margin:10px 0 0" id="readtxt">Part 1 of ${N}</p></div>
-      ${L.keyPoints?.length ? `<div class="card"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
+      ${L.keyPoints?.length && !(GLANCE[id] || L.definition) ? `<div class="card"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
       <div class="card panel-dark" style="border:0"><div class="eyebrow">Stuck?</div><p style="margin:8px 0 14px;color:var(--night-muted);font-size:.92rem">Alan has read this lesson and can explain any paragraph a second way.</p><button class="btn amber sm" id="askside">Ask about this lesson</button></div></aside></div>`;
   const stepKey = `lstep:${S.user.id}:${id}`;
   const seen = new Set(); let cur = 0; try { cur = Math.min(N - 1, Math.max(0, +localStorage.getItem(stepKey) || 0)); } catch {}
-  const show = (n, scroll = true) => {
+  // Browser Back moves one part back inside a lesson: every part change is a history entry with the part number in its state.
+  const show = (n, scroll = true, push = true) => {
+    if (push && n !== cur) history.pushState({ part: n }, ''); else history.replaceState({ part: n }, '');
     cur = n; seen.add(n); $('#readpct').innerHTML = `${Math.round((seen.size / N) * 100)}<small>%</small>`; $('#readbar').style.setProperty('--w', `${(seen.size / N) * 100}%`); $('#readtxt').textContent = `Part ${n + 1} of ${N} · ${seen.size} opened`;
     $$('.step', main).forEach((e) => { e.hidden = +e.dataset.step !== n; }); $('#intro').hidden = n > 0;
     $('#stepname').textContent = `Part ${n + 1} of ${N} · ${steps[n].t}`;
@@ -608,7 +653,8 @@ async function viewLesson(main, id) {
   const lessonCtx = () => setCtx(`lesson:${id}`, `Lesson: ${m.title}, part ${cur + 1}`, () => `LESSON: ${m.title} (${c.title}, level ${m.level})\nPARTS: ${steps.map((x, i) => `${i + 1}. ${x.t}`).join('; ')}\n\nThe student is on part ${cur + 1}: "${steps[cur].t}". "This" or "here" means this part. Answer from it; if the question is about another part, say which one.\n\nTEXT OF PART ${cur + 1}:\n${partText(steps[cur].k)}`.slice(0, 9000));
   lessonCtx();
   for (let i = 0; i < cur; i++) seen.add(i);
-  show(cur, false);
+  show(cur, false, false);
+  window.onpopstate = (e) => { if (Number.isInteger(e.state?.part) && location.hash === `#/lesson/${id}` && !gone(my)) show(e.state.part, true, false); };
   if (L.visual) mountVisual($('#vis'), L.visual);
   L.sections.forEach((s, i) => s.check && bindQuiz(main, [s.check], `c${i}`, (sc) => track('section_check', id, { i, correct: sc === 1 })));
   $$('[data-ex]').forEach((b) => b.onclick = () => { const s = L.sections[+b.dataset.ex]; openAlan(`Explain "${s.h}" in a different way, with a new analogy and a small numeric example.`, 'explain'); });
@@ -631,7 +677,7 @@ async function viewLesson(main, id) {
   else $('#grade').onclick = async () => {
     const a = $('#ans').value.trim(); if (a.length < 20) return toast('Write a bit more first, at least a couple of sentences.');
     busy($('#grade'), true); $('#gres').innerHTML = '<div class="skeleton" style="min-height:60px"></div>';
-    try { const r = await alan('grade', `QUESTION:\n${L.practice.prompt}\n${L.practice.rubric ? `\nRUBRIC:\n- ${L.practice.rubric.join('\n- ')}\n` : ''}\nLESSON:\n${allText.slice(0, 8000)}\n\nSTUDENT ANSWER:\n${a}`); const d = r.data; d.score = Math.max(0, Math.min(100, Math.round(Number(d.score)) || 0)); $('#gres').innerHTML = `<div class="result-card"><span class="num" style="font-size:2.4rem;color:var(--night-text)">${d.score}<small>/ 100</small></span><p style="margin-top:8px;color:var(--night-muted)">${esc(d.feedback)}</p></div>`; await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: id, kind: 'practice', score: d.score, total: 100, details: { answer: a.slice(0, 4000) } }); }
+    try { const r = await alan('grade', `QUESTION:\n${L.practice.prompt}\n${L.practice.rubric ? `\nRUBRIC:\n- ${L.practice.rubric.join('\n- ')}\n` : ''}\nLESSON:\n${L.sections.map((x) => `## ${x.h}\n${x.md}`).join('\n\n').slice(0, 8000)}\n\nSTUDENT ANSWER:\n${a}`); const d = r.data; d.score = Math.max(0, Math.min(100, Math.round(Number(d.score)) || 0)); $('#gres').innerHTML = `<div class="result-card"><span class="num" style="font-size:2.4rem;color:var(--night-text)">${d.score}<small>/ 100</small></span><p style="margin-top:8px;color:var(--night-muted)">${esc(d.feedback)}</p></div>`; await sb.from('quiz_attempts').insert({ user_id: S.user.id, ref: id, kind: 'practice', score: d.score, total: 100, details: { answer: a.slice(0, 4000) } }); }
     catch (e) { $('#gres').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
     busy($('#grade'), false);
   };
@@ -696,7 +742,7 @@ async function viewProject(main, cid) {
   const key = (k) => `proj:${P.id}:${k}`;
   await loadCode(P.steps.map((_, k) => `${P.id}:${k + 1}`)).catch(() => {}); if (gone(my)) return;
   const saved = (k) => getCode(`${P.id}:${k}`) ?? (() => { try { return localStorage.getItem(key(k)); } catch { return null; } })();
-  main.innerHTML = `<div class="course-hero panel-dark" style="--tc:var(--t-${id})"><div class="txt"><a class="link small" href="#/projects" style="color:var(--night-muted)">${I('arrowLeft', 16)} All projects</a><div class="eyebrow">${esc(c.title)} · ${esc(P.level || 'Intermediate')} · ${esc(P.domain)} · about ${Math.round(P.minutes / 60 * 10) / 10} h</div><h1 class="display" style="font-size:clamp(2.2rem,4.4vw,3.6rem);color:var(--night-text)">${esc(P.title)}</h1>
+  main.innerHTML = `<div class="course-hero panel-dark" style="--tc:var(--t-${P.course})"><div class="txt"><a class="link small" href="#/projects" style="color:var(--night-muted)">${I('arrowLeft', 16)} All projects</a><div class="eyebrow">${esc(c.title)} · ${esc(P.level || 'Intermediate')} · ${esc(P.domain)} · about ${Math.round(P.minutes / 60 * 10) / 10} h</div><h1 class="display" style="font-size:clamp(2.2rem,4.4vw,3.6rem);color:var(--night-text)">${esc(P.title)}</h1>
       <div class="row"><span class="num" style="font-size:2.6rem;color:var(--night-text)" id="pdone">${P.steps.filter((_, k) => st(k + 1)).length}<small>/ ${P.steps.length} steps</small></span></div></div><div class="art" style="background-image:url(${COVER(P.course)})"></div></div>
     <div class="lesson-shell proj"><article class="article" style="max-width:820px">
       ${P.trend || P.skills?.length ? `<div class="grid g2" style="margin-bottom:var(--s6)">${P.trend ? `<div class="card"><div class="eyebrow">Why companies build this</div><p style="margin:10px 0 0;color:var(--ink-2)">${esc(P.trend)}</p>${P.roles?.length ? `<p class="small muted" style="margin:10px 0 0">Roles that do this work: ${esc(P.roles.join(', '))}</p>` : ''}</div>` : ''}${P.skills?.length ? `<div class="card"><div class="eyebrow">Skills you practise</div><div class="chip-row" style="margin-top:12px">${P.skills.map((k) => `<span class="tag">${esc(k)}</span>`).join('')}</div>${P.tools?.length ? `<p class="small muted" style="margin:12px 0 0">In production teams use: ${esc(P.tools.join(', '))}</p>` : ''}</div>` : ''}</div>` : ''}
@@ -793,7 +839,7 @@ async function viewLibrary(main, arg) {
   const tab = ['papers', 'books', 'uni', 'shelf'].includes(arg) ? arg : 'papers';
   setCtx('library', 'Library', 'The student is browsing the library of papers, books and university courses.');
   const my = S.seq;
-  const [{ data: ups }, { data: rd }] = await Promise.all([sb.from('library_items').select('*').order('created_at', { ascending: false }), sb.from('reading').select('doc_id,page,pages_read,total_pages').eq('user_id', S.user.id)]);
+  const [{ data: ups }, { data: rd }, acc] = await Promise.all([sb.from('library_items').select('*').order('created_at', { ascending: false }), sb.from('reading').select('doc_id,page,pages_read,total_pages').eq('user_id', S.user.id), loadAccess()]);
   if (gone(my)) return;
   const f = { course: 'all' };
   const titles = myTitles();
@@ -805,11 +851,12 @@ async function viewLibrary(main, arg) {
     <section data-p="papers"><div class="row" style="margin-bottom:var(--s5)"><div class="chips" id="fc"><button class="on" data-c="all">All tracks</button>${COURSES.map((c) => `<button data-c="${c.id}">${esc(c.title)}</button>`).join('')}</div></div>
       <div class="card flat" style="margin-bottom:var(--s6);display:flex;gap:14px;align-items:flex-start">${I('spark', 22)}<p class="small" style="margin:0;color:var(--ink-2)">New to papers? Start at <b>Beginner</b>. Each paper shows what to read first and what it led to. While you read, Alan asks short questions, and at set pages asks what research question <i>you</i> would ask, then shows the question a real researcher asked there and the paper they wrote about it.</p></div>
       <div id="lst"></div></section>
-    <section data-p="books"><p class="muted" style="margin:0 0 var(--s4);max-width:70ch">Free books open on the authors' official sites, and books published on arXiv open right here in the reader. Paid books (for example Géron) are never copied into the app: buy or borrow a copy and upload your PDF to read it here with Alan. Your upload stays private to you. Books marked Core are the six per track that Alan knows best; for the open ones he can quote the text and say which chapter.</p>
+    <section data-p="books"><p class="muted" style="margin:0 0 var(--s4);max-width:70ch">Search every book by title or author. Free editions open for everyone. Commercial books in the school library show a lock: ask for access from the book, and the head of school answers, sometimes with a note. You can also upload your own copy; your uploads stay private to you.</p>
+      <label class="search-field" for="bookq">${I('search', 18)}<input id="bookq" type="search" placeholder="Search all books by title or author" autocomplete="off"></label>
       <div class="row" style="margin-bottom:var(--s5);gap:12px"><div class="chips" id="bc"><button class="on" data-bc="all">All tracks</button>${COURSES.map((c) => `<button data-bc="${c.id}">${esc(c.title)}</button>`).join('')}</div><label class="row small" style="gap:6px;margin:0"><input type="checkbox" id="bfree" style="width:auto;min-height:0"> Free only</label></div>
       <div id="school"></div>
       <p class="muted small" id="bcount" style="margin:0 0 var(--s4)"></p><div class="grid g3" id="blst"></div>
-      <details class="card flat" style="margin-top:var(--s6)"><summary class="small"><b>Books Alan can quote</b>, and their licences</summary><p class="small muted" style="margin:10px 0 6px">When you ask Alan something, he searches these openly licensed books and names the chapter he used. Nothing from paid books is stored or searched.</p><ul class="small" style="margin:0">${[['Dive into Deep Learning', 'Zhang, Lipton, Li, Smola', 'CC BY-SA 4.0'], ['Machine Learning Systems, Volume I', 'Vijay Janapa Reddi', 'CC BY-NC-ND 4.0'], ['Think Python (3rd edition)', 'Allen B. Downey', 'CC BY-NC-SA 4.0'], ['Think Stats (3rd edition)', 'Allen B. Downey', 'CC BY-NC-SA 4.0'], ['Python Data Science Handbook', 'Jake VanderPlas', 'CC BY-NC-ND 3.0'], ['Natural Language Processing with Python', 'Bird, Klein, Loper', 'CC BY-NC-ND 3.0 US'], ['Apache Spark documentation', 'The Apache Software Foundation', 'Apache 2.0']].map(([t, b, l]) => `<li>${t}, ${b} (${l})</li>`).join('')}</ul></details>
+      <details class="card flat" style="margin-top:var(--s6)"><summary class="small"><b>Books Alan can quote</b>, and their licences</summary><p class="small muted" style="margin:10px 0 6px">When you ask Alan something, he searches these openly licensed books and names the chapter he used. Nothing from paid books is stored or searched.</p><ul class="small" style="margin:0">${[['Dive into Deep Learning', 'Zhang, Lipton, Li, Smola', 'CC BY-SA 4.0'], ['Think Python (3rd edition)', 'Allen B. Downey', 'CC BY-NC-SA 4.0'], ['Think Stats (3rd edition)', 'Allen B. Downey', 'CC BY-NC-SA 4.0'], ['Apache Spark documentation', 'The Apache Software Foundation', 'Apache 2.0']].map(([t, b, l]) => `<li>${t}, ${b} (${l})</li>`).join('')}</ul></details>
       <h2 class="h2" style="margin:var(--s7) 0 var(--s4)">Open books you can read in the app</h2><div class="grid g2">${LIBRARY.filter((b) => b.kind === 'book').map(paperCard).join('')}</div>
       <div class="split" style="margin-top:var(--s7)"><div><div class="eyebrow">Read online</div><h2 class="h2" style="margin-top:10px">References we link to</h2></div><div>${READ_ONLINE.map((r) => `<a class="list-row" href="${esc(r.url)}" target="_blank" rel="noopener">${I('external')}<div class="grow"><div class="t">${esc(r.title)}</div><div class="muted small">${esc(r.note)}</div></div></a>`).join('')}</div></div></section>
     <section data-p="uni"><p class="muted" style="margin:0 0 var(--s5);max-width:72ch">Real courses that top universities publish for free: lecture videos, notes, assignments and textbooks. They open on the university's own site. Take them alongside the matching track here; Alan can explain anything you meet in them.</p>
@@ -817,33 +864,41 @@ async function viewLibrary(main, arg) {
       <p class="muted small">New lectures from Stanford Online and MIT OpenCourseWare also appear in Insights → Videos.</p></section>
     <section data-p="shelf"><div class="split"><div><h2 class="h2" style="margin-top:0">Your uploads and added papers${S.profile.role === 'admin' ? ', and the school library' : ''}</h2><p class="muted small">Drop one PDF or many on the box to upload them. Reading progress is saved for every document.</p>
       <div id="drop" class="card flat" style="border-style:dashed;text-align:center;padding:var(--s6);cursor:pointer;margin-top:var(--s4)">${I('upload', 26)}<p style="margin:10px 0 0"><b>Drop PDFs here</b> or click to choose. You can pick many at once.</p><p class="muted small" style="margin:4px 0 0">Books, research papers, articles, lecture notes</p></div></div>
-      <div>${(ups || []).map((u) => `<a class="list-row" href="#/read/up:${u.id}"><span class="ix">${u.level || '–'}</span><div class="grow"><div class="t">${esc(u.title)}</div><div class="muted small">${esc(u.kind)}${u.course ? ' · ' + esc(courseById(u.course)?.title || u.course) : ''}${u.is_public ? ' · shared with all students' : ' · private'}</div></div>${I('chevron')}</a>`).join('')}
+      <div>${(ups || []).map((u) => `<a class="list-row" href="#/read/up:${u.id}"><span class="ix">${u.level || '–'}</span><div class="grow"><div class="t">${esc(u.title)}</div><div class="muted small">${esc(u.kind)}${u.course ? ' · ' + esc(courseById(u.course)?.title || u.course) : ''}${u.is_public ? (u.access === 'restricted' ? ' · shared, restricted' : ' · shared with all students') : ' · private'}</div></div>${I('chevron')}</a>`).join('')}
         ${added.map((r) => { const id = r.doc_id.slice(6); return `<a class="list-row" href="#/read/${esc(r.doc_id)}"><span class="ix">${I('file', 15)}</span><div class="grow"><div class="t">${esc(titles[id] || `arXiv ${id}`)}</div><div class="muted small">Added from arXiv · page ${r.page} of ${r.total_pages || '?'}</div></div>${I('chevron')}</a>`; }).join('')}
-        ${!(ups || []).length && !added.length ? '<p class="muted">Nothing here yet. Upload a PDF or add an arXiv paper.</p>' : ''}</div></div></section>`;
+        ${!(ups || []).length && !added.length ? '<p class="muted">Nothing here yet. Upload a PDF or add an arXiv paper.</p>' : ''}
+        ${acc.reqs.length ? `<h3 class="h3" style="margin:var(--s6) 0 6px">My book requests</h3>${acc.reqs.map((r) => { const b = (ups || []).find((u) => u.id === r.item_id); return `<div class="list-row"><span class="ix">${I(r.status === 'approved' ? 'check' : r.status === 'declined' ? 'close' : 'clock', 15)}</span><div class="grow"><div class="t">${esc(b?.title || 'A book that was removed')}</div><div class="muted small">${r.status === 'pending' ? 'Waiting for an answer' : r.status === 'approved' ? 'Approved' : 'Declined'} · ${shortDate(r.decided_at || r.created_at)}${r.note ? ` · “${esc(r.note)}”` : ''}</div></div></div>`; }).join('')}` : ''}</div></div></section>`;
   const showTab = (t) => { $$('#ltab button').forEach((x) => x.classList.toggle('on', x.dataset.t === t)); $$('section[data-p]', main).forEach((s) => { s.hidden = s.dataset.p !== t; }); };
   $$('#ltab button').forEach((b) => b.onclick = () => showTab(b.dataset.t));
   $('#up').onclick = () => uploadSheet(); $('#addarx').onclick = arxivSheet;
   // Books: Alan's six core books per track first, then by level. 193 books, so filters by track and free editions.
-  const bookCard = (b, i) => `<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row between"><span class="row" style="gap:6px">${b.core ? '<span class="pill accent">Core · Alan knows it</span>' : ''}<span class="pill ${b.access === 'free' ? 'good' : 'amber'}">${b.access === 'free' ? 'Free edition' : 'Paid book'}</span></span><span class="muted tiny">${esc(courseById(b.course)?.title || '')} · Level ${b.level}</span></div><div class="h3" style="margin:0;font-family:var(--serif);font-weight:400;font-size:1.3rem;line-height:1.25">${esc(b.title)}</div><div class="muted small">${esc(b.by)}${b.year ? ` · ${b.year}` : ''}</div>${b.why ? `<p class="small" style="margin:0;color:var(--ink-2)">${esc(b.why)}</p>` : ''}<div class="row" style="margin-top:auto">${b.url ? `<a class="btn sm ${b.access === 'free' ? '' : 'line'}" href="${esc(b.url)}" target="_blank" rel="noopener">${I('external', 15)}${b.access === 'free' ? 'Read free online' : 'Companion site'}</a>` : ''}${b.access === 'free' && b.url ? '' : `<button class="btn sm line" data-upbook="${i}">${I('upload', 15)}Upload my copy</button>`}</div></div>`;
+  const bookCard = (b, i) => `<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row between"><span class="row" style="gap:6px">${b.core ? '<span class="pill accent">Core book</span>' : ''}<span class="pill ${b.access === 'free' ? 'good' : 'amber'}">${b.access === 'free' ? 'Free edition' : 'Paid book'}</span></span><span class="muted tiny">${esc(courseById(b.course)?.title || '')} · Level ${b.level}</span></div><div class="h3" style="margin:0;font-family:var(--serif);font-weight:400;font-size:1.3rem;line-height:1.25">${esc(b.title)}</div><div class="muted small">${esc(b.by)}${b.year ? ` · ${b.year}` : ''}</div>${b.why ? `<p class="small" style="margin:0;color:var(--ink-2)">${esc(b.why)}</p>` : ''}<div class="row" style="margin-top:auto">${b.url ? `<a class="btn sm ${b.access === 'free' ? '' : 'line'}" href="${esc(b.url)}" target="_blank" rel="noopener">${I('external', 15)}${b.access === 'free' ? 'Read free online' : 'Companion site'}</a>` : ''}${b.access === 'free' && b.url ? '' : `<button class="btn sm line" data-upbook="${i}">${I('upload', 15)}Upload my copy</button>`}</div></div>`;
   // School library: shared uploads, by track, then Beginner → Intermediate → Master; cheat sheets and notes apart.
   const SL = [[1, 2, 'Beginner'], [3, 3, 'Intermediate'], [4, 5, 'Master']];
   const drawSchool = (c) => {
-    const pub = (ups || []).filter((u) => u.is_public && u.kind !== 'paper' && (c === 'all' || u.course === c));
-    const row = (u) => `<a class="list-row" href="#/read/up:${u.id}"><span class="ix">${I(u.kind === 'book' ? 'book' : 'file', 15)}</span><div class="grow"><div class="t">${esc(u.title)}</div></div>${I('chevron')}</a>`;
+    const q = flat($('#bookq')?.value || '').split(' ').filter(Boolean), hit = (t) => q.every((k) => flat(t).includes(k));
+    const pub = (ups || []).filter((u) => u.is_public && u.kind !== 'paper' && (c === 'all' || u.course === c) && hit(u.title));
+    const row = (u) => {
+      if (canRead(u, acc)) return `<a class="list-row" href="#/read/up:${u.id}"><span class="ix">${I(u.kind === 'book' ? 'book' : 'file', 15)}</span><div class="grow"><div class="t">${esc(u.title)}</div>${u.access === 'restricted' && S.profile.role !== 'admin' ? '<div class="muted small">You have access</div>' : ''}</div>${I('chevron')}</a>`;
+      const r = reqState(u, acc), st = !r ? 'Ask for access' : r.status === 'pending' ? 'Requested, waiting for an answer' : r.status === 'declined' ? `Declined${r.note ? `: “${esc(r.note.slice(0, 90))}”` : ''}` : 'Approved';
+      return `<button class="list-row locked" data-req="${u.id}"><span class="ix">${I('lock', 15)}</span><div class="grow"><div class="t">${esc(u.title)}</div><div class="muted small">${st}</div></div>${I('chevron')}</button>`;
+    };
     const sec = (t, xs) => xs.length ? `<h3 class="small" style="margin:var(--s4) 0 2px;color:var(--ink-2)">${t} <span class="muted">(${xs.length})</span></h3><div class="card flat" style="padding:4px 16px">${xs.map(row).join('')}</div>` : '';
-    $('#school').innerHTML = pub.length ? `<h2 class="h2" style="margin:0 0 6px">School library</h2><p class="muted small" style="margin:0 0 var(--s2)">Books and notes your school has shared with every student. They open in the reader with Alan.</p>${COURSES.filter((k) => pub.some((u) => u.course === k.id)).map((k) => { const mine = pub.filter((u) => u.course === k.id).sort((a, b) => a.title.localeCompare(b.title)); return `<details class="card flat" style="margin:0 0 var(--s3)" ${c !== 'all' ? 'open' : ''}><summary class="h3" style="margin:0">${esc(k.title)} <span class="muted small">${mine.length}</span></summary>${SL.map(([a, b, t]) => sec(t, mine.filter((u) => u.kind === 'book' && (u.level || 1) >= a && (u.level || 1) <= b))).join('')}${sec('Cheat sheets and notes', mine.filter((u) => u.kind === 'article'))}</details>`; }).join('')}<div style="margin-bottom:var(--s6)"></div>` : '';
+    $('#school').innerHTML = pub.length ? `<h2 class="h2" style="margin:0 0 6px">School library</h2><p class="muted small" style="margin:0 0 var(--s2)">Books and notes your school shares. Open ones read here with Alan; ${I('lock', 13)} marks a commercial book you need permission for.</p>${COURSES.filter((k) => pub.some((u) => u.course === k.id)).map((k) => { const mine = pub.filter((u) => u.course === k.id).sort((a, b) => a.title.localeCompare(b.title)); return `<details class="card flat" style="margin:0 0 var(--s3)" ${c !== 'all' || q.length ? 'open' : ''}><summary class="h3" style="margin:0">${esc(k.title)} <span class="muted small">${mine.length}</span></summary>${SL.map(([a, b, t]) => sec(t, mine.filter((u) => u.kind === 'book' && (u.level || 1) >= a && (u.level || 1) <= b))).join('')}${sec('Cheat sheets and notes', mine.filter((u) => u.kind === 'article'))}</details>`; }).join('')}<div style="margin-bottom:var(--s6)"></div>` : (q.length ? '<p class="muted">No school library book matches. More books below.</p>' : '');
+    $$('[data-req]', $('#school')).forEach((b) => b.onclick = () => requestSheet(ups.find((u) => u.id === b.dataset.req), acc, drawBooks));
   };
   const fresh = notUploaded(ups);
   const drawBooks = () => {
     const c = $('#bc .on')?.dataset.bc || 'all', free = $('#bfree')?.checked;
     drawSchool(c);
-    const list = BOOKS.map((b, i) => [b, i]).filter(([b]) => fresh(b) && (c === 'all' || b.course === c) && (!free || b.access === 'free')).sort(([a], [b]) => (b.core ? 1 : 0) - (a.core ? 1 : 0) || a.level - b.level);
+    const q = flat($('#bookq')?.value || '').split(' ').filter(Boolean);
+    const list = BOOKS.map((b, i) => [b, i]).filter(([b]) => fresh(b) && q.every((k) => flat(`${b.title} ${b.by}`).includes(k)) && (c === 'all' || b.course === c) && (!free || b.access === 'free')).sort(([a], [b]) => (b.core ? 1 : 0) - (a.core ? 1 : 0) || a.level - b.level);
     $('#bcount').textContent = `${list.length} more books${(ups || []).some((u) => u.is_public) ? ' not in the school library' : ''}${c === 'all' ? '' : ` for ${courseById(c).title}`}${free ? ', free editions only' : ''}`;
     $('#blst').innerHTML = list.map(([b, i]) => bookCard(b, i)).join('');
     $$('[data-upbook]').forEach((x) => x.onclick = () => { const k = BOOKS[+x.dataset.upbook]; uploadSheet({ title: k.title, kind: 'book', level: k.level, course: k.course }); });
   };
   $$('#bc button').forEach((x) => x.onclick = () => { $$('#bc button').forEach((y) => y.classList.toggle('on', y === x)); drawBooks(); });
-  $('#bfree').onchange = drawBooks; drawBooks();
+  $('#bfree').onchange = drawBooks; $('#bookq').oninput = drawBooks; drawBooks();
   const drop = $('#drop');
   drop.onclick = () => uploadSheet();
   drop.ondragover = (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent)'; };
@@ -862,7 +917,16 @@ async function viewRead(main, ref) {
   const [kind, id] = ref.split(':');
   let title, bucket, path;
   if (kind === 'arxiv') { const b = LIBRARY.find((x) => x.arxiv === id); title = b?.title || myTitles()[id] || `arXiv ${id}`; bucket = 'library'; path = `arxiv/${id}.pdf`; }
-  else { const { data } = await sb.from('library_items').select('*').eq('id', id).maybeSingle(); if (gone(my)) return; if (!data) return viewNotFound(main); title = data.title; bucket = 'uploads'; path = data.storage_path; }
+  else {
+    const [{ data }, acc] = await Promise.all([sb.from('library_items').select('*').eq('id', id).maybeSingle(), loadAccess()]); if (gone(my)) return; if (!data) return viewNotFound(main);
+    if (!canRead(data, acc)) {
+      const r = reqState(data, acc);
+      main.innerHTML = `${pagehead('Reader', esc(data.title))}<div class="card pad-lg empty">${I('lock', 30)}<h2 class="h2">You need permission to read this book</h2><p class="muted" style="max-width:52ch;margin:0 auto">It is a commercial book in the school library. ${!r ? 'Ask the head of school for access.' : r.status === 'pending' ? `You asked on ${shortDate(r.created_at)}; the answer will show here.` : r.status === 'declined' ? `Your request was declined${r.note ? `: “${esc(r.note)}”` : '.'}` : ''}</p><div class="row" style="justify-content:center;margin-top:var(--s4);gap:8px"><a class="btn line" href="#/library/books">Back to books</a>${r?.status === 'pending' ? '' : `<button class="btn" id="askacc">${I('send', 16)}${r ? 'Ask again' : 'Ask for access'}</button>`}</div></div>`;
+      $('#askacc')?.addEventListener('click', () => requestSheet(data, acc, () => route()));
+      return;
+    }
+    title = data.title; bucket = 'uploads'; path = data.storage_path;
+  }
   main.innerHTML = `${pagehead('Reader', esc(title))}<div class="card pad-lg empty" id="rload"><span class="typing-dots"><i></i><i></i><i></i></span><p>Preparing your copy</p></div>`;
   try {
     if (kind === 'arxiv') await api('import', { arxiv: id });
@@ -937,7 +1001,7 @@ async function viewRead(main, ref) {
       if (!ok || n !== page || gone(my)) return;
       const t = await pageText(doc, n); if (n !== page || gone(my)) return; text = t;
       $('#ptext').innerHTML = `<h2 class="h3">Page ${n} of ${N}</h2><p>${esc(t) || 'This page has no selectable text (it may be a scanned image).'}</p>`;
-      setCtx(`doc:${docId}`, `${title}, page ${page}`, `Document: ${title}\nPage ${page} of ${N}:\n${text}`);
+      setCtx(`doc:${docId}`, `${title}, page ${page}`, `Document: ${title}\nPage ${page} of ${N}:\n${text}`, kind === 'up' ? `ai:${S.user.id}:${docId}` : null);
       track('page_view', docId, { page }); save(); scrollTo({ top: 0 });
       timer = setTimeout(() => {
         if (gone(my) || n !== page || Date.now() - T.lastActive > 60000 || read.has(page)) return;
@@ -1097,6 +1161,78 @@ function viewProfile(main) {
   };
 }
 
+// Admin: who may read which restricted book. Requests (approve or decline with a note), People (grant or take back
+// books one person at a time) and Books (mark each shared book open or restricted). Nothing here deletes a book or an account.
+async function viewAccess(main, tab) {
+  tab = ['requests', 'people', 'books'].includes(tab) ? tab : 'requests';
+  if (S.profile.role !== 'admin') return viewNotFound(main);
+  const my = S.seq;
+  main.innerHTML = `${pagehead('Book access', 'Decide who reads the commercial books')}<div class="skeleton" style="min-height:300px"></div>`;
+  const [{ data: books }, { data: people }, { data: reqs }, { data: grants }] = await Promise.all([
+    sb.from('library_items').select('id,title,course,level,kind,access,is_public').eq('is_public', true).order('title'),
+    sb.from('profiles').select('id,username,display_name,role').order('username'),
+    sb.from('book_requests').select('*').order('created_at', { ascending: false }).limit(300),
+    sb.from('book_grants').select('item_id,user_id')]);
+  if (gone(my)) return;
+  const B = new Map((books || []).map((b) => [b.id, b])), U = new Map((people || []).map((u) => [u.id, u]));
+  const G = new Set((grants || []).map((g) => `${g.item_id}:${g.user_id}`));
+  const restricted = (books || []).filter((b) => b.access === 'restricted');
+  const who = (id) => { const u = U.get(id); return u ? `${esc(u.display_name || u.username)} <span class="muted small">@${esc(u.username)}</span>` : 'Deleted account'; };
+  const pending = (reqs || []).filter((r) => r.status === 'pending');
+  main.innerHTML = `${pagehead('Book access', 'Decide who reads the commercial books')}
+    <p class="muted" style="max-width:70ch;margin:0 0 var(--s5)">Open books are readable by every student. Restricted books stay listed and searchable, but open only for the people you allow here or by approving their request. Nothing on this page deletes a book or an account.</p>
+    <div class="seg" id="atab" role="tablist" style="margin-bottom:var(--s5)">${[['requests', `Requests${pending.length ? ` (${pending.length})` : ''}`], ['people', 'People'], ['books', `Books (${restricted.length} restricted)`]].map(([k, t]) => `<button role="tab" data-t="${k}" aria-selected="${k === tab}" class="${k === tab ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <section data-p="requests">${(reqs || []).length ? (reqs || []).map((r) => `<div class="card flat req" data-id="${r.id}" style="margin-bottom:var(--s3)">
+        <div class="row between" style="align-items:flex-start;gap:12px"><div><div>${who(r.user_id)}</div><div class="h3" style="margin:4px 0 0;font-family:var(--serif);font-weight:400">${esc(B.get(r.item_id)?.title || 'A book that is no longer shared')}</div></div><span class="pill ${r.status === 'approved' ? 'good' : r.status === 'declined' ? 'amber' : 'accent'}">${r.status === 'pending' ? `Asked ${shortDate(r.created_at)}` : `${r.status === 'approved' ? 'Approved' : 'Declined'} ${shortDate(r.decided_at || r.created_at)}`}</span></div>
+        ${r.message ? `<p class="small" style="margin:10px 0 0">“${esc(r.message)}”</p>` : ''}
+        ${r.status === 'pending' ? `<label class="small" for="n${r.id}" style="display:block;margin:12px 0 6px">Note to the student <span class="muted">(optional, they will see it)</span></label><textarea id="n${r.id}" rows="2" maxlength="500" placeholder="For example: approved for the RNN lesson; read chapters 9 and 10."></textarea>
+          <div class="row" style="justify-content:flex-end;gap:8px;margin-top:10px"><button class="btn line" data-dec="declined">Decline</button><button class="btn" data-dec="approved">${I('check', 16)}Approve</button></div>`
+          : r.note ? `<p class="small muted" style="margin:8px 0 0">Your note: “${esc(r.note)}”</p>` : ''}</div>`).join('') : '<div class="empty card flat"><p>No requests yet. When a student asks for a restricted book, it appears here.</p></div>'}</section>
+    <section data-p="people" hidden><label for="pq" class="small">Student</label><input id="pq" list="plist" placeholder="Type a name or username" autocomplete="off" style="max-width:420px"><datalist id="plist">${(people || []).map((u) => `<option value="@${esc(u.username)}">${esc(u.display_name || '')}</option>`).join('')}</datalist><div id="pbooks" style="margin-top:var(--s5)"><p class="muted">Choose a student to see which restricted books they can read.</p></div></section>
+    <section data-p="books" hidden><label class="search-field" for="aq">${I('search', 18)}<input id="aq" type="search" placeholder="Search shared books" autocomplete="off"></label><div id="ablist"></div></section>`;
+  const show = (t) => { $$('#atab button').forEach((x) => { x.classList.toggle('on', x.dataset.t === t); x.setAttribute('aria-selected', x.dataset.t === t); }); $$('section[data-p]', main).forEach((x) => { x.hidden = x.dataset.p !== t; }); history.replaceState(null, '', `#/access/${t}`); };
+  $$('#atab button').forEach((b) => b.onclick = () => show(b.dataset.t)); show(tab);
+  // Requests
+  $$('.req [data-dec]').forEach((b) => b.onclick = async () => {
+    const card = b.closest('.req'), id = card.dataset.id, note = $(`#n${id}`, card).value.trim().slice(0, 500) || null;
+    $$('button', card).forEach((x) => busy(x, x === b));
+    const ok = await persist(() => sb.from('book_requests').update({ status: b.dataset.dec, note }).eq('id', id), 'Could not save the answer');
+    if (ok) { toast(b.dataset.dec === 'approved' ? 'Approved: the student can read it now.' : 'Declined. The student will see your note.'); route(); } else $$('button', card).forEach((x) => busy(x, false));
+  });
+  // People
+  const drawPerson = () => {
+    const name = $('#pq').value.trim().replace(/^@/, '').toLowerCase();
+    const u = (people || []).find((x) => x.username.toLowerCase() === name || (x.display_name || '').toLowerCase() === name);
+    if (!u) { $('#pbooks').innerHTML = name ? '<p class="muted">No student with that name. Pick one from the list.</p>' : '<p class="muted">Choose a student to see which restricted books they can read.</p>'; return; }
+    if (u.role === 'admin') { $('#pbooks').innerHTML = `<p class="muted">${who(u.id)} is an admin and can read every book.</p>`; return; }
+    const n = restricted.filter((b) => G.has(`${b.id}:${u.id}`)).length;
+    $('#pbooks').innerHTML = `<p style="margin:0 0 var(--s3)">${who(u.id)} can read <b id="pn">${n}</b> of ${restricted.length} restricted books.</p>${COURSES.map((c) => { const bs = restricted.filter((b) => b.course === c.id); return bs.length ? `<details class="card flat" style="margin:0 0 var(--s3)" open><summary class="h3" style="margin:0">${esc(c.title)}</summary>${bs.map((b) => `<label class="list-row" style="cursor:pointer"><input type="checkbox" data-g="${b.id}" ${G.has(`${b.id}:${u.id}`) ? 'checked' : ''} style="width:auto;min-height:0"><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${['', 'Beginner', 'Beginner', 'Intermediate', 'Master', 'Master'][b.level || 1]}</div></div></label>`).join('')}</details>` : ''; }).join('') || '<p class="muted">No restricted books yet. Mark some under Books.</p>'}`;
+    $$('[data-g]', $('#pbooks')).forEach((x) => x.onchange = async () => {
+      const key = `${x.dataset.g}:${u.id}`; x.disabled = true;
+      const ok = x.checked ? await persist(() => sb.from('book_grants').insert({ item_id: x.dataset.g, user_id: u.id, granted_by: S.user.id }), 'Could not allow the book')
+        : await persist(() => sb.from('book_grants').delete().eq('item_id', x.dataset.g).eq('user_id', u.id), 'Could not take the book back');
+      x.disabled = false;
+      if (!ok) { x.checked = !x.checked; return; }
+      x.checked ? G.add(key) : G.delete(key); $('#pn').textContent = restricted.filter((b) => G.has(`${b.id}:${u.id}`)).length;
+    });
+  };
+  $('#pq').oninput = drawPerson;
+  // Books
+  const drawBooksAdmin = () => {
+    const q = flat($('#aq').value).split(' ').filter(Boolean);
+    const list = (books || []).filter((b) => q.every((k) => flat(b.title).includes(k)));
+    $('#ablist').innerHTML = list.map((b) => `<div class="list-row"><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(courseById(b.course)?.title || '')}${b.kind === 'article' ? ' · notes' : ''}</div></div><select data-acc="${b.id}" aria-label="Access for ${esc(b.title)}" style="width:auto"><option value="open" ${b.access !== 'restricted' ? 'selected' : ''}>Open to all</option><option value="restricted" ${b.access === 'restricted' ? 'selected' : ''}>Restricted</option></select></div>`).join('') || '<p class="muted">No shared book matches.</p>';
+    $$('[data-acc]').forEach((x) => x.onchange = async () => {
+      const b = B.get(x.dataset.acc), prev = b.access; x.disabled = true;
+      const ok = await persist(() => sb.from('library_items').update({ access: x.value }).eq('id', b.id), 'Could not change access');
+      x.disabled = false; if (!ok) { x.value = prev; return; }
+      b.access = x.value; restricted.splice(0, restricted.length, ...(books || []).filter((k) => k.access === 'restricted'));
+      $('#atab [data-t=books]').textContent = `Books (${restricted.length} restricted)`; toast(x.value === 'restricted' ? 'Restricted: only people you allow can open it.' : 'Open: every student can read it.');
+    });
+  };
+  $('#aq').oninput = drawBooksAdmin; drawBooksAdmin();
+}
+
 async function viewAdmin(main) {
   if (S.profile.role !== 'admin') return viewNotFound(main);
   main.innerHTML = `${pagehead('School', 'Every student at a glance')}<div class="card" style="overflow:auto"><table class="data" id="tbl"><caption class="sr">Students</caption><thead><tr>${['Student', 'Joined', 'Lessons done', 'Active time', 'Quiz average', 'Last seen', ''].map((h) => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody><tr><td colspan="7"><div class="skeleton"></div></td></tr></tbody></table></div>`;
@@ -1117,11 +1253,11 @@ async function route() {
   if (!S.user) { if (!$('.lp', root)) viewLanding(root); else if (name === 'login') authSheet('in'); else if (name === 'signup') authSheet('up'); return; }
   const main = shell(root); const my = ++S.seq; S.lastRun = null;
   const tab = { course: 'courses', lesson: 'courses', read: 'library', project: 'projects' }[name] || name;
-  $$('[data-r]').forEach((a) => a.classList.toggle('on', a.dataset.r === tab));
-  document.onkeydown = null; $('#panel')?.classList.remove('open'); $$('dialog.sheet').forEach((d) => d.close());
-  document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School' }[name] || 'Not found'} · Alan Academy`; $('#readprog').style.width = '0';
+  $$('[data-r]').forEach((a) => { a.classList.toggle('on', a.dataset.r === tab); if (a.dataset.r === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  document.onkeydown = null; window.onpopstate = null; $('#panel')?.classList.remove('open'); $$('dialog.sheet').forEach((d) => d.close());
+  document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School', access: 'Book access' }[name] || 'Not found'} · Alan Academy`; $('#readprog').style.width = '0';
   track('page_view', `#/${name}${arg ? '/' + arg : ''}`);
-  const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin };
+  const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin, access: viewAccess };
   let a; try { a = decodeURIComponent(arg || ''); } catch { a = null; }
   main.classList.remove('page-in'); void main.offsetWidth; main.classList.add('page-in');
   scrollTo({ top: 0 });

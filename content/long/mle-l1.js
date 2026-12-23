@@ -947,7 +947,9 @@ A typical .gitignore for an ML repo:
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
-data/processed/        # data/raw/ is tracked by DVC, which writes its own .gitignore there
+# data/raw/ is tracked by DVC, which writes its own .gitignore there
+# (a comment must sit on its own line: text after a pattern becomes part of it)
+data/processed/
 models/*.joblib
 mlruns/
 .env

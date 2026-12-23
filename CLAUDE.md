@@ -113,6 +113,8 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 6. Run the code editor upgrade (CodeMirror) if students ask for syntax highlighting.
 
 ## Lessons learned
+- Run gen/screenwalk.py (opens every screen) before a release: two one-line ReferenceErrors broke projects and grading while every static check passed.
+- The `data-r` attribute belongs to the router: visuals had three buttons with it, so route() toggled their classes. Use data-run, data-reset.
 - Book collections on GitHub are usually pirated, whatever licence the repo shows. Only list such books, and link free editions to the
   author's or publisher's own site. Alan may quote only openly licensed text (see the credits in the Books tab).
 - Groq's free plan is shared by the whole school (about 8,000 tokens a minute on the large model, per the v8 audit). Keep Alan's
@@ -155,6 +157,22 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-23 (v18, fourth review scored v17 59/100 + owner's book-access request): projects open again (`--t-${P.course}`), written
+  grading works (lesson text built from sections), and gen/screenwalk.py opens all 166 screens and fails on any script error (run it before
+  every release; check.mjs alone missed both bugs). Book access: shared books are `access` open or restricted (supabase/005_book_access.sql,
+  then 005b marks 55 commercial books restricted). Restricted books stay listed and searchable; they open only for the uploader, admins and
+  people in `book_grants`. Students ask through `requestSheet()` (book_requests, one pending per book); the admin answers on `#/access`
+  (Requests with a note the student sees, People to grant or take back per student, Books to switch open/restricted). Approving inserts the
+  grant and declining removes it (trigger `book_request_decided`); storage reads go through `can_read_upload()`. Deleting the admin no longer
+  deletes the school library (owner FK set null). Books tab has a title/author search box. Alan: rules for length by question type, the
+  student's language and script, never giving quiz answers, and a student in distress; book passages searched with the question only and
+  shown only on strong matches; the three no-derivatives books (ML Systems, Python Data Science Handbook, NLTK) removed from the search
+  data; "No" on a private document is respected inside ask(); 40 s timeout (55 s for lessons); the student is told when the backup model
+  answered; drafts with a blank corner cell in the comparison table are no longer rejected. Content: sp-1-1 wave example and quiz, dl-2-4 Q5,
+  ai-2-2 allergy note, ml-1-2 R² option, ml-2-4 KMeans n_init default, mle-1-4 .gitignore comment, eight At a glance pages; ml-1-4 and
+  ml-2-2 tests now reject the wrong answers the review wrote. UX: browser Back steps through lesson parts, aria-current/pressed/selected,
+  drift and score legends name the drawn colours, backprop interactive no longer clipped, sp-1-3 plan shows a possible step order, darker
+  teal (#0B7A70, 4.8:1), only the newest chat message animates, faster answer and progress animations, / opens search at once.
 - 2026-12-23 (v17, motion pass with the unslop-motion skill): of the ten interactions the owner listed, five exist in the app and were
   improved; the others (toggle squash, magnetic button, hold to confirm, velocity tilt, liquid heart) do not exist and were not added.
   Account menu and search: `modal(html, wide, from)` grows the card out of its trigger (scale .95, origin at the trigger, 200 ms

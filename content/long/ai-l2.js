@@ -390,7 +390,7 @@ notes = [
     'crushing chest pain radiating to left arm', 'chest tightness and sweating',
     'short of breath on exertion with chest pain', 'palpitations and chest discomfort',
     'itchy rash after starting antibiotics', 'red rash on arms and face',
-    'hives and swelling of lips after peanuts', 'blistering rash on the back',
+    'dry itchy patches on the elbows', 'blistering rash on the back',
     'fell down stairs, painful wrist', 'twisted ankle playing football',
     'cut finger while cooking, bleeding', 'fell off bike, grazed knee',
 ]
@@ -402,6 +402,8 @@ clf.fit(notes, labels)
 print(clf.predict(['sudden chest pain while walking', 'rash on both legs',
                    'fell and hurt my knee']))      # ['cardiac' 'skin' 'injury']
 ~~~
+
+A real triage model needs an urgent class that overrides the others: a note such as "swelling of the lips after peanuts" can be anaphylaxis, an emergency, and must never be filed as a skin complaint. That is why this toy example has no allergy notes in it.
 
 Why this works well: TF-IDF produces thousands of sparse features, and a regularised linear model handles that regime efficiently and rarely overfits badly. Bigrams (ngram_range=(1, 2)) let phrases such as "chest pain" and "no pain" become features. The pipeline object keeps fitting and transforming together, so cross-validation refits the vocabulary inside each fold and no test vocabulary leaks in.
 

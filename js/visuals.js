@@ -173,10 +173,10 @@ const V = {
       say(el, `w = ${v.toFixed(3)}   loss = ${L(v).toFixed(3)}   gradient = ${dL(v).toFixed(3)}   steps = ${hist.length}${Math.abs(v) > 40 ? '  → diverged! learning rate too large' : ''}`);
     };
     const step = () => { hist.push(v); v = v - lr * dL(v); if (Math.abs(v) > 1e6) v = Math.sign(v) * 1e6; draw(); };
-    const $ = controls(el, `<label style="margin:0">learning rate η <input type="range" min="0.01" max="1.1" step="0.01" value="0.1"> <b class="lr">0.10</b></label><button class="btn sm alt" data-s>Step</button><button class="btn sm" data-r>Run 20</button><button class="btn sm ghost" data-x>Reset</button>`);
+    const $ = controls(el, `<label style="margin:0">learning rate η <input type="range" min="0.01" max="1.1" step="0.01" value="0.1"> <b class="lr">0.10</b></label><button class="btn sm alt" data-s>Step</button><button class="btn sm" data-run>Run 20</button><button class="btn sm ghost" data-x>Reset</button>`);
     $('input').oninput = (e) => { lr = +e.target.value; $('.lr').textContent = lr.toFixed(2); };
     $('[data-s]').onclick = step; $('[data-x]').onclick = () => { clearInterval(timer); v = -1.5; hist = []; draw(); };
-    $('[data-r]').onclick = () => { clearInterval(timer); let k = 0; timer = setInterval(() => { step(); if (++k >= 20) clearInterval(timer); }, 120); };
+    $('[data-run]').onclick = () => { clearInterval(timer); let k = 0; timer = setInterval(() => { step(); if (++k >= 20) clearInterval(timer); }, 120); };
     draw();
   },
 
@@ -215,7 +215,7 @@ const V = {
       hn.forEach((c, i) => { x.fillStyle = 'rgba(45,212,191,.55)'; x.fillRect(i * bw, ht - 30 - (c / mx) * (ht - 60), bw - 1, (c / mx) * (ht - 60)); });
       hp.forEach((c, i) => { x.fillStyle = 'rgba(242,178,61,.55)'; x.fillRect(i * bw, ht - 30 - (c / mx) * (ht - 60), bw - 1, (c / mx) * (ht - 60)); });
       x.strokeStyle = '#FFC46B'; x.lineWidth = 3; x.beginPath(); x.moveTo(t * w, 10); x.lineTo(t * w, ht - 30); x.stroke(); x.lineWidth = 1;
-      x.fillStyle = C().muted; x.font = '12px Inter'; x.fillText('model score →', w - 100, ht - 10); x.fillText('blue = healthy, amber = sick', 10, 18);
+      x.fillStyle = C().muted; x.font = '12px Inter'; x.fillText('model score →', w - 100, ht - 10); x.fillText('teal = healthy, gold = sick', 10, 18);
       const TP = pos.filter((v) => v >= t).length, FN = pos.length - TP, FP = neg.filter((v) => v >= t).length, TN = neg.length - FP;
       const P = TP / (TP + FP || 1), R = TP / (TP + FN);
       say(el, `threshold ${t.toFixed(2)} → TP ${TP}  FP ${FP}  FN ${FN}  TN ${TN}   precision ${(P * 100).toFixed(0)}%   recall ${(R * 100).toFixed(0)}%   accuracy ${(((TP + TN) / 520) * 100).toFixed(0)}%`);
@@ -263,17 +263,17 @@ const V = {
   },
 
   backprop(el) {
-    const nodes = [['x = 2', 40, 50], ['w = 0.5', 40, 150], ['b = 0', 40, 250], ['z = wx + b', 230, 150], ['a = ReLU(z)', 400, 150], ['L = (a − 2)²', 570, 150]];
+    const nodes = [['x = 2', 70, 50], ['w = 0.5', 70, 150], ['b = 0', 70, 250], ['z = wx + b', 250, 150], ['a = ReLU(z)', 420, 150], ['L = (a − 2)²', 595, 150]];
     const fwd = ['', '', '', 'z = 1.0', 'a = 1.0', 'L = 1.0'], bwd = ['', '∂L/∂w = −4', '∂L/∂b = −2', '∂L/∂z = −2', '∂L/∂a = −2', 'start: 1'];
-    const svg = h(`<svg viewBox="0 0 660 300"><defs><marker id="a2" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8z" fill="#9DB0C9"/></marker></defs>
+    const svg = h(`<svg viewBox="0 0 680 300"><defs><marker id="a2" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8z" fill="#9DB0C9"/></marker></defs>
       ${[[0, 3], [1, 3], [2, 3], [3, 4], [4, 5]].map(([a, b]) => `<line x1="${nodes[a][1] + 55}" y1="${nodes[a][2]}" x2="${nodes[b][1] - 55}" y2="${nodes[b][2]}" stroke="#9DB0C9" stroke-width="2" marker-end="url(#a2)"/>`).join('')}
       ${nodes.map((n, i) => `<g><rect x="${n[1] - 55}" y="${n[2] - 24}" width="110" height="48" rx="12" fill="rgba(45,212,191,.15)" stroke="#2DD4BF"/><text x="${n[1]}" y="${n[2] + 5}" text-anchor="middle" font-size="13" fill="currentColor" font-weight="600">${n[0]}</text><text class="f" data-i="${i}" x="${n[1]}" y="${n[2] - 32}" text-anchor="middle" font-size="12" fill="#F2B23D"></text><text class="b" data-i="${i}" x="${n[1]}" y="${n[2] + 42}" text-anchor="middle" font-size="12" fill="#ECF2FA"></text></g>`).join('')}</svg>`);
     svg.style.color = C().text; el.append(svg);
-    const $ = controls(el, '<button class="btn sm green" data-f>Forward pass</button><button class="btn sm" data-b>Backward pass</button><button class="btn sm ghost" data-r>Reset</button>');
+    const $ = controls(el, '<button class="btn sm green" data-f>Forward pass</button><button class="btn sm" data-b>Backward pass</button><button class="btn sm ghost" data-reset>Reset</button>');
     const set = (cls, arr) => arr.forEach((t, i) => setTimeout(() => { svg.querySelector(`.${cls}[data-i="${cls === 'b' ? 5 - i : i}"]`).textContent = arr[cls === 'b' ? 5 - i : i]; }, i * 350));
     $('[data-f]').onclick = () => { set('f', fwd); say(el, 'Forward: compute each value left to right. With y = 2 the loss is 1.'); };
     $('[data-b]').onclick = () => { set('b', bwd); say(el, 'Backward: multiply local derivatives right to left (chain rule). ∂L/∂w = ∂L/∂a · ∂a/∂z · ∂z/∂w = (−2)(1)(2) = −4.'); };
-    $('[data-r]').onclick = () => svg.querySelectorAll('.f,.b').forEach((t) => (t.textContent = ''));
+    $('[data-reset]').onclick = () => svg.querySelectorAll('.f,.b').forEach((t) => (t.textContent = ''));
     say(el, 'Run the forward pass, then the backward pass.');
   },
 
@@ -312,7 +312,7 @@ const V = {
       x.clearRect(0, 0, w, ht); const mx = Math.max(...q, ...p);
       q.forEach((v, i) => { x.fillStyle = 'rgba(45,212,191,.55)'; x.fillRect(i * bw + 4, ht - 20 - (v / mx) * (ht - 50), bw / 2 - 4, (v / mx) * (ht - 50)); });
       p.forEach((v, i) => { x.fillStyle = psi > 0.25 ? 'rgba(255,122,107,.7)' : psi > 0.1 ? 'rgba(255,196,107,.7)' : 'rgba(242,178,61,.7)'; x.fillRect(i * bw + bw / 2, ht - 20 - (v / mx) * (ht - 50), bw / 2 - 4, (v / mx) * (ht - 50)); });
-      x.fillStyle = C().muted; x.font = '12px Inter'; x.fillText('purple = training baseline, coloured = production this week (10 bins)', 10, 16);
+      x.fillStyle = C().muted; x.font = '12px Inter'; x.fillText('teal = training baseline, gold (orange, red as PSI grows) = production this week (10 bins)', 10, 16);
       say(el, `PSI = ${psi.toFixed(3)} → ${psi < 0.1 ? 'stable' : psi < 0.25 ? 'moderate shift: investigate' : 'major shift: act (check pipeline, retrain)'}`);
     };
     const $ = controls(el, '<label style="margin:0">mean shift <input data-s type="range" min="-1.5" max="1.5" step="0.05" value="0"></label><label style="margin:0">spread <input data-p type="range" min="0.5" max="2" step="0.05" value="1"></label>');
@@ -344,7 +344,7 @@ const V = {
     const ops = [['parallelize(lines)', 0], ['flatMap(split)', 0], ['map(w → (w,1))', 0], ['reduceByKey(+)', 0], ['collect()', 1]];
     const box = h('<div class="grid" style="gap:8px"></div>'); el.append(box); let plan = [];
     const render = () => { box.innerHTML = `<div class="small muted">Plan (nothing executed yet): ${plan.length ? plan.map((p) => `<code>${p}</code>`).join(' → ') : '<i>empty</i>'}</div>`; };
-    const $ = controls(el, ops.map(([o, a], i) => `<button class="btn sm ${a ? 'green' : 'alt'}" data-i="${i}">${a ? '▶ ' : '+ '}${o}</button>`).join('') + '<button class="btn sm ghost" data-r>Reset</button>');
+    const $ = controls(el, ops.map(([o, a], i) => `<button class="btn sm ${a ? 'green' : 'alt'}" data-i="${i}">${a ? '▶ ' : '+ '}${o}</button>`).join('') + '<button class="btn sm ghost" data-reset>Reset</button>');
     el.querySelectorAll('[data-i]').forEach((b) => b.onclick = () => {
       const [o, a] = ops[+b.dataset.i];
       if (!a) { plan.push(o); render(); say(el, `Transformation added to the plan. Spark has still read 0 rows. (${plan.length} step${plan.length > 1 ? 's' : ''} queued)`); return; }
@@ -352,12 +352,12 @@ const V = {
       render(); box.insertAdjacentHTML('beforeend', '<pre style="margin:0">[("spark", 2), ("is", 2), ("fast", 1), ("lazy", 1)]</pre>');
       say(el, 'collect() is an ACTION: only now does Spark optimise the whole plan and run it — reading the data once.');
     });
-    $('[data-r]').onclick = () => { plan = []; render(); say(el, 'Click transformations to build a plan, then the action.'); };
+    $('[data-reset]').onclick = () => { plan = []; render(); say(el, 'Click transformations to build a plan, then the action.'); };
     render(); say(el, 'Click transformations to build a plan, then the action.');
   },
 
   catalyst(el) {
-    const before = ['Project [hospital_id, avg_cost]', 'Filter year = 2025', 'Aggregate by hospital_id', 'Scan claims (ALL 40 columns, ALL years)'];
+    const before = ['Project [hospital_id, avg_cost]', 'Aggregate by hospital_id', 'Filter year = 2025', 'Scan claims (ALL 40 columns, ALL years)'];
     const after = ['Project [hospital_id, avg_cost]', 'Aggregate by hospital_id', 'Scan claims (3 columns) PushedFilter: year = 2025'];
     const box = h('<div class="grid g2"></div>'); el.append(box); let opt = false;
     const tree = (rows, col) => rows.map((r, i) => `<div style="margin-left:${i * 18}px;padding:8px 12px;border-radius:10px;border:1px solid ${col};background:rgba(255,255,255,.03);margin-bottom:6px;font:13px var(--mono)">${i ? '└ ' : ''}${r}</div>`).join('');

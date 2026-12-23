@@ -393,7 +393,7 @@ sgd = make_pipeline(StandardScaler(), SGDRegressor(max_iter=1000, random_state=0
 LinearRegression uses a least-squares solver, not gradient descent. SGDRegressor is the gradient-based version you would reach for when the data do not fit in memory; note that it sits behind a StandardScaler in a pipeline, so the scaling is learned on training data only.
 
 For evaluation you will use **R²** (coefficient of determination), 1 − SSE/SST, where SST = Σ(yᵢ − ȳ)² is the error of always predicting the mean. On our three points SST = 1.778 + 0.111 + 2.778 = 4.667, so R² = 1 − 0.1667/4.667 = 0.964: the line explains about 96% of the variance around the mean. R² = 0 means no better than predicting the mean; on test data it can even be negative.`,
-        check: { q: 'On a test set, a regression model has R² = −0.2. This means…', options: ['It explains 20% of the variance', 'It is worse than predicting the training mean for everyone', 'The code has a bug, R² cannot be negative', 'It is overfitting less'], answer: 1, why: 'R² below zero means its squared error exceeds that of the constant mean prediction.' } },
+        check: { q: 'On a test set, a regression model has R² = −0.2. This means…', options: ['It explains 20% of the variance', 'It is worse than predicting the mean of the test answers for everyone', 'The code has a bug, R² cannot be negative', 'It is overfitting less'], answer: 1, why: 'R² on a test set compares the model with always predicting the mean of that test set (scikit-learn\'s r2_score). Below zero, its squared error exceeds that constant prediction.' } },
 
       { h: 'Reading coefficients without fooling yourself', md: `A fitted weight w_j says: holding all other features fixed, a one-unit increase in feature j changes the prediction by w_j. That sentence has three traps.
 
@@ -971,6 +971,10 @@ assert isinstance(oob, float) and 0.5 < oob <= 1
 assert abs(oob - test_acc) < 0.06, (oob, test_acc)
 single = DecisionTreeClassifier(random_state=0).fit(Xtr, ytr).score(Xte, yte)
 assert test_acc > single, (test_acc, single)
+votes = np.array([t.predict(Xtr) for t, _ in forest]); oobm = np.array([~m for _, m in forest])
+n_oob = oobm.sum(0); keep = n_oob > 0
+ref = (((votes * oobm).sum(0)[keep] > n_oob[keep] / 2).astype(int) == ytr[keep]).mean()
+assert abs(oob - ref) < 1e-9, 'oob_accuracy must vote with only the trees that did NOT see each row'
 t, m = forest[0]
 assert (t.predict(Xtr[m]) == ytr[m]).mean() > 0.99
 print('All tests passed!')
