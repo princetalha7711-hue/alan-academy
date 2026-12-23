@@ -113,6 +113,7 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 6. Run the code editor upgrade (CodeMirror) if students ask for syntax highlighting.
 
 ## Lessons learned
+- Check every number in a lesson by running it: a floating-point solver gave 2.239 where exact least squares gives 490 million, and eps 0.5 looked fine until run on the course's own data.
 - Quiz options: write the right option concise and the wrong ones as real mistakes of the same length; check.mjs now counts how often the right option is the longest.
 - Run gen/screenwalk.py (opens every screen) before a release: two one-line ReferenceErrors broke projects and grading while every static check passed.
 - The `data-r` attribute belongs to the router: visuals had three buttons with it, so route() toggled their classes. Use data-run, data-reset.
@@ -158,6 +159,13 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-23 (v20, lesson facts from the fourth review): ml-1-5 code flips the breast cancer labels so recall and precision are for malignant,
+  ml-1-3 says class 1 is benign; ml-2-3 degree-15 row is exact least squares (train 0.026, test about 490 million) with a note on why
+  floating-point solvers show less; ml-2-4 picks DBSCAN eps from the 10th-neighbour distances (eps 0.5 made every point noise); ds-2-4 case:
+  total = download + upload gives infinite VIF; dl-1-3 case: starting loss 41, and the b₂ bug is a mean-vs-sum that cannot crash; dl-1-2: the
+  starting scale changes the sigmoid ratio a lot (2e-12 at 1/√n, 0.1 at std 0.5); dl-2-1: momentum helps the flat direction, and on the
+  steep one plain descent settles in 6 steps against about 260; mle-1-2 logging sets level INFO; mle-2-1: open-source MLflow keeps no
+  alias history, so record promotions; ai-2-4 adds the test-first option (two thresholds) and antibiotic resistance.
 - 2026-12-23 (v19, quiz options): the review found the right option was usually the longest. 322 of the 594 quiz and check questions in
   the 50 hand-written lessons were rewritten so wrong options are real student mistakes of the same length; the right option is now strictly
   the longest in 75 of 594 (13%, below the 25% of chance) and strictly the shortest in 117 (20%). tests/check.mjs fails if a lesson has the

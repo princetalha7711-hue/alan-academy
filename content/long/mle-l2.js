@@ -213,7 +213,7 @@ client.set_registered_model_alias("loan-default", "champion", version=7)
 champion = mlflow.pyfunc.load_model("models:/loan-default@champion")
 ~~~
 
-The serving code always loads models:/loan-default@champion. Rolling back means moving the alias to version 6, which takes seconds and leaves a record. Older MLflow tutorials use fixed stages such as "Staging" and "Production"; those are deprecated in favour of aliases.`,
+The serving code always loads models:/loan-default@champion. Rolling back means moving the alias to version 6, which takes seconds. Open-source MLflow keeps only where each alias points now, not a history of moves, so record every promotion yourself: a tag on the version (promoted_at, promoted_by), a line in the deployment log, or the CI job that made the call. Older MLflow tutorials use fixed stages such as "Staging" and "Production"; those are deprecated in favour of aliases.`,
       },
       {
         h: "What a tracker does underneath",
@@ -294,7 +294,7 @@ Moving the alias took one API call. Over the next six weeks frozen-goods error a
       },
       {
         q: "How do you promote a model to production with a registry, and how do you roll back?",
-        a: `Each trained model is registered as a numbered version linked to its run. Serving loads a stable reference, such as models:/name@champion. Promotion moves the champion alias to the new version after it passes validation; rollback moves the alias back. No files are copied by hand, and the registry records the history of what was live when.`,
+        a: `Each trained model is registered as a numbered version linked to its run. Serving loads a stable reference, such as models:/name@champion. Promotion moves the champion alias to the new version after it passes validation; rollback moves the alias back. No files are copied by hand. The registry shows what is live now; for the history of what was live when, record each alias move yourself (a version tag or the deployment pipeline's log), because open-source MLflow does not keep it.`,
       },
       {
         q: `Your team says experiment tracking slows them down. What is the minimum you would insist on?`,

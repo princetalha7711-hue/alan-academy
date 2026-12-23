@@ -376,6 +376,7 @@ from fastapi import FastAPI
 from .features import to_frame          # the SAME function train.py uses
 from .schemas import PatientIn, RiskOut
 
+logging.basicConfig(level=logging.INFO)   # the default level is WARNING, which would hide every info line
 log = logging.getLogger("heart_risk")
 state = {}
 
@@ -396,7 +397,7 @@ def health():
 def predict(p: PatientIn):
     X = to_frame(p.model_dump())
     risk = float(state["model"].predict_proba(X)[0, 1])
-    log.info("predict", extra={"inputs": p.model_dump(), "risk": risk})
+    log.info("predict inputs=%s risk=%.3f", p.model_dump(), risk)   # the default format ignores extra=
     return RiskOut(risk=round(risk, 4), model_version=state["version"])
 ~~~
 

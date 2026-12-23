@@ -547,14 +547,14 @@ Here is the trade with real numbers. Twenty training points are drawn from y = s
 |---|---|---|
 | Degree 1 (a line) | 0.283 | 0.303 |
 | Degree 3 | 0.083 | 0.103 |
-| Degree 15 | 0.060 | 2.239 |
+| Degree 15 | 0.026 | about 490,000,000 |
 | Degree 15 with ridge, α = 0.01 | 0.087 | 0.119 |
 
 Read the table as a diagnosis.
 
 - **Degree 1** has high error on both sets, and the two are close. That is the signature of underfitting: the model cannot bend, so more data would not help much.
 - **Degree 3** is close to the noise floor of 0.09 on both. This is the right complexity for this problem.
-- **Degree 15** has the lowest training error and a test error more than twenty times worse than degree 3. The wiggly curve threads through the training points and swings wildly between them. A large gap between training and validation error is the signature of overfitting.
+- **Degree 15** has the lowest training error and a test error millions of times worse than degree 3. The wiggly curve threads through the training points and swings wildly between them, and near the ends of the range, where there are no training points to hold it down, it shoots off to values in the tens of thousands. A large gap between training and validation error is the signature of overfitting. (If you fit this with an ordinary floating-point solver you may see a test error of a few units instead: the powers x¹⁵, x¹⁴ and so on are so alike that rounding quietly throws part of the fit away, which acts like accidental regularisation. Exact least squares gives the number in the table.)
 - **Degree 15 with ridge** keeps the flexible model but penalises large coefficients. Its test error returns to near the degree-3 level.
 
 The last row is the theme of this lesson. You can control overfitting in two ways: by choosing a less flexible model, or by keeping a flexible model and **regularising** it. In modern practice the second is more common, because it lets you tune complexity with a continuous knob rather than a discrete choice.` },
@@ -905,11 +905,17 @@ for k in range(2, 8):
     labels = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(Z)
     print(k, round(silhouette_score(Z, labels), 3))
 
-db = DBSCAN(eps=0.5, min_samples=10).fit(Xs)
-print((db.labels_ == -1).mean())                # fraction labelled noise
+# Choose eps from the data: the distance from each point to its 10th neighbour.
+from sklearn.neighbors import NearestNeighbors
+d10 = NearestNeighbors(n_neighbors=10).fit(Xs).kneighbors(Xs)[0][:, -1]
+eps = np.percentile(d10, 90)                     # the bend of the sorted curve is a good eps
+db = DBSCAN(eps=eps, min_samples=10).fit(Xs)
+print(round(eps, 2), (db.labels_ == -1).mean())  # fraction labelled noise
 
 emb = TSNE(n_components=2, perplexity=30, random_state=0).fit_transform(Xs)
 ~~~
+
+**Choosing eps.** Never guess it. Distances grow with the number of features: on the 30 standardised features of scikit-learn's breast cancer data, eps = 0.5 labels every single point as noise, while the 90th percentile of the 10th-neighbour distance (about 4.8) labels about 10% as noise and finds one dense group. Sort the k-distances, plot them, and take eps near the bend.
 
 **Using PCA well.** Read the cumulative explained-variance curve: if two components explain 80% of the variance, a 2-D scatter is a faithful picture; if they explain 15%, it is not. Look at the **loadings** (pca.components_) to name components: a first component with similar positive loadings on every purchase category is "overall spend". PCA is unsupervised, so the directions of greatest variance are not necessarily the ones that predict your target; check with cross-validation before using components as model features, and fit the PCA inside the Pipeline when you do.
 

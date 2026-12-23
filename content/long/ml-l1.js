@@ -653,7 +653,7 @@ print(export_text(final, feature_names=list(names)))
 
 export_text prints the tree as nested if/else rules that a clinician or credit officer can read. predict_proba returns the class proportions in each example's leaf. With small leaves these are coarse (a leaf of 3 examples can only say 0, 1/3, 2/3 or 1), which is another reason to set min_samples_leaf.
 
-The dataset here is load_breast_cancer, which ships with scikit-learn, so the code runs offline.`,
+The dataset here is load_breast_cancer, which ships with scikit-learn, so the code runs offline. In it, class 1 means benign and class 0 malignant, so read the leaves of export_text with that in mind.`,
         check: { q: 'A leaf contains 4 training examples, 3 of class 1. What does predict_proba return for class 1 for an example landing there?', options: ['1.0', '0.75', '0.5', 'It depends on the depth'], answer: 1, why: 'Tree probabilities are the class proportions of the training examples in the leaf: 3/4.' } },
 
       { h: 'Strengths, weaknesses and where trees are used', md: `**Strengths.** Readable rules. No scaling. Captures interactions and thresholds automatically. Fast to train and to predict. Works with numeric and (after encoding) categorical features; modern scikit-learn versions can also handle missing values natively in trees.
@@ -1158,6 +1158,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.datasets import load_breast_cancer
 
 X, y = load_breast_cancer(return_X_y=True)
+y = 1 - y        # scikit-learn codes benign as 1; flip so 1 = malignant, the class recall and precision are about
 cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=0)
 res = cross_validate(RandomForestClassifier(n_estimators=200, random_state=0), X, y, cv=cv,
                      scoring=['roc_auc', 'average_precision', 'recall', 'precision'])

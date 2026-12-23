@@ -804,6 +804,8 @@ p = 0.0909
 
 So with these utilities, treating is better whenever the probability of bacterial infection is above about **9%**. That threshold is the bridge between a classifier and a decision. It does not come from the model; it comes from the consequences. If side effects were worse (say treat-when-not-bacterial = 0.85), the threshold would rise; you can check that it becomes 0.15 / 0.65 ≈ 0.23.
 
+Real prescribing has more than two actions, and the same arithmetic handles them. A third action, **test first** (a culture, or a rapid test such as CRP or strep antigen), has its own expected utility: the small harm of the test and the delay, plus the utility of then choosing well with better information. With that option the line splits into two thresholds (Pauker and Kassirer, 1980): below a low one, do nothing; above a high one, treat at once; in between, test. Antibiotic **resistance** also changes the table. Using an antibiotic makes resistant bacteria more common for everyone, a cost that the single patient's utilities above leave out, and the local resistance rate changes which drug is likely to work. That is why prescribing guidelines push the treat threshold up, favour testing, and name the narrowest drug that will do.
+
 Formally, for an action a and possible states of the world s with probabilities P(s):
 
 EU(a) = Σₛ P(s) · U(a, s)
