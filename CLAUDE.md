@@ -113,6 +113,7 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 6. Run the code editor upgrade (CodeMirror) if students ask for syntax highlighting.
 
 ## Lessons learned
+- Quiz options: write the right option concise and the wrong ones as real mistakes of the same length; check.mjs now counts how often the right option is the longest.
 - Run gen/screenwalk.py (opens every screen) before a release: two one-line ReferenceErrors broke projects and grading while every static check passed.
 - The `data-r` attribute belongs to the router: visuals had three buttons with it, so route() toggled their classes. Use data-run, data-reset.
 - Book collections on GitHub are usually pirated, whatever licence the repo shows. Only list such books, and link free editions to the
@@ -157,6 +158,10 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-23 (v19, quiz options): the review found the right option was usually the longest. 334 of the 594 quiz and check questions in
+  the 50 hand-written lessons were rewritten so wrong options are real student mistakes of the same length; the right option is now strictly
+  the longest in 75 of 594 (13%, below the 25% of chance) and strictly the shortest in 117 (20%). tests/check.mjs fails if a lesson has the
+  right option longest in over 60% of its questions, or over 30% overall.
 - 2026-12-23 (v18, fourth review scored v17 59/100 + owner's book-access request): projects open again (`--t-${P.course}`), written
   grading works (lesson text built from sections), and gen/screenwalk.py opens all 166 screens and fails on any script error (run it before
   every release; check.mjs alone missed both bugs). Book access: shared books are `access` open or restricted (supabase/005_book_access.sql,

@@ -154,7 +154,7 @@ The defence is to know the **grain** of each side, meaning what one row represen
 
 Two more details matter in practice. Null keys never match in an equi-join, because NULL = NULL is not true; if you need nulls to pair up, use a null-safe condition, orders.customer.eqNullSafe(customers.customer). And when both sides have a column with the same name besides the key, joining with on="customer" (a string or list) keeps one copy of the key, while joining with an expression keeps both, which leads to ambiguous-column errors later.`,
         check: { q: 'A claims table has 1,000 rows. You left join it to a provider table on provider_id and get 1,042 rows. What is the most likely cause?',
-          options: ['Some provider_id values appear more than once in the provider table', 'Some claims have null provider_id', 'Some providers have no claims', 'The left join dropped unmatched claims'],
+          options: ['Some provider_id values repeat in the provider table', 'Some claims have a null provider_id, which adds rows', 'Some providers have no claims, so they are added in', 'The left join dropped claims that had no provider'],
           answer: 0, why: 'A left join keeps every left row at least once. It can only add rows when a key matches several right rows. Null keys and unmatched providers do not change the left row count.' } },
 
       { h: 'Join strategies: broadcast hash and sort-merge', md: `A join is logically defined by its keys and type. Physically, Spark has to bring matching keys together, and it has two main ways of doing it for equality joins.
@@ -256,7 +256,7 @@ totals = pairs.reduceByKey(lambda a, b: (a[0] + b[0], a[1] + b[1]))
 
 The only shuffle is the reduceByKey, and its map-side combine means each partition sends at most one record per region.`,
         check: { q: 'In pandas you compute df.groupby("customer")["amount"].shift(1) without sorting first. What goes wrong?',
-          options: ['The "previous" value follows whatever order the rows happen to be in, not the date order', 'pandas raises an error', 'shift ignores the groups', 'Nothing: groupby sorts the rows by date automatically'],
+          options: ['"Previous" follows the current row order, not the dates', 'pandas raises an error, because the frame is not sorted first', 'shift ignores the groups and moves the whole column down one', 'Nothing: groupby sorts the rows by their date automatically'],
           answer: 0, why: 'groupby sorts group keys, not the rows within a group. shift takes the previous row in the current order of the frame, so you must sort by customer and date first.' } },
 
       { h: 'Pitfalls and where this is used', md: `**Skewed keys.** If one key holds a large fraction of the rows (a default customer id, a null bucket, a national provider in a claims table), one task in the shuffle gets that whole key and runs long after the others finish. Symptoms: a stage where 199 tasks take seconds and one takes 20 minutes. Filter or handle the hot key separately, and let AQE's skew-join handling split oversized partitions.
@@ -304,25 +304,25 @@ The lessons generalise: know the grain of every table, assert row counts around 
     ],
     quiz: [
       { q: 'A groupBy("provider").agg(F.sum("cost")) runs on 400 partitions with 2,000 distinct providers. What is the most records each partition can send into the shuffle?',
-        options: ['2,000, one partial sum per provider present in that partition', 'All of its raw rows', '400', '1'],
+        options: ['2,000: one partial sum per provider', 'All of its raw rows, one by one', '400, one for each of the partitions', '1, a single total for the partition'],
         answer: 0, why: 'Partial aggregation leaves at most one row per distinct key per partition, so each partition sends at most 2,000 records regardless of how many raw rows it holds.' },
       { q: 'Which query finds claims whose provider_id does not exist in the provider table?',
         options: ['claims.join(providers, "provider_id", "left_anti")', 'claims.join(providers, "provider_id", "left_semi")', 'claims.join(providers, "provider_id", "inner")', 'providers.join(claims, "provider_id", "left_anti")'],
         answer: 0, why: 'left_anti keeps left rows with no match on the right. left_semi keeps the ones that do match; the last option finds providers without claims.' },
       { q: 'You join a 2 TB events table to a 30 GB users table. The plan shows SortMergeJoin. Is that a problem?',
-        options: ['No: 30 GB is too large to copy to every executor, so sort-merge is appropriate', 'Yes: you should always broadcast the smaller side', 'Yes: sort-merge joins cannot handle 2 TB', 'No, but only because AQE will broadcast both sides'],
+        options: ['No: 30 GB is too big to copy to every executor', 'Yes: you should always broadcast the smaller side', 'Yes: sort-merge joins cannot handle 2 TB of data', 'No, but only because AQE will broadcast both sides'],
         answer: 0, why: 'Broadcasting 30 GB to each executor would exhaust memory. Sort-merge is the scalable choice; tuning would focus on partition counts and skew, not on broadcasting.' },
       { q: 'With w = Window.partitionBy("k").orderBy("day") and no explicit frame, rows with the same day value get the same F.sum("x").over(w). Why?',
-        options: ['The default frame is RANGE from unbounded preceding to the current row, so all rows tied on day are included together', 'Spark deduplicates ties before summing', 'Window functions ignore ties', 'The default frame is the whole partition'],
+        options: ['The default RANGE frame includes all rows tied on day', 'Spark removes duplicate days before it sums the values', 'Window functions ignore ties and sum each day only once', 'The default frame is the whole partition, not up to now'],
         answer: 0, why: 'With an orderBy and no frame Spark uses RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW, and RANGE treats all peers with the same order value as the current row.' },
       { q: 'Values in a group, sorted descending: 50, 40, 40, 30. What does rank() assign to 30?',
         options: ['4', '3', '2', '1'],
         answer: 0, why: 'rank leaves a gap after ties: 1, 2, 2, 4. dense_rank would give 3.' },
       { q: 'Why can a full outer join not use a broadcast hash join?',
-        options: ['Both sides must be preserved, so neither can serve only as a lookup table; unmatched rows of the broadcast side could not be emitted correctly by independent tasks', 'Full outer joins do not support equality conditions', 'Broadcast joins only work on integer keys', 'Spark disables broadcasting when AQE is enabled'],
+        options: ['Both sides must be kept, so the broadcast side\'s misses get lost', 'Full outer joins do not support equality conditions on their keys', 'Broadcast joins only work on integer keys, never on string keys', 'Spark always disables broadcasting whenever AQE is turned on'],
         answer: 0, why: 'Each task sees only its slice of the streamed side, so no single task knows whether a broadcast row matched anywhere. Emitting unmatched broadcast-side rows needs global knowledge, which the hash-join design lacks.' },
       { q: 'For a monthly rolling 3-month cost with missing months, which construction is correct?',
-        options: ['rangeBetween(-2, 0) ordered by a month index such as year * 12 + month', 'rowsBetween(-2, 0) ordered by month', 'rowsBetween(-3, 0) to be safe', 'A groupBy on month with no window'],
+        options: ['rangeBetween(-2, 0) on year * 12 + month', 'rowsBetween(-2, 0) ordered by the month', 'rowsBetween(-3, 0), to be on the safe side', 'A groupBy on month, with no window at all'],
         answer: 0, why: 'A range frame over a numeric month index covers exactly the current and two previous calendar months, whether or not each month has a row.' },
     ],
     practice: {
@@ -472,7 +472,7 @@ Also note that Spark 3 changed its date parser. A string that the old parser acc
 
 In pandas, the equivalent of a try_ parse is errors="coerce": pd.to_datetime(s, format="%Y-%m-%d", errors="coerce") turns "2024-02-30" (a date that does not exist) and "03/06/2024" (wrong format) into NaT, and pd.to_numeric(s, errors="coerce") turns "n/a" into NaN.`,
         check: { q: 'On a cluster with ANSI mode on, F.col("los_days").cast("double") meets the string "n/a". What happens?',
-          options: ['The query fails with a cast error', 'The value becomes null', 'The value becomes 0.0', 'The row is dropped'],
+          options: ['The query fails with a cast error', 'The value silently turns into null', 'The value silently turns into 0.0', 'The whole row is dropped quietly'],
           answer: 0, why: 'With ANSI mode on, an invalid cast raises an error. With it off, the value becomes null. try_cast returns null in both modes.' } },
 
       { h: 'Deduplication: exact, by key, and latest wins', md: `"Remove duplicates" means three different operations, and choosing the wrong one is a common source of wrong numbers.
@@ -504,7 +504,7 @@ A grouped alternative is F.max_by("los_days", "updated_at") (Spark 3.3 and later
         figure: { caption: 'Latest-version deduplication. Rows are grouped by key, ordered by updated_at descending inside each group, numbered with row_number, and only rn = 1 survives.',
           svg: `<svg viewBox="0 0 640 300" xmlns="http://www.w3.org/2000/svg" font-size="13" fill="none" stroke="currentColor"><defs><marker id="ad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs><text x="130" y="22" text-anchor="middle" fill="currentColor" stroke="none" font-weight="bold">raw versions</text><text x="410" y="22" text-anchor="middle" fill="currentColor" stroke="none" font-weight="bold">partitionBy(visit_id), orderBy(updated_at desc)</text><rect x="20" y="40" width="220" height="200" fill="var(--fig-soft)"/><text x="30" y="62" fill="currentColor" stroke="none">V2  ER  18:00 03-02</text><text x="30" y="90" fill="currentColor" stroke="none">V1  los 4  10:00 03-05</text><text x="30" y="118" fill="currentColor" stroke="none">V3  los n/a  09:00 03-03</text><text x="30" y="146" fill="currentColor" stroke="none">V1  los 5  08:00 03-06</text><text x="30" y="174" fill="currentColor" stroke="none">V2  er  17:00 03-02</text><line x1="245" y1="140" x2="300" y2="140" marker-end="url(#ad)"/><text x="272" y="130" text-anchor="middle" fill="currentColor" stroke="none">shuffle</text><rect x="305" y="40" width="210" height="60" fill="var(--fig-soft)"/><rect x="305" y="40" width="210" height="30" fill="var(--fig-accent)" fill-opacity="0.4"/><text x="315" y="60" fill="currentColor" stroke="none">V1  los 5  03-06 08:00  rn 1</text><text x="315" y="90" fill="currentColor" stroke="none">V1  los 4  03-05 10:00  rn 2</text><rect x="305" y="112" width="210" height="60" fill="var(--fig-soft)"/><rect x="305" y="112" width="210" height="30" fill="var(--fig-accent)" fill-opacity="0.4"/><text x="315" y="132" fill="currentColor" stroke="none">V2  ER  03-02 18:00  rn 1</text><text x="315" y="162" fill="currentColor" stroke="none">V2  ER  03-02 17:00  rn 2</text><rect x="305" y="184" width="210" height="30" fill="var(--fig-accent)" fill-opacity="0.4"/><text x="315" y="204" fill="currentColor" stroke="none">V3  los n/a  03-03 09:00  rn 1</text><line x1="520" y1="140" x2="560" y2="140" marker-end="url(#ad)"/><text x="600" y="120" text-anchor="middle" fill="currentColor" stroke="none">keep</text><text x="600" y="140" text-anchor="middle" fill="currentColor" stroke="none">rn = 1</text><text x="600" y="160" text-anchor="middle" fill="currentColor" stroke="none">3 rows</text><text x="320" y="270" text-anchor="middle" fill="currentColor" stroke="none">ward is normalised to upper case before ranking, so the two V2 versions compare equal</text></svg>` },
         check: { q: 'A claim has versions at 09:00 (valid) and 11:00 (amount negative, invalid). The rule is "latest version wins, invalid records are rejected". Which order of steps gives the right result?',
-          options: ['Deduplicate first, then reject invalid rows: the claim ends up rejected', 'Reject invalid rows first, then deduplicate: the 09:00 version is kept', 'Either order gives the same result', 'Use dropDuplicates(["claim_id"]) and skip validation'],
+          options: ['Deduplicate first, then reject invalid rows: the claim is rejected', 'Reject invalid rows first, then deduplicate: 09:00 is kept', 'Either order gives the same result, because both rules still apply', 'Use dropDuplicates(["claim_id"]) alone and skip the validation step'],
           answer: 0, why: 'The 11:00 version supersedes the 09:00 one. Filtering first would bring back a version the source system has replaced, so deduplicate first and then reject the invalid latest version.' } },
 
       { h: 'Normalising strings and categories', md: `Text columns need a canonical form before you group, join or deduplicate on them. The built-in functions cover nearly every case and run inside the JVM:
@@ -528,7 +528,7 @@ After the mapping, check the contract: the distinct values of ward should be exa
 
 Watch for values that look different only because of invisible characters: a non-breaking space, a trailing tab, or a zero-width character copied from a spreadsheet. trim removes ordinary spaces only. If two values print identically and do not compare equal, look at their lengths with F.length.`,
         check: { q: 'You group by ward and get both "ICU" and "ICU " (with a trailing space) as separate groups. What is the right fix?',
-          options: ['Normalise with F.upper(F.trim("ward")) before grouping, then check the distinct values', 'Use countDistinct instead of groupBy', 'Drop one of the groups', 'Cast ward to a numeric type'],
+          options: ['Group on F.upper(F.trim("ward")), then check the distinct values', 'Use countDistinct on ward instead of a groupBy, which ignores spaces', 'Drop the smaller of the two groups, since it is probably bad data', 'Cast ward to a numeric code first, which removes the extra spaces'],
           answer: 0, why: 'Grouping compares exact strings. Normalising to a canonical form before any group, join or deduplication merges the variants, and checking distinct values afterwards confirms the contract.' } },
 
       { h: 'UDFs in cleaning code', md: `Lesson sp-1-3 showed why a row-at-a-time Python UDF is slow: every row is serialised from the JVM to a Python worker and back, and Catalyst cannot see inside it. Cleaning code is where people are most tempted to write one, because rules such as "strip, upper-case, map synonyms, default to UNKNOWN" read naturally as a small Python function. Almost all such rules are expressible with trim, upper, regexp_replace, when, coalesce and a broadcast mapping table, and those versions are both faster and visible to the optimiser.
@@ -610,19 +610,19 @@ After the change, the platform's quarterly revenue matched billing within 0.2 pe
         options: ['40', '50', '62.5', '0'],
         answer: 0, why: 'The sum of non-null values is 800 x 50 = 40,000. After filling, it is divided by 1,000 rows: 40.' },
       { q: 'Why does a row_number deduplication need a tiebreak column?',
-        options: ['If two versions share the same order value, row_number picks one arbitrarily and reruns can choose differently', 'row_number fails on ties', 'Without a tiebreak Spark keeps both rows', 'The tiebreak makes the shuffle smaller'],
+        options: ['Equal order values let row_number pick either row; reruns can differ', 'row_number raises an error whenever two rows share the same order value', 'Without a tiebreak, Spark keeps both rows and numbers each of them as 1', 'The tiebreak column makes the shuffle smaller, so the job runs faster'],
         answer: 0, why: 'row_number always produces 1, 2, ... but the order among ties is not defined. A meaningful tiebreak such as a file sequence number makes the result deterministic and correct.' },
       { q: 'Which statement about df.dropDuplicates(["patient_id"]) is true?',
-        options: ['It keeps one row per patient_id, but which row is kept is not guaranteed', 'It keeps the first row in file order', 'It keeps the most recent row', 'It removes every patient_id that appears more than once'],
+        options: ['One row per patient_id is kept, but which one is not guaranteed', 'It always keeps the first row for each patient_id in file order', 'It keeps the most recent row for each patient_id, by timestamp', 'It removes every patient_id that appears more than once at all'],
         answer: 0, why: 'Spark makes no guarantee about which of the duplicate rows survives; it depends on partitioning and execution order.' },
       { q: 'You join visits to patients on patient_id, and 3 percent of visits have a null patient_id. In an inner join these visits are:',
-        options: ['Dropped, because a null key never matches', 'Matched to every patient with a null id', 'Kept with null patient columns', 'Matched to the first patient'],
+        options: ['Dropped, because a null key never matches', 'Matched to every patient whose id is null', 'Kept, with null values in patient columns', 'Matched to the first patient in the table'],
         answer: 0, why: 'NULL = NULL is not true, so null keys never match in an equi-join. In a left join they would be kept with null patient columns.' },
       { q: 'A cleaning job reports raw 10,000,000 = duplicates 300,000 + quarantine 50,000 + clean 9,600,000. What does this tell you?',
-        options: ['50,000 rows are unaccounted for, probably lost through a condition that evaluated to null', 'The job is correct', 'There are more duplicates than reported', 'The quarantine table double counts rows'],
+        options: ['50,000 rows are missing, probably lost to a condition that was null', 'The job is correct, because the three parts add up to the raw count', 'There are more duplicates than reported, about 50,000 more of them', 'The quarantine table counts some rows twice, about 50,000 of them'],
         answer: 0, why: '300,000 + 50,000 + 9,600,000 = 9,950,000. The missing 50,000 rows usually fell out of a filter where a null made the condition neither true nor false.' },
       { q: 'Which is the best way to normalise twenty synonyms of ward names into four canonical wards?',
-        options: ['A small mapping table joined with a broadcast, followed by a check for unmapped values', 'A Python UDF with a dictionary', 'Twenty separate filter calls', 'Leaving them as they are and grouping later'],
+        options: ['A broadcast-joined mapping table, then a check for unmapped', 'A Python UDF holding a dictionary from each synonym to its ward', 'Twenty separate filter and union calls, one for each synonym', 'Leave them as they are and merge the groups later on in a report'],
         answer: 0, why: 'A broadcast mapping table keeps the logic in the JVM, is easy to maintain, and a left join exposes unmapped raw values for monitoring.' },
       { q: 'With ANSI mode off, F.to_date(F.col("d"), "yyyy-MM-dd") is applied to "06/03/2024". What is the result?',
         options: ['null', 'An error', '2024-06-03', '2024-03-06'],

@@ -106,10 +106,10 @@ So the defensible choice is **r3**: within noise of the best eligible score, and
         check: {
           q: `In the table, why is r4 not chosen even though it has the highest last val_auc among finished runs?`,
           options: [
-            "Its AUC is a maximum over epochs",
+            "Its AUC is the best over all epochs, which is not a fair number",
             "Its p95 latency of 31 ms breaks the 20 ms constraint",
-            "It has too many parameters to log",
-            "Gradient boosting cannot be registered in MLflow",
+            "It has too many parameters for MLflow to log in one run",
+            "Gradient boosting models cannot be registered in MLflow",
           ],
           answer: 1,
           why: `r4 has the highest last value, 0.834, but it is not eligible: the selection rule requires p95 latency under 20 ms.`,
@@ -143,10 +143,10 @@ Two more points make this rule trustworthy.
         check: {
           q: `Your eligible set E is empty because every finished run breaks the latency limit. What should an automated selection step do?`,
           options: [
-            "Return the run with the best score anyway",
-            "Return the fastest run",
+            "Return the run with the best score anyway and log a warning",
+            "Return the fastest run, since it breaks the limit the least",
             "Return nothing and report that no run qualifies",
-            "Relax the latency limit by 50% and try again",
+            "Relax the latency limit by 50% and run the selection again",
           ],
           answer: 2,
           why: `A constraint that is silently relaxed is not a constraint. Returning nothing forces a human decision, which is the point of having a limit.`,
@@ -240,10 +240,10 @@ Notice what the toy leaves out and a real tracker adds: persistence to a databas
         check: {
           q: "Why should start_run store a copy of the params dict rather than the dict itself?",
           options: [
-            "Copies are faster to search",
-            `If the caller later mutates the dict, the recorded inputs of a finished run would silently change`,
-            "MLflow requires deep copies",
-            "To save memory",
+            "Copies are faster to search when you compare many runs later on",
+            `If the caller later changes the dict, the logged inputs would change`,
+            "MLflow requires deep copies of every object that it is asked to store",
+            "To save memory, because the copy drops keys that are never used",
           ],
           answer: 1,
           why: `A run record must describe what actually happened. Storing a reference lets later code rewrite history without anyone noticing.`,
@@ -317,10 +317,10 @@ Moving the alias took one API call. Over the next six weeks frozen-goods error a
       {
         q: "Which of these belongs in MLflow parameters rather than metrics?",
         options: [
-          "Validation AUC after epoch 5",
-          "The learning rate you chose before training",
-          "p95 latency measured after training",
-          "Training loss per batch",
+          "Validation AUC measured after epoch 5 ends",
+          "The learning rate chosen before training",
+          "p95 latency measured after training ends",
+          "Training loss logged after every batch",
         ],
         answer: 1,
         why: `Parameters are inputs chosen before the run. The other three are measured outputs, which are metrics.`,
@@ -328,10 +328,10 @@ Moving the alias took one API call. Over the next six weeks frozen-goods error a
       {
         q: `A run crashed after logging val_auc = 0.87 at epoch 2. Its status is FAILED. Should it be considered by an automatic best-run selector?`,
         options: [
-          "Yes, it has the best score",
-          "Yes, if its score is within the margin",
+          "Yes, because it has the best validation score of all",
+          "Yes, if its score is within the agreed margin",
           "No: it did not produce a complete, saved model",
-          "Only if it is the most recent run",
+          "Only if it is the most recent run in the experiment",
         ],
         answer: 2,
         why: `A failed run may have no saved model, and its metric describes a partially trained state. Only FINISHED runs are candidates.`,
@@ -350,10 +350,10 @@ Moving the alias took one API call. Over the next six weeks frozen-goods error a
       {
         q: `Why is moving a registry alias a better deployment mechanism than copying the best model file to the server?`,
         options: [
-          "It makes inference faster",
-          `It keeps a link from production to the exact run and version, and makes rollback a pointer change`,
-          "It compresses the model",
-          "It avoids the need for a signature",
+          "It makes inference faster, because the model is loaded from the registry cache",
+          `It links production to the exact run, and rollback is just moving a pointer`,
+          "It compresses the model file, so the server downloads less data on each deploy",
+          "It removes the need for a model signature, so inputs no longer have to match",
         ],
         answer: 1,
         why: `The value of the registry is traceability and reversible promotion. Copied files lose their provenance immediately.`,
@@ -372,10 +372,10 @@ Moving the alias took one API call. Over the next six weeks frozen-goods error a
       {
         q: `You choose the best of 50 runs on validation AUC, then report the same validation AUC as expected production performance. What is the main problem?`,
         options: [
-          "AUC is not a valid metric",
+          "AUC is not a valid metric for comparing fifty different runs",
           "The reported number is biased upwards by the selection",
-          "Validation sets are always too small",
-          "MLflow cannot log AUC",
+          "Validation sets are always too small to report from at all",
+          "MLflow cannot log AUC as a metric for a finished run",
         ],
         answer: 1,
         why: `The winner was chosen partly because its noise was favourable. An untouched test set gives an unbiased estimate for the chosen model.`,
@@ -383,10 +383,10 @@ Moving the alias took one API call. Over the next six weeks frozen-goods error a
       {
         q: "Which tag set is the most useful minimum for reproducing a run later?",
         options: [
-          "Author and date",
-          "Data version, git commit and random seed",
-          "Run name and colour",
-          "Number of CPU cores",
+          "Author, date and the run name",
+          "Data version, git commit, seed",
+          "Run name, colour and a description",
+          "Number of CPU cores and the RAM",
         ],
         answer: 1,
         why: `Together with logged parameters and the recorded environment, these identify the code, data and randomness that produced the model.`,
@@ -577,10 +577,10 @@ Raising inside validate marks the task failed. Airflow then skips score, and the
         check: {
           q: `A feature task appends its output to one big table each time it runs. A retry after a network error runs it twice for 20 December. What goes wrong, and what is the usual fix?`,
           options: [
-            "Nothing; appends are safe",
-            "Rows for that date are duplicated; write to a partition keyed by date and overwrite it",
-            "The orchestrator crashes; disable retries",
-            "The model retrains twice; add a lock",
+            "Nothing goes wrong, because appends are safe to repeat on any database",
+            "Duplicated rows; write to a date partition and overwrite it each run",
+            "The orchestrator crashes on the second run, so retries must be turned off",
+            "The model retrains twice that day, so add a lock around the training task",
           ],
           answer: 1,
           why: `Appending is not idempotent. Overwriting a date partition makes a second run produce exactly the same output as the first.`,
@@ -617,10 +617,10 @@ Notice the two different questions in this example. "Which rows are bad?" is ans
         check: {
           q: `In the table, the expectation "income between 0 and 100,000" is checked with mostly = 0.9. Does it pass?`,
           options: [
-            "Yes: 9 of 10 rows pass",
-            "No: 8 of 9 non-null values pass, which is 0.889",
-            "Yes: nulls count as passing",
-            "No: 0 is outside the range",
+            "Yes: 9 of the 10 rows are within the range",
+            "No: 8 of 9 non-null values pass, 0.889",
+            "Yes: null values count as passing the check",
+            "No: 0 itself lies outside the allowed range",
           ],
           answer: 1,
           why: `Only −10 breaks the range among the 9 non-null incomes, so the pass fraction is 8 / 9 = 0.889, just below 0.9. The null is excluded from the range check.`,
@@ -747,10 +747,10 @@ Finally, validate in more than one place, because each place catches different e
         check: {
           q: `A nightly batch has 0.3% of rows with an unknown product code and everything else passes. What is the most sensible response?`,
           options: [
-            "Fail the whole batch and page someone",
-            "Quarantine those rows with the reason, score the rest, and report to the data owner",
-            "Silently drop the rows",
-            "Replace unknown codes with the most common code",
+            "Fail the whole batch and page the on-call engineer to fix the codes tonight",
+            "Quarantine those rows with a reason, score the rest, tell the data owner",
+            "Silently drop the rows with unknown codes and score everything that is left",
+            "Replace every unknown code with the most common product code and continue",
           ],
           answer: 1,
           why: `A small fraction of bad rows in an otherwise healthy batch is the case for quarantine. Silent dropping or imputing hides the problem from the people who can fix it.`,
@@ -842,10 +842,10 @@ The team later estimated the cost of not having the gate. With glucose near 6, t
       {
         q: `Why does the validator mark duplicated keys with keep=False rather than keeping the first occurrence?`,
         options: [
-          "It is faster",
-          `Because you usually cannot tell which of the conflicting records is correct, so all of them need review`,
-          "pandas requires it",
-          "To make the count smaller",
+          "It is faster, because pandas does not need to sort the rows to find the first one",
+          `You cannot tell which conflicting record is right, so all of them need review`,
+          "pandas requires keep=False whenever duplicated() is used inside a validation step",
+          "To make the count of duplicates smaller, so that fewer alerts reach the team",
         ],
         answer: 1,
         why: `Keeping the first silently chooses one record as correct. Quarantining all copies sends the conflict to someone who can resolve it.`,
@@ -853,10 +853,10 @@ The team later estimated the cost of not having the gate. With glucose near 6, t
       {
         q: "The income column arrives as text in today's extract. What should a validation gate do?",
         options: [
-          "Quarantine every row",
-          "Fail the batch: this is a schema failure",
-          "Cast to float and continue",
-          "Warn and continue",
+          "Quarantine every row and score nothing",
+          "Fail the batch: it is a schema failure",
+          "Cast the column to float and continue",
+          "Log a warning and continue as normal",
         ],
         answer: 1,
         why: `A type change is a schema problem. Casting might work or might hide a deeper change (such as a new format); stop and investigate.`,
@@ -864,10 +864,10 @@ The team later estimated the cost of not having the gate. With glucose near 6, t
       {
         q: `Which property lets you re-run a pipeline for the last 30 days after fixing a feature bug, and get the right results?`,
         options: [
-          "Tasks are parameterised by logical date and write idempotently to date partitions",
-          "The DAG has many tasks",
-          "The orchestrator uses Python",
-          "Expectations use mostly",
+          "Tasks take the logical date and overwrite their own date partitions",
+          "The DAG has many small tasks, so each one of them is quick to run again",
+          "The orchestrator is written in Python, so any task can be rerun",
+          "Every expectation uses mostly, so old bad rows do not fail the run",
         ],
         answer: 0,
         why: "Backfills depend on each run processing its own period and overwriting its own output.",
@@ -875,10 +875,10 @@ The team later estimated the cost of not having the gate. With glucose near 6, t
       {
         q: `Which check would catch an upstream filter that accidentally removed all customers from one region?`,
         options: [
-          "age between 18 and 100",
-          "customer_id unique",
-          "row count within its historical range, or share of rows per region",
-          "grade in the allowed set",
+          "age must lie between 18 and 100 for every single customer row",
+          "customer_id must be unique across the whole table every night",
+          "row count within its usual range, or the share of rows per region",
+          "grade must be one of the values in the allowed set for every single row",
         ],
         answer: 2,
         why: `Every remaining row is valid; only an aggregate check on counts or composition shows that something is missing.`,
@@ -886,10 +886,10 @@ The team later estimated the cost of not having the gate. With glucose near 6, t
       {
         q: `A profiler proposes "glucose between 3.1 and 410" from last month's data. What is the right next step?`,
         options: [
-          "Accept it; it is data-driven",
-          `Review it with a domain expert, because last month may contain unit errors and the range mixes plausible values from two units`,
-          "Double the range to be safe",
-          "Use mostly = 0.5",
+          "Accept it as it is, because it was learned from real recent data and needs no review",
+          `Review it with a clinician: the range mixes plausible values from two different units`,
+          "Double the range to be safe, so that no real glucose reading is ever rejected by the check",
+          "Keep the range but set mostly = 0.5, so the check only fails when half the rows fail",
         ],
         answer: 1,
         why: `A lower bound near 3 for glucose suggests mmol/L values mixed with mg/dL values. Profiles describe what happened, not what is valid.`,
@@ -1542,10 +1542,10 @@ Why does size matter for ML? Images with deep-learning frameworks and CUDA libra
         check: {
           q: `A Dockerfile has RUN pip download big-wheel.whl in one instruction and RUN rm big-wheel.whl in the next. Does the image shrink?`,
           options: [
-            "Yes, the file is gone",
-            `No: the file is still stored in the earlier layer; delete it in the same RUN that created it`,
-            "Yes, if you use --no-cache-dir",
-            "Only on Linux hosts",
+            "Yes, because the file no longer exists in the final container",
+            `No: it stays in the earlier layer; delete it in the same RUN`,
+            "Yes, as long as pip runs with --no-cache-dir in the first step",
+            "Only on Linux hosts, where deleted files free space in layers",
           ],
           answer: 1,
           why: `Layers are additive. A later deletion hides the file but the layer that added it is still part of the image.`,
@@ -1637,10 +1637,10 @@ Baking in gives the simplest, most reproducible unit and suits small and medium 
         check: {
           q: `A container has a 4-CPU limit and runs 4 uvicorn workers. Each worker's numerical library starts 32 threads. What is the likely effect and fix?`,
           options: [
-            "Faster inference; no fix needed",
-            `Heavy oversubscription and worse latency; set OMP_NUM_THREADS (and related variables) to 1 per worker`,
-            "The container uses 128 CPUs",
-            "Docker rejects the container",
+            "Faster inference, because more threads always means more work done at once",
+            `Oversubscription and worse latency; set OMP_NUM_THREADS=1 for each worker`,
+            "The container is given 128 CPUs, one for each thread, so nothing needs fixing",
+            "Docker refuses to start the container until the number of threads is reduced",
           ],
           answer: 1,
           why: `128 busy threads competing for 4 CPUs of quota cause context switching and throttling. Matching workers × threads to the CPU limit is the usual starting point.`,
@@ -1745,10 +1745,10 @@ The final image was 4.7 GB. Because the large framework layers rarely changed, n
       {
         q: "Why does a container start much faster than a virtual machine?",
         options: [
-          "It uses a smaller kernel",
-          `It shares the host kernel and only starts processes, rather than booting an operating system`,
-          "It skips loading Python",
-          "It runs only one thread",
+          "It uses its own smaller kernel that boots faster than a full one",
+          `It shares the host kernel and starts processes, with no OS to boot`,
+          "It skips loading Python and other runtimes until they are actually needed",
+          "It runs only a single thread, so there is less to set up at start",
         ],
         answer: 1,
         why: `Containers are isolated processes on the host kernel. There is no guest operating system to boot.`,
@@ -1756,10 +1756,10 @@ The final image was 4.7 GB. Because the large framework layers rarely changed, n
       {
         q: `Your Dockerfile has RUN pip install pandas (no version). Upstream releases a new pandas. You rebuild without changing anything. What do you get?`,
         options: [
-          "The new pandas",
-          "The cached layer with the old pandas, because the instruction text is unchanged",
-          "A build error",
-          "Both versions",
+          "The new pandas, because pip always installs the latest release",
+          "The cached layer with old pandas: the instruction is unchanged",
+          "A build error, because two versions of pandas now conflict",
+          "Both versions of pandas, installed side by side in the image",
         ],
         answer: 1,
         why: `RUN layers are matched by instruction text. Install from a lockfile so a version change changes the copied file and invalidates the cache intentionally.`,
@@ -1767,10 +1767,10 @@ The final image was 4.7 GB. Because the large framework layers rarely changed, n
       {
         q: "Which change is most likely to make an image smaller?",
         options: [
-          "Adding RUN rm -rf /root/.cache at the end",
-          `Moving compilers to a build stage and copying only the built environment into a slim final stage`,
-          "Adding more COPY instructions",
-          "Using latest instead of a version tag",
+          "Adding RUN rm -rf /root/.cache as the very last instruction of the Dockerfile",
+          `A build stage for compilers, copying only the built environment to a slim stage`,
+          "Adding more COPY instructions so that each file gets its own small separate layer",
+          "Using the latest tag instead of a version tag, because newer images are leaner",
         ],
         answer: 1,
         why: `A multi-stage build keeps build tools out of the final image's layers entirely. Deleting in a later layer does not remove earlier data.`,
@@ -1789,10 +1789,10 @@ The final image was 4.7 GB. Because the large framework layers rarely changed, n
       {
         q: "Why does the example HEALTHCHECK use python -c with urllib instead of curl?",
         options: [
-          "curl is slower",
-          "Slim Python base images do not include curl, and Python is already present",
-          "urllib returns JSON",
-          "Docker forbids curl",
+          "curl is slower to start than Python for a single request",
+          "Slim Python images lack curl, and Python is already there",
+          "urllib parses the JSON reply, which curl cannot do at all",
+          "Docker does not allow curl inside a HEALTHCHECK command",
         ],
         answer: 1,
         why: `Installing curl only for a health check adds a package and a layer; the interpreter is already there.`,
@@ -1800,21 +1800,21 @@ The final image was 4.7 GB. Because the large framework layers rarely changed, n
       {
         q: `A GPU image works on new nodes but fails to initialise the GPU on an older node pool. What is the most likely cause?`,
         options: [
-          "The model file is corrupt",
+          "The model file was corrupted while being copied to the older nodes",
           "The host driver is too old for the CUDA version in the image",
-          "The container runs as non-root",
-          "The image is too small",
+          "The container runs as a non-root user, which cannot open the GPU",
+          "The image is too small to hold the GPU libraries the older nodes need",
         ],
         answer: 1,
         why: `The driver lives on the host and must support the CUDA version the image was built against.`,
       },
       {
-        q: `Each uvicorn worker loads a 600 MB model. You run 4 workers. Roughly what memory limit is a sensible starting point?`,
+        q: `Each uvicorn worker loads a 600 MB, because the workers share one copy of the model model. You run 4 workers. Roughly what memory limit is a sensible starting point?`,
         options: [
           "600 MB",
           "About 2.4 GB plus a margin for requests and the runtime",
-          "150 MB",
-          "Unlimited",
+          "150 MB per worker, because the model is split four ways",
+          "No limit at all, so the workers can never run out of memory",
         ],
         answer: 1,
         why: `Each worker process holds its own copy: 4 × 600 MB = 2.4 GB, plus headroom. Measure and adjust.`,
