@@ -17,7 +17,7 @@ def md(block):
             while not lines[j].startswith("```"): code.append(lines[j]); j += 1
             src = html.escape("\n".join(code))
             if lang == "python":
-                rows = len(code)
+                rows = len(code) + 1   # room for a sideways scrollbar on long lines
                 out.append(f'<div class="ex"><div class="exbar"><span>Python · you can edit this</span><span class="exb"><button class="reset2" hidden>Undo my changes</button><button class="run">Run</button></span></div><textarea class="code" rows="{rows}" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">{src}</textarea><pre class="out" hidden></pre></div>')
             elif lang.startswith("anim"):
                 import animlib

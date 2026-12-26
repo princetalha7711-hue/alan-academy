@@ -1,216 +1,379 @@
 === why | Why pandas exists
-Real data comes as tables: patients and their readings, sales by shop and day, a hospital's admissions. **pandas** gives Python a table type, the **DataFrame**, with named columns and fast tools to load, clean, filter, group and summarise. It is the main tool of everyday data analysis.
+NumPy is perfect for numbers of one type. Real data is messier: a hospital admissions file has patient ids (text), ages (whole numbers), temperatures (decimals), admission dates, ward names and blank cells, all in one table, and every column has a **name**. You want to say "the average stay in ward B2 last month", not "the mean of column 4 where column 2 equals 1".
+
+**pandas** gives Python a table type, the **DataFrame**: rows and named columns, where each column has its own type. Under the hood each column is a NumPy array, so everything you learned in the NumPy lessons still works, and stays fast. On top, pandas adds labels, reading and writing files (CSV, Excel, SQL, JSON), missing-value handling, text and date tools, grouping, joining and reshaping.
 
 ```python
 import pandas as pd
 df = pd.DataFrame({
-    "name": ["Ayesha", "Bilal", "Chen", "Dana"],
+    "patient": ["P1", "P2", "P3", "P4"],
+    "ward": ["A1", "B2", "A1", "C3"],
     "age": [34, 71, 58, 29],
-    "ward": ["B2", "A1", "B2", "A1"],
+    "days": [3, 9, 12, 2],
 })
 print(df)
-print(df["age"].mean())
-print(df[df["age"] > 40])
+print(df["days"].mean())
+print(df[df["age"] > 50])
+print(df.groupby("ward")["days"].mean())
 ```
 
-The first Run loads pandas into your browser, which takes a little while; after that it is quick.
+The first time you press **Run** in this lesson, the browser downloads pandas and NumPy (several megabytes), so it takes longer. After that it is quick.
 
-?check | What is a DataFrame? | A kind of chart | A table with named columns | A single list of values | A special file format | 1 | A DataFrame is pandas' table: rows of data under named columns.
+This is the first of seven pandas lessons:
 
-=== frame | DataFrames and Series
-A DataFrame is a set of columns; each column is a **Series**, a one-dimensional array with labels. You can build one from a dictionary of lists, or read it from a CSV file:
+| Lesson | What you learn |
+|---|---|
+| 1. Series, DataFrames and loading data (this one) | the two pandas types, building tables, reading files, first look at a dataset |
+| 2. Selecting and filtering | columns, rows, `loc` and `iloc`, conditions, sorting |
+| 3. Cleaning data | missing values, wrong types, messy text, duplicates |
+| 4. New columns, text and dates | calculations, categories, string and date tools |
+| 5. Grouping and summarising | groupby, aggregation, transform, pivot tables |
+| 6. Joining, stacking and reshaping | merge, concat, pivot and melt |
+| 7. Time series | dates as an index, resampling, rolling averages |
+
+?check | What does pandas add that NumPy does not? | Faster maths than NumPy on numbers | Named columns of mixed types, plus table tools | A replacement for Python lists in every program | Graphics for drawing charts in 3-D | 1 | A DataFrame keeps named columns, each with its own type, and adds tools for real tables. The maths underneath is still NumPy.
+
+=== series | The Series
+A **Series** is one column: a NumPy array of values plus an **index**, a label for each value. If you do not give an index, pandas uses 0, 1, 2, ...
 
 ```python
 import pandas as pd
-import io
-csv_text = "name,age,ward,temp\nAyesha,34,B2,37.2\nBilal,71,A1,38.6\nChen,58,B2,36.9\nDana,29,A1,37.8\nEmeka,45,C3,39.1\n"
-df = pd.read_csv(io.StringIO(csv_text))      # with a real file: pd.read_csv("patients.csv")
-print(df.head(3))
-print(df.shape)
-print(list(df.columns))
+temps = pd.Series([36.8, 38.1, 37.0, 39.2])
+print(temps)
+print(temps.values, temps.index)
+named = pd.Series([36.8, 38.1, 37.0], index=["P1", "P2", "P3"], name="temp")
+print(named)
+print(named["P2"])          # look up by label
 ```
 
-!def DataFrame and Series | A **DataFrame** is a table: rows with an **index** (row labels) and named columns. A **Series** is one column: values with the same index. `df["age"]` gives a Series; `df[["name", "age"]]` gives a smaller DataFrame.
+The printout has two columns, but only the right one is data. The left one is the index. The last line shows `Name` and `dtype`, the type of the values.
+
+```anim A Series is values plus labels
+s = pd.Series([36.8, 38.1, 37.0, 39.2], index=["P1", "P2", "P3", "P4"], name="temp")
+F("A Series holds a column of values. Underneath, they are a NumPy array.", T("s.values"), P("values", s.values))
+F("Each value also has a label in the index. Here the labels are patient ids.", T("s.index   # ['P1', 'P2', 'P3', 'P4']"), P("s", s))
+F("You can look a value up by its label: `s['P2']` is 38.1.", T("s['P2']"), P("s", s, hl=[(1, 0)]), O("→"), P("value", 38.1, mark=True))
+F("Maths works on every value at once, as in NumPy, and the labels stay attached.", T("s - 37"), P("s - 37", (s - 37).round(1), mark=(s - 37 > 0).to_numpy().reshape(-1, 1)))
+```
+
+!def Series | A one-dimensional labelled array: values (a NumPy array of one dtype) plus an index of labels. Every column of a DataFrame is a Series. Maths and comparisons work on all values at once, like NumPy, and the index labels travel with the results.
 
 ---
-The first thing to do with any new table is look at it:
+A Series behaves like a NumPy array with names. Arithmetic, comparisons, masks and summaries all work:
 
 ```python
 import pandas as pd
-df = pd.DataFrame({"name": ["Ayesha", "Bilal", "Chen", "Dana", "Emeka"], "age": [34, 71, 58, 29, 45],
-                   "ward": ["B2", "A1", "B2", "A1", "C3"], "temp": [37.2, 38.6, 36.9, 37.8, 39.1]})
-print(df.describe().round(1))      # count, mean, spread, min, max of number columns
-print(df["ward"].value_counts())   # how many of each value
-print(df["age"].max(), df["temp"].round().tolist())
+days = pd.Series([3, 9, 12, 2, 5], index=["P1", "P2", "P3", "P4", "P5"])
+print(days * 24)                    # hours, for every patient
+print(days[days > 4])               # a mask keeps the labels
+print(days.sum(), days.mean(), days.max(), days.idxmax())
+print(days.sort_values(ascending=False))
 ```
 
-`describe` and `value_counts` answer most first questions about a dataset in two lines.
+`idxmax()` gives the **label** of the largest value (here a patient id), where NumPy's `argmax` gives a position.
 
-?check | What does `df.shape` give for a table of 5 rows and 4 columns? | 20 | (5, 4) | (4, 5) | 5 | 1 | shape is (rows, columns).
-
----
-drill | frame
-
-=== select | Selecting rows and columns
-Pick columns by name and rows by a condition. Conditions work like NumPy masks: combine them with `&` and `|`, each in brackets:
+One important difference from NumPy: when you combine two Series, pandas lines them up **by label**, not by position. Labels found in only one of them give `NaN`:
 
 ```python
 import pandas as pd
-df = pd.DataFrame({"name": ["Ayesha", "Bilal", "Chen", "Dana", "Emeka"], "age": [34, 71, 58, 29, 45],
-                   "ward": ["B2", "A1", "B2", "A1", "C3"], "temp": [37.2, 38.6, 36.9, 37.8, 39.1]})
-print(df[["name", "temp"]])
-fever = df[df["temp"] >= 38]
-print(fever["name"].tolist())
-print(df[(df["ward"] == "B2") & (df["age"] > 40)])
-print(df[df["ward"].isin(["A1", "C3"])].shape)
+jan = pd.Series({"A1": 120, "B2": 95, "C3": 80})
+feb = pd.Series({"B2": 100, "A1": 130, "D4": 60})
+print(jan + feb)      # A1 and B2 matched by name; C3 and D4 have no partner
+print(jan.add(feb, fill_value=0))   # treat a missing partner as 0
 ```
 
-!def loc and iloc | `df.loc[rows, columns]` selects by **label** (index values and column names, or a condition). `df.iloc[rows, columns]` selects by **position**, counting from 0, like a list.
+This **alignment** is very useful (rows never get mixed up by order), and occasionally surprising: if you expected a sum and got NaN, check whether the labels match.
+
+?check | `a = pd.Series({"x": 1, "y": 2})` and `b = pd.Series({"y": 10, "z": 20})`. What is `(a + b)["y"]`? | 3, from the second positions | 12 | NaN, because the series differ | an error | 1 | pandas lines up values by label: y in a (2) plus y in b (10) is 12. x and z have no partner and become NaN.
 
 ---
+`value_counts()` counts how often each value appears, most common first. It is the single most used method for exploring a column of categories:
+
 ```python
 import pandas as pd
-df = pd.DataFrame({"name": ["Ayesha", "Bilal", "Chen", "Dana"], "age": [34, 71, 58, 29]})
-print(df.loc[df["age"] > 50, "name"].tolist())
-print(df.iloc[0])           # first row
-print(df.iloc[-2:, 0].tolist())  # last two rows, first column
-df.loc[df["name"] == "Dana", "age"] = 30     # change a value safely
+ward = pd.Series(["A1", "B2", "A1", "C3", "A1", "B2", "A1"])
+print(ward.value_counts())
+print(ward.value_counts(normalize=True).round(2))   # shares instead of counts
+print(ward.nunique(), "different wards;", ward.unique())
+```
+
+?check | Which method shows how many patients are in each ward, most common first? | `ward.count()`, which counts the rows | `ward.value_counts()` | `ward.unique()`, which lists the wards | `ward.sum()`, which adds the names | 1 | value_counts counts each distinct value and sorts by count. count() gives only the number of non-missing values.
+
+---
+drill | series
+
+=== frame | The DataFrame
+A **DataFrame** is a table: several Series that share one index. Each column has a name and its own dtype. The most common way to build one by hand is from a **dictionary of lists**, one list per column:
+
+```python
+import pandas as pd
+df = pd.DataFrame({
+    "patient": ["P1", "P2", "P3", "P4"],
+    "ward": ["A1", "B2", "A1", "C3"],
+    "age": [34, 71, 58, 29],
+    "temp": [36.8, 38.1, 37.0, 39.2],
+})
 print(df)
+print(df.shape)          # (rows, columns)
+print(df.columns.tolist())
+print(df.dtypes)
 ```
 
-Use `loc` to **change** values that match a condition. Writing `df[df["age"] > 50]["age"] = 0` changes a temporary copy, not your table, and pandas warns you.
+```anim A DataFrame is columns that share an index
+df = pd.DataFrame({"patient": ["P1", "P2", "P3", "P4"], "ward": ["A1", "B2", "A1", "C3"], "age": [34, 71, 58, 29], "temp": [36.8, 38.1, 37.0, 39.2]})
+F("A dictionary gives one list per column. Each list becomes one column of the table.", T("pd.DataFrame({'patient': [...], 'ward': [...], 'age': [...], 'temp': [...]})"), P("df", df))
+F("The bold numbers on the left are the index: one label per row. pandas made 0, 1, 2, 3 because we gave none.", T("df.index   # RangeIndex(0..3)"), P("df", df))
+F("Each column is a Series with its own type: text, text, whole numbers, decimals.", T("df.dtypes"), P("df", df, hl=[(r, 2) for r in range(4)], mark=[(r, 3) for r in range(4)]))
+F("`df['age']` takes one column out as a Series; it keeps the same index.", T("df['age']"), P("df", df, hl=[(r, 2) for r in range(4)]), O("→"), P("df['age']", df["age"], mark=np.ones((4, 1), bool)))
+F("The shape counts rows and columns: 4 rows, 4 columns. The index does not count as a column.", T("df.shape   # (4, 4)"), P("df", df, mark=np.ones((4, 4), bool)))
+```
 
-?check | Which gives the names of patients over 50? | df["age" > 50] | df.loc[df["age"] > 50, "name"] | df.iloc[df["age"] > 50, "name"] | df["name"].loc[df["age" > 50]] | 1 | loc takes a condition for the rows and a column name, so this keeps the name column of the rows where age is over 50.
+!def DataFrame | A two-dimensional labelled table: an index of row labels, named columns, and one dtype per column. Each column is a Series sharing the index. `df.shape` is (rows, columns), `df.columns` the names, `df.dtypes` the type of each column.
+
+?check | `pd.DataFrame({"a": [1, 2, 3], "b": [4, 5, 6]})` has which shape? | (2, 3), two columns of three | (3, 2) | (6,), six values in all | (3,), one per row | 1 | Each list becomes a column, so there are 2 columns and 3 rows. Shape is (rows, columns).
 
 ---
-drill | select
+Other ways to build a table:
 
-=== clean | Cleaning data
-Real tables have gaps, wrong types and messy text. pandas marks missing values as `NaN` and has tools for each problem:
+```python
+import pandas as pd
+# a list of dictionaries: one dictionary per row (the shape of JSON data from an API)
+rows = [{"patient": "P1", "age": 34}, {"patient": "P2", "age": 71, "ward": "B2"}]
+print(pd.DataFrame(rows))              # a key missing from a row becomes NaN
+# a list of lists, with column names
+print(pd.DataFrame([["P1", 34], ["P2", 71]], columns=["patient", "age"]))
+# a NumPy array
+import numpy as np
+print(pd.DataFrame(np.arange(6).reshape(3, 2), columns=["x", "y"]))
+```
+
+The index can be any column with a unique label per row. `set_index` makes a column the index, and `reset_index` turns the index back into a normal column:
+
+```python
+import pandas as pd
+df = pd.DataFrame({"patient": ["P1", "P2", "P3"], "age": [34, 71, 58]})
+by_id = df.set_index("patient")
+print(by_id)
+print(by_id.loc["P2", "age"])          # look up a row by its label (lesson 2)
+print(by_id.reset_index())
+```
+
+---
+pandas types are mostly NumPy's, with a few additions:
+
+| dtype | Holds | Example column |
+|---|---|---|
+| `int64` | whole numbers, no gaps | number of visits |
+| `float64` | decimals, and NaN for gaps | temperature; also whole numbers with a gap |
+| `bool` | True / False | discharged? |
+| `object` or `str` | text (pandas 3 shows `str`, pandas 2 shows `object`) | ward, name |
+| `datetime64[ns]` | dates and times | admission date (lesson 4) |
+| `category` | a small set of repeated labels, stored efficiently | ward, blood group |
+
+Your browser runs pandas 2, which shows text columns as `object`; on a newer computer you may see `str`. Both mean "text".
+
+Notice the second row of the table: if a column of whole numbers has **one** missing value, pandas makes the whole column `float64`, because NaN is a float (the same rule as NumPy). Ages of 34, 71 and a blank become 34.0, 71.0 and NaN.
 
 ```python
 import pandas as pd
 import numpy as np
-df = pd.DataFrame({"name": [" ayesha", "BILAL ", "Chen", "Dana"], "age": ["34", "71", None, "29"],
-                   "temp": [37.2, np.nan, 36.9, 37.8]})
-print(df.isna().sum())                       # gaps per column
-df["name"] = df["name"].str.strip().str.title()
-df["age"] = pd.to_numeric(df["age"])
-df["temp"] = df["temp"].fillna(df["temp"].mean())
+df = pd.DataFrame({"visits": [1, 4, 2], "age": [34, np.nan, 58], "ward": ["A1", "B2", "A1"]})
+print(df.dtypes)
+df["ward"] = df["ward"].astype("category")
+print(df["ward"].cat.categories.tolist(), df.dtypes["ward"])
+```
+
+?check | A column of ages has one blank cell. What dtype does pandas give the column? | int64, with the blank left empty | float64 | object, because blanks are text | bool, because the blank is False | 1 | The blank becomes NaN, which is a float, so every age in the column is stored as a float.
+
+---
+drill | frame
+
+=== load | Reading and writing files
+Real data arrives as files. `pd.read_csv` reads a CSV (comma-separated values) file into a DataFrame, working out the column names from the first line and a type for each column.
+
+In these lessons the "file" is a piece of text, read through `io.StringIO`, which makes a string behave like an open file. On your own computer you would write `pd.read_csv("admissions.csv")` with a file name or a web address instead.
+
+```python
+import pandas as pd
+import io
+text = """patient,ward,age,admitted,cost
+P1,A1,34,2026-03-01,45000
+P2,B2,71,2026-03-02,120000
+P3,A1,58,2026-03-02,
+P4,C3,29,2026-03-04,18000
+"""
+df = pd.read_csv(io.StringIO(text))
 print(df)
-print(df.dropna().shape)
+print(df.dtypes)
 ```
 
-!def NaN | "Not a Number": pandas' marker for a missing value. `isna()` finds them, `fillna(value)` fills them, and `dropna()` removes rows that have any. Sums and means skip them by default.
+The empty cost for P3 became NaN, and the dates were read as text. Telling `read_csv` more about the file fixes these things when the data is loaded, which is better than fixing them later.
 
 ---
-Text columns have a `.str` group of methods, the same as string methods but for a whole column. Duplicates and column names need cleaning too:
+The options you will use most:
+
+| Option | Does | Example |
+|---|---|---|
+| `sep` | the separator, if not a comma | `sep=";"` (common in Europe), `sep="\t"` |
+| `usecols` | read only some columns | `usecols=["patient", "cost"]` |
+| `dtype` | force a column's type | `dtype={"patient": str}` |
+| `na_values` | extra values that mean "missing" | `na_values=["n/a", "-", "?"]` |
+| `parse_dates` | read columns as dates | `parse_dates=["admitted"]` |
+| `index_col` | use a column as the index | `index_col="patient"` |
+| `nrows` | read only the first rows | `nrows=1000` for a quick look |
+| `skiprows`, `header` | skip lines; say which line has the names | |
 
 ```python
 import pandas as pd
-df = pd.DataFrame({"Patient Name": ["Ayesha", "Bilal", "Bilal", "Chen"], "Ward": ["b2", "a1", "a1", "B2"]})
-df = df.rename(columns={"Patient Name": "name", "Ward": "ward"})
-df["ward"] = df["ward"].str.upper()
-df = df.drop_duplicates()
+import io
+text = """patient;ward;age;admitted;cost
+P1;A1;34;01/03/2026;45000
+P2;B2;n/a;02/03/2026;120000
+P3;A1;58;02/03/2026;-
+"""
+df = pd.read_csv(io.StringIO(text), sep=";", na_values=["n/a", "-"],
+                 parse_dates=["admitted"], dayfirst=True, index_col="patient")
 print(df)
-print(df["name"].str.startswith("B").sum())
+print(df.dtypes)
+print(df["admitted"].dt.day_name())
 ```
 
-Decide **why** a value is missing before you fill it: filling a missing temperature with the average is fine for a chart, but wrong for a medical record.
+`dayfirst=True` says that 01/03/2026 means 1 March, as in Pakistan and Europe, not 3 January as in the United States. Getting this wrong silently swaps days and months.
 
-?check | What does `df["temp"].fillna(0)` do? | Removes every row with a gap | Puts 0 in each gap | Counts the gaps in the column | Changes every temperature to 0 | 1 | fillna replaces only the missing values with the value you give.
+?check | A CSV uses semicolons between values. What happens with plain `pd.read_csv(f)`? | It works anyway, because pandas guesses the separator | Each line becomes one column holding the whole text | It raises an error and reads nothing | It skips every second value | 1 | The default separator is a comma, so with no commas each line is read as a single value. Pass sep=";".
 
 ---
-drill | clean
-
-=== group | Grouping and summarising
-`groupby` splits the table by a column's values, applies a summary to each group, and combines the results. It answers "per ward", "per day", "per product" questions:
+Writing is the mirror image. `to_csv` saves a table; `index=False` leaves out the index, which you usually want unless the index holds real labels:
 
 ```python
 import pandas as pd
-df = pd.DataFrame({"ward": ["B2", "A1", "B2", "A1", "C3", "B2"], "age": [34, 71, 58, 29, 45, 66],
-                   "temp": [37.2, 38.6, 36.9, 37.8, 39.1, 38.2]})
-print(df.groupby("ward")["age"].mean())
-print(df.groupby("ward")["temp"].max())
-print(df.groupby("ward").size())
+import io
+df = pd.DataFrame({"patient": ["P1", "P2"], "cost": [45000, 120000]})
+buf = io.StringIO()
+df.to_csv(buf, index=False)
+print(buf.getvalue())
+print(df.to_json(orient="records"))
 ```
 
-!def groupby | `df.groupby("col")` splits rows into groups with the same value in `col`. Follow it with a column and a summary, such as `["age"].mean()`, or with `.agg(...)` for several summaries at once.
+pandas reads and writes many other formats with the same pattern: `read_excel` / `to_excel` (needs the openpyxl package), `read_json` / `to_json`, `read_sql` (with a database connection), `read_parquet` / `to_parquet` (a fast, compressed format for big data), and `read_html` for tables on web pages.
+
+!def read_csv | Reads a CSV file (or text) into a DataFrame. It takes column names from the first line, gives each column a dtype, and turns empty cells into NaN. Key options: `sep`, `usecols`, `dtype`, `na_values`, `parse_dates` (with `dayfirst`), `index_col`, `nrows`.
+
+?check | Why pass `index=False` to `to_csv`? | It makes the file smaller by removing the rows | So the 0, 1, 2 index is not saved as a column | It is required, or to_csv raises an error | It sorts the rows by index before saving | 1 | Without it, the index is saved as an unnamed first column, which then comes back as an extra column when the file is read.
 
 ---
-`agg` gives several summaries in one table, and `sort_values` ranks them:
+drill | load
+
+=== explore | A first look at a dataset
+The first minutes with a new dataset follow the same routine. Professional analysts do this every time, before any calculation:
+
+| Step | Method | Tells you |
+|---|---|---|
+| 1 | `df.shape` | how big it is |
+| 2 | `df.head()`, `df.tail()`, `df.sample(5)` | what rows look like |
+| 3 | `df.info()` | column types and how many values are not missing |
+| 4 | `df.describe()` | count, mean, std, min, quartiles and max of numeric columns |
+| 5 | `df.isna().sum()` | missing values per column |
+| 6 | `df[col].value_counts()` | the categories and how common each is |
+| 7 | `df.nunique()` | distinct values per column: ids should be unique |
 
 ```python
 import pandas as pd
-df = pd.DataFrame({"ward": ["B2", "A1", "B2", "A1", "C3", "B2"], "age": [34, 71, 58, 29, 45, 66],
-                   "temp": [37.2, 38.6, 36.9, 37.8, 39.1, 38.2]})
-summary = df.groupby("ward").agg(patients=("age", "size"), mean_age=("age", "mean"), max_temp=("temp", "max"))
-print(summary.round(1))
-print(summary.sort_values("mean_age", ascending=False).index[0])
+import numpy as np
+rng = np.random.default_rng(3)
+n = 200
+df = pd.DataFrame({
+    "patient": [f"P{i:03d}" for i in range(n)],
+    "ward": rng.choice(["A1", "B2", "C3"], n, p=[0.5, 0.3, 0.2]),
+    "age": rng.integers(18, 95, n),
+    "days": rng.poisson(5, n),
+    "cost": np.round(rng.gamma(2, 20000, n), -2),
+})
+df.loc[rng.choice(n, 8, replace=False), "cost"] = np.nan
+print(df.shape)
+print(df.head(3))
+df.info()
 ```
 
-?check | What does `df.groupby("ward")["age"].mean()` give? | One average for the whole table | One average age for each ward | The ages sorted by ward | The number of wards | 1 | groupby splits by ward, then mean is worked out separately for each group.
+`info()` prints straight away rather than returning a table. Its **Non-Null Count** column is the quickest way to spot gaps: here `cost` has 192 values out of 200.
 
 ---
-drill | group
-
-=== combine | New columns, sorting and joining
-New columns are built from old ones with vectorised maths, like NumPy:
+`describe()` summarises every numeric column. Read it column by column: is the minimum possible? Is the maximum believable? Is the mean far from the median (50%), which suggests skew or outliers?
 
 ```python
 import pandas as pd
-df = pd.DataFrame({"name": ["Ayesha", "Bilal", "Chen"], "weight": [70, 82, 55], "height": [1.75, 1.80, 1.62]})
-df["bmi"] = (df["weight"] / df["height"] ** 2).round(1)
-df["group"] = df["bmi"].apply(lambda b: "healthy" if b < 25 else "over")
-print(df.sort_values("bmi", ascending=False))
+import numpy as np
+rng = np.random.default_rng(3)
+n = 200
+df = pd.DataFrame({"ward": rng.choice(["A1", "B2", "C3"], n, p=[0.5, 0.3, 0.2]),
+                   "age": rng.integers(18, 95, n), "days": rng.poisson(5, n),
+                   "cost": np.round(rng.gamma(2, 20000, n), -2)})
+print(df.describe().round(1))
+print(df.describe(include="object"))    # text columns: count, unique, top, freq
+print(df["ward"].value_counts())
+print(df.nunique())
 ```
 
-!def merge | `pd.merge(left, right, on="key")` joins two tables row by row where the key matches, like a lookup. `how="left"` keeps every row of the left table even without a match.
+```anim Reading describe(): what each row means
+d = pd.DataFrame({"days": [3, 9, 12, 2, 5, 4, 30]})["days"].describe().round(2).to_frame()
+F("`describe()` on a column of hospital stays (in days). Each row is one summary.", T("df['days'].describe()"), P("describe", d))
+F("`count` is how many values are not missing. Compare it with the number of rows to spot gaps.", T("count"), P("describe", d, hl=[(0, 0)]))
+F("`mean` and `std`: the average and the spread. Here the mean is 9.29.", T("mean, std"), P("describe", d, hl=[(1, 0), (2, 0)]))
+F("`min`, the quartiles 25%, 50% (the median) and 75%, and `max`. The median, 5, is far below the mean: one long stay of 30 days pulls the mean up.", T("min, 25%, 50%, 75%, max"), P("describe", d, hl=[(3, 0), (4, 0), (6, 0), (7, 0)], mark=[(5, 0)]))
+```
+
+?check | In `describe()`, the mean of `cost` is much larger than its 50% value. What does that suggest? | The data is sorted the wrong way round | A few very large costs pull the mean up | Half the costs are missing from the data | The column has text in it | 1 | The 50% row is the median. A mean far above the median means the distribution has a long right tail: a few very large values.
 
 ---
-Data often lives in several tables: patients in one, visits in another. `merge` puts them together:
+Two more habits that save hours later.
+
+**Check the ids.** If each row should be one patient, the id column should have as many unique values as there are rows. `df["patient"].is_unique` answers in one step, and `df.duplicated().sum()` counts rows that are exact copies of earlier rows.
+
+**Look at memory for big files.** `df.info(memory_usage="deep")` shows how much memory the table uses. Text columns with few distinct values (wards, countries) shrink a lot as `category`.
 
 ```python
 import pandas as pd
-patients = pd.DataFrame({"pid": ["P1", "P2", "P3"], "name": ["Ayesha", "Bilal", "Chen"]})
-visits = pd.DataFrame({"pid": ["P1", "P3", "P1", "P4"], "cost": [2000, 950, 1800, 500]})
-both = pd.merge(visits, patients, on="pid", how="left")
-print(both)
-print(both.groupby("name")["cost"].sum())
+df = pd.DataFrame({"patient": ["P1", "P2", "P2", "P3"], "ward": ["A1", "B2", "B2", "A1"], "days": [3, 9, 9, 4]})
+print(df["patient"].is_unique, df["patient"].duplicated().sum())
+print(df.duplicated().sum(), "exact duplicate rows")
+print(df[df.duplicated(keep=False)])      # show every copy
 ```
 
-Visit P4 has no patient record, so its name is `NaN`: a sign of a data problem worth checking. `how="inner"` (the default) would drop it.
+Lesson 3 covers removing duplicates and fixing what this first look finds.
 
-?check | `pd.merge(a, b, on="pid")` with the default `how`: what happens to rows with no match? | They are kept with NaN | They are dropped | They cause an error | They are duplicated | 1 | The default is an inner join, which keeps only keys found in both tables.
+?check | Which line checks that every patient id appears only once? | `df["patient"].count() == 1` | `df["patient"].is_unique` | `df.shape[0] == 1` | `df["patient"].unique() == 1` | 1 | is_unique is True when no value repeats. count() counts the non-missing values.
 
 ---
-drill | combine
+drill | explore
 
 === mistakes | Mistakes to watch for
-- **`and`/`or` in filters.** Use `&` and `|` with brackets: `df[(df.a > 1) & (df.b < 5)]`.
-- **Chained assignment.** `df[df.age > 50]["age"] = 0` changes a copy. Use `df.loc[df.age > 50, "age"] = 0`.
-- **Numbers stored as text.** A column read from a file may be text; use `pd.to_numeric`.
-- **Filling gaps without thinking.** Decide why values are missing before filling or dropping them.
-- **Forgetting the result.** Most methods return a new table: `df = df.dropna()`, not just `df.dropna()`.
-- **Looping over rows.** `for i, row in df.iterrows()` is slow; use column maths, `apply` or `groupby`.
+- **Reading the index as data.** The left column of a printout is the index, not a column.
+- **Alignment surprises.** Combining Series lines up labels; unmatched labels give NaN.
+- **Ints turning into floats.** One gap makes a whole-number column float64.
+- **The wrong separator.** Everything lands in one column; pass `sep`.
+- **Day and month swapped.** Use `dayfirst=True` for dd/mm/yyyy dates, or give a `format`.
+- **"n/a" read as text.** Pass `na_values`, or the whole column becomes text.
+- **Saving the index.** `to_csv(..., index=False)` unless the index holds real labels.
+- **Skipping the first look.** Always run `shape`, `head`, `info`, `describe`, `isna().sum()` and `value_counts()` first.
+- **`info()` returns None.** It prints; do not assign it.
 
 === summary | Summary
-| Task | Code |
+| Idea | Remember |
 |---|---|
-| make or load | `pd.DataFrame({...})`, `pd.read_csv(path)` |
-| look | `head()`, `shape`, `columns`, `describe()`, `value_counts()` |
-| columns | `df["a"]`, `df[["a", "b"]]` |
-| rows | `df[df["a"] > 5]`, `df.loc[cond, "col"]`, `df.iloc[0]`, `isin([...])` |
-| clean | `isna()`, `fillna(v)`, `dropna()`, `to_numeric`, `.str.strip()`, `rename`, `drop_duplicates` |
-| summarise | `groupby("g")["a"].mean()`, `.agg(name=("a", "mean"))`, `size()` |
-| new column | `df["c"] = df["a"] / df["b"]`, `.apply(f)` |
-| order | `sort_values("a", ascending=False)` |
-| join | `pd.merge(a, b, on="key", how="left")` |
+| Series | values + index; NumPy maths; aligns by label |
+| `value_counts`, `nunique`, `unique` | count categories; distinct count; distinct values |
+| DataFrame | columns (Series) sharing an index; `shape`, `columns`, `dtypes` |
+| build | dict of lists, list of dicts, list of lists with `columns=`, NumPy array |
+| index | `set_index`, `reset_index`; `idxmax` gives a label |
+| dtypes | int64, float64 (and NaN), bool, object/str, datetime64, category |
+| `read_csv` | `sep`, `usecols`, `dtype`, `na_values`, `parse_dates`, `dayfirst`, `index_col`, `nrows` |
+| `to_csv` | `index=False` |
+| first look | `shape`, `head`, `info`, `describe`, `isna().sum()`, `value_counts`, `nunique`, `is_unique` |
 
-**Interview questions.** *What is the difference between `loc` and `iloc`?* loc selects by labels and conditions; iloc by integer positions. *How do you handle missing data?* Find it with isna, understand why it is missing, then drop or fill it with a value that makes sense for the analysis. *What does groupby do?* Split the table into groups, apply a summary to each, and combine the results.
+**Interview questions.** *What is the difference between a Series and a DataFrame?* A Series is one labelled column; a DataFrame is a table of Series sharing one index. *Why did my integer column become float?* It has missing values, and NaN is a float. *What is the first thing you do with a new dataset?* Check its shape, look at some rows, then info, describe, missing values per column and value counts of the categories.
 
-=== exam | pandas exam
-You have studied every part of pandas. To finish the topic, pass both exams with **80% or more**.
+=== exam | pandas basics exam
+You have studied every part of this lesson. To finish the topic, pass both exams with **80% or more**.
 
 - **Exam 1** uses the kind of questions you choose: multiple choice, coding or both, and how many.
 - **Exam 2** is a coding exam: five real-world tasks that you solve by writing code.
@@ -219,12 +382,13 @@ You have three tries at each exam. If you do not pass in three tries, the exam l
 
 exam | topic
 
-=== project | Mini project: the hospital admissions report
-Put everything together. You get an admissions table with the columns `pid`, `ward`, `age`, `days` (length of stay, as text) and `cost`. Write these functions with pandas; none may change the table it is given.
+=== project | Mini project: loading the admissions file
+The hospital sends admissions as semicolon-separated text, with dates written day first and missing values written as `n/a`. Write these functions.
 
-1. `clean(df)`: return a copy with `days` turned into numbers, rows with a missing `cost` removed, and `ward` in upper case with spaces removed.
-2. `ward_report(df)`: from a cleaned table, return a DataFrame indexed by ward with the columns `patients` (count), `avg_days` (mean, rounded to 1) and `total_cost` (sum), sorted by `total_cost` from highest to lowest.
-3. `long_stays(df, days=7)`: return the sorted list of `pid`s that stayed **more** than `days` days.
-4. `cost_per_day(df)`: return a copy with a new column `per_day` = cost divided by days, rounded to 2.
+1. `load(text)`: read the text into a DataFrame with `sep=";"`, `na_values=["n/a"]`, the `admitted` column parsed as dates with `dayfirst=True`, and `patient` as the index.
+2. `overview(df)`: a dictionary with `"rows"` (number of rows), `"columns"` (list of column names), and `"missing"` (a dictionary from column name to number of missing values, as ints).
+3. `ward_counts(df)`: a dictionary from ward to number of patients, as ints.
+4. `oldest(df)`: the patient id (the index label) of the oldest patient.
+5. `save(df)`: the table as CSV text, keeping the index (it holds the patient ids).
 
-project | admissions
+project | load
