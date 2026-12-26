@@ -103,11 +103,10 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 - Make someone an admin: `update profiles set role='admin' where username='...';`
 
 ## Not done yet / next steps (in priority order)
-See HANDOVER.md section 8. In short: (1) build the approved lesson format from design/samples/lesson-lists into the app, with test results,
-locks and exam questions on the server; (2) Python Foundations track, starting with Lists; (3) rewrite every track in that format
-(order: Python Foundations, ML, DL, DS, AI, MLE, Spark; about 158 lessons); (4) Alan's animated photo body and Grok (xAI) voice once the owner
-adds XAI_API_KEY, plus the course mind map; (5) older review items (join code, exercise-test gaps, backups, account deletion);
-(6) teaching videos only when the owner asks.
+See HANDOVER.md section 8. In short: (1) rewrite ML, DL, DS, AI, MLE and Spark in the new format (Python Foundations is done, 16 lessons in
+course/); (2) link the new lessons from the app and move the engine into the app; (3) results, locks and exam questions on the server (needs an
+approved database file); (4) Alan's animated body and Grok (xAI) voice once the owner adds XAI_API_KEY, plus the course mind map; (5) older
+review items; (6) teaching videos only when the owner asks.
 
 ## Lessons learned
 - New-format lessons: every example must run on its own (each Run uses a fresh namespace); file tasks must delete their output file in setup;

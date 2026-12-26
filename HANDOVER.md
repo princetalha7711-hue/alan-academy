@@ -27,6 +27,11 @@ Alan Academy is a learning app for data science and AI, used in a web browser or
 - Before every release, open every screen with the screen-walk test (`gen/screenwalk.py` in the build workspace; it fails on any script error). Two real bugs once passed every other check.
 - Release: commit, push to `main` on GitHub, deploy that commit to production on Vercel, check the live `sw.js` shows the new cache name, and raise the cache name (`alan-vNN` in `sw.js`) each release.
 - Secret keys are added by the owner in Vercel. Never paste keys into chats or code.
+- New-format lessons (section 5a) live in `course/` and are built separately:
+  - `cd course && python3 build.py ../preview` writes `preview/<slug>.html` and `preview/<slug>-data.js` for every finished lesson, plus the shared `preview/pf-lesson.js`.
+  - Question check for one lesson: `cd course/lessons/<slug> && PYTHONPATH=../../shared python3 questions.py`. Every question type is built 400 times; each coding answer must pass and each starter must fail. Run it from a scratch folder for lessons that write files (Files and modules).
+  - Project check: `python3 project.py` in the lesson folder. It needs `answers.py`, the answer key, which is **not in git** (see section 7).
+  - Student walk and test run: `python3 course/shared/walk.py <slug>` (every part on a phone and a laptop size) and `python3 course/shared/test3.py <slug> <subtopic>` (passes one subtopic test and both exams). Both use `course/shared/pyserver.py` and `mockpy.js` in place of in-browser Python, because this workspace cannot download Pyodide. They leave scratch files in the folder they run from: delete them before copying `course/` into the repo.
 
 ## 4. What changed recently, and why
 
@@ -43,13 +48,26 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 v20 went live on 26 December 2026.
 
+**26 December 2026, after v20: all of Python Foundations in the new lesson format.** These lessons are live as preview pages and are not yet linked from the app's course list. Each deploy is a commit on `main`, deployed to production through the Vercel connector; the last one is commit 71c5757.
+
+| Change | Why |
+|---|---|
+| The 16 Python Foundations lessons written in full: Running Python, Variables and types, Strings, Lists, Tuples and sets, Dictionaries, Conditions, Loops, Functions, Errors and debugging, Files and modules, Classes, NumPy, pandas, Charts, and a final Project (a clinic waiting-time study) | The owner found the old material vague and asked for every topic and subtopic in depth, with several examples, practice, tests and projects |
+| One shared lesson engine in `course/shared/` (page, script, question library); each lesson is only `meta.json`, `content.md`, `questions.py`, `project.py` | So every new lesson reuses the approved format and the owner does not have to review the format again |
+| Run fixed: a status light shows Python starting and ready; Python starts loading as soon as the page opens; after 60 s (150 s for lessons with data libraries) it shows an error and Run tries again | In the chat's sample page Run never finished, because that page cannot download Python. The real app can, and it now always tells the student what is happening |
+| Reading examples can be edited and run, with "Undo my changes"; examples that are not real code show "Not code to run" and have no Run button | Owner's requests |
+| Very short parts are joined to the part before; practice uses real-world tasks (clinic, pharmacy, bank, shop) | Fixes from the owner's review |
+| Lessons can load NumPy, pandas and matplotlib (`"packages"` in meta.json), and charts drawn by a student's code appear under the output | Needed for lessons 13 to 16; checked live on the real site |
+| Grading fixes: answers containing pairs, sets or numpy values are compared correctly; a check that crashes reports the error instead of breaking the test; checks can read what the code printed (`__out__`) | Found by the self-checks and student walks: correct answers were being marked wrong |
+| No quick-check answer is the longest option | The same problem the v19 review found |
+
 ## 5. Work in review: samples, not yet in the app
 
 The owner reviews a sample of each new feature before it goes into the app. The samples are private pages; their source is in `design/samples/`.
 
-### 5a. New lesson format (sample: "Lists in Python")
+### 5a. New lesson format (now used by all of Python Foundations)
 
-Owner's verdict so far: good, with changes that have all been made. Source: `design/samples/lesson-lists/` (build with `python3 build.py`; content in `content.md`, practice in `drills.py`, test questions in `questions.py`).
+Owner's verdict: approved, with changes that have all been made. The working version is `course/` (section 3); `design/samples/lesson-lists/` is the earlier sample and is kept only for history. Live: https://alan-academy-ten.vercel.app/preview/running.html (the sidebar opens every lesson).
 
 What a lesson now has, and why:
 - **One short part at a time with Back and Next**, so students are not faced with a whole chapter at once.
@@ -62,7 +80,7 @@ What a lesson now has, and why:
 - **A sidebar with the lesson's steps**, which folds away on computers and slides out on phones. A link at its top opens the course's lesson list, where finished lessons are green, the current one has a teal edge and the rest are white.
 - **A mini project** checked by tests.
 
-In the sample, results are kept in the browser and there is a "Sample only" reset link for testing the waits. In the app, results and locks must be stored on the server, and exam questions built on the server, so students cannot clear a lock or read answers from the page. The reset link must not go into the app.
+In the preview pages, results are kept in the browser (key `aa-pf-<slug>`) and there is a reset link for testing the waits. In the app, results and locks must be stored on the server, and exam questions built on the server, so students cannot clear a lock or read answers from the page. The reset link must not go into the app.
 
 The sample's "Full course plan" tab is for the owner only: the planned tracks and lessons (section 6).
 
@@ -82,6 +100,7 @@ The owner found the lessons too short and vague (all of basic Python was one 263
 - Every lesson rewritten in the new format (section 5a): about 6,000 to 10,000 words, every subtopic taught, several examples, practice, tests, exams and a mini project.
 - **New tracks:** Python Foundations (16 lessons, start here) and Maths for ML (8 lessons).
 - **Machine Learning** grows to 25 lessons, so every model has its own (k-NN, Naive Bayes, SVMs, decision trees, random forests, boosting, clustering and more). **Deep Learning** grows to 24, with RNNs and LSTM/GRU as separate lessons. The other four tracks keep their lessons, each rewritten in full.
+- Python Foundations is **done** (16 lessons, 26 December). The other tracks are next.
 - About 158 lessons in all. Each is written, checked by a separate reviewer, and has every piece of code run before release.
 - Order: Python Foundations, Machine Learning, Deep Learning, Data Science, AI, ML Engineering, Spark. One track at a time.
 - The approved format (sidebar, parts, definition boxes, tests, exams, locks, progress colours) applies to every course, so later tracks do not need a separate review of the format.
@@ -90,17 +109,17 @@ The owner found the lessons too short and vague (all of basic Python was one 263
 
 - Keys and passwords: never ask for them in chat or write them in code. The owner adds keys in Vercel. Agents may not type passwords into sites.
 - The Supabase service-role key is server-only.
-- Answer keys (`tests/solutions.py`, `tests/solutions/`) stay out of the public GitHub repo.
+- Answer keys (`tests/solutions.py`, `tests/solutions/`, and each new lesson's `course/lessons/<slug>/answers.py`) stay out of the public GitHub repo. The `answers.py` files exist only in the build workspace (`/home/claude/course/lessons/`) and must go into the release zip; back them up, or they have to be rewritten.
+- New lessons: every code example must run on its own (each Run starts fresh), and file tasks must delete their output file first.
 - Ask the owner before anything that reaches other people or cannot be undone, including each release and each database change.
 - Never fetch, host or search pirated books (most GitHub book collections are). Only list them; free editions link to the author's or publisher's site. Alan may quote only openly licensed text.
 - Owner's way of working: show a sample first, then build. **Before showing a sample, use it yourself as a student on a phone and a laptop and fix the clumsy parts**, so the owner is only judging whether he likes it.
 
 ## 8. Next steps, in order
 
-1. Build the new lesson format into the app: the parts viewer, definition boxes, practice, subtopic tests, topic exams and locks, with results, locks and exam questions on the server (needs a new database file, approved by the owner before it is applied).
-2. Add the Python Foundations track, starting with the Lists lesson from the sample, then its other 15 lessons.
-3. Make the sample improvements still open: real-world wording for every practice exercise, join the very short parts, and make reading examples editable.
-4. Rewrite the other tracks in the order in section 6.
-5. Build Alan's animated body and Grok voice into the app once the owner adds `XAI_API_KEY`, and build the mind map for each course.
-6. Later items from earlier reviews: a school join code and sign-up limits, the remaining exercise-test gaps (dl-1-3, dl-1-4, mle-1-3), lesson drafting locks, backups, account deletion and a privacy link.
-7. Teaching videos per topic: only when the owner asks.
+1. Rewrite the other tracks in the new format, one track at a time: Machine Learning first, then Deep Learning, Data Science, AI, ML Engineering and Spark (about 140 lessons). The owner has said to go ahead without asking for each lesson.
+2. Link the Python Foundations lessons from the app's course list (a new track), and put the lesson engine into the app proper.
+3. Save results, locks and exam questions on the server instead of in the browser, so students cannot clear a lock or read answers from the page. This needs a new database file, which the owner must approve before it is applied. Remove the reset link at the same time.
+4. Build Alan's animated body and Grok voice into the app once the owner adds `XAI_API_KEY`; allow the microphone (`microphone=(self)` in vercel.json); build the mind map for each course.
+5. Later items from earlier reviews: a school join code and sign-up limits, the remaining exercise-test gaps (dl-1-3, dl-1-4, mle-1-3), lesson drafting locks, backups, account deletion and a privacy link.
+6. Teaching videos per topic: only when the owner asks.
