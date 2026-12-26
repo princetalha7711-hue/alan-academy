@@ -15,18 +15,19 @@ $('#reset').onclick=()=>{if(confirm('Clear all progress, test results and waitin
 let pyP=null;const ps=$('#pystat');
 function pyState(c,t){ps.className='pystat '+c;ps.lastElementChild.textContent=t}
 function py(){if(!pyP){pyState('busy','Starting Python…');const t0=Date.now();
- pyP=new Promise((ok,no)=>{const timer=setTimeout(()=>no(new Error('Python is taking too long to start. This happens on a slow or blocked connection. Press Run to try again.')),60000);
+ pyP=new Promise((ok,no)=>{const timer=setTimeout(()=>no(new Error('Python is taking too long to start. This happens on a slow or blocked connection. Press Run to try again.')),(LMETA.packages||[]).length?150000:60000);
   const tick=setInterval(()=>pyState('busy',`Starting Python… ${Math.round((Date.now()-t0)/1000)} s (first time only)`),1000);
   const done=(f,v)=>{clearTimeout(timer);clearInterval(tick);f(v)};
   const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js';
-  s.onload=async()=>{try{const p=await loadPyodide();p.runPython(PY_SRC);pyState('ok','Python ready');done(ok,p)}catch(e){done(no,e)}};
+  s.onload=async()=>{try{const p=await loadPyodide();if(LMETA.packages&&LMETA.packages.length){pyState('busy','Loading '+LMETA.packages.join(', ')+'… (first time only)');await p.loadPackage(LMETA.packages)}p.runPython("import os\nos.environ['MPLBACKEND']='agg'\n"+PY_SRC);pyState('ok','Python ready');done(ok,p)}catch(e){done(no,e)}};
   s.onerror=()=>done(no,new Error('Python could not load. Check the internet connection and press Run again.'));document.head.append(s)});
  pyP.catch(e=>{pyP=null;pyState('err','Python did not start')})}
  return pyP}
 setTimeout(()=>py().catch(()=>{}),800);   // start loading Python while the student reads
 async function pyJSON(code,vars){const p=await py();for(const k in vars)p.globals.set(k,vars[k]);return JSON.parse(p.runPython('import json\n'+code))}
 async function runCode(code){const p=await py();p.globals.set('_src',code);
- return p.runPython(`import io,contextlib\n_o=io.StringIO()\ntry:\n    with contextlib.redirect_stdout(_o): exec(_src,{})\n    _r=(True,_o.getvalue())\nexcept Exception as _e:\n    _r=(False,_o.getvalue()+type(_e).__name__+': '+str(_e))\n_r`).toJs()}
+ return p.runPython(`import io,contextlib,sys\n_o=io.StringIO()\ntry:\n    with contextlib.redirect_stdout(_o): exec(_src,{})\n    _r=[True,_o.getvalue()]\nexcept Exception as _e:\n    _r=[False,_o.getvalue()+type(_e).__name__+': '+str(_e)]\n_imgs=[]\nif 'matplotlib.pyplot' in sys.modules:\n    import matplotlib.pyplot as _plt, base64 as _b64\n    for _n in _plt.get_fignums():\n        _buf=io.BytesIO(); _plt.figure(_n).savefig(_buf,format='png',dpi=90,bbox_inches='tight'); _imgs.append(_b64.b64encode(_buf.getvalue()).decode())\n    _plt.close('all')\n_r.append(_imgs)\n_r`).toJs()}
+function showImgs(out,imgs){out.parentNode.querySelectorAll('img.plot').forEach(i=>i.remove());(imgs||[]).forEach(b=>{const im=new Image();im.className='plot';im.alt='Chart drawn by your code';im.src='data:image/png;base64,'+b;out.after(im)})}
 function tabKeys(ed){ed.addEventListener('keydown',e=>{if(e.key==='Tab'&&!e.shiftKey){e.preventDefault();const s=ed.selectionStart;ed.value=ed.value.slice(0,s)+'    '+ed.value.slice(ed.selectionEnd);ed.selectionStart=ed.selectionEnd=s+4}})}
 /* ---------- one part at a time ---------- */
 const secs=$$('#lesson main section');
@@ -58,7 +59,7 @@ $$('.ex').forEach(ex=>{const b=$('.run',ex),out=$('.out',ex),ta=$('textarea.code
  const orig=ta.value;const fit=()=>{ta.rows=Math.max(2,ta.value.split('\n').length)};tabKeys(ta);
  ta.addEventListener('input',()=>{undo.hidden=ta.value===orig;fit()});undo.onclick=()=>{ta.value=orig;undo.hidden=true;fit();out.hidden=true};
  b.onclick=async()=>{b.disabled=true;out.hidden=false;out.classList.remove('err');out.textContent=ps.classList.contains('ok')?'Running…':'Starting Python (first time only)…';b.textContent='Running…';
-  try{const[ok,txt]=await runCode(ta.value);out.textContent=txt||'(it ran, with no printed output)';out.classList.toggle('err',!ok)}catch(e){out.textContent=e.message;out.classList.add('err')}
+  try{const[ok,txt,imgs]=await runCode(ta.value);showImgs(out,imgs);out.textContent=txt||(imgs&&imgs.length?'(chart below)':'(it ran, with no printed output)');out.classList.toggle('err',!ok)}catch(e){out.textContent=e.message;out.classList.add('err')}
   b.disabled=false;b.textContent='Run'}});
 /* ---------- quick checks inside the reading ---------- */
 $$('.quiz').forEach((el,k)=>{const d=JSON.parse(el.dataset.q);el.dataset.k='q'+k;const order=[0,1,2,3].sort(()=>Math.random()-.5);
