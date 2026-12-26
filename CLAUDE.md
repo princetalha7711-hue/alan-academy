@@ -110,6 +110,8 @@ adds XAI_API_KEY, plus the course mind map; (5) older review items (join code, e
 (6) teaching videos only when the owner asks.
 
 ## Lessons learned
+- New-format lessons: every example must run on its own (each Run uses a fresh namespace); file tasks must delete their output file in setup;
+  answers travel through JSON (no sets, no numpy ints: compare with .tolist(), int(), float(), sorted()); the right MCQ option must not be the longest.
 - Before showing the owner any sample, use it as a student on a phone and a laptop (every part, button and test) and fix what is clumsy. A `hidden` attribute on an element with `display:grid` CSS still shows: add `[hidden]{display:none!important}`.
 - Check every number in a lesson by running it: a floating-point solver gave 2.239 where exact least squares gives 490 million, and eps 0.5 looked fine until run on the course's own data.
 - Quiz options: write the right option concise and the wrong ones as real mistakes of the same length; check.mjs now counts how often the right option is the longest.
@@ -306,4 +308,7 @@ per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/00
   lesson, course/lessons/<slug>/, holding meta.json, content.md, questions.py and project.py. Each project's answer key, answers.py, stays out of git.
   `cd course && python3 build.py ../preview` builds every finished lesson into preview/<slug>.html plus <slug>-data.js. The data goes in a separate
   script because the CSP blocks inline scripts. Checks: `cd course/lessons/<slug> && PYTHONPATH=../../shared python3 questions.py`;
-  student walk `python3 shared/walk.py <slug>`; tests `shared/test3.py <slug>`. Live: /preview/lists.html (lesson 4), /preview/dicts.html (lesson 6).
+  student walk `python3 shared/walk.py <slug>`; tests `shared/test3.py <slug>`. Live: all 16 Python Foundations lessons at /preview/<slug>.html (running, variables, strings, lists, tuples, dicts, conditions,
+  loops, functions, errors, files, classes, numpy, pandas, charts, project). meta.json "packages" makes a lesson load numpy/pandas/matplotlib
+  in Pyodide; charts drawn by student code are captured as PNGs and shown under the output. Checks can read printed output via `__out__`.
+  Answer keys for the projects (answers.py) live only in the workspace/release zip. Next: same format for ML, DL, DS, AI, MLE, Spark.
