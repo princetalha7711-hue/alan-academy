@@ -59,7 +59,7 @@ def md(block):
     return "\n".join(out)
 
 def sections(path, paged=True, subs=()):
-    s = open(path).read(); res = []
+    s = re.sub(r"<!--.*?-->", "", open(path).read()); res = []
     for part in re.split(r"^=== ", s, flags=re.M)[1:]:
         head, body = part.split("\n", 1); sid, title = [x.strip() for x in head.split("|")]
         raw = [p for p in re.split(r"^---$", body, flags=re.M) if p.strip()] if paged else [body]
