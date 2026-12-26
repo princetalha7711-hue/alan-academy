@@ -20,7 +20,7 @@ A p-value of 0.046 means: if the two pages were really equally good, a differenc
 
 !def Hypothesis test | A procedure that asks whether data is consistent with a default assumption (the null hypothesis, usually "no difference"). It computes how surprising the observed result would be if the null were true, as a p-value.
 
-?check | What question does a hypothesis test answer? | Is the new page better for every customer? | Could a difference this large easily arise by chance? | How much money will the new page make? | Which page do customers prefer to look at? | 1 | A test measures how surprising the result would be if there were no real difference, that is, whether chance could easily explain it.
+?check | What question does a hypothesis test answer? | Is the new page better for every customer? | Could a difference this large easily arise by chance? | How much money will the new page make? | Which of the two pages customers prefer to look at, judged by how long they stay on it? | 1 | A test measures how surprising the result would be if there were no real difference, that is, whether chance could easily explain it.
 
 === logic | The logic of a test
 Every test follows the same five steps:
@@ -37,7 +37,7 @@ Every test follows the same five steps:
 
 The logic is like a court case. The defendant (H₀) is presumed innocent. The evidence (data) either makes innocence very hard to believe, so we reject H₀, or it does not, and we **fail to reject** H₀. Failing to convict is not proof of innocence.
 
-?check | A test gives p = 0.30. What may you conclude? | The null hypothesis is true | There is not enough evidence against the null | The new page is 30% better | The test must have been done wrongly | 1 | A large p-value means the data is consistent with no difference. It does not prove there is no difference; the test may simply lack data.
+?check | A test gives p = 0.30. What may you conclude? | The null hypothesis is true | There is not enough evidence against the null | The new page is 30% better | The test must have been done wrongly, since a good change should give a small p | 1 | A large p-value means the data is consistent with no difference. It does not prove there is no difference; the test may simply lack data.
 
 ---
 The **p-value** is the probability, *assuming H₀ is true*, of a result at least as extreme as the one observed. Small p-values mean the data would be surprising if H₀ were true.
@@ -60,7 +60,7 @@ for z in [0.5, 1.0, 1.96, 2.58, 3.3]:
     print(f"z = {z:4}: two-sided p = {p:.4f}")
 ```
 
-?check | A huge A/B test finds p = 0.0001 for a 0.01-point change in conversion. What is true? | The effect must be large and important | The effect is very unlikely to be zero, but it is tiny | There is a 99.99% chance the new page is better | The test should be repeated because p is too small | 1 | With enough data even tiny effects are detectable. The p-value says the effect is probably not zero; the effect size says whether it matters.
+?check | A huge A/B test finds p = 0.0001 for a 0.01-point change in conversion. What is true? | The effect must be large and important | The effect is very unlikely to be zero, but it is tiny | There is a 99.99% chance the new page is better | The test should be repeated, because a p-value this small is too good to be believed | 1 | With enough data even tiny effects are detectable. The p-value says the effect is probably not zero; the effect size says whether it matters.
 
 ---
 Before the test, choose the **significance level** α (alpha), the p-value below which you will reject H₀. The usual choice is 0.05. Two kinds of mistake are possible:
@@ -136,7 +136,7 @@ splits = [np.array(c) for c in combinations(range(8), 4)]; ps = sum(abs(np.delet
 F(f"With only 8 values we can try all {len(splits)} splits: {ps:.3f} of them are at least as extreme. That share is the p-value.", T("p = count / number of shuffles"), P("p-value", round(float(ps), 3), mark=True))
 ```
 
-?check | In a permutation test, why are the group labels shuffled? | To make the groups the same size | To simulate a world where the groups do not differ | To remove outliers from the data | To make the test run faster | 1 | Under the null hypothesis the labels carry no information, so shuffling them shows the differences chance alone produces.
+?check | In a permutation test, why are the group labels shuffled? | To make the groups the same size | To simulate a world where the groups do not differ | To remove outliers from the data | To make the test run faster, because sorted data takes longer to compare | 1 | Under the null hypothesis the labels carry no information, so shuffling them shows the differences chance alone produces.
 
 ---
 The same idea works for any statistic: a difference in medians, in conversion rates, in the 90th percentile. That flexibility is the permutation test's strength.
@@ -158,7 +158,7 @@ print(f"observed: {obs:.3f}, p = {(np.abs(diffs) >= abs(obs)).mean():.3f}")
 
 Here 1 means a purchase. The permutation p-value will be close to what the z-test in the next topic gives for the same numbers.
 
-?check | Which statistic can a permutation test use? | Only the difference in means | Any statistic, such as a median or a rate | Only statistics from normal data | Only the t-statistic | 1 | The procedure only needs to recompute a number after each shuffle, so any statistic works.
+?check | Which statistic can a permutation test use? | Only the difference in means | Any statistic, such as a median or a rate | Only statistics computed from data that follows a normal distribution | Only the t-statistic | 1 | The procedure only needs to recompute a number after each shuffle, so any statistic works.
 
 ---
 drill | perm
@@ -187,7 +187,7 @@ F(f"z = (0.044 − 0.040) / {se:.5f} = {z:.2f}: the difference is about 2 standa
 F(f"Two-sided p = 2 × (1 − Φ({z:.2f})) = {2 * (1 - NormalDist().cdf(z)):.3f}. Below 0.05: significant.", T("2 * (1 - NormalDist().cdf(abs(z)))"), P("p", round(2 * (1 - NormalDist().cdf(z)), 3), mark=True))
 ```
 
-?check | Why are the two conversion rates pooled to compute the standard error? | Pooling makes the test more likely to be significant | Under the null hypothesis both groups share one true rate | The groups must be exactly the same size | Pooling removes the need for a p-value | 1 | The test asks what the difference would look like if H₀ were true, and under H₀ both groups have the same rate, best estimated by pooling.
+?check | Why are the two conversion rates pooled to compute the standard error? | Pooling makes the test more likely to be significant | Under the null hypothesis both groups share one true rate | The groups must be exactly the same size | Pooling removes the need for a p-value, because the two rates become one number | 1 | The test asks what the difference would look like if H₀ were true, and under H₀ both groups have the same rate, best estimated by pooling.
 
 ---
 Always report the **effect with a confidence interval**, not only the p-value. The interval for the difference uses the unpooled standard error √(p_A(1 − p_A)/n_A + p_B(1 − p_B)/n_B):
@@ -205,7 +205,7 @@ print(f"relative lift: {d / pa:+.1%}")
 
 The new page lifts conversion by 0.4 points (10% relative), but the interval runs from about 0.01 to 0.79 points. The effect is probably real, but it could be tiny or large. That is what the finance lead needs to hear.
 
-?check | A test reports a lift of +0.4 points with a 95% CI of +0.01 to +0.80. How should it be summarised? | The new page adds exactly 0.4 points | Probably positive, but anywhere from tiny to about 0.8 points | Not significant, since the interval includes small values | The lift is 10% for every customer | 1 | The interval excludes 0, so the effect is probably positive, but it is very uncertain in size. Say both.
+?check | A test reports a lift of +0.4 points with a 95% CI of +0.01 to +0.80. How should it be summarised? | The new page adds exactly 0.4 points | Probably positive, but anywhere from tiny to about 0.8 points | Not significant, since the interval includes small values | The lift is exactly 10% for every single customer who sees the new page | 1 | The interval excludes 0, so the effect is probably positive, but it is very uncertain in size. Say both.
 
 ---
 `statsmodels` has this test ready-made (`proportions_ztest`), and many companies' experiment platforms compute it for you. But knowing the four lines behind it lets you check any dashboard. A quick way to cross-check: a 2 × 2 **chi-square test** of independence gives the same p-value as the two-sided z-test (its statistic is z²).
@@ -252,7 +252,7 @@ F(f"Each group's variance over its size: {va:.2f}/8 and {vb:.2f}/8. Add and take
 F(f"t = {new.mean() - old.mean()} / {se:.3f} = {t:.2f}: the difference is about {t:.1f} standard errors from zero.", T("t = diff / se"), P("t", round(t, 2), mark=True))
 ```
 
-?check | Why is Welch's t-test usually preferred to the classic t-test with equal variances? | It always gives smaller p-values | It does not assume both groups vary equally | It only needs one group of data | It works without any data | 1 | The classic test assumes equal variances, which is often false. Welch's version stays valid when the spreads differ, and loses little when they do not.
+?check | Why is Welch's t-test usually preferred to the classic t-test with equal variances? | It always gives smaller p-values | It does not assume both groups vary equally | It only needs one group of data | It works without any data from the second group, using only the first group's mean | 1 | The classic test assumes equal variances, which is often false. Welch's version stays valid when the spreads differ, and loses little when they do not.
 
 ---
 When the same people are measured twice (before and after a programme, left and right eye), the two samples are **paired**. Test the **differences** with a paired t-test: it removes the variation between people and is much more powerful.
@@ -269,7 +269,7 @@ print("mean change:", round((after - before).mean(), 3))
 
 Every patient's HbA1c fell a little, but patients differ a lot from one another. The unpaired test drowns the small change in that variation; the paired test sees it clearly.
 
-?check | The same 30 patients' blood pressure is measured before and after a diet. Which test fits? | Welch's two-sample t-test | A paired t-test on the differences | A chi-square test | A two-proportion z-test | 1 | The measurements come in pairs from the same people, so test the within-person differences with a paired t-test.
+?check | The same 30 patients' blood pressure is measured before and after a diet. Which test fits? | Welch's two-sample t-test, treating before and after as two separate groups | A paired t-test on the differences | A chi-square test | A two-proportion z-test | 1 | The measurements come in pairs from the same people, so test the within-person differences with a paired t-test.
 
 ---
 Revenue per user is usually **very skewed**: most users spend nothing, a few spend a lot. With large samples the t-test still works (the central limit theorem), but one huge spender can swing the result. Practical options: cap extreme values at a high percentile before testing (*winsorising*), test the median with a permutation test, or use a rank test such as Mann-Whitney.
@@ -288,7 +288,7 @@ print("capped at", round(cap, 1), "-> p:", round(stats.ttest_ind(np.minimum(b, c
 
 One customer who spent 5,000 makes group B's mean look much higher. Capping keeps the information that they spent a lot, without letting one person decide the experiment.
 
-?check | One customer spent 100 times the average during an A/B test. What is a reasonable approach? | Delete the customer and do not mention it | Cap extreme values at a high percentile, and say so | Report the mean with that customer as the result | Restart the test until no big spenders appear | 1 | Capping (winsorising) at a pre-agreed percentile limits one person's influence while keeping the record. Always state the rule.
+?check | One customer spent 100 times the average during an A/B test. What is a reasonable approach? | Delete the customer and do not mention it | Cap extreme values at a high percentile, and say so | Report the mean with that customer as the result | Restart the whole test from the beginning, again and again, until no big spenders appear | 1 | Capping (winsorising) at a pre-agreed percentile limits one person's influence while keeping the record. Always state the rule.
 
 ---
 drill | means
@@ -314,7 +314,7 @@ print("4.0% -> 4.2%:", n_per_group(0.040, 0.042))
 
 Detecting a lift from 4.0% to 4.4% needs about 39,500 users per group. Halving the effect to 4.2% needs about four times as many. Small effects are expensive.
 
-?check | Halving the minimum detectable effect changes the sample size how? | It halves it | It roughly quadruples it | It doubles it | It does not change it | 1 | n depends on 1 / (effect)². Half the effect needs about four times the sample.
+?check | Halving the minimum detectable effect changes the sample size how? | It halves it | It roughly quadruples it | It doubles it | It does not change it, because the sample size depends only on α | 1 | n depends on 1 / (effect)². Half the effect needs about four times the sample.
 
 ---
 ```figure Power rises with sample size: a 4.0% to 4.4% lift
@@ -330,7 +330,7 @@ ax.set_title("With 10,000 users per group the test misses this lift most of the 
 
 An under-powered test is worse than useless: it usually says "no significant difference", and teams wrongly conclude that the idea did not work.
 
-?check | A test with 30% power finds no significant difference. What is the right conclusion? | The new version does not work | The test was too small to tell | The new version is worse | The p-value must be wrong | 1 | With 30% power, a real effect of the planned size would be missed 70% of the time. "Not significant" here means "we cannot tell".
+?check | A test with 30% power finds no significant difference. What is the right conclusion? | The new version does not work | The test was too small to tell | The new version is worse | The p-value must be wrong, because a real effect should always be significant | 1 | With 30% power, a real effect of the planned size would be missed 70% of the time. "Not significant" here means "we cannot tell".
 
 ---
 **Peeking** is the most common way experiments go wrong. If you check the p-value every day and stop as soon as it drops below 0.05, the real false positive rate is far higher than 5%, because you give chance many tries.
@@ -371,7 +371,7 @@ for k, p in sorted(p_values.items(), key=lambda kv: kv[1]):
 
 !def Multiple testing problem | When many hypotheses are tested, some will look significant by chance. Corrections such as Bonferroni (use α / m) or Benjamini-Hochberg keep the overall rate of false findings under control.
 
-?check | An analyst tests 20 segments and reports the one with p = 0.04. What is the problem? | p = 0.04 is not significant at 5% | With 20 tests, about one false positive is expected by chance | Segments cannot be tested separately | 20 segments is too few to analyse | 1 | At α = 0.05, 20 tests give about one false positive on average. Correct for multiple testing, or treat the result as a hypothesis to test again.
+?check | An analyst tests 20 segments and reports the one with p = 0.04. What is the problem? | p = 0.04 is not significant at 5% | With 20 tests, about one false positive is expected by chance | Segments cannot be tested separately | 20 segments is too few to analyse, so the analyst should split the users into more segments | 1 | At α = 0.05, 20 tests give about one false positive on average. Correct for multiple testing, or treat the result as a hypothesis to test again.
 
 ---
 drill | power
