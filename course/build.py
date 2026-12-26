@@ -38,7 +38,7 @@ def md(block):
         if l.startswith("|"):
             rows = []
             while i < len(lines) and lines[i].startswith("|"): rows.append(lines[i]); i += 1
-            cells = [[c.strip() for c in r.strip("|").split("|")] for r in rows if not re.match(r"^\|[-| ]+\|$", r)]
+            cells = [[c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", r.strip().strip("|"))] for r in rows if not re.match(r"^\|[-| ]+\|$", r)]  # \| is a literal pipe
             h = "".join(f"<th>{inline(c)}</th>" for c in cells[0]); b = "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in cells[1:])
             out.append(f'<div class="tbl"><table><thead><tr>{h}</tr></thead><tbody>{b}</tbody></table></div>'); continue
         if re.match(r"^(- |\d+\. )", l):
