@@ -17,7 +17,7 @@ const EMAIL = (u) => `${u.toLowerCase()}@users.alan-academy.app`;
 const DOMAINS = { 'data-analysis': 'Data analysis', 'data-science': 'Data science', 'machine-learning': 'Machine learning', 'deep-learning': 'Deep learning', 'ml-engineering': 'ML engineering', spark: 'Spark & big data', ai: 'AI & LLMs', medical: 'Data science in medicine', business: 'Data science in business' };
 const S = { seq: 0, user: null, profile: null, progress: new Map(), ctx: { key: 'general', label: 'General', text: '' }, session: { start: Date.now(), lessons: new Set(), pages: [] } };
 const WEEK_GOAL = 5 * 3600;
-const NEWCOURSE = { mle: '/preview/mle-lifecycle.html' }; // courses rebuilt in the new lesson format
+const NEWCOURSE = { ds: '/preview/ds-workflow.html', mle: '/preview/mle-lifecycle.html' }; // courses rebuilt in the new lesson format
 const PHOTO = new Set(["mle", "ml", "ai", "ds"]); // the owner's illustrations; dl and spark keep their drawn covers
 const COVER = (id) => `/img/course-${id}.${PHOTO.has(id) ? "webp" : "svg"}`;
 
