@@ -1,116 +1,158 @@
-# NumPy lesson: question templates. Answers are computed by running Python.
+# NumPy lesson 1 (arrays, shapes and dtypes): question templates. Answers are computed by running Python.
 try:
     from qlib import *
 except ImportError:
     pass
 import numpy as np
 
-def arr(rng, lo, hi, n=None): return [rng.randint(lo, hi) for _ in range(n or rng.randint(5, 7))]
-def grid(rng, r, c, lo=50, hi=150): return [[rng.randint(lo, hi) for _ in range(c)] for _ in range(r)]
 NP = "import numpy as np\n"
+def arr(rng, lo, hi, n=None): return [rng.randint(lo, hi) for _ in range(n or rng.randint(5, 7))]
+CTX = [("heart rates", 55, 150), ("ticket prices", 200, 900), ("daily orders", 10, 90), ("exam marks", 30, 100)]
 
-# ---------------- multiple choice ----------------
-@mcq_t("arrays")
-def m_shape(rng):
-    r, c = rng.randint(2, 4), rng.randint(2, 5); e = rng.choice([f"np.arange({r * c}).reshape({r}, {c}).shape", f"np.zeros(({r}, {c})).size", f"np.ones({r * c}).ndim"])
-    return finish(rng, "m_shape", f"What is `{e}`?", NP, run(NP, e), [repr((c, r)), repr(r * c + 1), repr((r * c,))], "shape is (rows, columns), size is the total count, ndim the number of dimensions.")
-@mcq_t("arrays")
-def m_dtype(rng):
-    e = rng.choice(["np.array([1, 2, 3]).dtype.kind", "np.array([1, 2.5, 3]).dtype.kind", "np.array([1, '2']).dtype.kind"])
-    return finish(rng, "m_dtype", f"What is `{e}`? (`'i'` int, `'f'` float, `'U'` text)", NP, run(NP, e), ["'i'", "'f'", "'U'", "'b'"], "Every element shares one type: one decimal makes all floats, one string makes all text.")
-@mcq_t("arrays")
-def m_range(rng):
+# ---------------- multiple choice: creating ----------------
+@mcq_t("create")
+def m_arange(rng):
     a, b, s = rng.randint(0, 5), rng.randint(15, 30), rng.choice([3, 4, 5]); e = f"np.arange({a}, {b}, {s}).tolist()"
-    return finish(rng, "m_range", f"What is `{e}`?", NP, run(NP, e), [repr(list(range(a, b + 1, s))), repr(list(range(a + s, b, s))), repr(list(range(a, b, s + 1)))], "arange works like range: start, stop (not included), step.")
-@mcq_t("vector")
-def m_mul(rng):
-    a, b = arr(rng, 1, 9, 3), arr(rng, 1, 9, 3); op = rng.choice(["*", "+", "-"]); e = f"(np.array({a}) {op} np.array({b})).tolist()"
-    return finish(rng, "m_mul", f"What is `{e}`?", NP, run(NP, e), [repr(int(np.dot(a, b))), repr(a + b), repr([x * 2 for x in a])], "Arithmetic between arrays of the same shape works element by element.")
-@mcq_t("vector")
-def m_scalar(rng):
-    a = arr(rng, 100, 2000, 3); t = rng.choice([1.1, 1.17, 0.9]); e = f"np.round(np.array({a}) * {t}, 2).tolist()"
-    return finish(rng, "m_scalar", f"Prices get multiplied by {t}. What is `{e}`?", NP, run(NP, e), [repr(a), repr([round(x + t, 2) for x in a]), "TypeError"], "A number is applied to every element.")
-@mcq_t("vector")
-def m_bcast(rng):
-    g = grid(rng, 2, 3, 1, 9); e = "(g - g.mean(axis=0)).shape"; setup = NP + f"g = np.array({g})"
-    return finish(rng, "m_bcast", "What is `(g - g.mean(axis=0)).shape` for a 2 × 3 array `g`?", setup, run(setup, e), ["(3,)", "(2,)", "ValueError"], "The column means have shape (3,), which broadcasts across both rows.")
-@mcq_t("mask")
-def m_filter(rng):
-    a = arr(rng, 50, 150); lim = rng.choice([90, 100, 120]); e = rng.choice([f"a[a > {lim}].tolist()", f"int((a > {lim}).sum())", f"a[(a > 70) & (a < {lim})].tolist()"]); setup = NP + f"a = np.array({a})"
-    return finish(rng, "m_filter", f"`a` holds heart rates. What is `{e}`?", setup, run(setup, e), [repr([x > lim for x in a]), repr(len(a)), repr([x for x in a if x <= lim])], "A mask keeps the elements where it is True; summing a mask counts the Trues.")
-@mcq_t("mask")
-def m_index(rng):
-    g = grid(rng, 3, 4, 0, 9); r, c = rng.randrange(3), rng.randrange(4); e = rng.choice([f"int(g[{r}, {c}])", f"g[:, {c}].tolist()", f"g[{r}].tolist()"]); setup = NP + f"g = np.array({g})"
-    return finish(rng, "m_index", f"What is `{e}`?", setup, run(setup, e), [repr(g[c % 3][r]), repr(g[r]), repr([row[c] for row in g][::-1])], "g[r, c] is row r, column c; g[:, c] is a whole column; g[r] a whole row.")
-@mcq_t("mask")
-def m_andor(rng):
-    return finish(rng, "m_andor", "Which line keeps the readings of `a` between 60 and 100?", "", "a[(a > 60) & (a < 100)]", ["a[a > 60 and a < 100]", "a[60 < a < 100]", "a[(a > 60) and (a < 100)]"],
-                  "With arrays use & and |, with each comparison in brackets; and, or and chained comparisons do not work element by element.")
-@mcq_t("agg")
-def m_axis(rng):
-    g = grid(rng, 2, 3, 50, 200); ax = rng.choice([0, 1]); e = rng.choice([f"g.sum(axis={ax}).tolist()", f"g.argmax(axis={ax}).tolist()"]); setup = NP + f"g = np.array({g})"
-    alt = 1 - ax
-    return finish(rng, "m_axis", f"`g` holds sales: rows are shops, columns are days. What is `{e}`?", setup, run(setup, e), [run(setup, e.replace(f"axis={ax}", f"axis={alt}")), repr(int(np.sum(g))), "[0, 0]"],
-                  "axis=0 gives one result per column; axis=1 gives one result per row.")
-@mcq_t("agg")
-def m_mean(rng):
-    a = arr(rng, 1, 20, 4); e = rng.choice(["float(a.mean())", "int(a.argmax())", "float((a > 10).mean())"]); setup = NP + f"a = np.array({a})"
-    return finish(rng, "m_mean", f"What is `{e}`?", setup, run(setup, e), [repr(max(a)), repr(sum(a)), repr(len(a))], "mean averages; argmax gives a position; the mean of a mask is the share of Trues.")
-@mcq_t("agg")
-def m_seed(rng):
-    return finish(rng, "m_seed", "Why give `np.random.default_rng(42)` a seed?", "", "So the same numbers come out every run", ["To make the numbers more random", "It sets the largest number", "It is required for normal()"],
-                  "A seed fixes the sequence, so results can be repeated and checked.")
+    return finish(rng, "m_arange", f"What is `{e}`?", NP, run(NP, e), [repr(list(range(a, b + 1, s)) if (b - a) % s == 0 else list(range(a, b, s)) + [b]), repr(list(range(a + s, b, s))), repr(list(range(a, b, s + 1)))],
+                  "arange works like range: it starts at start, adds the step, and stops before stop.")
+@mcq_t("create")
+def m_linspace(rng):
+    a, n = rng.choice([0, 10, 20]), rng.choice([3, 5, 6]); b = a + (n - 1) * rng.choice([5, 10]); e = f"np.linspace({a}, {b}, {n}).tolist()"
+    step = (b - a) / (n - 1)
+    return finish(rng, "m_linspace", f"What is `{e}`?", NP, run(NP, e), [repr([a + step * i for i in range(n - 1)]), repr([float(x) for x in range(a, b, (b - a) // n or 1)][:n]), repr(float(n))],
+                  "linspace gives exactly the count you ask for, evenly spaced, and includes the end value.")
+@mcq_t("create")
+def m_zeros_call(rng):
+    r, c = rng.randint(2, 4), rng.randint(3, 6)
+    return finish(rng, "m_zeros_call", f"Which line makes a table of zeros with {r} rows and {c} columns?", "", f"np.zeros(({r}, {c}))", [f"np.zeros({r}, {c})", f"np.zeros(({c}, {r}))", f"np.zero({r}, {c})"],
+                  "The shape goes in as one tuple, rows first.")
+@mcq_t("create")
+def m_ragged(rng):
+    a, b = arr(rng, 60, 99, 3), arr(rng, 60, 99, 2); e = f"np.array([{a}, {b}])"
+    return finish(rng, "m_ragged", f"What happens when you run `{e}`?", NP, "ValueError", [f"an array of shape (2, 3)", "the shorter row is padded with 0", "an array of shape (5,)"],
+                  "Rows of different lengths cannot form a table: NumPy raises ValueError (inhomogeneous shape).")
+@mcq_t("create")
+def m_full(rng):
+    n, v = rng.randint(2, 4), rng.randint(5, 99); e = f"np.full({n}, {v}).tolist()"
+    return finish(rng, "m_full", f"What is `{e}`?", NP, run(NP, e), [repr([v] * (n + 1)), repr([n] * v if v < 6 else [n, v]), repr(list(range(n, v))[:4])], "full(shape, value) fills the shape with that value.")
+
+# ---------------- multiple choice: attributes ----------------
+@mcq_t("attrs")
+def m_attr(rng):
+    shp = rng.choice([(2, 3), (3, 4), (4, 5), (2, 3, 4), (6,)]); attr = rng.choice(["shape", "ndim", "size"]); setup = NP + f"a = np.zeros({shp})"
+    alt = {"shape": [repr(shp[::-1]), repr(int(np.prod(shp))), repr(len(shp))], "ndim": [repr(shp), repr(int(np.prod(shp))), repr(shp[0])], "size": [repr(shp), repr(sum(shp)), repr(len(shp))]}[attr]
+    return finish(rng, "m_attr", f"`a = np.zeros({shp})`. What is `a.{attr}`?", setup, run(setup, f"a.{attr}"), alt, "shape is the size per dimension, ndim how many dimensions, size the total (the product of the shape).")
+@mcq_t("attrs")
+def m_reshape(rng):
+    n = rng.choice([12, 20, 24, 30]); r = rng.choice([d for d in (2, 3, 4, 5, 6) if n % d == 0]); setup = NP + f"a = np.arange({n})"
+    return finish(rng, "m_reshape", f"`a = np.arange({n})`. What is `a.reshape({r}, -1).shape`?", setup, run(setup, f"a.reshape({r}, -1).shape"), [repr((n // r, r)), repr((r, n)), "ValueError"], "-1 asks NumPy to work out that dimension so the size stays the same.")
+@mcq_t("attrs")
+def m_badreshape(rng):
+    n = rng.choice([10, 14, 22]); setup = NP + f"a = np.arange({n})"
+    return finish(rng, "m_badreshape", f"`a = np.arange({n})`. What does `a.reshape(3, -1)` give?", setup, "ValueError", [repr((3, n // 3)), repr((3, n // 3 + 1)), "a padded array"], f"{n} values cannot be split into 3 equal rows, so reshape raises ValueError.")
+@mcq_t("attrs")
+def m_len(rng):
+    r, c = rng.randint(2, 6), rng.randint(2, 6); setup = NP + f"a = np.ones(({r}, {c}))"
+    return finish(rng, "m_len", f"`a = np.ones(({r}, {c}))`. What is `len(a)`?", setup, run(setup, "len(a)"), [repr(r * c), repr(c), repr((r, c))], "len gives the size of the first dimension only: the number of rows.")
+
+# ---------------- multiple choice: dtypes ----------------
+@mcq_t("dtype")
+def m_kind(rng):
+    vals = rng.choice(["[1, 2, 3]", "[1, 2.5, 3]", "[1, '2', 3]", "[True, False, True]", "[1, 2, True]"]); e = f"np.array({vals}).dtype.kind"
+    return finish(rng, "m_kind", f"What is `{e}`? (`'i'` int, `'f'` float, `'b'` bool, `'U'` text)", NP, run(NP, e), ["'i'", "'f'", "'U'", "'b'"], "One type must hold every value: bool → int → float → text.")
+@mcq_t("dtype")
+def m_astype(rng):
+    xs = [round(rng.uniform(-9, 9), 1) for _ in range(3)]; e = f"np.array({xs}).astype(int).tolist()"
+    return finish(rng, "m_astype", f"What is `{e}`?", NP, run(NP, e), [repr([int(round(x)) for x in xs]), repr([int(np.floor(x)) for x in xs]), repr([int(np.ceil(x)) for x in xs])], "astype(int) cuts off the decimal part towards zero; it does not round.")
+@mcq_t("dtype")
+def m_wrap(rng):
+    v, add = rng.randint(200, 250), rng.randint(10, 80); e = f"(np.array([{v}], dtype=np.uint8) + np.uint8({add})).tolist()"
+    return finish(rng, "m_wrap", f"What is `{e}`?", NP, run(NP, e), [repr([v + add]), repr([255]), "OverflowError"], "uint8 holds 0 to 255 and wraps round silently.")
+@mcq_t("dtype")
+def m_nan(rng):
+    e = rng.choice(["bool(np.nan == np.nan)", "bool(np.isnan(np.nan))", "np.array([1, np.nan]).dtype.kind", "bool(np.isnan(np.array([3.0, np.nan]).mean()))"])
+    return finish(rng, "m_nan", f"What is `{e}`?", NP, run(NP, e), ["True", "False", "'i'", "'f'"], "nan is never equal to anything, only floats hold nan, and nan spreads through sums and means.")
+@mcq_t("dtype")
+def m_close(rng):
+    return finish(rng, "m_close", "Which test correctly checks that `x` equals 0.3, when `x = 0.1 + 0.2`?", "", "np.isclose(x, 0.3)", ["x == 0.3", "x is 0.3", "x.equals(0.3)"], "Floats are stored approximately, so compare them with a tolerance using np.isclose.")
+
+# ---------------- multiple choice: arrays and lists ----------------
+@mcq_t("lists")
+def m_plus(rng):
+    a = arr(rng, 1, 9, 3); op = rng.choice(["+", "*"]); lst = rng.choice([True, False])
+    if lst: e = f"{a} {op} {a if op == '+' else 2}"; setup = ""
+    else: e = f"(np.array({a}) {op} {('np.array(' + repr(a) + ')') if op == '+' else 2}).tolist()"; setup = NP
+    right = run(setup or NP, e); lst_res = repr(a + a if op == "+" else a * 2); arr_res = repr([x + x for x in a] if op == "+" else [x * 2 for x in a])
+    return finish(rng, "m_plus", f"What is `{e}`?", setup, right, [lst_res if right != lst_res else arr_res, "TypeError", repr(sum(a) * 2)], "For lists + joins and * repeats; for arrays they work element by element.")
+@mcq_t("lists")
+def m_build(rng):
+    return finish(rng, "m_build", "Values arrive one at a time and you need an array of all of them at the end. What is fastest?", "", "Append to a list, then call np.array once", ["Call np.append for each value", "Make np.empty(0) and assign a[i]", "Convert to text and back"], "np.append copies the whole array each time; lists grow cheaply.")
+@mcq_t("lists")
+def m_nbytes(rng):
+    n, t = rng.choice([1000, 5000, 250]), rng.choice([("float64", 8), ("float32", 4), ("int8", 1)]); setup = NP + f"a = np.zeros({n}, dtype=np.{t[0]})"
+    return finish(rng, "m_nbytes", f"`a = np.zeros({n}, dtype=np.{t[0]})`. What is `a.nbytes`?", setup, run(setup, "a.nbytes"), [repr(n), repr(n * 8 if t[1] != 8 else n * 4), repr(t[1])], "nbytes = size × bytes per value (itemsize).")
 
 # ---------------- coding tasks ----------------
-@code_t("arrays")
+@code_t("create")
 def k_make(rng):
-    a = arr(rng, 55, 150, 6)
-    return task("k_make", "Make an array", "Turn `hr` into a NumPy array `a`. Set `n` to how many readings there are using its `size`, and `grid` to `a` reshaped into 2 rows of 3.",
-                NP + f"hr = {a!r}", "import numpy as np\n", [["a.tolist()", a, "a should hold the readings."], ["int(n)", 6, "n should be 6."], ["grid.shape", (2, 3), "grid should be 2 × 3."], ["grid.tolist()", [a[:3], a[3:]], "grid should keep the order."]],
-                "np.array(hr), a.size, a.reshape(2, 3)", "import numpy as np\na = np.array(hr)\nn = a.size\ngrid = a.reshape(2, 3)")
-@code_t("arrays")
+    name, lo, hi = rng.choice(CTX); a = arr(rng, lo, hi, 6)
+    return task("k_make", "From a list to an array", f"`vals` is a list of {name}. Set `a` to it as a NumPy array, and `grid` to the same values arranged as 2 rows of 3.",
+                NP + f"vals = {a!r}", "import numpy as np\n", [["type(a).__name__", "ndarray", "a should be a NumPy array."], ["a.tolist()", a, "a should hold the values in order."], ["grid.shape", (2, 3), "grid should be 2 × 3."], ["grid.tolist()", [a[:3], a[3:]], "grid should keep the order, row by row."]],
+                "np.array(vals), then a.reshape(2, 3)", "import numpy as np\na = np.array(vals)\ngrid = a.reshape(2, 3)")
+@code_t("create")
 def k_space(rng):
     a, b, k = rng.choice([0, 10]), rng.choice([100, 50]), rng.choice([5, 6, 11])
-    return task("k_space", "Evenly spaced values", f"Set `doses` to {k} evenly spaced values from {a} to {b} (both included), using `np.linspace`.",
-                NP, "import numpy as np\ndoses = ", [["np.round(doses, 6).tolist()", [round(x, 6) for x in np.linspace(a, b, k).tolist()], f"doses should be {k} values from {a} to {b}."]],
-                f"np.linspace({a}, {b}, {k})", f"import numpy as np\ndoses = np.linspace({a}, {b}, {k})")
-@code_t("vector")
-def k_bill(rng):
-    p, q = [rng.choice([450, 1200, 980, 2450]) for _ in range(4)], [rng.randint(1, 4) for _ in range(4)]
-    return task("k_bill", "Totals without a loop", "`price` and `qty` are arrays. Set `lines` to price times quantity for each item and `total` to their sum, with no loop.",
-                NP + f"price = np.array({p})\nqty = np.array({q})", "", [["lines.tolist()", [a * b for a, b in zip(p, q)], "lines is wrong."], ["int(total)", sum(a * b for a, b in zip(p, q)), "total is wrong."]],
-                "lines = price * qty; total = lines.sum()", "lines = price * qty\ntotal = lines.sum()")
-@code_t("vector")
-def k_bmi(rng):
-    w = [rng.randint(45, 110) for _ in range(4)]; h = [round(rng.uniform(1.5, 1.9), 2) for _ in range(4)]
-    return task("k_bmi", "BMI for everyone", "Set `bmi` to every patient's weight divided by height squared, rounded to 1 decimal, in one line.",
-                NP + f"w = np.array({w})\nh = np.array({h})", "bmi = ", [["bmi.tolist()", np.round(np.array(w) / np.array(h) ** 2, 1).tolist(), "bmi is wrong."]],
-                "np.round(w / h ** 2, 1)", "bmi = np.round(w / h ** 2, 1)")
-@code_t("mask")
-def k_high(rng):
-    a = arr(rng, 50, 150, 8); lim = 100
-    if not any(x > lim for x in a): a[0] = 130
-    return task("k_high", "Filter with a mask", f"Set `high` to the readings above {lim}, `count` to how many there are, and `labels` to `'alert'` for readings above {lim} and `'ok'` otherwise (use `np.where`).",
-                NP + f"hr = np.array({a})", "", [["high.tolist()", [x for x in a if x > lim], "high is wrong."], ["int(count)", sum(x > lim for x in a), "count is wrong."], ["labels.tolist()", ["alert" if x > lim else "ok" for x in a], "labels is wrong."]],
-                "hr[hr > 100], (hr > 100).sum(), np.where(hr > 100, 'alert', 'ok')", "high = hr[hr > 100]\ncount = (hr > 100).sum()\nlabels = np.where(hr > 100, 'alert', 'ok')")
-@code_t("mask")
+    return task("k_space", "Dose levels", f"Set `doses` to {k} evenly spaced values from {a} to {b}, both included, and `steps` to the whole numbers from 0 up to but not including {b}, counting in tens.",
+                NP, "import numpy as np\n", [["np.round(doses, 6).tolist()", [round(x, 6) for x in np.linspace(a, b, k).tolist()], f"doses should be {k} values from {a} to {b}."], ["steps.tolist()", list(range(0, b, 10)), "steps is wrong."]],
+                f"np.linspace({a}, {b}, {k}) and np.arange(0, {b}, 10)", f"import numpy as np\ndoses = np.linspace({a}, {b}, {k})\nsteps = np.arange(0, {b}, 10)")
+@code_t("create")
+def k_blank(rng):
+    beds, hrs = rng.randint(3, 8), rng.choice([12, 24]); v = rng.choice([-1, 0, 99])
+    return task("k_blank", "A blank log", f"Make `log`, a table with {beds} rows (beds) and {hrs} columns (hours) where every value is {v}, and `ident`, the {beds} × {beds} identity matrix.",
+                NP, "import numpy as np\n", [["log.shape", (beds, hrs), "log has the wrong shape."], ["bool((log == %d).all())" % v, True, f"every value of log should be {v}."], ["ident.tolist()", np.eye(beds).tolist(), "ident is wrong."]],
+                f"np.full(({beds}, {hrs}), {v}) and np.eye({beds})", f"import numpy as np\nlog = np.full(({beds}, {hrs}), {v})\nident = np.eye({beds})")
+@code_t("attrs")
+def k_info(rng):
+    shp = rng.choice([(3, 4), (2, 5), (4, 3, 2)])
+    return task("k_info", "Read the shape", f"`data` is an array. Set `rows` to the size of its first dimension, `dims` to its number of dimensions and `total` to how many values it holds, using its attributes.",
+                NP + f"data = np.zeros({shp})", "", [["rows", shp[0], "rows is wrong."], ["dims", len(shp), "dims is wrong."], ["total", int(np.prod(shp)), "total is wrong."]],
+                "data.shape[0], data.ndim, data.size", "rows = data.shape[0]\ndims = data.ndim\ntotal = data.size")
+@code_t("attrs")
 def k_column(rng):
-    g = [[rng.randint(55, 150), round(rng.uniform(36, 40), 1)] for _ in range(5)]
-    return task("k_column", "Columns and conditions", "`v` has one row per patient with columns heart rate and temperature. Set `temps` to the temperature column, and `fever_hr` to the heart rates of patients with a temperature of 38 or more.",
-                NP + f"v = np.array({g})", "", [["temps.tolist()", [r[1] for r in g], "temps is wrong."], ["fever_hr.tolist()", [float(r[0]) for r in g if r[1] >= 38], "fever_hr is wrong."]],
-                "v[:, 1], and v[v[:, 1] >= 38, 0]", "temps = v[:, 1]\nfever_hr = v[v[:, 1] >= 38, 0]")
-@code_t("agg")
-def k_shops(rng):
-    g = grid(rng, 3, 4, 50, 300)
-    return task("k_shops", "Sales by shop and day", "`sales` has one row per shop and one column per day. Set `per_day` to the total for each day, `per_shop` to the total for each shop, and `best_shop` to the row number of the shop with the most sales.",
-                NP + f"sales = np.array({g})", "", [["per_day.tolist()", np.array(g).sum(axis=0).tolist(), "per_day is wrong."], ["per_shop.tolist()", np.array(g).sum(axis=1).tolist(), "per_shop is wrong."], ["int(best_shop)", int(np.array(g).sum(axis=1).argmax()), "best_shop is wrong."]],
-                "axis=0 for days, axis=1 for shops, then argmax.", "per_day = sales.sum(axis=0)\nper_shop = sales.sum(axis=1)\nbest_shop = per_shop.argmax()")
-@code_t("agg")
-def k_sim(rng):
-    s = rng.randint(1, 99); x = np.random.default_rng(s).normal(120, 15, 500)
-    return task("k_sim", "Simulate and summarise", f"Make a generator with seed {s}, draw 500 blood pressures from a normal distribution with mean 120 and spread 15, and set `share_high` to the share above 140, rounded to 3 decimals.",
-                NP, "import numpy as np\n", [["share_high", round(float((x > 140).mean()), 3), f"share_high should be {round(float((x > 140).mean()), 3)}."]],
-                f"rng = np.random.default_rng({s}); bp = rng.normal(120, 15, 500); round((bp > 140).mean(), 3)", f"import numpy as np\nrng = np.random.default_rng({s})\nbp = rng.normal(120, 15, 500)\nshare_high = round(float((bp > 140).mean()), 3)")
+    a = arr(rng, 10, 99, rng.choice([4, 5, 6]))
+    return task("k_column", "A single column", "scikit-learn wants one feature as a column. Set `col` to `x` reshaped into one column (let NumPy work out the rows), and `back` to `col` flattened into one row again with `reshape(-1)`.",
+                NP + f"x = np.array({a})", "", [["col.shape", (len(a), 1), "col should have one column."], ["back.tolist()", a, "back should be the original row."]],
+                "x.reshape(-1, 1) and col.reshape(-1)", "col = x.reshape(-1, 1)\nback = col.reshape(-1)")
+@code_t("dtype")
+def k_text(rng):
+    a = arr(rng, 40, 99, 5)
+    return task("k_text", "Numbers that arrived as text", "`raw` holds readings as strings. Set `nums` to them as integers and `avg` to their mean as a float.",
+                NP + f"raw = np.array({[str(x) for x in a]!r})", "", [["nums.dtype.kind", "i", "nums should be integers."], ["nums.tolist()", a, "nums is wrong."], ["round(float(avg), 4)", round(sum(a) / 5, 4), "avg is wrong."]],
+                "raw.astype(int), then .mean()", "nums = raw.astype(int)\navg = nums.mean()")
+@code_t("dtype")
+def k_round(rng):
+    xs = [round(rng.uniform(35.5, 40.5), 2) for _ in range(5)]
+    return task("k_round", "Round, then convert", "Set `whole` to the temperatures rounded to the nearest whole number as an int array (round first, then convert).",
+                NP + f"t = np.array({xs})", "whole = ", [["whole.dtype.kind", "i", "whole should be integers."], ["whole.tolist()", np.round(np.array(xs)).astype(int).tolist(), "whole should be rounded, not cut off."]],
+                "np.round(t).astype(int)", "whole = np.round(t).astype(int)")
+@code_t("dtype")
+def k_pixels(rng):
+    px = [rng.randint(180, 255) for _ in range(4)] + [rng.randint(0, 60)]; add = rng.randint(20, 70)
+    return task("k_pixels", "Brighten without wrapping", f"`img` is a `uint8` array. Set `bright` to every pixel plus {add}, capped at 255, without wrapping round: convert to int first, add, then use `np.minimum(..., 255)`.",
+                NP + f"img = np.array({px}, dtype=np.uint8)", "bright = ", [["bright.tolist()", [min(p + add, 255) for p in px], "bright is wrong: did the values wrap round?"]],
+                "np.minimum(img.astype(int) + add, 255)", f"bright = np.minimum(img.astype(int) + {add}, 255)")
+@code_t("lists")
+def k_collect(rng):
+    n = rng.randint(5, 9); m = rng.randint(2, 5)
+    return task("k_collect", "Build with a list, compute with an array", f"Loop over `range({n})`, appending `i * {m}` to a list, then set `a` to that list as an array and `total` to its sum.",
+                NP, "import numpy as np\nitems = []\n", [["a.tolist()", [i * m for i in range(n)], "a is wrong."], ["int(total)", sum(i * m for i in range(n)), "total is wrong."]],
+                "items.append(i * m) in the loop, then np.array(items)", f"import numpy as np\nitems = []\nfor i in range({n}):\n    items.append(i * {m})\na = np.array(items)\ntotal = a.sum()")
+@code_t("lists")
+def k_vector(rng):
+    p = [rng.choice([450, 1200, 980, 2450]) for _ in range(4)]; d = rng.choice([0.9, 0.85, 0.8])
+    return task("k_vector", "No loop needed", f"`prices` is a list. Set `sale` to every price times {d}, as a NumPy array, with no loop.",
+                NP + f"prices = {p}", "", [["np.round(sale, 4).tolist()", [round(x * d, 4) for x in p], "sale is wrong."]],
+                f"np.array(prices) * {d}", f"sale = np.array(prices) * {d}")
 
 if __name__ == "__main__":
     import json; m = json.load(open("meta.json")); selfcheck(m["subs"], m["subs"])

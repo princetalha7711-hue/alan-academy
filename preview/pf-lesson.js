@@ -169,3 +169,24 @@ addEventListener('popstate',e=>{if(e.state&&'sec' in e.state){show._pop=1;show(e
 $$('.road a[data-slug]').forEach(b=>{try{if(JSON.parse(localStorage.getItem('aa-'+(LMETA.course||'pf')+'-'+b.dataset.slug)||'{}').complete)b.classList.add('done')}catch(e){}});
 $$('#pCourse .lsn[data-slug]').forEach(b=>{try{if(JSON.parse(localStorage.getItem('aa-'+(LMETA.course||'pf')+'-'+b.dataset.slug)||'{}').complete){b.classList.add('done');b.setAttribute('aria-label',b.getAttribute('aria-label')+', completed')}}catch(e){}});
 $$('#pCourse .lsn[data-locked]').forEach(b=>b.onclick=()=>{const t=$('#toast');t.textContent='This lesson is being written. It opens here as soon as it is ready.';t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),2600)});
+/* ---------- animated explainers: step-by-step grids built from real numpy/pandas output ---------- */
+$$('figure.anim').forEach(fig=>{const A=JSON.parse(fig.dataset.a);let i=0,timer=null;const N=A.frames.length;
+ const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+ fig.innerHTML=`<figcaption class="at"><span class="ak">Explainer</span>${mdl(A.title)}</figcaption><div class="stage"></div><p class="cap" aria-live="polite"></p>
+  <div class="actl"><button class="ab" data-d="-1" aria-label="Previous step">Back</button><button class="ap" aria-label="Play">Play</button><button class="ab" data-d="1" aria-label="Next step">Next</button><span class="an"></span><span class="adots" aria-hidden="true">${A.frames.map(()=>'<i></i>').join('')}</span></div>`;
+ const stage=$('.stage',fig),cap=$('.cap',fig),play=$('.ap',fig);
+ const grid=g=>{const has=(l,r,c)=>l.some(x=>x[0]===r&&x[1]===c);
+  let h=`<div class="ag"><div class="al">${mdl(g.label)}</div><table>`;
+  if(g.cols)h+=`<tr>${g.rows?'<th></th>':''}${g.cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr>`;
+  g.cells.forEach((row,r)=>{h+='<tr>'+(g.rows?`<th>${esc(g.rows[r])}</th>`:'')+row.map((v,c)=>`<td class="${has(g.hl,r,c)?'hl':''}${has(g.mark,r,c)?' mk':''}${has(g.ghost,r,c)?' gh':''}">${esc(v)}</td>`).join('')+'</tr>'});
+  return h+'</table></div>'};
+ function go(k){i=(k+N)%N;const f=A.frames[i];
+  const code=f.items.filter(x=>x.k==='t').map(x=>`<pre class="acode">${esc(x.t)}</pre>`).join('');
+  stage.innerHTML=code+'<div class="arow">'+f.items.filter(x=>x.k!=='t').map(x=>x.k==='g'?grid(x):`<div class="aop">${esc(x.t)}</div>`).join('')+'</div>';
+  if(!still){stage.classList.remove('in');void stage.offsetWidth;stage.classList.add('in')}
+  cap.innerHTML=mdl(f.cap);$('.an',fig).textContent=`Step ${i+1} of ${N}`;
+  $$('.adots i',fig).forEach((d,j)=>d.classList.toggle('on',j===i));$('[data-d="-1"]',fig).disabled=i===0}
+ function stop(){clearInterval(timer);timer=null;play.textContent='Play';play.setAttribute('aria-label','Play')}
+ play.onclick=()=>{if(timer)return stop();if(i===N-1)go(0);play.textContent='Pause';play.setAttribute('aria-label','Pause');
+  timer=setInterval(()=>{if(i===N-1)return stop();go(i+1)},still?6000:4200)};
+ $$('.ab',fig).forEach(b=>b.onclick=()=>{stop();go(i+ +b.dataset.d)});go(0)});

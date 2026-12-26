@@ -13,7 +13,7 @@ for k in notebook:
 
 !def ML engineering | The work of taking a model from an experiment to a reliable service: getting data in automatically, training and versioning models, serving predictions, testing everything, and watching the model once it is live.
 
-?check | In the hospital story, why did the model fail? | Its AUC was too low | It never became a working system | Nurses did not want it | The data was fake | 1 | The model itself was good. Nothing ran it on fresh data, every day, where people could use the predictions.
+?check | In the hospital story, why did the model fail? | Its AUC of 0.84 was too low to be useful | It never became a working system | Nurses refused to look at any predictions | The training data had been made up | 1 | The model itself was good. Nothing ran it on fresh data, every day, where people could use the predictions.
 
 === lifecycle | The ML lifecycle
 Every ML system goes round the same loop. Knowing the stages tells you what to build and where things break:
@@ -34,7 +34,7 @@ Training is one stage of eight. In real projects most of the effort goes into th
 
 The loop also explains who does what. A **data scientist** asks the question and finds a model that answers it. An **ML engineer** makes it run automatically and reliably. A **data engineer** builds the pipelines that bring the data. In small teams one person does all three, so you need to know all of it.
 
-?check | Why is the ML lifecycle drawn as a loop and not a line? | Models train in circles | Data keeps changing after launch | Engineers like loops | Each stage repeats once | 1 | After a model goes live the world it learned from keeps changing, so you monitor it and go back to collect new data and retrain.
+?check | Why is the ML lifecycle drawn as a loop and not a line? | Models are trained again on the same data | Data keeps changing after launch | Every stage must be done twice to be safe | Loops are easier to draw on slides | 1 | After a model goes live the world it learned from keeps changing, so you monitor it and go back to collect new data and retrain.
 
 ---
 drill | lifecycle
@@ -66,7 +66,7 @@ if ratio > 1.5 or ratio < 0.67:
 
 The model would still give an answer for a 154 "kg" patient. Only a check like this notices that something is wrong.
 
-?check | A model keeps answering but its answers became wrong after an app update. Which failure is most likely? | A syntax error | Training-serving skew | A full disk | A slow network | 1 | Silent wrong answers after a change in how inputs are produced are the typical sign of training-serving skew.
+?check | A model keeps answering but its answers became wrong after an app update. Which failure is most likely? | A syntax error in the model code | Training-serving skew | The server ran out of disk space | The network became slow after the update | 1 | Silent wrong answers after a change in how inputs are produced are the typical sign of training-serving skew.
 
 ---
 drill | failures
@@ -95,7 +95,7 @@ print("precision at", capacity, "=", round(hits / capacity, 2))
 
 Choose the metric with the people who use the model, before you train.
 
-?check | Nurses can call only 20 patients a day. Which metric fits best? | Accuracy on all patients | Precision among the top 20 | Training loss | The number of features | 1 | Only the 20 called patients get help, so what matters is how many of those 20 really needed it.
+?check | Nurses can call only 20 patients a day. Which metric fits best? | Accuracy measured on every patient | Precision among the top 20 | The final training loss of the model | How many features the model uses | 1 | Only the 20 called patients get help, so what matters is how many of those 20 really needed it.
 
 ---
 drill | metrics

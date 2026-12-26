@@ -39,6 +39,7 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 | Version | What changed | Why |
 |---|---|---|
+| v24 (26 Dec) | Animated step-by-step explainers in lessons; NumPy and pandas split into units of 6 and 7 lessons; NumPy lesson 1 rewritten at three times the depth. | Owner: lessons were far too short to learn NumPy and pandas. |
 | v23 (26 Dec) | Course covers: the owner's four illustrations replace the drawn block-and-node covers for ML Engineering, Machine Learning, AI and Data Science (`img/course-<id>.webp`; Deep Learning and Spark keep the drawn covers until pictures are given). Lesson engine builds several courses with a roadmap; ML Engineering course started (lesson 1 live). | Owner's request. |
 |---|---|---|
 | v15 | The owner's 128 uploaded books given real titles, track and level, and shared; the school library grouped by track and level | The owner had uploaded them without sorting or sharing them |
@@ -90,6 +91,10 @@ In the preview pages, results are kept in the browser (key `aa-pf-<slug>`) and t
 
 The "Full course plan" tab now opens with a **roadmap**: one card per level, each lesson a button (green when done, blue for the current one, dashed "being written" for lessons not built yet), then the plan text.
 
+**Deeper lessons and animated explainers (v24).** The owner found the lessons too short (NumPy was 1,550 words for the whole library). Every topic is being rewritten at several times the depth: how things work inside, more worked examples, real error messages, comparison tables, interview questions. NumPy and pandas are now units of 6 and 7 lessons (Python Foundations has 27 lessons). NumPy lesson 1 (arrays, shapes and dtypes: 4,600 words, 6 explainers, 17 multiple-choice and 10 coding question types) is the first one at the new depth.
+
+Explainers are step-by-step animations inside the lesson, with Back, Play/Pause and Next, a caption per step and a step counter. In `content.md` write a block that starts with three backticks and `anim <title>`; inside, Python calls `F(caption, P(label, array, hl=..., mark=..., ghost=...), O("+"), T("code line"))` once per step. The Python runs at build time with real numpy and pandas (`shared/animlib.py`), so every number shown is computed, never typed. Narrated video files are not possible from this workspace (the voice tools need the internet); the explainers do that job and can be stepped through at the student's pace. `shared/checklen.py lessons/*/content.md` flags quick checks whose right answer is the longest option.
+
 **Several courses (v23).** `course/courses.json` lists each course: its name, short description, plan file and levels with `[number, title, slug]` for every lesson. `build.py` builds every lesson folder that exists and shows the rest as "being written". Lessons of a new course use a slug prefix (`mle-...`) and save progress under `aa-<course>-<slug>`; Python Foundations keeps `aa-pf-<slug>`, so nobody's saved progress was lost. To add a lesson: make `course/lessons/<slug>/` with the five files, run `python3 build.py out`, then the self-check, `shared/walk.py <slug>` and `shared/test3.py <slug> <subtopic>`, and copy `out/` into `preview/`.
 
 **ML Engineering course (v23, being written).** 14 lessons in three levels (plan in `course/plan_mle.md`, roadmap in `courses.json`). Lesson 1, "What ML engineering is", is live at /preview/mle-lifecycle.html and linked from the ML Engineering track page ("New: full course with tests and roadmap"): the lifecycle, silent failures (drift, training-serving skew, leakage, feedback loops), model, business and system metrics, SLOs, percentile latency and error budgets; 11 multiple-choice and 8 coding question types; project: a daily health report for a prediction service. Lessons 2 to 14 still to write, in roadmap order.
@@ -127,7 +132,7 @@ The owner found the lessons too short and vague (all of basic Python was one 263
 
 ## 8. Next steps, in order
 
-1. Finish the ML Engineering course (lessons 2 to 14, see `course/courses.json`). Then rewrite the other tracks in the new format, one track at a time: Machine Learning first, then Deep Learning, Data Science, AI, ML Engineering and Spark (about 140 lessons). The owner has said to go ahead without asking for each lesson.
+1. Rewrite every lesson at the new depth with explainers: NumPy 2 to 6, pandas 1 to 7, then the rest of Python Foundations, then every other course. Finish the ML Engineering course (lessons 2 to 14, see `course/courses.json`). Then rewrite the other tracks in the new format, one track at a time: Machine Learning first, then Deep Learning, Data Science, AI, ML Engineering and Spark (about 140 lessons). The owner has said to go ahead without asking for each lesson.
 2. Link the Python Foundations lessons from the app's course list (a new track), and put the lesson engine into the app proper.
 3. Save results, locks and exam questions on the server instead of in the browser, so students cannot clear a lock or read answers from the page. This needs a new database file, which the owner must approve before it is applied. Remove the reset link at the same time.
 4. Switch Alan's voice to Grok (xAI) once the owner adds `XAI_API_KEY` (his body, the three modes and the microphone are done in v21); build the mind map for each course.

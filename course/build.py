@@ -19,6 +19,10 @@ def md(block):
             if lang == "python":
                 rows = len(code)
                 out.append(f'<div class="ex"><div class="exbar"><span>Python · you can edit this</span><span class="exb"><button class="reset2" hidden>Undo my changes</button><button class="run">Run</button></span></div><textarea class="code" rows="{rows}" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">{src}</textarea><pre class="out" hidden></pre></div>')
+            elif lang.startswith("anim"):
+                import animlib
+                data = html.escape(animlib.build(lang[4:].strip(), "\n".join(code)), quote=True)
+                out.append(f'<figure class="anim" data-a="{data}"></figure>')
             elif lang == "python norun":
                 out.append(f'<div class="ex plainex"><div class="exbar"><span>Not code to run: just showing the idea</span></div><pre class="code">{src}</pre></div>')
             else: out.append(f'<pre class="code plain">{src}</pre>')
@@ -92,7 +96,7 @@ for cid, C in COURSES.items():
             out += '</div>'
         return out + '</div>'
     for slug in built:
-        d = f"lessons/{slug}"; m = json.load(open(f"{d}/meta.json")); m["course"] = cid
+        d = f"lessons/{slug}"; m = json.load(open(f"{d}/meta.json")); m["course"] = cid; m["num"] = next(n for n, _, s2 in allL if s2 == slug)
         lesson = sections(f"{d}/content.md", True, m["subs"])
         ns = {}; exec(open(f"{d}/project.py").read().split("if __name__")[0], ns)
         py_src = qlib + "\n" + open(f"{d}/questions.py").read().split('if __name__ == "__main__":')[0]
