@@ -19,6 +19,14 @@ def md(block):
             if lang == "python":
                 rows = len(code) + 1   # room for a sideways scrollbar on long lines
                 out.append(f'<div class="ex"><div class="exbar"><span>Python · you can edit this</span><span class="exb"><button class="reset2" hidden>Undo my changes</button><button class="run">Run</button></span></div><textarea class="code" rows="{rows}" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">{src}</textarea><pre class="out" hidden></pre></div>')
+            elif lang.startswith("figure"):
+                import base64, io as _io, matplotlib
+                matplotlib.use("Agg"); import matplotlib.pyplot as plt
+                plt.close("all"); plt.rcParams.update({"figure.dpi": 110, "font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
+                exec("import numpy as np\nimport pandas as pd\nimport matplotlib.pyplot as plt\n" + "\n".join(code), {})
+                buf = _io.BytesIO(); plt.gcf().savefig(buf, format="png", bbox_inches="tight"); plt.close("all")
+                cap = inline(lang[6:].strip())
+                out.append(f'<figure class="fig"><img src="data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}" alt="{html.escape(lang[6:].strip())}"><figcaption>{cap}</figcaption></figure>')
             elif lang.startswith("anim"):
                 import animlib
                 data = html.escape(animlib.build(lang[4:].strip(), "\n".join(code)), quote=True)
