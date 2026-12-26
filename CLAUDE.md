@@ -103,6 +103,7 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 - Make someone an admin: `update profiles set role='admin' where username='...';`
 
 ## Not done yet / next steps (in priority order)
+0. Course rebuild order set by the owner (2026-12-26): Data Science & Analysis → Machine Learning → Deep Learning → ML Engineering lessons 2-14 → AI → Spark, each in the course/ lesson format at Python Foundations depth. Update HANDOVER.md after each course.
 See HANDOVER.md section 8. In short: (1) rewrite ML, DL, DS, AI, MLE and Spark in the new format (Python Foundations is done, 16 lessons in
 course/); (2) link the new lessons from the app and move the engine into the app; (3) results, locks and exam questions on the server (needs an
 approved database file); (4) Alan's animated body and Grok (xAI) voice once the owner adds XAI_API_KEY, plus the course mind map; (5) older
