@@ -192,7 +192,7 @@ print(700 in banned)
 print(701 in banned)
 ```
 
-?check | `s = {"a", "b"}`. What does `s.discard("z")` do? | KeyError | Removes nothing and gives no error | Adds "z" | Empties the set | 1 | discard quietly does nothing when the value is missing; remove would raise KeyError.
+?check | `s = {"a", "b"}`. What does `s.discard("z")` do? | KeyError | Nothing, and no error | Adds "z" to the set | Empties the whole set | 1 | discard quietly does nothing when the value is missing; remove would raise KeyError.
 
 ---
 drill | setedit

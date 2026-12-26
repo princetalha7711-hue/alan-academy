@@ -222,7 +222,7 @@ for ward, free in wards.items():
 
 Nested loops get slow fast: a loop of 1,000 inside a loop of 1,000 is a million rounds. When you only need to look something up, a dictionary or set is much faster than an inner loop.
 
-?check | How many times does the inner line run in `for i in range(3):` `for j in range(4):` `print(i, j)`? | 7 | 12 | 3 | 4 | 1 | The inner loop runs 4 times for each of the 3 outer rounds: 3 × 4 = 12.
+?check | How many times does the inner line run in `for i in range(3):` `for j in range(4):` `print(i, j)`? | 7 | 12 | 34 | 16 | 1 | The inner loop runs 4 times for each of the 3 outer rounds: 3 × 4 = 12.
 
 ---
 drill | enumzip

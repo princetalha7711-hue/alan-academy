@@ -100,6 +100,7 @@ def grade_code(q, code):
     for expr, want, msg in q["checks"]:
         try: got = eval(expr, ns)
         except NameError as e: return False, f"I can't find {e.name!r}. Did you create it with that exact name?", out.getvalue()
+        except Exception as e: return False, f"Checking `{expr}` stopped with {type(e).__name__}: {e}", out.getvalue()
         if _norm(got) != _norm(want): return False, msg + f" Yours is {got!r}.", out.getvalue()
     return True, "Correct!", out.getvalue()
 

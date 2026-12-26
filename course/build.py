@@ -72,7 +72,7 @@ def sections(path, paged=True, subs=()):
 
 
 COURSE = [(1,"Running Python",None),(2,"Variables and types",None),(3,"Strings",None),(4,"Lists","lists"),(5,"Tuples and sets","tuples"),
-          (6,"Dictionaries","dicts"),(7,"Conditions","conditions"),(8,"Loops","loops"),(9,"Functions",None),(10,"Errors and debugging",None),
+          (6,"Dictionaries","dicts"),(7,"Conditions","conditions"),(8,"Loops","loops"),(9,"Functions","functions"),(10,"Errors and debugging","errors"),
           (11,"Files and modules",None),(12,"Classes",None),(13,"NumPy",None),(14,"pandas",None),(15,"Charts",None),(16,"Project",None)]
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
 os.makedirs(OUT, exist_ok=True)

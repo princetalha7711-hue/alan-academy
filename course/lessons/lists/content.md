@@ -23,7 +23,7 @@ One name, `ages`, now stands for all eight values. You can ask how many there ar
 
 !def List | An ordered, changeable collection of values, written in square brackets: `[34, 71, 19]`. *Ordered* means every item has a position and keeps it until you move it. *Changeable* (the technical word is *mutable*) means you can change, add and remove items after the list is made.
 
-?check | Why is a list better than eight separate variables for eight ages? | It holds any number of values under one name, so the same code works for 8 or 800 patients | It makes each age take up less memory than a variable would | It stops anyone from changing the ages after they are stored | It sorts the ages automatically as you add them | 0 | One name for many values means the code does not change when the number of patients does. Lists do not sort themselves, and they can be changed.
+?check | Why is a list better than eight separate variables for eight ages? | One name holds any number of values, so the code works for 8 or 800 | Each age takes up much less memory than it would in a variable | It stops anyone from changing the ages after they have been stored | It sorts all of the ages automatically every time you add a new one | 0 | One name for many values means the code does not change when the number of patients does. Lists do not sort themselves, and they can be changed.
 
 === create | Making a list
 !def List literal | A list written out in full in your code: square brackets with the items inside, separated by commas. `[]` is an empty list.
