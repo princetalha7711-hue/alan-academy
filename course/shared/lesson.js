@@ -1,7 +1,7 @@
 const PASS=80, TRIES=3, WAIT_SUB=60*60e3, WAIT_EXAM=3*60*60e3;
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=t=>String(t).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-const mdl=t=>esc(t).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');
+const mdl=t=>esc(t).replace(/`([^`]+)`/g,(_,c)=>'<code>'+c.replace(/\*/g,'&#42;')+'</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');
 /* ---------- tabs ---------- */
 $$('.tabs button').forEach(b=>b.onclick=()=>{$$('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));
  $('#lesson').hidden=b.dataset.tab!=='lesson';$('#plan').hidden=b.dataset.tab!=='plan';scrollTo(0,0)});

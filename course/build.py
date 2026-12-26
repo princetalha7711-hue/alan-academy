@@ -3,7 +3,7 @@ sys.path.insert(0, 'shared')
 
 def inline(t):
     t = html.escape(t, quote=False)
-    t = re.sub(r"`([^`]+)`", r"<code>\1</code>", t)
+    t = re.sub(r"`([^`]+)`", lambda m: "<code>" + m[1].replace("*", "&#42;") + "</code>", t)   # a * inside code is never bold or italic
     t = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", t)
     t = re.sub(r"(?<![\w*])\*([^*\n]+)\*(?!\w)", r"<i>\1</i>", t)
     return t
