@@ -97,6 +97,7 @@ def grade_code(q, code):
         with contextlib.redirect_stdout(out): exec(code, ns)
     except Exception as e:
         return False, f"Your code stopped with an error: {type(e).__name__}: {e}", out.getvalue()
+    ns["__out__"] = out.getvalue()   # lets a check look at what the code printed
     for expr, want, msg in q["checks"]:
         try: got = eval(expr, ns)
         except NameError as e: return False, f"I can't find {e.name!r}. Did you create it with that exact name?", out.getvalue()
