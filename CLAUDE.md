@@ -1,6 +1,6 @@
 # Alan Academy: project notes and handoff
 
-Read this first. It records what was built, why, what is unfinished, and the lessons learned,
+Read this first, and read HANDOVER.md for the plain overview, the samples under review and the approved plan. It records what was built, why, what is unfinished, and the lessons learned,
 so the next person (or Claude/Codex/another agent) can keep going without re-deriving anything.
 Update the **Changelog** and **Lessons learned** sections every time you change the app.
 
@@ -103,16 +103,14 @@ open model (e.g. Llama via a provider's fine-tuning API), or add pgvector retrie
 - Make someone an admin: `update profiles set role='admin' where username='...';`
 
 ## Not done yet / next steps (in priority order)
-1. Teaching videos per topic (owner: "later, when I tell you"). Plan: script-first with the yt-*
-   skills, animate with HyperFrames/Remotion, store in Supabase Storage, attach to modules.
-2. Hand-write the remaining 84 modules (currently Alan-drafted on demand). Priority: ML L2–L3
-   (logistic regression, boosting), DL L2–L3 (CNNs, Transformers), Spark L2 (MLlib).
-3. Webcam attention tracking (owner: later; must be opt-in).
-4. pgvector retrieval across all lessons for Alan; spaced-repetition flashcards.
-5. Rate limiting on `app_signup` and `/api/alan` if the app goes public.
-6. Run the code editor upgrade (CodeMirror) if students ask for syntax highlighting.
+See HANDOVER.md section 8. In short: (1) build the approved lesson format from design/samples/lesson-lists into the app, with test results,
+locks and exam questions on the server; (2) Python Foundations track, starting with Lists; (3) rewrite every track in that format
+(order: Python Foundations, ML, DL, DS, AI, MLE, Spark; about 158 lessons); (4) Alan's animated photo body and Grok (xAI) voice once the owner
+adds XAI_API_KEY, plus the course mind map; (5) older review items (join code, exercise-test gaps, backups, account deletion);
+(6) teaching videos only when the owner asks.
 
 ## Lessons learned
+- Before showing the owner any sample, use it as a student on a phone and a laptop (every part, button and test) and fix what is clumsy. A `hidden` attribute on an element with `display:grid` CSS still shows: add `[hidden]{display:none!important}`.
 - Check every number in a lesson by running it: a floating-point solver gave 2.239 where exact least squares gives 490 million, and eps 0.5 looked fine until run on the course's own data.
 - Quiz options: write the right option concise and the wrong ones as real mistakes of the same length; check.mjs now counts how often the right option is the longest.
 - Run gen/screenwalk.py (opens every screen) before a release: two one-line ReferenceErrors broke projects and grading while every static check passed.
@@ -159,6 +157,10 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-26 (design samples, not in the app): new lesson format approved in principle (design/samples/lesson-lists: parts with Next,
+  definition boxes, practice with endless new examples, subtopic tests and two topic exams built from real-world question generators,
+  80% pass, 3 tries, 1 h / 3 h locks, foldable steps sidebar, course list coloured by progress). Alan's animated photo body, three talk
+  modes and the course mind map (design/samples/alan-and-mindmap). HANDOVER.md written. v20 deployed live.
 - 2026-12-23 (v20, lesson facts from the fourth review): ml-1-5 code flips the breast cancer labels so recall and precision are for malignant,
   ml-1-3 says class 1 is benign; ml-2-3 degree-15 row is exact least squares (train 0.026, test about 490 million) with a note on why
   floating-point solvers show less; ml-2-4 picks DBSCAN eps from the 10th-neighbour distances (eps 0.5 made every point noise); ds-2-4 case:
