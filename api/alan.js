@@ -2,6 +2,8 @@ import { getUser, send, readJson, SB_URL, SB_KEY, SB_SERVICE, service } from './
 import { moduleById, courseById, LEVELS } from '../content/courses.js';
 import { BOOKS } from '../content/library.js';
 import { searchBooks } from './_booksearch.js';
+import { MAJORS } from '../content/majors.js';
+import { reviewPrompts, mergeReview } from './_review.js';
 
 const HOURLY_LIMIT = +(process.env.ALAN_HOURLY_LIMIT || 20); // the free AI plan is shared by the whole school
 
@@ -96,6 +98,9 @@ const MODES = {
   explain: { model: STRONG, json: false, task: 'Explain the part of the CONTEXT that the student names simply: what it says, what each term or symbol means, and why it matters. Use the 6-step method.' },
   stuck: { model: STRONG, json: false, task: 'The student is stuck on the exercise or code in CONTEXT. Find the real problem, then give ONE hint: name the line or idea to look at and ask a question that leads them to the fix. Do not write corrected code, the fixed line or the final value, even partly, unless the student has asked for the full solution in this chat. If they ask again, give a bigger hint, still without the fix. Under 120 words.' },
   grade: { model: STRONG, json: true, task: 'Grade the student answer in CONTEXT against the question. Return JSON {"score":0-100,"correct":bool,"feedback":"2-4 sentences: what is right, what is missing or wrong, how to fix it"}.' },
+  // Major project 2: Alan interviews the student. The question and what a good answer contains come from content/majors.js, not from the browser.
+  coach: { model: STRONG, json: true, task: 'You interview the student about a project, like a senior colleague who believes in them and does not accept a lazy answer. CONTEXT holds the project, the question you asked, what a good answer contains, and facts about the data. The messages are the student\'s answers and your earlier replies. Decide: is the newest answer good enough? Judge the thinking, not the English. If NOT ready: name one thing that is good, say what is missing without giving it away, and ask ONE sharper question that leads to it. If ready: say what is strong and add one idea that makes it more valuable. Never write the answer for them, never tell them you have a list of what a good answer contains, and correct any wrong fact about the data. Under 90 words, plain text. Return JSON {"ready":bool,"reply":"..."}.' },
+  review: { model: STRONG, json: true, task: '' },
   quiz: { model: FAST, json: true, task: 'Write {N} multiple-choice questions that test real understanding (not trivia) of the CONTEXT text only. Return JSON {"questions":[{"q":"...","options":["a","b","c","d"],"answer":index 0-3,"why":"one sentence"}]}.' },
   insight: { model: FAST, json: false, task: 'Given the article/video title and summary in CONTEXT, write three short parts headed **Key insight** (2 sentences), **Why it matters** (for their interests) and **Connects to** (one concept from our courses). Judge only the summary you were given and do not invent details of the article. Keep under 120 words.' },
   research: { model: STRONG, json: true, task: 'The student read the CONTEXT pages and proposed a research question (their message). Coach them like a kind PhD supervisor. Judge: is it specific, answerable with an experiment or analysis, and does it follow from something in the text? If KNOWN FOLLOW-UPS are listed in CONTEXT and the question matches one, say it was studied and name that paper exactly as listed. Never invent paper titles, authors or results; if you are not sure whether it has been studied, say so. These pages not covering it does not make it an open question: never call it open or unstudied, and tell them to search first. Return JSON {"rating":"strong"|"promising"|"needs-work","praise":"1-2 sentences naming what is good about it, sincere, never generic","feedback":"2-4 sentences: what to sharpen and why","sharper":"a sharper version of their question in one sentence","status":"studied"|"partly-studied"|"possibly-open"|"unsure","status_note":"1-2 sentences; name a paper only if it is in KNOWN FOLLOW-UPS","next_step":"one concrete first experiment or search they could do this week"}.' },
@@ -122,6 +127,12 @@ export default async function handler(req, res) {
     context = `Course: ${c.title}\nLevel ${mod.level}: ${LEVELS[mod.level - 1]}\nModule ${mod.id}: ${mod.title}\nSyllabus summary: ${mod.summary}`;
     level = LEVELS[mod.level - 1];
   }
+  const major = MAJORS[+input.project - 1];
+  if (mode === 'coach') {
+    const st = major?.kind === 'coached' && major.steps[+input.step]; if (!st) return send(res, 400, { error: 'Unknown question.' });
+    context = `PROJECT: ${major.title}\n${major.brief}\n\nFACTS ABOUT THE DATA: ${major.facts}\n\nQUESTION YOU ASKED: ${st.q}\nA GOOD ANSWER CONTAINS: ${st.good}\n\nEARLIER ANSWERS IN THIS PROJECT:\n${String(input.earlier || '(none)').slice(0, 4000)}${input.code ? `\n\nTHE STUDENT'S CODE:\n${String(input.code).slice(0, 4000)}\n\nITS OUTPUT:\n${String(input.output || '(not run)').slice(0, 2000)}` : ''}`;
+  }
+  if (mode === 'review' && !(major && [3, 4, 5].includes(major.n) && String(input.code || '').trim().length > 30 && String(input.report || '').trim().length > 100)) return send(res, 400, { error: 'Alan needs both your code and your report to mark this project.' });
   if (mode === 'lesson' && !SB_SERVICE) return send(res, 503, { error: 'Lesson drafting is not set up yet: the admin must add SUPABASE_SERVICE_ROLE_KEY in Vercel.' });
   if (mode === 'lesson') { // a current draft already exists: hand it back instead of paying for another
     const have = await service(`/rest/v1/generated_lessons?lesson_id=eq.${encodeURIComponent(lessonId)}&select=body`).then((r) => (r.ok ? r.json() : [])).catch(() => []);
@@ -130,6 +141,7 @@ export default async function handler(req, res) {
   const used = await fetch(`${SB_URL}/rest/v1/rpc/bump_usage`, { method: 'POST', headers: { apikey: SB_KEY, Authorization: `Bearer ${user.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_kind: mode }) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (typeof used !== 'number') return send(res, 503, { error: 'Alan could not check your usage just now. Please try again in a moment.' });
   if (used > HOURLY_LIMIT) return send(res, 429, { error: `You've asked Alan ${HOURLY_LIMIT} times this hour — take a short break and try again soon.` });
+  if (mode === 'review') return review(res, major.n, input);
   const m = MODES[mode];
   const ctxText = String(context).slice(0, 24000);
   const inChat = !m.json && Array.isArray(messages) && messages.length > 0;
@@ -178,6 +190,7 @@ export default async function handler(req, res) {
       const pick = (v, ok, d) => (ok.includes(v) ? v : d);
       data = { rating: pick(data.rating, ['strong', 'promising', 'needs-work'], 'promising'), status: pick(data.status, ['studied', 'partly-studied', 'possibly-open', 'unsure'], 'unsure'), ...Object.fromEntries(['praise', 'feedback', 'sharper', 'status_note', 'next_step'].map((k) => [k, String(data[k] || '').slice(0, 800)])) };
     }
+    if (mode === 'coach') data = { ready: data.ready === true, reply: String(data.reply || '').slice(0, 1500) };
     if (mode === 'quiz') data = { questions: cleanQuiz(data.questions) };
     if (mode === 'grade') data = { score: Math.max(0, Math.min(100, Math.round(Number(data.score)) || 0)), correct: !!data.correct, feedback: String(data.feedback || '') };
     if (mode === 'lesson') {
@@ -188,5 +201,23 @@ export default async function handler(req, res) {
     return send(res, 200, { data });
   } catch (e) {
     return send(res, 502, { error: e?.name === 'TimeoutError' ? 'Alan took too long to answer. Please try again, maybe with a shorter question.' : 'Could not reach the AI provider.' });
+  }
+}
+
+async function review(res, n, work) {
+  const prompts = reviewPrompts(n, work); let small = false;
+  const ask = async (p, model) => {
+    const r = await fetch(`${BASE}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(27000),
+      body: JSON.stringify({ model, messages: [{ role: 'system', content: p.sys }, { role: 'user', content: p.user }], temperature: 0.1, max_tokens: 4000, reasoning_effort: model === STRONG ? 'medium' : 'low', include_reasoning: false, response_format: { type: 'json_object' } }) });
+    if ((r.status === 429 || r.status === 413) && model !== FAST) { small = true; return ask(p, FAST); } // the large model's free allowance is used up
+    const j = await r.json(); if (!r.ok) throw Object.assign(new Error('provider'), { status: r.status });
+    return JSON.parse(String(j.choices?.[0]?.message?.content || '').replace(/^```(json)?|```$/g, '').trim());
+  };
+  try {
+    const data = mergeReview(n, prompts, await Promise.all(prompts.map((p) => ask(p, STRONG))));
+    if (!data) return send(res, 502, { error: 'Alan did not finish marking every point. Nothing was lost: please submit again.' });
+    return send(res, 200, { data: { ...data, small } });
+  } catch (e) {
+    return send(res, 502, { error: e?.name === 'TimeoutError' ? 'Marking took too long. Your work is saved: please submit again in a minute.' : e?.status === 429 || e?.status === 413 ? 'Alan is busy with other students. Your work is saved: please submit again in a minute.' : 'Alan could not finish marking. Your work is saved: please submit again.' });
   }
 }

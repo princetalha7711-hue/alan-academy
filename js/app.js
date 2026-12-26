@@ -3,6 +3,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { COURSES, LEVELS, ALL_MODULES, moduleById, courseById } from '/content/courses.js';
 import { LIBRARY, READ_ONLINE, BOOKS } from '/content/library.js';
 import { PROJECTS } from '/content/projects/index.js';
+import { MAJORS } from '/content/majors.js';
 import { TIERS, tierOf, paperMap, paperById, UNIVERSITY } from '/content/research.js';
 import { mountVisual } from '/js/visuals.js';
 import { GLANCE } from '/content/glance.js';
@@ -10,6 +11,7 @@ import { icon } from '/js/icons.js';
 import { SAFE_SVG } from '/js/svg.js';
 import { mountAlan } from '/js/alanbody.js';
 import { mathExtensions, loadMath } from '/js/math.js';
+import { viewMajor, majorRows, homeCard, finishFirst, syncReminder, forgetFiles } from '/js/majors.js';
 
 const CFG = window.ALAN_CONFIG || {};
 const sb = createClient(CFG.supabaseUrl, CFG.supabaseAnonKey);
@@ -146,7 +148,7 @@ async function signOut(force) {
     const m = modal('<h2 class="h2">Some code is not saved yet</h2><p>Your latest code could not reach your account. Signing out removes it from this device.</p><div class="row"><button class="btn" id="sostay">Stay signed in</button><button class="btn line" id="sogo">Sign out and delete it</button></div>');
     $('#sostay', m).onclick = () => m.close(); $('#sogo', m).onclick = () => signOut(true); return;
   }
-  forgetLocalCode(); await sb.auth.signOut(); location.hash = '#/'; location.reload(); }
+  forgetLocalCode(); await forgetFiles(); await sb.auth.signOut(); location.hash = '#/'; location.reload(); }
 async function api(path, body) {
   const { data: { session } } = await sb.auth.getSession();
   const r = await fetch(`/api/${path}`, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` }, body: body ? JSON.stringify(body) : undefined });
@@ -316,7 +318,7 @@ function shell(root) {
   initPanel();
   $('#me').onclick = accountMenu; $('#search').onclick = searchSheet; watchMain($('#main', root));
   addEventListener('keydown', (e) => { if (e.key === '/' && !e.target.matches('input,textarea') && S.user) { e.preventDefault(); searchSheet(); } });
-  addEventListener('scroll', () => { const h = document.documentElement, p = $('#readprog'); if (p) p.style.width = /^#\/(lesson|study)\//.test(location.hash) || location.hash.startsWith('#/project/') ? `${(h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight)) * 100}%` : '0'; }, { passive: true });
+  addEventListener('scroll', () => { const h = document.documentElement, p = $('#readprog'); if (p) p.style.width = /^#\/(lesson|study|major)\//.test(location.hash) || location.hash.startsWith('#/project/') ? `${(h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight)) * 100}%` : '0'; }, { passive: true });
   return $('#main', root);
 }
 function accountMenu() {
@@ -368,7 +370,7 @@ async function searchSheet(e) {
   const from = e instanceof Event ? e.currentTarget : null; // the / key opens search at once, with no animation
   const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, books, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true, from);
   const [{ data: ups }, full] = await Promise.all([sb.from('library_items').select('id,title,kind,course,level,is_public'), studyMap()]);
-  const items = [...Object.values(full).flatMap((F) => studyList(F).map((x) => ({ t: x[1], s: `Full lesson · ${F.name}`, h: `#/study/${x[2]}`, i: 'book' }))), ...(ups || []).map((u) => ({ t: u.title, s: `${u.is_public ? 'School library' : 'My shelf'} · ${courseById(u.course)?.title || ''} · ${u.kind === 'article' ? 'notes' : u.kind}`, h: `#/read/up:${u.id}`, i: u.kind === 'book' ? 'book' : 'file' })), ...BOOKS.filter(notUploaded(ups)).map((b) => ({ t: b.title, s: `Book · ${b.by} · ${courseById(b.course)?.title || ''}`, h: b.access === 'free' && b.url ? b.url : '#/library/books', x: b.access === 'free' && b.url, i: 'book' })), ...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...PROJECTS.map((p) => ({ t: p.title, s: `Project · ${p.level} · ${p.skills.slice(0, 4).join(', ')}`, h: `#/project/${p.slug}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
+  const items = [...MAJORS.map((x) => ({ t: x.title, s: `Major project ${x.n} · Python Foundations · ${x.blurb}`, h: `#/major/${x.n}`, i: 'trophy' })), ...Object.values(full).flatMap((F) => studyList(F).map((x) => ({ t: x[1], s: `Full lesson · ${F.name}`, h: `#/study/${x[2]}`, i: 'book' }))), ...(ups || []).map((u) => ({ t: u.title, s: `${u.is_public ? 'School library' : 'My shelf'} · ${courseById(u.course)?.title || ''} · ${u.kind === 'article' ? 'notes' : u.kind}`, h: `#/read/up:${u.id}`, i: u.kind === 'book' ? 'book' : 'file' })), ...BOOKS.filter(notUploaded(ups)).map((b) => ({ t: b.title, s: `Book · ${b.by} · ${courseById(b.course)?.title || ''}`, h: b.access === 'free' && b.url ? b.url : '#/library/books', x: b.access === 'free' && b.url, i: 'book' })), ...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...PROJECTS.map((p) => ({ t: p.title, s: `Project · ${p.level} · ${p.skills.slice(0, 4).join(', ')}`, h: `#/project/${p.slug}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
   const draw = (q) => { const w = flat(q).split(' ').filter(Boolean); const r = items.filter((x) => { const h = flat(`${x.t} ${x.s}`); return w.every((k) => h.includes(k)); }).slice(0, 40); $('#qr', m).innerHTML = r.map((x) => `<a class="list-row" href="${esc(x.h)}"${x.x ? ' target="_blank" rel="noopener"' : ''}>${I(x.i)}<div class="grow"><div class="t">${esc(x.t)}</div><div class="muted small">${esc(x.s.slice(0, 120))}</div></div></a>`).join('') || '<p class="muted">No matches.</p>'; $$('a', m).forEach((a) => a.onclick = () => m.close()); };
   $('#q', m).oninput = (e) => draw(e.target.value); draw(''); setTimeout(() => $('#q', m).focus(), 30);
 }
@@ -483,7 +485,7 @@ const fillGauges = (root) => $$('.arc', root).forEach((a) => requestAnimationFra
 // ---------- views ----------
 async function viewHome(main) {
   setCtx('general', 'Dashboard', 'The student is on their dashboard.');
-  const my = S.seq;
+  const my = S.seq, py = await pythonStarted(); if (gone(my)) return;
   const started = [...S.progress.values()].filter((r) => r.status === 'started' && moduleById(r.lesson_id)).sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
   const cont = started ? moduleById(started.lesson_id) : ALL_MODULES.find((m) => isDeep(m) && !S.progress.has(m.id)) || ALL_MODULES[0];
   const cc = courseById(cont.course);
@@ -491,7 +493,7 @@ async function viewHome(main) {
   const levelMods = ALL_MODULES.filter((m) => m.course === cont.course && m.level === cont.level);
   const lvlDone = levelMods.filter((m) => S.progress.get(m.id)?.status === 'completed').length;
   const tracks = [...COURSES].sort((a, b) => courseProgress(b.id).done - courseProgress(a.id).done || (S.progress.has(`${b.id}`) ? 1 : 0)).slice(0, 3);
-  main.innerHTML = `${pagehead(new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), `${esc(cc.title)}, level ${cont.level}`, `${lvlDone} of ${levelMods.length} lessons done`)}
+  main.innerHTML = `${pagehead(new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), `${esc(cc.title)}, level ${cont.level}`, `${lvlDone} of ${levelMods.length} lessons done`)}${homeCard(MA, py)}
     <div class="grid two-col" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)" id="dashtop">
       <a class="card continue" href="#/lesson/${cont.id}" style="color:inherit;text-decoration:none"><div class="art" style="background-image:url(${COVER(cont.course)})"></div>
         <div class="txt"><div class="eyebrow">${started ? 'In progress' : 'Start here'}</div><h2 class="h1" style="margin:0">${esc(cont.title)}</h2><p class="muted small" style="margin:0">${esc(cont.summary)}</p>
@@ -528,6 +530,9 @@ async function viewHome(main) {
 }
 function setCount(sel, v, unit = '') { const el = $(sel); if (!el) return; el.innerHTML = `${Math.max(0, v)}${unit ? `<small>${unit}</small>` : ''}`; }
 
+// Major projects of the Python course (js/majors.js). Reminders start once a student has opened a Python lesson or a project.
+const MA = { S, $, $$, I, md, esc, busy, toast, modal, persist, sb, alan: (...a) => alan(...a), gone, track: (...a) => track(...a), confetti, getCode, putCode, loadCode, setProgress, setCtx, openAlan: (...a) => openAlan(...a), notFound: (m) => viewNotFound(m) };
+const pythonStarted = async () => { const pf = new Set(studyList((await studyMap()).pf).map((x) => `study:${x[2]}`)); return [...S.progress.keys()].some((k) => k.startsWith('major:') || pf.has(k)); };
 async function viewCourses(main) {
   const my = S.seq, pf = (await studyMap()).pf; if (gone(my)) return;
   setCtx('general', 'Course catalogue', 'The student is browsing the course catalogue: ' + COURSES.map((c) => c.title).join(', '));
@@ -549,7 +554,7 @@ async function viewCourse(main, id) {
     <div class="art" ${old ? `style="background-image:url(${COVER(id)})"` : ''}></div></div>
     ${old && F ? `<div class="seg" id="edition" role="group" aria-label="Kind of lessons" style="margin-bottom:var(--s6)"><button class="on" data-ed="full" aria-pressed="true">Full course (${full.length} lessons ready)</button><button data-ed="short" aria-pressed="false">Short lessons (${p.total})</button></div>` : ''}
     ${F ? `<div data-edition="full">${F.levels.map((l, i) => `<details class="level" ${l.lessons.some((x) => x[3]) ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${esc(l.name.replace(/^Level \d+ · /, ''))}</h2><div class="muted small">${l.lessons.length} lessons · ${esc(l.about)}</div></div>${I('chevronDown')}</summary>
-      <div style="margin-top:var(--s4)">${l.lessons.map(([n, t, slug, ready]) => { const st = studyDone(slug); return `<${ready ? `a href="#/study/${slug}"` : 'div'} class="module-row"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : n}</span></span><div><div class="t"${ready ? '' : ' style="color:var(--muted)"'}>${esc(t)}</div></div><span class="tag ${ready ? 'deep' : 'ai'}">${ready ? 'Full lesson' : 'Being written'}</span></${ready ? 'a' : 'div'}>`; }).join('')}</div></details>`).join('')}</div>` : ''}
+      <div style="margin-top:var(--s4)">${l.lessons.map(([n, t, slug, ready]) => { const st = studyDone(slug); return `<${ready ? `a href="#/study/${slug}"` : 'div'} class="module-row"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : n}</span></span><div><div class="t"${ready ? '' : ' style="color:var(--muted)"'}>${esc(t)}</div></div><span class="tag ${ready ? 'deep' : 'ai'}">${ready ? 'Full lesson' : 'Being written'}</span></${ready ? 'a' : 'div'}>`; }).join('')}</div></details>`).join('')}${id === 'pf' ? majorRows(MA) : ''}</div>` : ''}
     <div data-edition="short" ${F ? 'hidden' : ''}>${c.levels.map((mods, i) => `<details class="level" ${i < 2 ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${LEVELS[i]}</h2><div class="muted small">${mods.length} modules · ${i < 2 ? 'long-form lessons' : 'drafted by Alan on first open'}</div></div>${I('chevronDown')}</summary>
       <div style="margin-top:var(--s4)">${mods.map((m, k) => { const st = S.progress.get(m.id)?.status; return `<a class="module-row" href="#/lesson/${m.id}"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : k + 1}</span></span><div><div class="t">${esc(m.title)}</div><div class="muted small">${esc(m.summary)}</div></div><span class="tag ${i < 2 ? 'deep' : 'ai'}">${i < 2 ? 'Deep' : 'Alan draft'}</span></a>`; }).join('')}</div></details>`).join('')}</div>
     <div class="split" ${old ? '' : 'hidden'} style="margin-top:var(--s8)"><div><div class="eyebrow">Read alongside</div><h2 class="h1" style="margin-top:10px">Reading path</h2><p class="muted">Read in this order. Each one opens inside the app with page checks.</p></div>
@@ -1317,18 +1322,21 @@ async function route() {
   const root = $('#app'); const [, name = 'home', arg] = location.hash.match(/^#\/([\w-]+)\/?(.*)$/) || [];
   if (!S.user) { if (!$('.lp', root)) viewLanding(root); else if (name === 'login') authSheet('in'); else if (name === 'signup') authSheet('up'); return; }
   const main = shell(root); const my = ++S.seq; S.lastRun = null;
-  const tab = { course: 'courses', lesson: 'courses', study: 'courses', read: 'library', project: 'projects' }[name] || name;
+  const tab = { course: 'courses', lesson: 'courses', study: 'courses', major: 'courses', read: 'library', project: 'projects' }[name] || name;
   $$('[data-r]').forEach((a) => { a.classList.toggle('on', a.dataset.r === tab); if (a.dataset.r === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   document.onkeydown = null; window.onpopstate = null; $('#panel')?.classList.remove('open'); $$('dialog.sheet').forEach((d) => d.close());
-  document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', study: 'Lesson', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School', access: 'Book access' }[name] || 'Not found'} · Alan Academy`; $('#readprog').style.width = '0';
+  document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', study: 'Lesson', major: 'Project', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School', access: 'Book access' }[name] || 'Not found'} · Alan Academy`; $('#readprog').style.width = '0';
   track('page_view', `#/${name}${arg ? '/' + arg : ''}`);
-  const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, study: viewStudy, projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin, access: viewAccess };
+  const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, study: viewStudy, major: (m, a) => viewMajor(m, a, MA), projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin, access: viewAccess };
   let a; try { a = decodeURIComponent(arg || ''); } catch { a = null; }
   main.classList.remove('page-in'); void main.offsetWidth; main.classList.add('page-in');
   scrollTo({ top: 0 });
   await (a === null ? viewNotFound : views[name] || viewNotFound)(main, a);
   if (gone(my)) return;
   main.focus({ preventScroll: true });
+  const started = await pythonStarted(); if (gone(my)) return;
+  if (started && (name === 'lesson' || (name === 'study' && !studyList((await studyMap()).pf).some((x) => x[2] === a)))) finishFirst(MA);
+  syncReminder(MA, started).catch(() => {});
 }
 addEventListener('hashchange', route);
 document.addEventListener('click', (e) => { if (e.target.closest('[data-reload]')) location.reload(); });
