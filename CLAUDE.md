@@ -109,6 +109,8 @@ approved database file); (4) Alan's animated body and Grok (xAI) voice once the 
 review items; (6) teaching videos only when the owner asks.
 
 ## Lessons learned
+- Browser runs pandas 2.2.3 (Pyodide 0.27); this workspace has pandas 3.0. Never state dtype names that differ (object vs str); compute every expected answer with the same library call the student uses (rounding of x / total can differ from Python's round).
+- Generated tables must not have ties when a question asks for an order or a top value (use rng.sample for numeric columns).
 - Pyodide 0.27 runs NumPy 2 on 32-bit wasm: the default int dtype can be int32 there. Questions must compare dtype.kind, never 'int64'.
 - Lesson checks that compare against a rounded value must round the same way as the solution (mle-lifecycle k_budget failed the self-check until both used round(allowed, 1)).
 - New-format lessons: every example must run on its own (each Run uses a fresh namespace); file tasks must delete their output file in setup;
@@ -160,6 +162,7 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-26 (v25-v27): all 13 NumPy and pandas lessons rewritten (numpy, np-index, np-math, np-shape, np-stats, np-random, pandas, pd-select, pd-clean, pd-transform, pd-group, pd-combine, pd-time): about 44,700 words, 53 explainers, 183 MCQ and 145 coding templates, 13 projects. Old NumPy/pandas material kept in /home/claude/course/old-numpy and old-pandas. shared/checklen.py flags quick checks whose right option is the longest. sw.js alan-v27.
 - 2026-12-26 (v24): lesson explainers (```anim blocks in content.md, built by course/shared/animlib.py with real numpy/pandas; player in shared/lesson.js). Python Foundations now 27 lessons: NumPy unit (numpy, np-index, np-math, np-shape, np-stats, np-random) and pandas unit (pandas, pd-select, pd-clean, pd-transform, pd-group, pd-combine, pd-time); lesson numbers come from courses.json. NumPy lesson 1 rewritten (4,600 words). Old NumPy questions/project kept in /home/claude/course/old-numpy for reuse in np-math/np-stats. sw.js alan-v24.
 - 2026-12-26 (v23): owner's illustrations as covers for mle, ml, ai, ds (`COVER()` in js/app.js picks .webp for ids in PHOTO; dl and spark keep SVG). course/ engine is multi-course: course/courses.json + build.py roadmap (plan tab), course-aware progress key (pf keeps aa-pf-<slug>). New ML Engineering course (14 lessons planned, course/plan_mle.md); lesson 1 mle-lifecycle live at /preview/, linked from the mle track page (NEWCOURSE in app.js). sw.js cache alan-v23.
 - 2026-12-26 (v22, "White sneaker" look, the owner's choice): colours taken from Alan's outfit. Paper #F6F6F5, coat-black ink and top
