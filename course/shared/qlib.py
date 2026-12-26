@@ -60,7 +60,11 @@ def code_t(sub):
     def wrap(f): CODE.setdefault(sub, []).append(f); return f
     return wrap
 def task(key, title, prompt, setup, starter, checks, hint, solution):
-    return dict(key=key, title=title, prompt=prompt, setup=setup, starter=starter, checks=checks, hint=hint, solution=solution)
+    fixed = []
+    for expr, want, msg in checks:   # sets cannot travel through JSON: compare them sorted, and check the type
+        if isinstance(want, (set, frozenset)): fixed += [[f"type({expr}).__name__", "set", f"`{expr}` should be a set."], [f"sorted({expr})", sorted(want), msg]]
+        else: fixed.append([expr, want, msg])
+    return dict(key=key, title=title, prompt=prompt, setup=setup, starter=starter, checks=fixed, hint=hint, solution=solution)
 
 DRILL_SUB = {}
 def make_test(subs, kind, n, seed, seen=()):
@@ -116,6 +120,9 @@ def selfcheck(SUBS, DRILLS=(), seeds=400):
                 q = f(random.Random(seed))
                 if not grade_code(q, q["solution"])[0]: bad += 1; print("SOLUTION FAILS", f.__name__, seed, grade_code(q, q["solution"])); break
                 if grade_code(q, q["starter"])[0]: bad += 1; print("STARTER PASSES", f.__name__, seed); break
+    import json
+    for s in SUBS:
+        for f in CODE[s] + MCQ[s]: json.dumps(f(random.Random(1)))
     t = make_test(SUBS, "both", 10, 1); assert len(t) == 10 and len({q["key"] for q in t}) >= 8
     for d in DRILLS:
         for seed in range(min(seeds, 200)):

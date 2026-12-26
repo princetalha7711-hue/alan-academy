@@ -71,7 +71,7 @@ def sections(path, paged=True, subs=()):
     return res
 
 
-COURSE = [(1,"Running Python",None),(2,"Variables and types",None),(3,"Strings",None),(4,"Lists","lists"),(5,"Tuples and sets",None),
+COURSE = [(1,"Running Python",None),(2,"Variables and types",None),(3,"Strings",None),(4,"Lists","lists"),(5,"Tuples and sets","tuples"),
           (6,"Dictionaries","dicts"),(7,"Conditions",None),(8,"Loops",None),(9,"Functions",None),(10,"Errors and debugging",None),
           (11,"Files and modules",None),(12,"Classes",None),(13,"NumPy",None),(14,"pandas",None),(15,"Charts",None),(16,"Project",None)]
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
