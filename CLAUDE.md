@@ -110,6 +110,7 @@ approved database file); (4) Alan's animated body and Grok (xAI) voice once the 
 review items; (6) teaching videos only when the owner asks.
 
 ## Lessons learned
+- course/ lessons whose code uses pandas or matplotlib must list them in meta.json `packages`, or Run fails in the browser (Pyodide does not load them from imports). In question templates, compute expected answers by running the same pandas call (`ev(setup, expr)` = `eval(run(...))`): Python's round() on a numpy float uses numpy rounding, and sum()/len() can differ from pandas mean() in the last digit.
 - Examples are exec'd as one block: a SyntaxError anywhere stops the whole box, so show invalid syntax through compile("...") in a try.
 - After writing lesson text, run every ```python example (with stdout and stderr captured) and list the ones that raise; keep only deliberate error demonstrations.
 - Browser runs pandas 2.2.3 (Pyodide 0.27); this workspace has pandas 3.0. Never state dtype names that differ (object vs str); compute every expected answer with the same library call the student uses (rounding of x / total can differ from Python's round).
