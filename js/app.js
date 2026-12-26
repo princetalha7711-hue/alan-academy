@@ -17,7 +17,9 @@ const EMAIL = (u) => `${u.toLowerCase()}@users.alan-academy.app`;
 const DOMAINS = { 'data-analysis': 'Data analysis', 'data-science': 'Data science', 'machine-learning': 'Machine learning', 'deep-learning': 'Deep learning', 'ml-engineering': 'ML engineering', spark: 'Spark & big data', ai: 'AI & LLMs', medical: 'Data science in medicine', business: 'Data science in business' };
 const S = { seq: 0, user: null, profile: null, progress: new Map(), ctx: { key: 'general', label: 'General', text: '' }, session: { start: Date.now(), lessons: new Set(), pages: [] } };
 const WEEK_GOAL = 5 * 3600;
-const COVER = (id) => `/img/course-${id}.svg`;
+const NEWCOURSE = { mle: '/preview/mle-lifecycle.html' }; // courses rebuilt in the new lesson format
+const PHOTO = new Set(["mle", "ml", "ai", "ds"]); // the owner's illustrations; dl and spark keep their drawn covers
+const COVER = (id) => `/img/course-${id}.${PHOTO.has(id) ? "webp" : "svg"}`;
 
 // ---------- helpers ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -537,7 +539,7 @@ function viewCourse(main, id) {
   const p = courseProgress(id);
   main.innerHTML = `<div class="course-hero panel-dark" style="--tc:var(--t-${id})"><div class="txt"><a class="link small" href="#/courses" style="color:var(--night-muted)">${I('arrowLeft', 16)} All courses</a><div class="eyebrow">Track · 5 levels</div><h1 class="display" style="font-size:clamp(2.4rem,5vw,4rem);color:var(--night-text)">${esc(c.title)}</h1><p style="color:var(--night-muted);max-width:46ch;margin:0">${esc(c.blurb)}</p>
       <div class="row" style="margin-top:8px"><span class="num" style="font-size:2.6rem;color:var(--night-text)">${p.pct}<small>%</small></span><span class="small" style="color:var(--night-muted)">${p.done} of ${p.total} modules complete</span></div>
-      <div class="row"><a class="btn amber" href="#/lesson/${(ALL_MODULES.find((m) => m.course === id && S.progress.get(m.id)?.status !== 'completed') || ALL_MODULES.find((m) => m.course === id)).id}">Continue ${I('arrow')}</a><a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="#/projects/${id}">${I('trophy')}Projects</a></div></div>
+      <div class="row"><a class="btn amber" href="#/lesson/${(ALL_MODULES.find((m) => m.course === id && S.progress.get(m.id)?.status !== 'completed') || ALL_MODULES.find((m) => m.course === id)).id}">Continue ${I('arrow')}</a><a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="#/projects/${id}">${I('trophy')}Projects</a>${NEWCOURSE[id] ? `<a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="${NEWCOURSE[id]}">New: full course with tests and roadmap</a>` : ''}</div></div>
     <div class="art" style="background-image:url(${COVER(id)})"></div></div>
     ${c.levels.map((mods, i) => `<details class="level" ${i < 2 ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${LEVELS[i]}</h2><div class="muted small">${mods.length} modules · ${i < 2 ? 'long-form lessons' : 'drafted by Alan on first open'}</div></div>${I('chevronDown')}</summary>
       <div style="margin-top:var(--s4)">${mods.map((m, k) => { const st = S.progress.get(m.id)?.status; return `<a class="module-row" href="#/lesson/${m.id}"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : k + 1}</span></span><div><div class="t">${esc(m.title)}</div><div class="muted small">${esc(m.summary)}</div></div><span class="tag ${i < 2 ? 'deep' : 'ai'}">${i < 2 ? 'Deep' : 'Alan draft'}</span></a>`; }).join('')}</div></details>`).join('')}

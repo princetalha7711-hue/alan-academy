@@ -109,6 +109,7 @@ approved database file); (4) Alan's animated body and Grok (xAI) voice once the 
 review items; (6) teaching videos only when the owner asks.
 
 ## Lessons learned
+- Lesson checks that compare against a rounded value must round the same way as the solution (mle-lifecycle k_budget failed the self-check until both used round(allowed, 1)).
 - New-format lessons: every example must run on its own (each Run uses a fresh namespace); file tasks must delete their output file in setup;
   answers travel through JSON (no sets, no numpy ints: compare with .tolist(), int(), float(), sorted()); the right MCQ option must not be the longest.
 - Before showing the owner any sample, use it as a student on a phone and a laptop (every part, button and test) and fix what is clumsy. A `hidden` attribute on an element with `display:grid` CSS still shows: add `[hidden]{display:none!important}`.
@@ -158,6 +159,7 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-26 (v23): owner's illustrations as covers for mle, ml, ai, ds (`COVER()` in js/app.js picks .webp for ids in PHOTO; dl and spark keep SVG). course/ engine is multi-course: course/courses.json + build.py roadmap (plan tab), course-aware progress key (pf keeps aa-pf-<slug>). New ML Engineering course (14 lessons planned, course/plan_mle.md); lesson 1 mle-lifecycle live at /preview/, linked from the mle track page (NEWCOURSE in app.js). sw.js cache alan-v23.
 - 2026-12-26 (v22, "White sneaker" look, the owner's choice): colours taken from Alan's outfit. Paper #F6F6F5, coat-black ink and top
   bar (#16171B), silver lines (#C9CDD3), white cards, badge blue #2F5BD3 for the part you are on, green #1F8A4F only for finished parts;
   main buttons black with white text; Sora headings and Inter for reading text. Lesson parts in the outline are buttons: white = not started,

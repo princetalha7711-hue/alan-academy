@@ -71,33 +71,42 @@ def sections(path, paged=True, subs=()):
     return res
 
 
-COURSE = [(1,"Running Python","running"),(2,"Variables and types","variables"),(3,"Strings","strings"),(4,"Lists","lists"),(5,"Tuples and sets","tuples"),
-          (6,"Dictionaries","dicts"),(7,"Conditions","conditions"),(8,"Loops","loops"),(9,"Functions","functions"),(10,"Errors and debugging","errors"),
-          (11,"Files and modules","files"),(12,"Classes","classes"),(13,"NumPy","numpy"),(14,"pandas","pandas"),(15,"Charts","charts"),(16,"Project","project")]
+COURSES = json.load(open("courses.json"))
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
 os.makedirs(OUT, exist_ok=True)
-plan = sections("plan.md", False)
-planb = "".join(f'<section><h2>{html.escape(t)}</h2>{pages[0]}</section>' for sid, t, pages in plan)
 qlib = open("shared/qlib.py").read().split('if __name__ == "__main__":')[0]
 tpl0 = open("shared/page.html").read().replace('<script src="lesson.js"></script>', '<script src="pf-lesson.js"></script>')
 open(f"{OUT}/pf-lesson.js", "w").write(open("shared/lesson.js").read())
-built = [s for _, _, s in COURSE if s and os.path.exists(f"lessons/{s}/meta.json")]
-for slug in built:
-    d = f"lessons/{slug}"; m = json.load(open(f"{d}/meta.json"))
-    lesson = sections(f"{d}/content.md", True, m["subs"])
-    ns = {}; exec(open(f"{d}/project.py").read().split("if __name__")[0], ns)
-    py_src = qlib + "\n" + open(f"{d}/questions.py").read().split('if __name__ == "__main__":')[0]
-    course = ""
-    for n, t, s in COURSE:
-        if s == slug: course += f'<button class="lsn cur" data-open=1 data-slug="{s}" aria-current="true" aria-label="Lesson {n}, {html.escape(t)}, in progress"><span class="ln">{n}</span><span>{html.escape(t)}</span></button>'
-        elif s in built: course += f'<a class="lsn" href="{s}.html" data-slug="{s}" aria-label="Lesson {n}, {html.escape(t)}"><span class="ln">{n}</span><span>{html.escape(t)}</span></a>'
-        else: course += f'<button class="lsn" data-locked=1 aria-label="Lesson {n}, {html.escape(t)}, being written"><span class="ln">{n}</span><span>{html.escape(t)}</span><small>Being written</small></button>'
-    nav = "".join(f'<a href="#{sid}" data-sec="{sid}"><span class="tick"></span>{html.escape(t)}</a>' for sid, t, _ in lesson)
-    body = "".join(f'<section id="{sid}" data-title="{html.escape(t)}" hidden><h2>{html.escape(t)}</h2>' + "".join(f'<div class="page" hidden>{p}</div>' for p in pages) + '</section>' for sid, t, pages in lesson)
-    data = (f'<script>const PY_SRC={json.dumps(py_src)}, TESTS_PY={json.dumps(ns["PROJECT_TESTS"])}, STARTER={json.dumps(ns["STARTER"])},'
-            f' SUBS={json.dumps(m["subs"])}, LMETA={json.dumps(m)};</script>')
-    out = (tpl0.replace("__NAV__", nav).replace("__BODY__", body).replace("__PLAN__", planb).replace("__COURSE__", course)
-           .replace("__TITLE__", html.escape(m["title"])).replace("__NUM__", str(m["num"])).replace("__LEARN__", html.escape(m["learn"])).replace("__H1__", html.escape(m["h1"]))
-           .replace('<script src="pf-lesson.js">', f'<script src="{slug}-data.js"></script><script src="pf-lesson.js">', 1))
-    open(f"{OUT}/{slug}-data.js", "w").write(data[8:-9])
-    open(f"{OUT}/{slug}.html", "w").write(out); print(slug, len(out))
+for cid, C in COURSES.items():
+    allL = [l for lv in C["levels"] for l in lv["lessons"]]
+    built = [s for _, _, s in allL if os.path.exists(f"lessons/{s}/meta.json")]
+    plan = sections(C["plan"], False) if os.path.exists(C["plan"]) else []
+    planb = "".join(f'<section><h2>{html.escape(t)}</h2>{pages[0]}</section>' for sid, t, pages in plan)
+    def road(cur):
+        out = '<h2 style="margin:0 0 12px">Roadmap</h2><div class="road">'
+        for lv in C["levels"]:
+            out += f'<div class="lv"><h3>{html.escape(lv["name"])}</h3><p>{html.escape(lv["about"])}</p>'
+            for n, t, s in lv["lessons"]:
+                if s in built: out += f'<a href="{s}.html" data-slug="{s}" class="{"cur" if s == cur else ""}"><span class="n">{n}</span>{html.escape(t)}</a>'
+                else: out += f'<span class="rs"><span class="n">{n}</span>{html.escape(t)}<small>being written</small></span>'
+            out += '</div>'
+        return out + '</div>'
+    for slug in built:
+        d = f"lessons/{slug}"; m = json.load(open(f"{d}/meta.json")); m["course"] = cid
+        lesson = sections(f"{d}/content.md", True, m["subs"])
+        ns = {}; exec(open(f"{d}/project.py").read().split("if __name__")[0], ns)
+        py_src = qlib + "\n" + open(f"{d}/questions.py").read().split('if __name__ == "__main__":')[0]
+        course = ""
+        for n, t, s in allL:
+            if s == slug: course += f'<button class="lsn cur" data-open=1 data-slug="{s}" aria-current="true" aria-label="Lesson {n}, {html.escape(t)}, in progress"><span class="ln">{n}</span><span>{html.escape(t)}</span></button>'
+            elif s in built: course += f'<a class="lsn" href="{s}.html" data-slug="{s}" aria-label="Lesson {n}, {html.escape(t)}"><span class="ln">{n}</span><span>{html.escape(t)}</span></a>'
+            else: course += f'<button class="lsn" data-locked=1 aria-label="Lesson {n}, {html.escape(t)}, being written"><span class="ln">{n}</span><span>{html.escape(t)}</span><small>Being written</small></button>'
+        nav = "".join(f'<a href="#{sid}" data-sec="{sid}"><span class="tick"></span>{html.escape(t)}</a>' for sid, t, _ in lesson)
+        body = "".join(f'<section id="{sid}" data-title="{html.escape(t)}" hidden><h2>{html.escape(t)}</h2>' + "".join(f'<div class="page" hidden>{p}</div>' for p in pages) + '</section>' for sid, t, pages in lesson)
+        data = f'const PY_SRC={json.dumps(py_src)}, TESTS_PY={json.dumps(ns["PROJECT_TESTS"])}, STARTER={json.dumps(ns["STARTER"])}, SUBS={json.dumps(m["subs"])}, LMETA={json.dumps(m)};'
+        out = (tpl0.replace("__NAV__", nav).replace("__BODY__", body).replace("__PLAN__", planb).replace("__ROADMAP__", road(slug)).replace("__COURSE__", course)
+               .replace("__CNAME__", html.escape(C["name"])).replace("__CTOTAL__", str(len(allL))).replace("__CDESC__", html.escape(C["desc"]))
+               .replace("__TITLE__", html.escape(m["title"])).replace("__NUM__", str(m["num"])).replace("__LEARN__", html.escape(m["learn"])).replace("__H1__", html.escape(m["h1"]))
+               .replace('<script src="pf-lesson.js">', f'<script src="{slug}-data.js"></script><script src="pf-lesson.js">', 1))
+        open(f"{OUT}/{slug}-data.js", "w").write(data)
+        open(f"{OUT}/{slug}.html", "w").write(out); print(cid, slug, len(out))

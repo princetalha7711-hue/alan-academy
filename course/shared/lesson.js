@@ -6,7 +6,7 @@ const mdl=t=>esc(t).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)
 $$('.tabs button').forEach(b=>b.onclick=()=>{$$('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));
  $('#lesson').hidden=b.dataset.tab!=='lesson';$('#plan').hidden=b.dataset.tab!=='plan';scrollTo(0,0)});
 /* ---------- saved state (this browser, in the sample) ---------- */
-const KEY='aa-pf-'+LMETA.slug;
+const KEY='aa-'+(LMETA.course||'pf')+'-'+LMETA.slug;
 let ST={drills:{},quiz:{},project:false,tests:{},seen:{},pos:{sec:0,page:0},read:{}};
 try{ST=Object.assign(ST,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(ST))}catch(e){}paint()}
@@ -166,5 +166,6 @@ $('#toCourse').onclick=()=>sidePanel('course');
 $('#pCourse .lsn[data-open]').onclick=()=>sidePanel('steps');
 show(ST.pos.sec||0,ST.pos.page||0,false);
 addEventListener('popstate',e=>{if(e.state&&'sec' in e.state){show._pop=1;show(e.state.sec,e.state.page);show._pop=0}});
-$$('#pCourse .lsn[data-slug]').forEach(b=>{try{if(JSON.parse(localStorage.getItem('aa-pf-'+b.dataset.slug)||'{}').complete){b.classList.add('done');b.setAttribute('aria-label',b.getAttribute('aria-label')+', completed')}}catch(e){}});
+$$('.road a[data-slug]').forEach(b=>{try{if(JSON.parse(localStorage.getItem('aa-'+(LMETA.course||'pf')+'-'+b.dataset.slug)||'{}').complete)b.classList.add('done')}catch(e){}});
+$$('#pCourse .lsn[data-slug]').forEach(b=>{try{if(JSON.parse(localStorage.getItem('aa-'+(LMETA.course||'pf')+'-'+b.dataset.slug)||'{}').complete){b.classList.add('done');b.setAttribute('aria-label',b.getAttribute('aria-label')+', completed')}}catch(e){}});
 $$('#pCourse .lsn[data-locked]').forEach(b=>b.onclick=()=>{const t=$('#toast');t.textContent='This lesson is being written. It opens here as soon as it is ready.';t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),2600)});
