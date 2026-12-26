@@ -489,7 +489,7 @@ F("sorted calls the key function on every item: the key of each pair is its age.
 F("It sorts the items by those keys, smallest first: 34, 58, 71. The items themselves are not changed.", T("sorted by key"), P("sorted", [["Asha", 34], ["Chen", 58], ["Bilal", 71]], mark=[(0, 1), (1, 1), (2, 1)]))
 ```
 
-?check | Which call returns the patient with the highest age from `patients`, a list of (name, age) pairs? | `max(patients)`, comparing whole pairs | `max(patients, key=lambda p: p[1])` | `sorted(patients)[0]`, the first after sorting | `max(p[1] for p in patients)` | 1 | key tells max to compare the ages. max(patients) compares names first, and the last option returns only the age, not the pair.
+?check | Which call returns the patient with the highest age from `patients`, a list of (name, age) pairs? | `max(patients)`, comparing whole pairs | `max(patients, key=lambda p: p[1])` | `sorted(patients)[0]`, the first after sorting | `max(p[1] for p in patients)` | 1 | key tells max to compare the ages. max(patients) compares names first, and max over only the ages returns the age, not the pair.
 
 ---
 drill | hofs
