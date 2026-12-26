@@ -302,3 +302,8 @@ per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/00
   quizzes, Insights feed (19 sources; Stanford feed returns 0), Video Lab, Code Lab, progress, admin view, PWA.
 
 - `js/math.js` draws the LaTeX in Alan's replies (KaTeX, MathML output). `setCtx` accepts a function when the text can change, such as code in an editor.
+- 2026-12-26 (preview lessons): the new lesson format lives in course/: shared/page.html, shared/lesson.js and shared/qlib.py, plus one folder per
+  lesson, course/lessons/<slug>/, holding meta.json, content.md, questions.py and project.py. Each project's answer key, answers.py, stays out of git.
+  `cd course && python3 build.py ../preview` builds every finished lesson into preview/<slug>.html plus <slug>-data.js. The data goes in a separate
+  script because the CSP blocks inline scripts. Checks: `cd course/lessons/<slug> && PYTHONPATH=../../shared python3 questions.py`;
+  student walk `python3 shared/walk.py <slug>`; tests `shared/test3.py <slug>`. Live: /preview/lists.html (lesson 4), /preview/dicts.html (lesson 6).
