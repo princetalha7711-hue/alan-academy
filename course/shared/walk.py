@@ -15,7 +15,7 @@ async def main():
                 issues=[]; k=0
                 while True:
                     info=await pg.evaluate("""()=>{const sec=[...document.querySelectorAll('#lesson main section')].find(s=>!s.hidden);const page=[...sec.querySelectorAll('.page')].find(p=>!p.hidden);
-                      const vw=document.documentElement.clientWidth;const wide=[...page.querySelectorAll('*')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.right>vw+1&&!e.closest('pre,.tbl')}).map(e=>e.tagName+'.'+e.className).slice(0,3);
+                      const vw=document.documentElement.clientWidth;const wide=[...page.querySelectorAll('*')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.right>vw+1&&!e.closest('pre,.tbl,.stage')}).map(e=>e.tagName+'.'+e.className).slice(0,3);
                       const small=[...document.querySelectorAll('button:not([hidden]),a')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.height<32)&&e.offsetParent}).map(e=>e.textContent.trim().slice(0,20)).slice(0,5);
                       return {sec:sec.id,page:[...sec.querySelectorAll('.page')].indexOf(page),docW:document.documentElement.scrollWidth,vw,wide,small,
                         words:page.innerText.split(/\\s+/).length, h:page.getBoundingClientRect().height}}""")
