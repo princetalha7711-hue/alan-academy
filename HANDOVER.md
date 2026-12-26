@@ -48,6 +48,8 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 v20 went live on 26 December 2026.
 
+**v22 (26 December): the "White sneaker" look**, chosen by the owner from the design canvas: light paper, coat-black top bar and buttons, silver lines, blue for the part you are on, green for finished parts, Sora headings, and lesson parts shown as buttons. Course covers and interactive figures still use navy and gold.
+
 **v21 (26 December): Alan's animated full body is in the app** as a small figure in the corner; tapping him offers Type, Speak to type and Talk with Alan (section 5b). The lesson sidebar now turns each opened part green. The microphone is allowed for the site.
 
 **26 December 2026, after v20: all of Python Foundations in the new lesson format.** These lessons are live as preview pages and are not yet linked from the app's course list. Each deploy is a commit on `main`, deployed to production through the Vercel connector; the last one is commit 71c5757.

@@ -158,6 +158,10 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-26 (v22, "White sneaker" look, the owner's choice): colours taken from Alan's outfit. Paper #F6F6F5, coat-black ink and top
+  bar (#16171B), silver lines (#C9CDD3), white cards, badge blue #2F5BD3 for the part you are on, green #1F8A4F only for finished parts;
+  main buttons black with white text; Sora headings and Inter for reading text. Lesson parts in the outline are buttons: white = not started,
+  blue edge = here, green with a tick = opened. Same look in the new-format lessons. Covers and interactive figures keep navy and gold. Cache alan-v22.
 - 2026-12-26 (v21, Alan's body in the app + lesson steps): the corner button is now Alan's whole body, small (86×150 px, 64×112 on phones), from
   img/alan-rig.svg animated by js/alanbody.js (breathing, blinking, sway, a wave every 20-35 s). Tapping him opens three ways to talk: Type a question
   (the chat panel), Speak, Alan types it (speech to text into the chat box, then sent), Talk with Alan (a voice panel: he walks in, waves, greets,
