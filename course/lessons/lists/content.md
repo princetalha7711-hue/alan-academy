@@ -534,7 +534,7 @@ alerts = [(r, c) for r, row in enumerate(t) for c, v in enumerate(row) if v > 12
 print(alerts)
 ```
 
-**The [[0] * n] * m trap.** Multiplying a list of lists repeats the **same** inner list, so changing one cell changes a whole column. Build each row separately:
+**The `[[0] * n] * m` trap.** Multiplying a list of lists repeats the **same** inner list, so changing one cell changes a whole column. Build each row separately:
 
 ```python
 bad = [[0] * 3] * 2

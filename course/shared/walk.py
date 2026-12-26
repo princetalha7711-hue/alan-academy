@@ -1,39 +1,24 @@
-import sys; PAGE=sys.argv[1]
-import asyncio, subprocess, time, re, json, os
-from playwright.async_api import async_playwright
-os.makedirs('walk',exist_ok=True)
-async def main():
-    srv=subprocess.Popen(['python3','-I','/home/claude/course/shared/pyserver.py']); time.sleep(1)
-    try:
-        async with async_playwright() as p:
-            b=await p.chromium.launch(); report={}
-            for w,h,n in [(390,800,'m'),(1366,768,'d')]:
-                ctx=await b.new_context(viewport={'width':w,'height':h}, device_scale_factor=1, has_touch=(n=='m'))
-                await ctx.route(re.compile(r'.*pyodide\.js$'), lambda r: r.fulfill(path='/home/claude/course/shared/mockpy.js', content_type='application/javascript'))
-                pg=await ctx.new_page(); errs=[]; pg.on('pageerror',lambda e:errs.append(str(e))); pg.on('console',lambda m: errs.append(m.text) if m.type=='error' else None)
-                await pg.goto('file:///home/claude/course/out/'+PAGE+'.html'); await pg.wait_for_timeout(400)
-                issues=[]; k=0
-                while True:
-                    info=await pg.evaluate("""()=>{const sec=[...document.querySelectorAll('#lesson main section')].find(s=>!s.hidden);const page=[...sec.querySelectorAll('.page')].find(p=>!p.hidden);
-                      const vw=document.documentElement.clientWidth;const wide=[...page.querySelectorAll('*')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.right>vw+1&&!e.closest('pre,.tbl,.stage')}).map(e=>e.tagName+'.'+e.className).slice(0,3);
-                      const small=[...document.querySelectorAll('button:not([hidden]),a')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.height<32)&&e.offsetParent}).map(e=>e.textContent.trim().slice(0,20)).slice(0,5);
-                      return {sec:sec.id,page:[...sec.querySelectorAll('.page')].indexOf(page),docW:document.documentElement.scrollWidth,vw,wide,small,
-                        words:page.innerText.split(/\\s+/).length, h:page.getBoundingClientRect().height}}""")
-                    tag=f"{info['sec']}-{info['page']}"
-                    if info['docW']>info['vw']: issues.append(f"{tag}: page scrolls sideways ({info['docW']}>{info['vw']})")
-                    if info['wide']: issues.append(f"{tag}: wider than screen: {info['wide']}")
-                    report.setdefault(n,[]).append((tag,info['words'],round(info['h'])))
-                    if k%3==0: await pg.screenshot(path=f'walk/{n}-{k:02d}-{tag}.png',full_page=True)
-                    k+=1
-                    nx=pg.locator('section:not([hidden]) .pager .nx')
-                    if not await nx.count(): break
-                    await nx.click(); await pg.wait_for_timeout(120)
-                print(n, 'pages walked:', k, 'issues:', issues[:12], 'errors:', errs[:5])
-                small=await pg.evaluate("""()=>[...document.querySelectorAll('button,a')].filter(e=>{const r=e.getBoundingClientRect();return e.offsetParent&&r.height>0&&r.height<40}).map(e=>e.className+':'+e.textContent.trim().slice(0,18)+':'+Math.round(e.getBoundingClientRect().height))""")
-                print(n,'small targets on last page:', small[:10])
-                # browser back behaviour
-                await pg.go_back(); await pg.wait_for_timeout(300); print(n,'after browser Back, url:', pg.url[-40:])
-            json.dump(report,open('walk/report.json','w'))
-            await b.close()
-    finally: srv.terminate()
-asyncio.run(main())
+"""Walk every page of full lessons inside the real app, on a phone and a laptop, signed in as a sample student.
+usage: walk.py [phone|laptop] [slug ...]   (no slug = all lessons). Build into preview/ first: cd course && python3 build.py ../preview"""
+import json, pathlib, sys
+R = pathlib.Path(__file__).resolve().parents[2]; sys.path.insert(0, str(R / 'tests'))
+from appmock import app
+idx = json.loads((R / 'preview/courses.json').read_text()); args = sys.argv[1:]; only = args.pop(0) if args[:1] in (['phone'], ['laptop']) else None; slugs = args or [x[2] for c in idx.values() for l in c['levels'] for x in l['lessons'] if x[3]]
+bad = 0
+for w, h in [x for x, k in (((390, 800), 'phone'), ((1366, 768), 'laptop')) if only in (None, k)]:
+    with app(w, h) as pg:
+        for slug in slugs:
+            pg.goto(f'{pg.base}/#/study/{slug}'); pg.reload(); pg.wait_for_selector('#study .pager'); issues, n = [], 0
+            while True:
+                i = pg.evaluate("""()=>{const pageEl=[...document.querySelectorAll('#study .page')].find(p=>p.offsetParent),vw=document.documentElement.clientWidth;
+                  const wide=[...pageEl.querySelectorAll('*')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.right>vw+1&&!e.closest('pre,.tablewrap,.stage,.data,.out,.figure')}).map(e=>e.tagName+'.'+e.className);
+                  const small=[...document.querySelectorAll('#study button')].filter(e=>e.offsetParent&&e.offsetHeight<36).map(e=>e.textContent.trim().slice(0,20));
+                  return {sec:pageEl.closest('section').id,side:document.documentElement.scrollWidth>vw,wide:wide.slice(0,3),small:small.slice(0,3),raw:/\\*\\*\\S[^*]*\\S\\*\\*|```|\\|---/.test([...pageEl.querySelectorAll('p,li,td,.q')].map(e=>[...e.childNodes].filter(c=>c.nodeType===3).map(c=>c.data).join('')).join(' '))}}""")
+                n += 1; probs = [k for k in ('side', 'wide', 'small', 'raw') if i[k]]
+                if probs: issues.append((i['sec'], n, {k: i[k] for k in probs}))
+                nx = pg.locator('section:not([hidden]) .pager .nx')
+                if not nx.count(): break
+                nx.evaluate('b=>b.click()')   # no wait for the scroll animation
+            if not pg.locator('#nextlesson').is_visible(): issues.append('no next-lesson button')
+            bad += bool(issues or pg.errs); print(w, slug, n, 'pages', issues[:4] or 'ok', pg.errs[:3] or '', flush=True); pg.errs.clear()
+print('ALL GOOD' if not bad else f'{bad} lessons with problems'); sys.exit(bool(bad))

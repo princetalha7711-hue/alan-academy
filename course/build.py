@@ -18,7 +18,7 @@ def md(block):
             src = html.escape("\n".join(code))
             if lang == "python":
                 rows = len(code) + 1   # room for a sideways scrollbar on long lines
-                out.append(f'<div class="ex"><div class="exbar"><span>Python · you can edit this</span><span class="exb"><button class="reset2" hidden>Undo my changes</button><button class="run">Run</button></span></div><textarea class="code" rows="{rows}" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">{src}</textarea><pre class="out" hidden></pre></div>')
+                out.append(f'<div class="ex lab"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="{rows}" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">{src}</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>')
             elif lang.startswith("figure"):
                 import base64, io as _io, matplotlib
                 matplotlib.use("Agg"); import matplotlib.pyplot as plt
@@ -26,21 +26,21 @@ def md(block):
                 exec("import numpy as np\nimport pandas as pd\nimport matplotlib.pyplot as plt\n" + "\n".join(code), {})
                 buf = _io.BytesIO(); plt.gcf().savefig(buf, format="png", bbox_inches="tight"); plt.close("all")
                 cap = inline(lang[6:].strip())
-                out.append(f'<figure class="fig"><img src="data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}" alt="{html.escape(lang[6:].strip())}"><figcaption>{cap}</figcaption></figure>')
+                out.append(f'<figure class="figure"><img src="data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}" alt="{html.escape(lang[6:].strip())}"><figcaption>{cap}</figcaption></figure>')
             elif lang.startswith("anim"):
                 import animlib
                 data = html.escape(animlib.build(lang[4:].strip(), "\n".join(code)), quote=True)
                 out.append(f'<figure class="anim" data-a="{data}"></figure>')
             elif lang == "python norun":
-                out.append(f'<div class="ex plainex"><div class="exbar"><span>Not code to run: just showing the idea</span></div><pre class="code">{src}</pre></div>')
-            else: out.append(f'<pre class="code plain">{src}</pre>')
+                out.append(f'<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Not code to run: just showing the idea</div><pre>{src}</pre></div>')
+            else: out.append(f'<pre>{src}</pre>')
             i = j + 1; continue
         if l.startswith("|"):
             rows = []
             while i < len(lines) and lines[i].startswith("|"): rows.append(lines[i]); i += 1
             cells = [[c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", r.strip().strip("|"))] for r in rows if not re.match(r"^\|[-| ]+\|$", r)]  # \| is a literal pipe
             h = "".join(f"<th>{inline(c)}</th>" for c in cells[0]); b = "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in cells[1:])
-            out.append(f'<div class="tbl"><table><thead><tr>{h}</tr></thead><tbody>{b}</tbody></table></div>'); continue
+            out.append(f'<div class="tablewrap"><table><thead><tr>{h}</tr></thead><tbody>{b}</tbody></table></div>'); continue
         if re.match(r"^(- |\d+\. )", l):
             tag = "ol" if l[0].isdigit() else "ul"; items = []
             while i < len(lines) and re.match(r"^(- |\d+\. )", lines[i]): items.append(re.sub(r"^(- |\d+\. )", "", lines[i])); i += 1
@@ -49,10 +49,10 @@ def md(block):
             p = [x.strip() for x in l.split("|")][1:]
             q, opts, ans, why = p[0], p[1:5], int(p[5]), p[6]
             data = html.escape(json.dumps({"q": q, "o": opts, "a": ans, "why": why}), quote=True)
-            out.append(f'<div class="quiz" data-q="{data}"></div>'); i += 1; continue
+            out.append(f'<div class="quiz check" data-q="{data}"></div>'); i += 1; continue
         if l.startswith("!def "):
             term, txt = [x.strip() for x in l[5:].split("|", 1)]
-            out.append(f'<div class="def"><div class="dl">Definition</div><div class="dt">{inline(term)}</div><div class="dd">{inline(txt)}</div></div>'); i += 1; continue
+            out.append(f'<div class="callout term"><div class="eyebrow">Definition</div><b>{inline(term)}</b><p>{inline(txt)}</p></div>'); i += 1; continue
         if l.startswith("exam |"):
             out.append('<div class="exam"></div>'); i += 1; continue
         if l.startswith("project |"):
@@ -87,38 +87,21 @@ COURSES = json.load(open("courses.json"))
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
 os.makedirs(OUT, exist_ok=True)
 qlib = open("shared/qlib.py").read().split('if __name__ == "__main__":')[0]
-tpl0 = open("shared/page.html").read().replace('<script src="lesson.js"></script>', '<script src="pf-lesson.js"></script>')
+page = open("shared/page.html").read()
 open(f"{OUT}/pf-lesson.js", "w").write(open("shared/lesson.js").read())
+index = {}   # preview/courses.json: what the app needs for the course page, search and the next-lesson button
 for cid, C in COURSES.items():
     allL = [l for lv in C["levels"] for l in lv["lessons"]]
     built = [s for _, _, s in allL if os.path.exists(f"lessons/{s}/meta.json")]
-    plan = sections(C["plan"], False) if os.path.exists(C["plan"]) else []
-    planb = "".join(f'<section><h2>{html.escape(t)}</h2>{pages[0]}</section>' for sid, t, pages in plan)
-    def road(cur):
-        out = '<h2 style="margin:0 0 12px">Roadmap</h2><div class="road">'
-        for lv in C["levels"]:
-            out += f'<div class="lv"><h3>{html.escape(lv["name"])}</h3><p>{html.escape(lv["about"])}</p>'
-            for n, t, s in lv["lessons"]:
-                if s in built: out += f'<a href="{s}.html" data-slug="{s}" class="{"cur" if s == cur else ""}"><span class="n">{n}</span>{html.escape(t)}</a>'
-                else: out += f'<span class="rs"><span class="n">{n}</span>{html.escape(t)}<small>being written</small></span>'
-            out += '</div>'
-        return out + '</div>'
+    index[cid] = {"name": C["name"], "desc": C["desc"], "levels": [{"name": lv["name"], "about": lv["about"], "lessons": [[n, t, s, s in built] for n, t, s in lv["lessons"]]} for lv in C["levels"]]}
     for slug in built:
         d = f"lessons/{slug}"; m = json.load(open(f"{d}/meta.json")); m["course"] = cid; m["num"] = next(n for n, _, s2 in allL if s2 == slug)
         lesson = sections(f"{d}/content.md", True, m["subs"])
         ns = {}; exec(open(f"{d}/project.py").read().split("if __name__")[0], ns)
         py_src = qlib + "\n" + open(f"{d}/questions.py").read().split('if __name__ == "__main__":')[0]
-        course = ""
-        for n, t, s in allL:
-            if s == slug: course += f'<button class="lsn cur" data-open=1 data-slug="{s}" aria-current="true" aria-label="Lesson {n}, {html.escape(t)}, in progress"><span class="ln">{n}</span><span>{html.escape(t)}</span></button>'
-            elif s in built: course += f'<a class="lsn" href="{s}.html" data-slug="{s}" aria-label="Lesson {n}, {html.escape(t)}"><span class="ln">{n}</span><span>{html.escape(t)}</span></a>'
-            else: course += f'<button class="lsn" data-locked=1 aria-label="Lesson {n}, {html.escape(t)}, being written"><span class="ln">{n}</span><span>{html.escape(t)}</span><small>Being written</small></button>'
-        nav = "".join(f'<a href="#{sid}" data-sec="{sid}"><span class="tick"></span>{html.escape(t)}</a>' for sid, t, _ in lesson)
-        body = "".join(f'<section id="{sid}" data-title="{html.escape(t)}" hidden><h2>{html.escape(t)}</h2>' + "".join(f'<div class="page" hidden>{p}</div>' for p in pages) + '</section>' for sid, t, pages in lesson)
+        body = "".join(f'<section class="step prose" id="{sid}" data-title="{html.escape(t)}" hidden><h2><span class="sn">Part {i}</span>{html.escape(t)}</h2>' + "".join(f'<div class="page" hidden>{p}</div>' for p in pages) + '</section>' for i, (sid, t, pages) in enumerate(lesson, 1))
         data = f'const PY_SRC={json.dumps(py_src)}, TESTS_PY={json.dumps(ns["PROJECT_TESTS"])}, STARTER={json.dumps(ns["STARTER"])}, SUBS={json.dumps(m["subs"])}, LMETA={json.dumps(m)};'
-        out = (tpl0.replace("__NAV__", nav).replace("__BODY__", body).replace("__PLAN__", planb).replace("__ROADMAP__", road(slug)).replace("__COURSE__", course)
-               .replace("__CNAME__", html.escape(C["name"])).replace("__CTOTAL__", str(len(allL))).replace("__CDESC__", html.escape(C["desc"]))
-               .replace("__TITLE__", html.escape(m["title"])).replace("__NUM__", str(m["num"])).replace("__LEARN__", html.escape(m["learn"])).replace("__H1__", html.escape(m["h1"]))
-               .replace('<script src="pf-lesson.js">', f'<script src="{slug}-data.js"></script><script src="pf-lesson.js">', 1))
         open(f"{OUT}/{slug}-data.js", "w").write(data)
+        out = page.replace("__SLUG__", slug).replace("__TITLE__", html.escape(m["title"])).replace("__BODY__", body)
         open(f"{OUT}/{slug}.html", "w").write(out); print(cid, slug, len(out))
+json.dump(index, open(f"{OUT}/courses.json", "w"), ensure_ascii=False)

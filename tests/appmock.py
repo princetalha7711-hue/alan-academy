@@ -1,0 +1,34 @@
+"""The real app in a browser, signed in as a sample student, with no internet: used by course/shared/walk.py and test3.py and for screenshots.
+    from appmock import app
+    with app(width=1366, height=768) as pg: pg.goto(pg.base + '/#/home')
+Supabase, marked and Pyodide are replaced; Python runs in course/shared/pyserver.py."""
+import contextlib, functools, http.server, json, pathlib, re, subprocess, sys, threading, time
+from playwright.sync_api import sync_playwright
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SB = r"""
+const rows=window.__db={progress:[]};
+const T={profiles:{id:'u1',username:'sample',display_name:'Sample Student',level:'beginner',role:'student'}};
+function q(t){let one=false,op=null;const p=new Proxy(function(){},{get(_,k){
+  if(k==='then'){const data=t==='profiles'?T.profiles:t==='progress'&&!op?JSON.parse(localStorage.getItem('mockprog')||'[]'):one?null:[];const r=Promise.resolve({data,error:null});return r.then.bind(r)}
+  return (...a)=>{if(k==='single'||k==='maybeSingle')one=true;if(['insert','upsert','update','delete'].includes(k)){op=k;if(t==='progress'){const l=JSON.parse(localStorage.getItem('mockprog')||'[]').filter(x=>x.lesson_id!==a[0].lesson_id);l.push(a[0]);localStorage.setItem('mockprog',JSON.stringify(l))}}return p}}});return p}
+export function createClient(){return {from:q,rpc:()=>q('rpc'),storage:{from:()=>({})},auth:{getSession:async()=>({data:{session:{user:{id:'u1'},access_token:'x'}}}),getUser:async()=>({data:{user:{id:'u1'}}}),onAuthStateChange(){},signOut:async()=>{}}}}
+"""
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self): self.send_response(204); self.end_headers()
+@contextlib.contextmanager
+def app(width=1366, height=768, fonts=None):
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(H, directory=str(ROOT))); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    py = subprocess.Popen([sys.executable, '-I', str(ROOT / 'course/shared/pyserver.py')]); time.sleep(1)
+    try:
+        with sync_playwright() as p:
+            b = p.chromium.launch(); c = b.new_context(viewport={'width': width, 'height': height}, has_touch=width < 600, service_workers='block')
+            js = lambda body: (lambda r: r.fulfill(body=body, content_type='application/javascript', headers={'Access-Control-Allow-Origin': '*'}))
+            c.route(re.compile(r'https://.*'), lambda r: r.abort())
+            c.route(re.compile(r'.*supabase-js.*'), js(SB)); c.route(re.compile(r'.*/npm/marked.*'), js((ROOT / 'tests/marked.esm.js').read_text()))
+            c.route(re.compile(r'.*pyodide\.js$'), js((ROOT / 'course/shared/mockpy.js').read_text()))
+            c.route('**/config.js', js("window.ALAN_CONFIG={supabaseUrl:'https://mock.invalid',supabaseAnonKey:'x'}"))   # nothing may reach the real database
+            if fonts: c.route(re.compile(r'https://fonts\.googleapis\.com/.*'), lambda r: r.fulfill(body=fonts, content_type='text/css'))
+            pg = c.new_page(); pg.base = f'http://127.0.0.1:{srv.server_port}'; pg.errs = []
+            pg.on('pageerror', lambda e: pg.errs.append(str(e))); yield pg; b.close()
+    finally: py.terminate(); srv.shutdown()

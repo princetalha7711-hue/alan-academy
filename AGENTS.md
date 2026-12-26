@@ -29,14 +29,16 @@ Run from `course/`:
 3. Execute every ```python block of `content.md`; only deliberate error demos may crash; numbers quoted in the text must match the output
 4. `python3 shared/checklen.py lessons/<slug>/content.md` prints nothing (the right answer must not be the longest option)
 5. `rm -rf out && python3 build.py out`
-6. `cd /tmp && python3 <repo>/course/shared/walk.py <slug>` → issues [] errors [] at both sizes
-7. `cd /tmp && python3 <repo>/course/shared/test3.py <slug> <topic>` → exam A and B 100%
+6. `python3 build.py ../preview`, then `python3 shared/walk.py <slug>` → ALL GOOD on phone and laptop
+7. `python3 shared/test3.py <slug> <topic>` → 100% three times
+8. `python3 ../tests/app_test.py` → all screens fine
+9. Look at screenshots of the lesson next to an original lesson (`#/lesson/ds-1-1`). Lessons live inside the app and use its look; never make a separate page or style.
 
 ## Deploying
-1. `cp course/out/* preview/`
+1. Build into `preview/` (step 6)
 2. Bump the cache name in `sw.js` (`alan-vNN`)
 3. Commit, push to `main`
 4. Deploy the commit to production on Vercel (project `alan-academy`, team `princetalha7711-7887`), via a Vercel connector, the Vercel CLI, or Git auto-deploy if the owner has turned it on
-5. Wait 30 to 60 s; check `https://alan-academy-ten.vercel.app/preview/<slug>.html?v=N` loads and a Run button works
+5. Wait 30 to 60 s; check `https://alan-academy-ten.vercel.app/#/study/<slug>` loads and a Run button works
 
 Deploy every one or two lessons, and update HANDOVER.md when each course is finished.

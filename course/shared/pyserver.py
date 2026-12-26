@@ -18,4 +18,4 @@ class H(http.server.BaseHTTPRequestHandler):
         b = json.dumps(res).encode(); self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Access-Control-Allow-Origin','*'); self.end_headers(); self.wfile.write(b)
     def do_OPTIONS(self):
         self.send_response(200); self.send_header('Access-Control-Allow-Origin','*'); self.send_header('Access-Control-Allow-Headers','*'); self.end_headers()
-http.server.HTTPServer(('127.0.0.1', 8799), H).serve_forever()
+http.server.ThreadingHTTPServer(('127.0.0.1', 8799), H).serve_forever()

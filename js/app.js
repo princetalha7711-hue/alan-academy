@@ -17,7 +17,10 @@ const EMAIL = (u) => `${u.toLowerCase()}@users.alan-academy.app`;
 const DOMAINS = { 'data-analysis': 'Data analysis', 'data-science': 'Data science', 'machine-learning': 'Machine learning', 'deep-learning': 'Deep learning', 'ml-engineering': 'ML engineering', spark: 'Spark & big data', ai: 'AI & LLMs', medical: 'Data science in medicine', business: 'Data science in business' };
 const S = { seq: 0, user: null, profile: null, progress: new Map(), ctx: { key: 'general', label: 'General', text: '' }, session: { start: Date.now(), lessons: new Set(), pages: [] } };
 const WEEK_GOAL = 5 * 3600;
-const NEWCOURSE = { ds: '/preview/ds-workflow.html', mle: '/preview/mle-lifecycle.html' }; // courses rebuilt in the new lesson format
+// Full lessons (built by course/build.py into preview/): the list of courses, read once.
+let studyP; const studyMap = () => (studyP ||= fetch('/preview/courses.json').then((r) => { if (!r.ok) throw new Error('courses'); return r.json(); }).catch(() => { studyP = null; return {}; }));
+const studyList = (F) => (F ? F.levels.flatMap((l) => l.lessons).filter((x) => x[3]) : []);
+const studyDone = (slug) => S.progress.get(`study:${slug}`)?.status;
 const PHOTO = new Set(["mle", "ml", "ai", "ds"]); // the owner's illustrations; dl and spark keep their drawn covers
 const COVER = (id) => `/img/course-${id}.${PHOTO.has(id) ? "webp" : "svg"}`;
 
@@ -313,7 +316,7 @@ function shell(root) {
   initPanel();
   $('#me').onclick = accountMenu; $('#search').onclick = searchSheet; watchMain($('#main', root));
   addEventListener('keydown', (e) => { if (e.key === '/' && !e.target.matches('input,textarea') && S.user) { e.preventDefault(); searchSheet(); } });
-  addEventListener('scroll', () => { const h = document.documentElement, p = $('#readprog'); if (p) p.style.width = location.hash.startsWith('#/lesson/') || location.hash.startsWith('#/project/') ? `${(h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight)) * 100}%` : '0'; }, { passive: true });
+  addEventListener('scroll', () => { const h = document.documentElement, p = $('#readprog'); if (p) p.style.width = /^#\/(lesson|study)\//.test(location.hash) || location.hash.startsWith('#/project/') ? `${(h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight)) * 100}%` : '0'; }, { passive: true });
   return $('#main', root);
 }
 function accountMenu() {
@@ -364,8 +367,8 @@ const flat = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
 async function searchSheet(e) {
   const from = e instanceof Event ? e.currentTarget : null; // the / key opens search at once, with no animation
   const m = modal(`<label for="q" class="sr">Search</label><div class="row" style="gap:10px">${I('search')}<input id="q" placeholder="Search lessons, books, projects and papers" style="flex:1;border:0;box-shadow:none;font-size:1.1rem;padding:6px 0"></div><div id="qr" style="margin-top:12px;max-height:60vh;overflow:auto"></div>`, true, from);
-  const { data: ups } = await sb.from('library_items').select('id,title,kind,course,level,is_public');
-  const items = [...(ups || []).map((u) => ({ t: u.title, s: `${u.is_public ? 'School library' : 'My shelf'} · ${courseById(u.course)?.title || ''} · ${u.kind === 'article' ? 'notes' : u.kind}`, h: `#/read/up:${u.id}`, i: u.kind === 'book' ? 'book' : 'file' })), ...BOOKS.filter(notUploaded(ups)).map((b) => ({ t: b.title, s: `Book · ${b.by} · ${courseById(b.course)?.title || ''}`, h: b.access === 'free' && b.url ? b.url : '#/library/books', x: b.access === 'free' && b.url, i: 'book' })), ...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...PROJECTS.map((p) => ({ t: p.title, s: `Project · ${p.level} · ${p.skills.slice(0, 4).join(', ')}`, h: `#/project/${p.slug}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
+  const [{ data: ups }, full] = await Promise.all([sb.from('library_items').select('id,title,kind,course,level,is_public'), studyMap()]);
+  const items = [...Object.values(full).flatMap((F) => studyList(F).map((x) => ({ t: x[1], s: `Full lesson · ${F.name}`, h: `#/study/${x[2]}`, i: 'book' }))), ...(ups || []).map((u) => ({ t: u.title, s: `${u.is_public ? 'School library' : 'My shelf'} · ${courseById(u.course)?.title || ''} · ${u.kind === 'article' ? 'notes' : u.kind}`, h: `#/read/up:${u.id}`, i: u.kind === 'book' ? 'book' : 'file' })), ...BOOKS.filter(notUploaded(ups)).map((b) => ({ t: b.title, s: `Book · ${b.by} · ${courseById(b.course)?.title || ''}`, h: b.access === 'free' && b.url ? b.url : '#/library/books', x: b.access === 'free' && b.url, i: 'book' })), ...ALL_MODULES.map((x) => ({ t: x.title, s: `${courseById(x.course).title} · Level ${x.level} · ${x.summary}`, h: `#/lesson/${x.id}`, i: 'book' })), ...PROJECTS.map((p) => ({ t: p.title, s: `Project · ${p.level} · ${p.skills.slice(0, 4).join(', ')}`, h: `#/project/${p.slug}`, i: 'trophy' })), ...LIBRARY.map((b) => ({ t: b.title, s: `${b.authors} · ${b.year} · ${b.kind}`, h: `#/read/arxiv:${b.arxiv}`, i: b.kind === 'book' ? 'book' : 'file' }))];
   const draw = (q) => { const w = flat(q).split(' ').filter(Boolean); const r = items.filter((x) => { const h = flat(`${x.t} ${x.s}`); return w.every((k) => h.includes(k)); }).slice(0, 40); $('#qr', m).innerHTML = r.map((x) => `<a class="list-row" href="${esc(x.h)}"${x.x ? ' target="_blank" rel="noopener"' : ''}>${I(x.i)}<div class="grow"><div class="t">${esc(x.t)}</div><div class="muted small">${esc(x.s.slice(0, 120))}</div></div></a>`).join('') || '<p class="muted">No matches.</p>'; $$('a', m).forEach((a) => a.onclick = () => m.close()); };
   $('#q', m).oninput = (e) => draw(e.target.value); draw(''); setTimeout(() => $('#q', m).focus(), 30);
 }
@@ -525,26 +528,83 @@ async function viewHome(main) {
 }
 function setCount(sel, v, unit = '') { const el = $(sel); if (!el) return; el.innerHTML = `${Math.max(0, v)}${unit ? `<small>${unit}</small>` : ''}`; }
 
-function viewCourses(main) {
+async function viewCourses(main) {
+  const my = S.seq, pf = (await studyMap()).pf; if (gone(my)) return;
   setCtx('general', 'Course catalogue', 'The student is browsing the course catalogue: ' + COURSES.map((c) => c.title).join(', '));
   main.innerHTML = `${pagehead('Catalogue', 'Courses', 'Six tracks, each from Foundations to Master. New to the field? Start with Data Science & Analysis. Levels 1 and 2 are long-form chapters with figures, worked examples, code and case studies; levels 3 to 5 are drafted by Alan in the same format.')}
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">${COURSES.map((c) => { const p = courseProgress(c.id); return `<a class="course-tile" href="#/course/${c.id}" style="background-image:url(${COVER(c.id)});--tc:var(--t-${c.id})"><span class="pill dark" style="position:absolute;top:18px;left:18px">${ALL_MODULES.filter((m) => m.course === c.id).length} modules</span><h2 class="h2" style="margin:0">${esc(c.title)}</h2><p class="small" style="color:var(--night-muted);margin:6px 0 14px;max-width:40ch">${esc(c.blurb)}</p><div class="bar"><i style="--w:${p.pct}%"></i></div><div class="row between small" style="margin-top:8px;color:var(--night-muted)"><span>${p.done} of ${p.total} complete</span><span class="link" style="color:var(--amber)">Open ${I('arrow', 16)}</span></div></a>`; }).join('')}
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">${pf ? `<a class="course-tile" href="#/course/pf"><span class="pill dark" style="position:absolute;top:18px;left:18px">Start here · ${studyList(pf).length} lessons</span><h2 class="h2" style="margin:0">${esc(pf.name)}</h2><p class="small" style="color:var(--night-muted);margin:6px 0 14px;max-width:40ch">${esc(pf.desc)}</p><span class="link small" style="color:var(--amber)">Open ${I('arrow', 16)}</span></a>` : ''}${COURSES.map((c) => { const p = courseProgress(c.id); return `<a class="course-tile" href="#/course/${c.id}" style="background-image:url(${COVER(c.id)});--tc:var(--t-${c.id})"><span class="pill dark" style="position:absolute;top:18px;left:18px">${ALL_MODULES.filter((m) => m.course === c.id).length} modules</span><h2 class="h2" style="margin:0">${esc(c.title)}</h2><p class="small" style="color:var(--night-muted);margin:6px 0 14px;max-width:40ch">${esc(c.blurb)}</p><div class="bar"><i style="--w:${p.pct}%"></i></div><div class="row between small" style="margin-top:8px;color:var(--night-muted)"><span>${p.done} of ${p.total} complete</span><span class="link" style="color:var(--amber)">Open ${I('arrow', 16)}</span></div></a>`; }).join('')}
     <a class="course-tile" href="#/projects" style="background-image:url(/img/projects.svg)"><h2 class="h2" style="margin:0">Guided projects</h2><p class="small" style="color:var(--night-muted);margin:6px 0 0">${PROJECTS.length} industry builds with graded tests.</p></a></div>`;
 }
 
-function viewCourse(main, id) {
-  const c = courseById(id); if (!c) return viewNotFound(main);
+async function viewCourse(main, id) {
+  const my = S.seq, F = (await studyMap())[id]; if (gone(my)) return;
+  const old = courseById(id), c = old || (F && { id, title: F.name, blurb: F.desc, levels: [] }); if (!c) return viewNotFound(main);
+  const full = studyList(F), fullDone = full.filter((x) => studyDone(x[2]) === 'completed').length, nextFull = full.find((x) => studyDone(x[2]) !== 'completed') || full[0];
   setCtx(`course:${id}`, c.title, `Course ${c.title}. Modules: ${ALL_MODULES.filter((m) => m.course === id).map((m) => `L${m.level} ${m.title}`).join('; ')}`);
   const reads = LIBRARY.filter((b) => b.course === id).sort((a, b) => a.level - b.level);
-  const p = courseProgress(id);
-  main.innerHTML = `<div class="course-hero panel-dark" style="--tc:var(--t-${id})"><div class="txt"><a class="link small" href="#/courses" style="color:var(--night-muted)">${I('arrowLeft', 16)} All courses</a><div class="eyebrow">Track · 5 levels</div><h1 class="display" style="font-size:clamp(2.4rem,5vw,4rem);color:var(--night-text)">${esc(c.title)}</h1><p style="color:var(--night-muted);max-width:46ch;margin:0">${esc(c.blurb)}</p>
+  const p = old ? courseProgress(id) : { done: fullDone, total: full.length, pct: Math.round((fullDone / full.length) * 100) };
+  main.innerHTML = `<div class="course-hero panel-dark" style="--tc:var(--t-${id})"><div class="txt"><a class="link small" href="#/courses" style="color:var(--night-muted)">${I('arrowLeft', 16)} All courses</a><div class="eyebrow">Track · ${old ? 5 : F.levels.length} levels</div><h1 class="display" style="font-size:clamp(2.4rem,5vw,4rem);color:var(--night-text)">${esc(c.title)}</h1><p style="color:var(--night-muted);max-width:46ch;margin:0">${esc(c.blurb)}</p>
       <div class="row" style="margin-top:8px"><span class="num" style="font-size:2.6rem;color:var(--night-text)">${p.pct}<small>%</small></span><span class="small" style="color:var(--night-muted)">${p.done} of ${p.total} modules complete</span></div>
-      <div class="row"><a class="btn amber" href="#/lesson/${(ALL_MODULES.find((m) => m.course === id && S.progress.get(m.id)?.status !== 'completed') || ALL_MODULES.find((m) => m.course === id)).id}">Continue ${I('arrow')}</a><a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="#/projects/${id}">${I('trophy')}Projects</a>${NEWCOURSE[id] ? `<a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="${NEWCOURSE[id]}">New: full course with tests and roadmap</a>` : ''}</div></div>
-    <div class="art" style="background-image:url(${COVER(id)})"></div></div>
-    ${c.levels.map((mods, i) => `<details class="level" ${i < 2 ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${LEVELS[i]}</h2><div class="muted small">${mods.length} modules · ${i < 2 ? 'long-form lessons' : 'drafted by Alan on first open'}</div></div>${I('chevronDown')}</summary>
-      <div style="margin-top:var(--s4)">${mods.map((m, k) => { const st = S.progress.get(m.id)?.status; return `<a class="module-row" href="#/lesson/${m.id}"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : k + 1}</span></span><div><div class="t">${esc(m.title)}</div><div class="muted small">${esc(m.summary)}</div></div><span class="tag ${i < 2 ? 'deep' : 'ai'}">${i < 2 ? 'Deep' : 'Alan draft'}</span></a>`; }).join('')}</div></details>`).join('')}
-    <div class="split" style="margin-top:var(--s8)"><div><div class="eyebrow">Read alongside</div><h2 class="h1" style="margin-top:10px">Reading path</h2><p class="muted">Read in this order. Each one opens inside the app with page checks.</p></div>
+      <div class="row">${old ? `<a class="btn amber" href="#/lesson/${(ALL_MODULES.find((m) => m.course === id && S.progress.get(m.id)?.status !== 'completed') || ALL_MODULES.find((m) => m.course === id)).id}">Continue ${I('arrow')}</a><a class="btn line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)" href="#/projects/${id}">${I('trophy')}Projects</a>` : ''}${nextFull ? `<a class="btn ${old ? 'line" style="color:var(--night-text);border-color:rgba(255,255,255,.3)' : 'amber'}" href="#/study/${nextFull[2]}">${fullDone ? 'Continue' : 'Start'} the full course ${old ? '' : I('arrow')}</a>` : ''}</div></div>
+    <div class="art" ${old ? `style="background-image:url(${COVER(id)})"` : ''}></div></div>
+    ${old && F ? `<div class="seg" id="edition" role="group" aria-label="Kind of lessons" style="margin-bottom:var(--s6)"><button class="on" data-ed="full" aria-pressed="true">Full course (${full.length} lessons ready)</button><button data-ed="short" aria-pressed="false">Short lessons (${p.total})</button></div>` : ''}
+    ${F ? `<div data-edition="full">${F.levels.map((l, i) => `<details class="level" ${l.lessons.some((x) => x[3]) ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${esc(l.name.replace(/^Level \d+ · /, ''))}</h2><div class="muted small">${l.lessons.length} lessons · ${esc(l.about)}</div></div>${I('chevronDown')}</summary>
+      <div style="margin-top:var(--s4)">${l.lessons.map(([n, t, slug, ready]) => { const st = studyDone(slug); return `<${ready ? `a href="#/study/${slug}"` : 'div'} class="module-row"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : n}</span></span><div><div class="t"${ready ? '' : ' style="color:var(--muted)"'}>${esc(t)}</div></div><span class="tag ${ready ? 'deep' : 'ai'}">${ready ? 'Full lesson' : 'Being written'}</span></${ready ? 'a' : 'div'}>`; }).join('')}</div></details>`).join('')}</div>` : ''}
+    <div data-edition="short" ${F ? 'hidden' : ''}>${c.levels.map((mods, i) => `<details class="level" ${i < 2 ? 'open' : ''}><summary><span class="lvn">${i + 1}</span><div><h2 class="h2" style="margin:0">${LEVELS[i]}</h2><div class="muted small">${mods.length} modules · ${i < 2 ? 'long-form lessons' : 'drafted by Alan on first open'}</div></div>${I('chevronDown')}</summary>
+      <div style="margin-top:var(--s4)">${mods.map((m, k) => { const st = S.progress.get(m.id)?.status; return `<a class="module-row" href="#/lesson/${m.id}"><span class="list-row" style="border:0;padding:0"><span class="ix ${st === 'completed' ? 'done' : st || ''}">${st === 'completed' ? I('check', 16) : k + 1}</span></span><div><div class="t">${esc(m.title)}</div><div class="muted small">${esc(m.summary)}</div></div><span class="tag ${i < 2 ? 'deep' : 'ai'}">${i < 2 ? 'Deep' : 'Alan draft'}</span></a>`; }).join('')}</div></details>`).join('')}</div>
+    <div class="split" ${old ? '' : 'hidden'} style="margin-top:var(--s8)"><div><div class="eyebrow">Read alongside</div><h2 class="h1" style="margin-top:10px">Reading path</h2><p class="muted">Read in this order. Each one opens inside the app with page checks.</p></div>
       <div>${reads.map((b) => `<a class="list-row" href="#/read/arxiv:${b.arxiv}"><span class="ix">${b.level}</span><div class="grow"><div class="t">${esc(b.title)}</div><div class="muted small">${esc(b.authors)} · ${b.year} · ${b.kind}</div><div class="small" style="color:var(--ink-2)">${esc(b.why)}</div></div>${I('chevron')}</a>`).join('') || '<p class="muted">Coming soon.</p>'}</div></div>${(() => { const u = UNIVERSITY.filter((x) => x.course === id); return u.length ? `<div style="margin-top:var(--s8)"><div class="eyebrow">Free university courses</div><h2 class="h1" style="margin:10px 0 var(--s4)">Learn it the way top universities teach it</h2><div class="grid g2">${u.map(uniCard).join('')}</div></div>` : ''; })()}`;
+  $$('#edition button').forEach((b) => b.onclick = () => { $$('#edition button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); $$('[data-edition]', main).forEach((e) => { e.hidden = e.dataset.edition !== b.dataset.ed; }); });
+}
+
+// A full lesson: the same screen as viewLesson. Its text, quick checks, practice, tests and project are run by the lesson
+// engine (course/shared/lesson.js); this function draws the frame and keeps the outline, stepper, progress and Alan in step.
+async function viewStudy(main, slug) {
+  const my = S.seq;
+  main.innerHTML = '<div class="skeleton" style="height:120px;margin-bottom:20px"></div><div class="skeleton" style="height:420px"></div>';
+  const map = await studyMap(); if (gone(my)) return;
+  const cid = Object.keys(map).find((k) => studyList(map[k]).some((x) => x[2] === slug)); if (!cid) return viewNotFound(main);
+  const F = map[cid], all = studyList(F), at = all.findIndex((x) => x[2] === slug), [num, title] = all[at], next = all[at + 1];
+  const level = F.levels.findIndex((l) => l.lessons.some((x) => x[2] === slug)) + 1;
+  let page, code;
+  try { const get = (u) => fetch(`/preview/${u}`).then((r) => { if (!r.ok) throw new Error(u); return r.text(); }); const [h, d, js] = await Promise.all([get(`${slug}.html`), get(`${slug}-data.js`), get('pf-lesson.js')]); page = new DOMParser().parseFromString(h, 'text/html'); code = `${d}\n${js}`; }
+  catch { if (!gone(my)) { main.innerHTML = '<div class="empty"><h2 class="h2">This lesson didn\'t load</h2><p class="muted">Probably a network hiccup. Your progress is safe.</p><button class="btn" id="relesson">Try again</button></div>'; $('#relesson').onclick = () => route(); } return; }
+  if (gone(my)) return;
+  const secs = $$('section[data-title]', page), N = secs.length, T = secs.map((s) => s.dataset.title), id = `study:${slug}`;
+  const meta = JSON.parse(code.match(/ LMETA=(\{.*\});/)[1]), [, time = '2 hours', lede] = meta.learn.match(/^About (.*?)(?: with practice)?\. (.*)$/s) || [, , meta.learn];
+  const count = (sel) => $$(sel, page).length;
+  document.title = `${title} · Alan Academy`; track('lesson_open', id); if (!S.progress.has(id)) setProgress(id, 'started');
+  main.innerHTML = `<div class="lesson-shell" style="--tc:var(--t-${cid}, var(--accent))">
+    <aside class="outline"><a class="link small" href="#/course/${cid}" style="margin-bottom:16px">${I('arrowLeft', 16)}${esc(F.name)} · Level ${level}</a><div class="eyebrow" style="margin:18px 0 8px">In this lesson</div>${secs.map((s, i) => `<a href="#/study/${slug}" data-to="${i}" data-sec="${s.id}"><span class="d"></span>${esc(T[i])}</a>`).join('')}</aside>
+    <article class="article study" id="study">
+      <div id="intro"><div class="row"><span class="pill accent">${esc(F.name)}</span><span class="pill">Level ${level} · Lesson ${num}</span>${studyDone(slug) === 'completed' ? `<span class="pill good">${I('check', 14)} Completed</span>` : ''}</div>
+      <h1 class="h1" style="margin-top:18px;font-size:clamp(2.2rem,4vw,3.3rem)">${esc(title)}</h1><p class="lede">${esc(lede)}</p>
+      <div class="lesson-meta"><span>${I('clock', 16)} about ${esc(time)} in ${N} parts</span><span>${I('list', 16)} ${count('.quiz')} checks, ${meta.subs.length} tests, 2 exams</span><span>${I('code', 16)} practice and a graded project</span></div></div>
+      <div class="stepper" id="stepper"><div class="row between small"><span id="stepname"></span><label class="sr" for="partsel">Go to part</label><select id="partsel" class="partsel">${T.map((t, i) => `<option value="${i}">Part ${i + 1} of ${N}: ${esc(t)}</option>`).join('')}</select><span class="pystat muted" id="pystat" role="status"><i></i><span>Python not started</span></span></div><div class="segs" aria-hidden="true">${T.map(() => '<i></i>').join('')}</div></div>
+      ${secs.map((s) => s.outerHTML).join('')}
+      <div class="row" id="nextlesson" hidden style="margin-top:var(--s5)">${next ? `<a class="btn" href="#/study/${next[2]}">Next lesson: ${esc(next[1])}${I('arrow', 16)}</a>` : `<a class="btn" href="#/course/${cid}">Back to the course</a>`}</div>
+    </article>
+    <aside class="aside"><div class="card"><div class="eyebrow">Your progress</div><div class="num" id="readpct" style="margin:10px 0 6px">0<small>%</small></div><div class="bar good static"><i id="readbar" style="--w:0%"></i></div><p class="muted small" style="margin:10px 0 0" id="readtxt"></p></div>
+      <div class="card panel-dark" style="border:0"><div class="eyebrow">Stuck?</div><p style="margin:8px 0 14px;color:var(--night-muted);font-size:.92rem">Alan has read this lesson and can explain any paragraph a second way.</p><button class="btn amber sm" id="askside">Ask about this lesson</button></div></aside></div>`;
+  const TEST = '.subtest,.exam';
+  $$('#study .page').forEach((p) => { if (!$(`.drill,.project,${TEST}`, p)) p.insertAdjacentHTML('beforeend', '<div class="sec-actions"><button class="btn ghost sm">Explain this part another way</button></div>'); });
+  const HOST = {
+    show(sec, pg, si, pi, n) {
+      $('#intro').hidden = si > 0 || pi > 0; $('#nextlesson').hidden = si < N - 1; $('#partsel').value = si;
+      $('#stepname').textContent = `Part ${si + 1} of ${N} · ${T[si]}`;
+      $$('.segs i', main).forEach((e, i) => { e.className = i < si ? 'done' : i === si ? 'on' : ''; });
+      // Alan reads the page on screen, with the student's code. During a test he gets no questions, so he cannot answer them.
+      setCtx(id, `Lesson: ${title}, part ${si + 1}`, () => { const box = $(TEST, pg); const t = box ? 'The student is on a graded test. Explain ideas from the lesson if asked, but never give answers to test questions.' : `${pg.innerText}${$$('textarea', pg).map((x) => `\n\nCODE BOX:\n${x.value}`).join('')}`; return `LESSON: ${title} (${F.name})\nPARTS: ${T.map((x, i) => `${i + 1}. ${x}`).join('; ')}\n\nThe student is on part ${si + 1}, "${T[si]}", page ${pi + 1} of ${n}. "This" or "here" means this page. Answer from it. Do not give the answer to a check question the student has not answered.\n\nTEXT OF THE PAGE:\n${t}`.slice(0, 9000); });
+    },
+    state(done, n, complete) {
+      const pct = Math.round((n / N) * 100); $('#readpct').innerHTML = `${pct}<small>%</small>`; $('#readbar').style.setProperty('--w', `${pct}%`); $('#readtxt').textContent = `${n} of ${N} parts finished`;
+      if (complete && studyDone(slug) !== 'completed') setProgress(id, 'completed', 100);
+    },
+  };
+  new Function('HOST', code)(HOST); // same-origin files built with the app; the CSP already allows this for Python in the browser
+  $('#partsel').onchange = (e) => HOST.go(+e.target.value);
+  $('#askside').onclick = () => openAlan();
+  $$('#study .sec-actions button').forEach((b) => b.onclick = () => openAlan('Explain this page in a different way, with a new analogy and a small numeric example.', 'explain'));
 }
 
 async function getLesson(m, my) {
@@ -1257,12 +1317,12 @@ async function route() {
   const root = $('#app'); const [, name = 'home', arg] = location.hash.match(/^#\/([\w-]+)\/?(.*)$/) || [];
   if (!S.user) { if (!$('.lp', root)) viewLanding(root); else if (name === 'login') authSheet('in'); else if (name === 'signup') authSheet('up'); return; }
   const main = shell(root); const my = ++S.seq; S.lastRun = null;
-  const tab = { course: 'courses', lesson: 'courses', read: 'library', project: 'projects' }[name] || name;
+  const tab = { course: 'courses', lesson: 'courses', study: 'courses', read: 'library', project: 'projects' }[name] || name;
   $$('[data-r]').forEach((a) => { a.classList.toggle('on', a.dataset.r === tab); if (a.dataset.r === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   document.onkeydown = null; window.onpopstate = null; $('#panel')?.classList.remove('open'); $$('dialog.sheet').forEach((d) => d.close());
-  document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School', access: 'Book access' }[name] || 'Not found'} · Alan Academy`; $('#readprog').style.width = '0';
+  document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', study: 'Lesson', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School', access: 'Book access' }[name] || 'Not found'} · Alan Academy`; $('#readprog').style.width = '0';
   track('page_view', `#/${name}${arg ? '/' + arg : ''}`);
-  const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin, access: viewAccess };
+  const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, study: viewStudy, projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin, access: viewAccess };
   let a; try { a = decodeURIComponent(arg || ''); } catch { a = null; }
   main.classList.remove('page-in'); void main.offsetWidth; main.classList.add('page-in');
   scrollTo({ top: 0 });
