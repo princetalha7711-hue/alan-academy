@@ -4,7 +4,7 @@ Read `HANDOVER.md` (plain overview) and `CLAUDE.md` (technical notes, changelog,
 
 ## Your task
 Rebuild the courses in the lesson format in `course/`, in the owner's order:
-1. Data Science & Analysis lessons 8 to 22 (lessons 1 to 7 are done; slugs in `course/courses.json`)
+1. Data Science & Analysis lessons 11 to 22 (lessons 1 to 10 are done; slugs in `course/courses.json`)
 2. Machine Learning, 3. Deep Learning, 4. ML Engineering lessons 2 to 14, 5. AI, 6. Spark
 
 The owner has approved continuing lesson after lesson without asking. Ask before anything that touches other people, costs money, or changes the database.
@@ -22,6 +22,7 @@ Copy the structure of `course/lessons/ds-workflow` to `ds-tests` exactly. Each l
 - `project.py` (PROJECT_TESTS, STARTER) and `answers.py` (REFERENCE, gitignored).
 
 ## Checks for every lesson (all must pass)
+`python course/shared/check.py <slug> show` does steps 1 to 4 at once and prints every example's output. Use the library versions named at its top.
 Run from `course/`:
 1. `cd lessons/<slug> && PYTHONPATH=../../shared python3 questions.py` → "all good" (400 seeds)
 2. Project: REFERENCE passes PROJECT_TESTS, STARTER fails them
