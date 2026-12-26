@@ -48,6 +48,8 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 v20 went live on 26 December 2026.
 
+**v21 (26 December): Alan's animated full body is in the app** as a small figure in the corner; tapping him offers Type, Speak to type and Talk with Alan (section 5b). The lesson sidebar now turns each opened part green. The microphone is allowed for the site.
+
 **26 December 2026, after v20: all of Python Foundations in the new lesson format.** These lessons are live as preview pages and are not yet linked from the app's course list. Each deploy is a commit on `main`, deployed to production through the Vercel connector; the last one is commit 71c5757.
 
 | Change | Why |
@@ -120,6 +122,6 @@ The owner found the lessons too short and vague (all of basic Python was one 263
 1. Rewrite the other tracks in the new format, one track at a time: Machine Learning first, then Deep Learning, Data Science, AI, ML Engineering and Spark (about 140 lessons). The owner has said to go ahead without asking for each lesson.
 2. Link the Python Foundations lessons from the app's course list (a new track), and put the lesson engine into the app proper.
 3. Save results, locks and exam questions on the server instead of in the browser, so students cannot clear a lock or read answers from the page. This needs a new database file, which the owner must approve before it is applied. Remove the reset link at the same time.
-4. Build Alan's animated body and Grok voice into the app once the owner adds `XAI_API_KEY`; allow the microphone (`microphone=(self)` in vercel.json); build the mind map for each course.
+4. Switch Alan's voice to Grok (xAI) once the owner adds `XAI_API_KEY` (his body, the three modes and the microphone are done in v21); build the mind map for each course.
 5. Later items from earlier reviews: a school join code and sign-up limits, the remaining exercise-test gaps (dl-1-3, dl-1-4, mle-1-3), lesson drafting locks, backups, account deletion and a privacy link.
 6. Teaching videos per topic: only when the owner asks.

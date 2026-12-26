@@ -8,6 +8,7 @@ import { mountVisual } from '/js/visuals.js';
 import { GLANCE } from '/content/glance.js';
 import { icon } from '/js/icons.js';
 import { SAFE_SVG } from '/js/svg.js';
+import { mountAlan } from '/js/alanbody.js';
 import { mathExtensions, loadMath } from '/js/math.js';
 
 const CFG = window.ALAN_CONFIG || {};
@@ -302,7 +303,7 @@ function shell(root) {
     <div class="readprog" id="readprog"></div>
     <main id="main" class="app wrap" tabindex="-1"></main>
     <nav class="tabbar" aria-label="Main">${TABS.map(([r, i, t]) => `<a href="#/${r === 'me' ? 'profile' : r}" data-r="${r === 'me' ? 'profile' : r}">${I(i, 20)}${t}</a>`).join('')}</nav>
-    <button class="fab" id="fab" aria-label="Ask Alan"><span class="mk" aria-hidden="true">A</span><span class="lbl">Ask Alan</span></button>
+    <button class="alanfab" id="fab" aria-label="Ask Alan: choose how to talk to him"></button>
     <aside class="panel" id="panel" aria-label="Alan, your tutor"><header><span class="mark" style="width:34px;height:34px;border-radius:10px;background:var(--amber);color:var(--ink);display:grid;place-items:center;font:600 1rem var(--serif)">A</span><div class="who"><b>Alan</b><span class="small" style="color:var(--night-muted)">Your AI tutor</span></div><button class="btn sm ghost" id="pclose" aria-label="Close" style="color:var(--night-text)">${I('close')}</button></header>
       <div class="ctx" id="pctx"></div><div class="quick"><button data-q="explain">Explain this</button><button data-q="stuck">I'm stuck</button><button data-q="quiz">Quiz me</button></div>
       <div class="msgs" id="msgs" aria-live="polite"></div>
@@ -401,15 +402,16 @@ async function ask(text, mode = 'chat') {
   catch (e) { failed = true; c.messages.push({ role: 'assistant', content: `Sorry, that didn't work: ${e.message}` }); }
   await loadMath();
   $('#typing')?.remove(); if (chat === c) drawChat();
-  if (failed) return; // don't store error messages as part of the conversation
+  if (failed) return c.messages.at(-1).content; // don't store error messages as part of the conversation
   const row = { user_id: S.user.id, context: key, messages: c.messages.slice(-40), updated_at: new Date().toISOString() };
   if (c.creating) await c.creating;
   if (c.id) persist(() => sb.from('chats').update(row).eq('id', c.id), 'this chat');
   else { c.creating = sb.from('chats').insert(row).select('id').single().then(({ data }) => { c.id = data?.id; }); await c.creating; c.creating = null; }
+  return c.messages.at(-1)?.content; // the voice conversation reads this answer aloud
 }
 export function openAlan(prefill, mode) { $('#panel').classList.add('open'); loadChat().then(() => { if (prefill) ask(prefill, mode); }); setTimeout(() => $('#pin')?.focus(), 300); }
 function initPanel() {
-  $('#fab').onclick = () => openAlan(); $('#pclose').onclick = () => $('#panel').classList.remove('open');
+  mountAlan({ fab: $('#fab'), openType: () => openAlan(), ask: async (t) => { await loadChat(); return ask(t); } }); $('#pclose').onclick = () => $('#panel').classList.remove('open');
   $('#pform').onsubmit = (e) => { e.preventDefault(); const v = $('#pin').value.trim(); if (!v) return; $('#pin').value = ''; ask(v); };
   $('#pin').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#pform').requestSubmit(); } };
   $$('[data-q]').forEach((b) => b.onclick = () => ask({ explain: 'Explain what I am looking at, simply, step by step.', stuck: "I'm stuck. Help me understand where I'm going wrong, hints first please.", quiz: 'Quiz me with 3 short questions on this, one at a time, and wait for my answers.' }[b.dataset.q], b.dataset.q === 'quiz' ? 'chat' : b.dataset.q));
@@ -622,7 +624,8 @@ async function viewLesson(main, id) {
       ${L.keyPoints?.length && !(GLANCE[id] || L.definition) ? `<div class="card"><div class="eyebrow" style="margin-bottom:12px">Key points</div><ul class="keypoints">${L.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
       <div class="card panel-dark" style="border:0"><div class="eyebrow">Stuck?</div><p style="margin:8px 0 14px;color:var(--night-muted);font-size:.92rem">Alan has read this lesson and can explain any paragraph a second way.</p><button class="btn amber sm" id="askside">Ask about this lesson</button></div></aside></div>`;
   const stepKey = `lstep:${S.user.id}:${id}`;
-  const seen = new Set(); let cur = 0; try { cur = Math.min(N - 1, Math.max(0, +localStorage.getItem(stepKey) || 0)); } catch {}
+  const seenKey = `lseen:${S.user.id}:${id}`;
+  const seen = new Set(); let cur = 0; try { cur = Math.min(N - 1, Math.max(0, +localStorage.getItem(stepKey) || 0)); JSON.parse(localStorage.getItem(seenKey) || '[]').forEach((x) => x < N && seen.add(x)); } catch {}
   // Browser Back moves one part back inside a lesson: every part change is a history entry with the part number in its state.
   const show = (n, scroll = true, push = true) => {
     if (push && n !== cur) history.pushState({ part: n }, ''); else history.replaceState({ part: n }, '');
@@ -631,8 +634,8 @@ async function viewLesson(main, id) {
     $('#stepname').textContent = `Part ${n + 1} of ${N} · ${steps[n].t}`;
     const left = steps.slice(n).reduce((a, x) => a + x.min, 0); $('#steptime').textContent = `about ${left} min left`;
     $$('[data-seg]', main).forEach((e) => { e.className = +e.dataset.seg < n ? 'done' : +e.dataset.seg === n ? 'on' : ''; });
-    $$('.outline a[data-to]').forEach((a) => a.classList.toggle('on', +a.dataset.to === n));
-    try { localStorage.setItem(stepKey, n); } catch {}
+    $$('.outline a[data-to]').forEach((a) => { a.classList.toggle('on', +a.dataset.to === n); a.classList.toggle('read', seen.has(+a.dataset.to)); });
+    try { localStorage.setItem(stepKey, n); localStorage.setItem(seenKey, JSON.stringify([...seen])); } catch {}
     if (S.ctx.key === `lesson:${id}`) lessonCtx();
     if (scroll) window.scrollTo({ top: Math.max(0, $('.article').getBoundingClientRect().top + scrollY - 96) });
     if (scroll) $(`.step[data-step="${n}"]`, main).focus({ preventScroll: true });

@@ -158,6 +158,12 @@ Python worker queue + load timeout; JSON/timeout error handling; safe URL decode
 per-student AI rate limit (bump_usage); sign-up throttle. DB part = `supabase/002_qa_fixes.sql`.
 
 ## Changelog
+- 2026-12-26 (v21, Alan's body in the app + lesson steps): the corner button is now Alan's whole body, small (86×150 px, 64×112 on phones), from
+  img/alan-rig.svg animated by js/alanbody.js (breathing, blinking, sway, a wave every 20-35 s). Tapping him opens three ways to talk: Type a question
+  (the chat panel), Speak, Alan types it (speech to text into the chat box, then sent), Talk with Alan (a voice panel: he walks in, waves, greets,
+  listens, answers through ask(), which now returns the reply, and speaks it with lip movement; English, English UK or Urdu). Browser voices for now;
+  xAI voice when XAI_API_KEY is added. vercel.json now allows the microphone for this site. Lesson outline: parts already opened turn green and are
+  remembered per lesson (localStorage lseen:<user>:<lesson>). Cache alan-v21.
 - 2026-12-26 (design samples, not in the app): new lesson format approved in principle (design/samples/lesson-lists: parts with Next,
   definition boxes, practice with endless new examples, subtopic tests and two topic exams built from real-world question generators,
   80% pass, 3 tries, 1 h / 3 h locks, foldable steps sidebar, course list coloured by progress). Alan's animated photo body, three talk
