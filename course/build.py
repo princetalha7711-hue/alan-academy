@@ -73,7 +73,7 @@ def sections(path, paged=True, subs=()):
 
 COURSE = [(1,"Running Python","running"),(2,"Variables and types","variables"),(3,"Strings","strings"),(4,"Lists","lists"),(5,"Tuples and sets","tuples"),
           (6,"Dictionaries","dicts"),(7,"Conditions","conditions"),(8,"Loops","loops"),(9,"Functions","functions"),(10,"Errors and debugging","errors"),
-          (11,"Files and modules","files"),(12,"Classes","classes"),(13,"NumPy","numpy"),(14,"pandas","pandas"),(15,"Charts",None),(16,"Project",None)]
+          (11,"Files and modules","files"),(12,"Classes","classes"),(13,"NumPy","numpy"),(14,"pandas","pandas"),(15,"Charts","charts"),(16,"Project","project")]
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
 os.makedirs(OUT, exist_ok=True)
 plan = sections("plan.md", False)
