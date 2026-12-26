@@ -136,6 +136,8 @@ The owner found the lessons too short and vague (all of basic Python was one 263
 
 ## 8. Next steps, in order
 
+**Data Science progress (26 December):** the course is now 22 lessons in `course/courses.json` (plan in `course/plan_ds.md`). Level 1 is live, lessons 1 to 6: workflow, data quality and tidy data, EDA, honest charts, descriptive statistics and probability, distributions, sampling and confidence intervals. Each lesson has about 5,000 to 6,500 words, explainers, worked charts, 17 to 19 multiple-choice and 12 to 14 coding templates, two exams and a mini project, and passed the page walk, both exams at 100%, and a run of every example. Lessons 7 to 22 are next. The track page's "New: full course" button opens lesson 1.
+
 1. Python Foundations is done at the new depth. The owner set the order for the rest on 26 December: **Data Science & Analysis first, then Machine Learning, then Deep Learning, and only then ML Engineering lessons 2 to 14** (lesson 1 is live). After those four: AI and Spark. Each course is rebuilt in the new lesson format in `course/` (same depth as Python Foundations: topics split into short pages, explainers, figures, quick checks, coding practice with fresh data, topic tests, exam, mini project). This file is updated when each course is finished. The owner has said to go ahead without asking for each lesson.
 2. Link the Python Foundations lessons from the app's course list (a new track), and put the lesson engine into the app proper.
 3. Save results, locks and exam questions on the server instead of in the browser, so students cannot clear a lock or read answers from the page. This needs a new database file, which the owner must approve before it is applied. Remove the reset link at the same time.
