@@ -31,7 +31,7 @@ Predicting from similar cases is a machine learning method called **k-nearest ne
 
 !def k-nearest neighbours (k-NN) | A supervised learning method that predicts the label of a new case from the k training cases with the smallest distance to it. For classification it returns the most common label among them; for regression it returns their mean value.
 
-?check | Why did the first agent get a poor estimate? | She looked at too few sales | Her distance was decided by one column with large numbers | She used the mean, and the mean is never a good summary of the prices that homes are sold for | She used sales from another town | 1 | The metres have a spread of thousands and the square metres a spread of tens. Without scaling, size had almost no influence on who counted as similar.
+?check | Why did the first agent get a poor estimate? | She looked at too few sales | Her distance was decided by one column with large numbers | She used the mean | She used sales from another town | 1 | The metres have a spread of thousands and the square metres a spread of tens. Without scaling, size had almost no influence on who counted as similar.
 
 === near | Ask the nearest cases
 Take a problem that is small enough for a pencil. A clinic wants to know which patients may miss an appointment, so that it can call them the day before. For six past patients it knows two things: how many days they waited for the appointment, and how many appointments they missed earlier.
@@ -221,7 +221,7 @@ Lesson 5 explains the different scalers. For k-NN, some scaling is almost always
 
 !warn Scale with training rows only | A scaler that has seen the test rows leaks information about them. Put it in a pipeline: it then learns the mean and the spread from the training rows and applies the same two numbers to new rows.
 
-?check | Features are income (spread 15,000) and age (spread 12). What happens without scaling? | Age has no real influence on the neighbours | Both features count equally | Income is ignored because its numbers are too large to compare | The model stops with an error | 0 | A normal gap in income is about a thousand times larger than one in age, so income alone decides who is near.
+?check | Features are income (spread 15,000) and age (spread 12). What happens without scaling? | Age has no real influence on the neighbours | Both features count equally | Income is ignored | The model stops with an error | 0 | A normal gap in income is about a thousand times larger than one in age, so income alone decides who is near.
 
 ---
 **Cosine distance: direction, not size.** Two customers can have the same taste while one buys for five times as many people. The **cosine distance** compares the *direction* of two rows of numbers and ignores their length:
@@ -278,7 +278,7 @@ With equal weights, the diesel car D is the nearest. But a tow bar should not co
 
 A **weight** is a statement about what matters. Take it from people who know the subject, or test a few sets with cross-validation. Be careful with features such as postcode or nationality: by using them you decide that people should be judged by neighbours who share them. Data Science lesson 18 covers fairness.
 
-?check | In a mixed distance, a category that differs has gap 1 and a number has gap difference ÷ range. Why divide by the range? | To make every gap a whole number | To give numbers more weight than categories | So that no gap can be larger than 1 among the known cases | To remove the need for training data, because the range is known before we collect it | 2 | The largest possible difference equals the range, so the gap lies between 0 and 1, like the gap of a category.
+?check | In a mixed distance, a category that differs has gap 1 and a number has gap difference ÷ range. Why divide by the range? | To make every gap a whole number | To give numbers more weight than categories | So that no gap can be larger than 1 among the known cases | To remove the need for training data | 2 | The largest possible difference equals the range, so the gap lies between 0 and 1, like the gap of a category.
 
 !key The distance is the model | Scale numbers with the training rows, use 0 or 1 for equal or different categories, and use cosine when proportions matter and size does not.
 
@@ -314,7 +314,7 @@ Notice where the validation column stops rising:
 
 A small k **overfits** and a very large k **underfits**, as in lesson 6. Note the direction: here the *smaller* number means the more complex model.
 
-?check | A colleague reports 100% accuracy for k-NN with k = 1. What do you ask first? | How many features were used | Whether it was measured on the training data | Which distance was used, since only the Euclidean one can reach a perfect score | Whether k can be made even smaller | 1 | On its own training data, k = 1 finds each case itself. The score says nothing about new cases.
+?check | A colleague reports 100% accuracy for k-NN with k = 1. What do you ask first? | How many features were used | Whether it was measured on the training data | Which distance was used | Whether k can be made even smaller | 1 | On its own training data, k = 1 finds each case itself. The score says nothing about new cases.
 
 ---
 The coloured areas are the predictions of three models that were fitted on the same 480 fields. The dashed line is the true border.
@@ -341,7 +341,7 @@ For k-NN the boundary can have any shape, and it becomes smoother as k grows.
 
 A famous result explains why even k = 1 is not foolish. In 1967 Thomas Cover and Peter Hart proved that, as the amount of data grows without limit and under mild conditions, the error of one nearest neighbour is at most **twice** the smallest error that any model could reach. The data you have is limited, so choose k with care.
 
-?check | You see many small islands on the map of predictions. What should you try? | A larger k | A smaller k | Removing the scaling, so that the largest feature can make the border smoother | More decimals in the features | 0 | Islands come from single training cases, often noisy ones. More neighbours outvote them.
+?check | You see many small islands on the map of predictions. What should you try? | A larger k | A smaller k | Removing the scaling | More decimals in the features | 0 | Islands come from single training cases, often noisy ones. More neighbours outvote them.
 
 ---
 **Choose k by cross-validation**, never by the training score and never by the test score. Put the scaler inside the pipeline, so that each fold learns its own scale.
@@ -373,7 +373,7 @@ Three practical rules:
 2. A common first guess is the square root of the number of training rows: here √400 = 20. It is a place to start the search, not an answer.
 3. The best k depends on the amount of data and the noise. Choose it again when the data grows.
 
-?check | Accuracy in cross-validation: k = 5: 0.78, k = 15: 0.81, k = 45: 0.81, k = 155: 0.76. The standard error is about 0.01. Which reading is right? | Only k = 15 is correct | k = 5 is best because it is the smallest value that still asks more than one neighbour | All four are equally good | Both 15 and 45 are reasonable | 3 | They have the same score. 5 and 155 are lower by several standard errors.
+?check | Accuracy in cross-validation: k = 5: 0.78, k = 15: 0.81, k = 45: 0.81, k = 155: 0.76. The standard error is about 0.01. Which reading is right? | Only k = 15 is correct | k = 5 is best | All four are equally good | Both 15 and 45 are reasonable | 3 | They have the same score. 5 and 155 are lower by several standard errors.
 
 ---
 **Ties.** With two classes and an even k, the vote can end 1 to 1. Then a program must choose somehow, and scikit-learn takes the class that comes first in sorted order. With two classes, use an odd k. With three or more classes a tie is always possible.
@@ -442,7 +442,7 @@ The last column shows a second effect: the distance to the nearest case divided 
 
 !def Curse of dimensionality | The problems that appear when the number of features grows: a fixed number of cases covers the space ever more thinly, and the distances from a point to its nearest and farthest cases become almost equal.
 
-?check | With 50 independent features, the nearest of 1,000 cases is at 59% of the distance to the farthest. What does this mean for k-NN? | The nearest cases are hardly more similar than the others | The model becomes more exact, because each case is described in more detail than before | k must be 59 | The distances cannot be calculated | 0 | If near and far are almost the same, "nearest" carries little information.
+?check | With 50 independent features, the nearest of 1,000 cases is at 59% of the distance to the farthest. What does this mean for k-NN? | The nearest cases are hardly more similar than the others | The model becomes more exact | k must be 59 | The distances cannot be calculated | 0 | If near and far are almost the same, "nearest" carries little information.
 
 ---
 ```figure With 100 features, all distances are nearly the same
@@ -480,6 +480,8 @@ Logistic regression can give a useless column a weight near zero. k-NN has no we
 1. **Drop columns** that people who know the subject call irrelevant.
 2. **Select columns with data**, inside the pipeline, so that the choice is made on training folds only.
 3. **Compress** many related columns into a few, for example with PCA (Data Science lesson 9).
+
+`GridSearchCV` cross-validates every value in a list, keeps the best one and fits the pipeline again on all training rows. `pick__k` means: the setting `k` of the step `pick`.
 
 ```python
 import numpy as np
@@ -624,7 +626,7 @@ The share of true neighbours that you find is called **recall**, as in lesson 4.
 
 !def Approximate nearest neighbour search | A search method that returns cases close to the query without a guarantee that they are the true nearest ones, in exchange for far fewer comparisons.
 
-?check | An approximate search has a recall of 95% for the ten nearest. What does this mean? | 95% of the questions are answered | 95% of the rows are searched | The ten results are correct with a probability of 95%, and otherwise all of them are wrong | On average it finds 9.5 of the true ten | 3 | Recall is the share of the true neighbours that the search returned.
+?check | An approximate search has a recall of 95% for the ten nearest. What does this mean? | 95% of the questions are answered | 95% of the rows are searched | The ten results are correct with a probability of 95% | On average it finds 9.5 of the true ten | 3 | Recall is the share of the true neighbours that the search returned.
 
 ---
 **The training data is the model.** This has consequences.
@@ -707,14 +709,14 @@ drill | work
 ---
 **Sources and further reading.** These pages support the facts in this lesson. The data, the numbers and the cases in the examples are invented for teaching.
 
-- [Nearest Neighbors](https://scikit-learn.org/stable/modules/neighbors.html), scikit-learn user guide. What `fit` stores, weights, ties and row order, brute force, KD-tree, and the `algorithm` setting.
-- [Pairwise metrics](https://scikit-learn.org/stable/modules/metrics.html), scikit-learn user guide. The cosine formula and its use for documents.
+- [Nearest Neighbors](https://scikit-learn.org/1.6/modules/neighbors.html), scikit-learn user guide. What `fit` stores, weights, ties and row order, brute force, KD-tree, and the `algorithm` setting.
+- [Pairwise metrics](https://scikit-learn.org/1.6/modules/metrics.html), scikit-learn user guide. The cosine formula and its use for documents.
 - [k nearest neighbor](https://nlp.stanford.edu/IR-book/html/htmledition/k-nearest-neighbor-1.html), from the online book Introduction to Information Retrieval, Cambridge University Press, 2008. The vote, an odd k, the share as a probability, and why one neighbour is not robust.
-- [Nearest Neighbor Pattern Classification](https://www.gwern.net/doc/ai/nn/retrieval/1967-cover.pdf), T. M. Cover and P. E. Hart, IEEE Transactions on Information Theory, 1967. The proof that the error is at most twice the best possible one.
+- [Nearest Neighbor Pattern Classification](https://doi.org/10.1109/TIT.1967.1053964), T. M. Cover and P. E. Hart, IEEE Transactions on Information Theory, 1967. The proof that the error is at most twice the best possible one.
 - [Dissimilarity Matrix Calculation](https://stat.ethz.ch/R-manual/R-devel/library/cluster/html/daisy.html), manual of the R package `cluster`, hosted by ETH Zurich. How Gower's distance treats numbers, categories and weights.
 - [Faster search](https://github.com/facebookresearch/faiss/wiki/Faster-search), wiki of the FAISS library. Search in cells, and the choice between speed and accuracy.
 
-**A research paper to read.** [When Is "Nearest Neighbor" Meaningful?](https://members.loria.fr/MOBerger/Enseignement/AVR/Exposes/beyer.pdf) by Kevin Beyer, Jonathan Goldstein, Raghu Ramakrishnan and Uri Shaft, University of Wisconsin-Madison, published at the conference ICDT in 1999. This is the published version, not a preprint.
+**A research paper to read.** [When Is "Nearest Neighbor" Meaningful?](https://doi.org/10.1007/3-540-49257-7_15) by Kevin Beyer, Jonathan Goldstein, Raghu Ramakrishnan and Uri Shaft, University of Wisconsin-Madison, published at the conference ICDT in 1999. This is the published version, not a preprint.
 
 *Why it matters:* it proves when the nearest and the farthest case become equally far, and reports that this can begin at only 10 to 15 dimensions. It also says when neighbours remain useful, for example in data with clear clusters or few real dimensions.
 
@@ -740,6 +742,6 @@ The estate agency wants a small valuer that finds similar homes, estimates a pri
 3. `similar(X, q, k)`: a list with the positions of the k nearest rows, nearest first. If two rows are equally far, the lower position comes first. If `X` has fewer than k rows, return all of them.
 4. `estimate(X, y, q, k)`: the weighted mean price of the k similar homes, with weights 1 ÷ distance, rounded to 1. If one or more of these k homes are at distance 0, return the plain mean of those identical homes only, rounded to 1.
 5. `choose_k(X, y, ks)`: test each k in the list `ks` by leaving one home out. For each row, call `estimate` with all the *other* rows (so the scale is also learned without it) and take the absolute error against the real price. The score of a k is the mean of these errors, rounded to 2. Return a tuple `(k, score)` for the lowest score. If scores are equal, take the smaller k.
-6. `report(X, y, q, k, limit=1.5)`: a sentence. If the nearest home is more than `limit` away, return for example `"No similar home: the nearest is 3.2 away"`. Otherwise return for example `"Estimate 284.1 from 5 similar homes (251.0 to 310.0)"`: the result of `estimate`, the number of homes used, and the lowest and highest price among them. Show one decimal for the estimate, the distance and the prices.
+6. `report(X, y, q, k, limit=1.5)`: a sentence. If the nearest home is more than `limit` away, return for example `"No similar home: the nearest is 3.2 away"`. Otherwise return for example `"Estimate 284.1 from 5 similar homes (251.0 to 310.0)"`: the result of `estimate`, the number of homes that `similar` returns, and the lowest and highest price among them (also when `estimate` used only identical homes). Show one decimal for the estimate, the distance and the prices.
 
 project | similarhomes

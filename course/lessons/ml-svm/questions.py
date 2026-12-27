@@ -73,7 +73,7 @@ def m_scale(rng):
     return finish(rng, "m_scale", f"An RBF SVM gets two raw columns: {a} ({ra}) and {b} ({rb}). What happens?", "", f"The distance depends almost only on {b.split(' in ')[0]}", [f"The distance depends almost only on {a.split(' in ')[0]}", "Both columns count equally, whatever their units are", "The training stops with an error about the units"], "The column with the largest numbers dominates every distance. Scale the columns first.")
 @mcq_t("train")
 def m_tool(rng):
-    q, a = rng.choice([("3 million short texts with 40,000 word columns", "`LinearSVC`"), ("400 parts with 4 scaled measurements and a curved boundary", "`SVC(kernel=\"rbf\")`"), ("a number to predict, with errors up to 2 units free", "`SVR`"), ("rows that arrive in parts and never fit in memory together", "`SGDClassifier(loss=\"hinge\")`")])
+    q, a = rng.choice([("30,000 short texts with 40,000 word columns, all in memory", "`LinearSVC`"), ("400 parts with 4 scaled measurements and a curved boundary", "`SVC(kernel=\"rbf\")`"), ("a number to predict, with errors up to 2 units free", "`SVR`"), ("rows that arrive in parts and never fit in memory together", "`SGDClassifier(loss=\"hinge\")`")])
     return finish(rng, "m_tool", f"Which scikit-learn class do you try first for **{q}**?", "", a, [o for o in ["`LinearSVC`", "`SVC(kernel=\"rbf\")`", "`SVR`", "`SGDClassifier(loss=\"hinge\")`"] if o != a], "Kernels suit small data, linear models suit large data, SGD can learn in parts, and SVR predicts numbers.")
 @mcq_t("kernel")
 def m_poly(rng):

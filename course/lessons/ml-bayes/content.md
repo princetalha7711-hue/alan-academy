@@ -23,7 +23,7 @@ This is **naive Bayes**, a simple and fast first model for text. In this lesson 
 
 !def Naive Bayes | A probabilistic classifier that applies Bayes' rule and assumes that the features are conditionally independent given the class. It predicts the class with the largest product of prior and likelihoods.
 
-?check | What does naive Bayes learn from the old messages? | A list of rules that an expert wrote for each team | How often each word appears in each team's messages | The full text of every message, so that it can look for the most similar one later | The order in which the messages arrived | 1 | Training is counting: how common the teams are, and how common each word is for each team.
+?check | What does naive Bayes learn from the old messages? | A list of rules that an expert wrote for each team | How often each word appears in each team's messages | The full text of every message | The order in which the messages arrived | 1 | Training is counting: how common the teams are, and how common each word is for each team.
 
 === rule | Bayes' rule as a classifier
 Start with one clue. An inbox has 1,000 old messages: 200 spam and 800 normal. The word "prize" is in 80 of the spam messages and in 16 of the normal ones. A new message contains "prize". Is it spam?
@@ -81,7 +81,7 @@ This matters at work. If you train on a file with half spam and half normal mess
 
 !real Hospital reception | A hospital can use one symptom checklist all year, but the share of flu patients is much higher in winter. The same answers then deserve another posterior, so the priors need an update with the season.
 
-?check | You trained on 50% spam, but the live inbox has 5%. What will the model do if you change nothing? | Call too many normal messages spam | Work as well as before, because the words have not changed | Call too few messages spam, because spam is now a rare class in the live inbox | Stop with an error message | 0 | Its prior is far too high for spam, so every posterior for spam is too high as well.
+?check | You trained on 50% spam, but the live inbox has 5%. What will the model do if you change nothing? | Call too many normal messages spam | Work as well as before, because the words have not changed | Call too few messages spam | Stop with an error message | 0 | Its prior is far too high for spam, so every posterior for spam is too high as well.
 
 ---
 Nothing changes with **three or more classes**. Take a farm where tomato plants get brown spots on their leaves. There are three possible causes. We know how common each cause is, and how often it produces such spots. (The numbers are invented.)
@@ -205,7 +205,7 @@ Log scores made from shares are never above zero, and **closer to zero is better
 
 !def Log score | The natural logarithm of the prior plus the sum of the logarithms of the likelihoods. It ranks the classes in the same order as the product and avoids underflow.
 
-?check | Two classes have log scores of −310 and −305. Which class wins? | The first, because 310 is the larger number | Neither, because a probability can never be negative | The second, because −305 is greater | It depends on the number of words, so the scores must be divided by it first | 2 | A higher log score means a higher product. −305 is greater than −310.
+?check | Two classes have log scores of −310 and −305. Which class wins? | The first, because 310 is the larger number | Neither, because a probability can never be negative | The second, because −305 is greater | It depends on the number of words | 2 | A higher log score means a higher product. −305 is greater than −310.
 
 ---
 What if the assumption is wrong? Suppose that a data table holds "heavy rain", "wet road" and "umbrellas sold". It is one fact in three columns, but naive Bayes counts it three times.
@@ -227,7 +227,7 @@ So before training, remove columns that are near copies. And use the raw probabi
 
 !real Bank payments | A bank can describe a payment by country, currency and time zone. These columns often say the same thing. Before it trains naive Bayes, the bank can keep one of them, so that one odd trip abroad does not count as three warnings.
 
-?check | One fact is stored in five columns. What happens to naive Bayes? | The four extra columns are found and ignored | It counts the fact five times and becomes too sure | It cannot be trained | It becomes less sure, because the evidence is shared out equally among five columns | 1 | It treats the copies as five independent pieces of evidence and multiplies all of them.
+?check | One fact is stored in five columns. What happens to naive Bayes? | The four extra columns are found and ignored | It counts the fact five times and becomes too sure | It cannot be trained | It becomes less sure | 1 | It treats the copies as five independent pieces of evidence and multiplies all of them.
 
 !key The naive assumption | Within a class, clues are treated as independent, so each needs only its own share. The winner is often right even when the assumption is wrong, but the probabilities become too extreme.
 
@@ -350,7 +350,7 @@ Most cells are zero. With 20,000 words, a short message fills about ten of them.
 
 !def Vocabulary | The set of distinct words that the model has a column for. It is collected from the training texts only.
 
-?check | Which information does a bag of words lose? | How often a word appears | Which words appear | How long the message is, because each row has the same number of columns | The order of the words | 3 | "The power is not back, the bill is fine" and "the bill is not fine, the power is back" have the same bag.
+?check | Which information does a bag of words lose? | How often a word appears | Which words appear | How long the message is | The order of the words | 3 | "The power is not back, the bill is fine" and "the bill is not fine, the power is back" have the same bag.
 
 ---
 **Multinomial naive Bayes** treats a message as a series of draws: each word is drawn from the word habits of its class. A word that appears twice counts twice. Here is the whole model with four words and five messages.
@@ -393,7 +393,7 @@ With equal priors it would be nearly a draw: 0.083 for outage against 0.080 for 
 | a missing word | says nothing | is evidence too |
 | often good for | longer texts, most text work | very short texts, yes/no forms |
 
-?check | A message does not contain "power". Which model uses that as evidence? | Bernoulli | Multinomial | Both of them, because each model multiplies one factor for every word in the vocabulary | Neither of them | 0 | Bernoulli multiplies by 1 − share for each missing word. Multinomial looks only at words that are present.
+?check | A message does not contain "power". Which model uses that as evidence? | Bernoulli | Multinomial | Both of them | Neither of them | 0 | Bernoulli multiplies by 1 − share for each missing word. Multinomial looks only at words that are present.
 
 ---
 Now a larger test: 1,500 invented messages, with shared words such as "please" and some words from the wrong team.
@@ -551,7 +551,7 @@ Three practical points:
 - **The bell shape matters.** For a skewed column, such as income, take the log first, or cut it into bins and use counts.
 - **A constant column** has deviation 0, and that would mean dividing by zero. scikit-learn adds a very small amount to every variance (`var_smoothing`).
 
-?check | Income is strongly skewed: many small values and a few huge ones. What helps before Gaussian naive Bayes? | Take the logarithm of income | Convert income from euros into cents | Subtract the mean, because each column must be centred at zero before training | Sort the rows by income | 0 | The model assumes a bell shape. The log of a skewed column is often much closer to it.
+?check | Income is strongly skewed: many small values and a few huge ones. What helps before Gaussian naive Bayes? | Take the logarithm of income | Convert income from euros into cents | Subtract the mean | Sort the rows by income | 0 | The model assumes a bell shape. The log of a skewed column is often much closer to it.
 
 ---
 Now the main weakness, on numbers. Below, one real signal is measured by one sensor, and then by ten sensors that repeat almost the same value.
@@ -622,7 +622,7 @@ Old counts never fade on their own. If the data changes, train again on recent r
 
 !real Factory sensors | A factory can add each shift's readings to the counts, means and variances of its fault model. It does not have to store months of raw readings only for training.
 
-?check | Why can naive Bayes learn from a new batch without the old data? | It keeps a hidden copy of each old row | It guesses what the old data looked like | Its model is made of counts, and counts can be added | It uses a very small learning rate, so the old knowledge is hardly changed by the new rows | 2 | Old counts plus new counts are the counts of all the data together.
+?check | Why can naive Bayes learn from a new batch without the old data? | It keeps a hidden copy of each old row | It guesses what the old data looked like | Its model is made of counts, and counts can be added | It uses a very small learning rate | 2 | Old counts plus new counts are the counts of all the data together.
 
 ---
 **When does it win, and when does it lose?** Here naive Bayes and logistic regression learn from 66 yes/no clues. Six of the clues repeat each other, so the naive assumption is wrong.
@@ -655,7 +655,7 @@ The cost is hard to beat. Training is one pass through the data. Memory is class
 
 For text with very unequal class sizes, also try `ComplementNB`, which counts the words of all the *other* classes. `MultinomialNB` stops with an error if a value is negative, so do not standardise word counts.
 
-?check | You have 60 labelled messages and need a first model today. What is a sensible start? | Naive Bayes, compared with a simple baseline | A large neural network, because it can learn more complicated patterns than any simple model | No model until there are 100,000 messages | Logistic regression with every pair and triple of words | 0 | It learns quickly from little data. The baseline shows whether it has learned anything useful.
+?check | You have 60 labelled messages and need a first model today. What is a sensible start? | Naive Bayes, compared with a simple baseline | A large neural network | No model until there are 100,000 messages | Logistic regression with every pair and triple of words | 0 | It learns quickly from little data. The baseline shows whether it has learned anything useful.
 
 !key Fast, but too sure | Store a mean and a standard deviation, or counts, per class and column. Use naive Bayes as a quick baseline and with little data. Check its probabilities before anyone acts on them.
 

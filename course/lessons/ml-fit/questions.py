@@ -22,8 +22,8 @@ RM = "np.sqrt(np.mean(({}) ** 2))"
 # ---------------- multiple choice ----------------
 @mcq_t("gap")
 def m_diag(rng):
-    who, what, u = rng.choice(CASES); base = rng.randint(30, 50); kind = rng.randrange(3)
-    tr, va = [(base - rng.randint(4, 8), base - rng.randint(2, 3)), (rng.randint(1, 4), base - rng.randint(4, 10)), (rng.randint(8, 10), rng.randint(11, 12))][kind]
+    who, what, u = rng.choice(CASES); base = rng.randint(30, 50); kind = rng.randrange(3); t = rng.randint(8, 10)
+    tr, va = [(base - rng.randint(4, 8), base - rng.randint(2, 3)), (rng.randint(1, 4), base - rng.randint(4, 10)), (t, t + 1)][kind]
     opts = ["It underfits: it has not learned the pattern", "It overfits: it learned details that do not repeat", "The fit is good: low error and a small gap", "It cannot be judged without more columns"]
     return finish(rng, "m_diag", f"For {who}, a model predicts {what}. The baseline misses by {base} {u}, the model by {tr} on training rows and by {va} on new rows. What is the best diagnosis?", "", opts[kind], [o for i, o in enumerate(opts) if i != kind],
                   f"Compare the level with the baseline ({tr} against {base}) and look at the gap ({va} − {tr} = {va - tr}).")
@@ -44,7 +44,7 @@ def m_trainerr(rng):
 @mcq_t("bias")
 def m_parts(rng):
     b, v, s = rng.randint(1, 5), rng.randint(2, 12), rng.randint(2, 6); t = b * b + v + s * s
-    return finish(rng, "m_parts", f"A model has bias {b}, variance {v}, and the noise has standard deviation {s}. What squared error do you expect on new data?", "", f"{t}", [f"{b + v + s}", f"{b * b + v}", f"{b * b + v * v + s * s}"], f"bias² + variance + noise variance = {b * b} + {v} + {s * s}.")
+    return finish(rng, "m_parts", f"A model has bias {b}, variance {v}, and the noise has standard deviation {s}. What squared error do you expect on new data?", "", f"{t}", [f"{b + v + s}", f"{b * b + v}", f"{b * b + v * v + s * s}", f"{t + s}"], f"bias² + variance + noise variance = {b * b} + {v} + {s * s}.")
 @mcq_t("bias")
 def m_which(rng):
     t = rng.randint(40, 90); hb = rng.random() < .5
@@ -64,7 +64,7 @@ def m_floor(rng):
 @mcq_t("cv")
 def m_fits(rng):
     s, k, r = rng.choice([4, 6, 8, 10, 12]), rng.choice([5, 10]), rng.choice([2, 3, 4])
-    return finish(rng, "m_fits", f"You test {s} settings with {k}-fold cross-validation, repeated {r} times. Then you fit the final model. How many fits is that?", "", f"{s * k * r + 1}", [f"{s * k + r}", f"{s + k + r + 1}", f"{s * k + 1}"], f"{s} × {k} × {r} = {s * k * r}, plus 1 final fit.")
+    return finish(rng, "m_fits", f"You test {s} settings with {k}-fold cross-validation, repeated {r} times. Then you fit the final model. How many fits is that?", "", f"{s * k * r + 1}", [f"{s * k + r}", f"{s * k * r + k}", f"{s * k + 1}"], f"{s} × {k} × {r} = {s * k * r}, plus 1 final fit.")
 @mcq_t("cv")
 def m_split(rng):
     q, a = rng.choice([("eight scans of each of 60 patients, for a model used on new patients", 0), ("daily sales of one shop, to forecast next month", 1), ("900 independent loans of which 27 were not repaid", 2), ("ten sound recordings of each of 40 engines, for a model used on new engines", 0),

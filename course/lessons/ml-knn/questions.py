@@ -29,7 +29,7 @@ def m_vote(rng):
                   [oth.capitalize(), "It is a tie", f"{first[0].capitalize()} and {oth} together"], f"Only the first {k} count: {first.count(maj)} of them are “{maj}”.")
 @mcq_t("near")
 def m_share(rng):
-    t, p, n = rng.choice(PAIRS); k = rng.choice([10, 20, 25]); m = rng.randint(3, 8) * k // 20; s = m / k; up = rng.random() < .5; th = round(s - .1 if up else s + .15, 2)
+    t, p, n = rng.choice(PAIRS); k = rng.choice([10, 20, 25]); m = rng.randint(6, 12) * k // 20; s = m / k; up = rng.random() < .5; th = round(s - .1 if up else s + .15, 2)
     a, b = f"Flagged: the share {s:.2f} reaches the threshold", f"Not flagged: the share {s:.2f} is below the threshold"
     return finish(rng, "m_share", f"With k = {k}, {m} neighbours of a new {t} are “{p}”. A case is flagged when the share is at least {th}. What happens?", "", a if up else b,
                   [b if up else a, "Not flagged, since fewer than half of the neighbours agree" if up else "Flagged, since at least one of the neighbours has this label", f"It cannot be decided, because k-NN gives a label but no share"], f"The share is {m} / {k} = {s:.2f}. Compare it with {th}.")
@@ -78,7 +78,7 @@ def m_pick(rng):
 @mcq_t("k")
 def m_weight(rng):
     d = rng.choice([1, 2]); f = rng.choice([1.5, 3, 4]); e = d * f; t, p, n = rng.choice(PAIRS); near, far = 1 / d, 2 / e; win = p if near > far else n
-    return finish(rng, "m_weight", f"Three neighbours: “{p}” at distance {d}, “{n}” at {e:g} and “{n}” at {e:g}. Votes have weight 1 ÷ distance. Which label wins?", "", f"“{win}”, by {max(near, far):.2f} to {min(near, far):.2f}",
+    return finish(rng, "m_weight", f"Three neighbours: “{p}” at distance {d}, “{n}” at {e:g} and “{n}” at {e:g}. Votes have weight 1 ÷ distance. What is the result of the weighted vote?", "", f"“{win}”, by {max(near, far):.2f} to {min(near, far):.2f}",
                   [f"“{n if win == p else p}”, by {max(near, far):.2f} to {min(near, far):.2f}", "Neither, because the weights are equal", f"“{n}”, by 2 votes to 1"], f"“{p}” has 1/{d} = {near:.2f}. “{n}” has 2 × 1/{e:g} = {far:.2f}.")
 @mcq_t("space")
 def m_side(rng):

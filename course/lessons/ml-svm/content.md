@@ -119,7 +119,7 @@ Then the width follows from the distance formula. From score −1 to score +1 is
 
 Lesson 6 used small weights as a penalty against overfitting. Here the same penalty has a picture: the width of the street.
 
-?check | Two rules both keep every case at y × score ≥ 1. Rule A has ‖w‖ = 0.5 and rule B has ‖w‖ = 2. Which street is wider? | B, with width 4 | They are equal, because both rules sort every case correctly | B, with width 1 | A, with width 4 | 3 | The width is 2 / ‖w‖. For A that is 4 and for B it is 1. Smaller weights give a wider street.
+?check | Two rules both keep every case at y × score ≥ 1. Rule A has ‖w‖ = 0.5 and rule B has ‖w‖ = 2. Which street is wider? | B, with width 4 | They are equal | B, with width 1 | A, with width 4 | 3 | The width is 2 / ‖w‖. For A that is 4 and for B it is 1. Smaller weights give a wider street.
 
 ---
 Now let scikit-learn solve the same problem. The class is `SVC`. The next topic explains the setting `C`; a huge value means "nobody may stand in the street".
@@ -146,7 +146,7 @@ This is very different from logistic regression, where every case pulls on the b
 
 !def Support vector | A training case with y × score ≤ 1 in the final model: it lies on the edge of the street, inside it, or on the wrong side. The boundary depends only on these cases.
 
-?check | You delete a healthy machine that lies far from the street and train again. What happens to the boundary? | It moves towards the deleted machine | Nothing, because that machine was not a support vector | It moves away from the deleted machine | The training fails, since both classes need equally many machines | 1 | Cases outside the street have no say. Only support vectors hold the boundary.
+?check | You delete a healthy machine that lies far from the street and train again. What happens to the boundary? | It moves towards the deleted machine | Nothing, because that machine was not a support vector | It moves away from the deleted machine | The training fails | 1 | Cases outside the street have no say. Only support vectors hold the boundary.
 
 !key The widest street | An SVM chooses the boundary with the largest distance to the nearest cases. With edges at −1 and +1, the width is 2 / ‖w‖, so a wide street means small weights. Only the support vectors hold it in place.
 
@@ -186,7 +186,7 @@ ax[0].set_ylabel("heat", fontsize=9.5); ax[0].legend(fontsize=8.5, frameon=False
 
 !def Soft margin | A form of the SVM that lets training cases stand inside the street or on the wrong side, and adds a cost for each one to the goal. It can be used when the classes overlap.
 
-?check | Why can a model that makes one mistake on the training data be the better model? | Mistakes always make a model more careful | It has more support vectors | Its wide street can fit new cases better than a narrow street bent by one unusual case | A model without training mistakes is always wrong on new cases, because it has only memorised | 2 | The aim is to be right on new cases. Obeying one strange case can cost many errors later.
+?check | Why can a model that makes one mistake on the training data be the better model? | Mistakes always make a model more careful | It has more support vectors | Its wide street can fit new cases better than a narrow street bent by one unusual case | A model without training mistakes is always wrong on new cases | 2 | The aim is to be right on new cases. Obeying one strange case can cost many errors later.
 
 ---
 What does a case cost? The answer is the **hinge loss**:
@@ -324,7 +324,7 @@ Two details matter:
 - **The steps get smaller.** With a fixed step the weights would keep jumping around the best point, because the push of a case switches on and off at the corner.
 - **The loss may go slightly up in a single step.** Judge the result after many steps.
 
-?check | Why do the steps in this loop get smaller over time? | To make the program faster | Fixed steps would keep jumping around the best point | The number of cases in the data becomes smaller | Lambda grows after each step, so the data becomes less important | 1 | At a corner the push switches on and off. Smaller and smaller steps let the weights settle.
+?check | Why do the steps in this loop get smaller over time? | To make the program faster | Fixed steps would keep jumping around the best point | The number of cases in the data becomes smaller | Lambda grows after each step | 1 | At a corner the push switches on and off. Smaller and smaller steps let the weights settle.
 
 ---
 Before training on real data, **scale the columns**. The street is measured in distances, and a distance is dominated by the column with the largest numbers. Lesson 7 showed the same problem for neighbours, and lesson 5 the tools.
@@ -356,7 +356,7 @@ The third line only writes age in days instead of years. No information was adde
 
 !warn A model that runs is not a model that sees | Without scaling there is no error message. The model trains, gives a score, and silently ignores the columns with small numbers.
 
-?check | An SVM uses height in metres (1.5 to 2.0) and weight in grams (50,000 to 100,000). What happens without scaling? | Height decides almost everything | Both columns count equally, because an SVM gives every column its own weight | The training stops with an error | Weight decides almost everything | 3 | Distances are dominated by the column with the largest numbers. Here that is the weight in grams.
+?check | An SVM uses height in metres (1.5 to 2.0) and weight in grams (50,000 to 100,000). What happens without scaling? | Height decides almost everything | Both columns count equally | The training stops with an error | Weight decides almost everything | 3 | Distances are dominated by the column with the largest numbers. Here that is the weight in grams.
 
 ---
 scikit-learn has three classes for a linear SVM. With the same balance between street and mistakes, they should agree with our loop.
@@ -400,7 +400,7 @@ The loop, `SVC` and `LinearSVC` give almost the same weights. `SGDClassifier` ta
 
 `LinearSVC` uses the *squared* hinge loss unless you write `loss="hinge"`, so its default answer differs a little from `SVC`. And it also shrinks b, which matters if your columns are not centred.
 
-?check | You have 2 million short messages turned into 50,000 word columns. Which class do you try first? | `LinearSVC` | `SVC(kernel="rbf")` | `SVC(kernel="linear")`, because it lists the support vectors | `SVR` | 0 | `LinearSVC` is made for many rows and columns. `SVC` becomes far too slow at that size, and `SVR` predicts numbers.
+?check | You have 2 million short messages turned into 50,000 word columns. Which class do you try first? | `LinearSVC` | `SVC(kernel="rbf")` | `SVC(kernel="linear")` | `SVR` | 0 | `LinearSVC` is made for many rows and columns. `SVC` becomes far too slow at that size, and `SVR` predicts numbers.
 
 !key Only difficult cases push | In each step, cases with y × score below 1 push the weights, and the penalty pulls them towards zero. Scale the columns first, and link the two forms with C = 1 / (λ × n).
 
@@ -435,7 +435,7 @@ ax[1].axhline(10, color="#2F5BD3", lw=2); ax[1].text(5, 12, "boundary", color="#
 for a in ax: a.set_xlabel("temperature (°C)", fontsize=9.5); a.set_xticks(t); a.spines[["top", "right"]].set_visible(False)
 ```
 
-?check | Why does adding the column (temperature − 5)² help? | It gives the model many more rows | It hides the unsafe temperatures from the model, so that only the safe ones are left to learn | In the new column, all safe values are small and all unsafe ones are large | It scales the temperature to mean 0 | 2 | The new column measures how far a temperature is from the middle. A single cut-off on it separates the classes.
+?check | Why does adding the column (temperature − 5)² help? | It gives the model many more rows | It hides the unsafe temperatures from the model | In the new column, all safe values are small and all unsafe ones are large | It scales the temperature to mean 0 | 2 | The new column measures how far a temperature is from the middle. A single cut-off on it separates the classes.
 
 ---
 You could add all squares and products, but with many columns this explodes. The **kernel trick** avoids the cost.
@@ -588,6 +588,8 @@ print(f"cross-validation: {s.best_score_:.3f}")
 print(f"test, used once:  {s.score(B, b):.3f}   larger class: {max((b == 1).mean(), (b == -1).mean()):.3f}")
 ```
 
+`GridSearchCV` (lesson 7) tries all pairs of the two lists. `svc__C` is the setting `C` of the step `svc`.
+
 The scaler is **inside** the pipeline, so in each fold it learns only from that fold's training part. The test score, **90.6%**, is lower than the cross-validation score, 92.5%. That is common: we chose the best of 16 results, and the best one is often a little lucky.
 
 If the best value lies at the **edge** of your grid, for example C = 100 here, extend the grid and search again. Lesson 13 shows faster ways to search.
@@ -599,7 +601,7 @@ A good order of work:
 3. An RBF kernel with default settings.
 4. A grid over C and gamma, only if step 3 beat step 2.
 
-?check | A grid over C = 0.1, 1, 10 finds that 10 is best. What should you do? | Use C = 10 and stop | Extend the grid to 100 and 1,000 | Choose C = 1, because the middle of a grid is safest | Search again on the test data | 1 | The best value is at the edge, so an even better one may lie outside the grid. The test data must stay untouched.
+?check | A grid over C = 0.1, 1, 10 finds that 10 is best. What should you do? | Use C = 10 and stop | Extend the grid to 100 and 1,000 | Choose C = 1 | Search again on the test data | 1 | The best value is at the edge, so an even better one may lie outside the grid. The test data must stay untouched.
 
 ---
 **Size is the weak point of kernels.** The model compares pairs of rows, and the number of pairs grows with the square of the number of rows.
@@ -796,7 +798,7 @@ A factory measures each part that leaves the line. A machine must reject faulty 
 
 1. `fit_scale(X)`: a tuple `(mean, sd)` of two arrays with one value per column, not rounded. Use the standard deviation that divides by n (NumPy's default). If a column never changes, its sd is 0: put 1 there instead, so that you can divide by it.
 2. `objective(w, b, X, y, lam)`: lam / 2 × ‖w‖² + the average hinge loss, rounded to 4.
-3. `train(X, y, lam=0.1, steps=2000)`: a tuple `(w, b)` found with sub-gradient steps. Start with zero weights and b = 0. In step t = 0, 1, 2, ..., steps − 1, use the step size 1 / (lam × (t + 100)). Cases with y × score **below** 1 push; divide the sum of their pushes by the number of all rows. Calculate all pushes from the old w and b, then change both. lam pulls on w only, never on b. At the end return w as a list rounded to 3, and b rounded to 3.
+3. `train(X, y, lam=0.1, steps=2000)`: a tuple `(w, b)` found with sub-gradient steps. `X` must already be scaled: subtract the mean and divide by the sd from `fit_scale`, learned on the training parts only, and scale new parts with the same two arrays. With raw columns the steps jump around and never settle. Start with zero weights and b = 0. In step t = 0, 1, 2, ..., steps − 1, use the step size 1 / (lam × (t + 100)). Cases with y × score **below** 1 push; divide the sum of their pushes by the number of all rows. Calculate all pushes from the old w and b, then change both. lam pulls on w only, never on b. At the end return w as a list rounded to 3, and b rounded to 3.
 4. `support(w, b, X, y)`: the list of row positions, from small to large, where y × score, rounded to 2, is 1 or less.
 5. `sort_parts(w, b, X, limit)`: a list with one text per part. The distance is score / ‖w‖ and keeps its sign. If its size is **below** `limit`, write `"check"`. Otherwise write `"reject"` for a distance above 0 and `"pass"` for all others.
 6. `report(y, decisions)`: a dictionary with four keys. `"missed"`: how many faulty parts were passed. `"false_alarms"`: how many good parts were rejected. `"checked"`: the share of all parts that go to a person, rounded to 3. `"accuracy"`: among the parts that a person does **not** check, the share that was decided correctly, rounded to 3, or `None` if there are no such parts.

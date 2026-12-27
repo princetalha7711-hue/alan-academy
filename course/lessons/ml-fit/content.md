@@ -26,7 +26,7 @@ All data in this lesson is invented, so we know the truth behind it. In real wor
 
 !def Overfitting | The state of a model that has learned chance details of its training rows, which do not repeat. Its error is low on the training data and clearly higher on new data.
 
-?check | The degree 12 curve had the smallest error on the 20 known days. Why was it the worst on new days? | The new days had a different kind of weather | Its calculation contained a mistake | It also learned the random ups and downs of those 20 days | A curve can never be used for electricity, because only straight lines work on data that was not seen before | 2 | A very flexible curve can bend towards single days. Those bends do not repeat.
+?check | The degree 12 curve had the smallest error on the 20 known days. Why was it the worst on new days? | The new days had a different kind of weather | Its calculation contained a mistake | It also learned the random ups and downs of those 20 days | A curve can never be used for electricity | 2 | A very flexible curve can bend towards single days. Those bends do not repeat.
 
 === gap | Too simple, too flexible
 A repair shop notes the number of broken parts in a machine and the hours of work:
@@ -55,7 +55,7 @@ The mean has the opposite problem: it is wrong everywhere, because it is too sim
 
 !def Underfitting | The state of a model that is too simple to follow the real pattern in the data. Its error is high on the training data and about equally high on new data.
 
-?check | A model misses a lot on its own training rows, and by about the same amount on new rows. What is this called? | Underfitting | Overfitting | Data leakage | Good generalisation, because the two errors are almost the same and nothing was memorised | 0 | A small gap is not enough. When the error is high even on the training rows, the model has not learned the pattern.
+?check | A model misses a lot on its own training rows, and by about the same amount on new rows. What is this called? | Underfitting | Overfitting | Data leakage | Good generalisation | 0 | A small gap is not enough. When the error is high even on the training rows, the model has not learned the pattern.
 
 ---
 How much can a model bend? That is its **capacity**. For a curve, the degree sets the capacity: degree 1 is a line, and each extra degree allows one more bend. Let the degree grow and watch two errors.
@@ -109,7 +109,7 @@ You need **two numbers** to judge a fit, never one:
 
 !def Generalisation gap | The error on new data minus the error on the training data. A large gap is the main sign of overfitting.
 
-?check | The baseline misses by 20 minutes. A model misses by 3 minutes on training trips and by 17 minutes on new trips. What is the diagnosis? | It underfits | The fit is good, because it beats the baseline | Nothing can be said, since the errors are in minutes and not in percent | It overfits | 3 | The training error is low and the gap is 14 minutes. The model learned details that do not repeat.
+?check | The baseline misses by 20 minutes. A model misses by 3 minutes on training trips and by 17 minutes on new trips. What is the diagnosis? | It underfits | The fit is good, because it beats the baseline | Nothing can be said | It overfits | 3 | The training error is low and the gap is 14 minutes. The model learned details that do not repeat.
 
 ---
 Every kind of model has settings that change its capacity:
@@ -148,7 +148,7 @@ The full tree is right for every training patient and for only 61% of new ones, 
 
 For accuracy, higher is better, so overfitting shows as a training score far **above** the score on new data.
 
-?check | A tree has accuracy 1.00 on its training patients. What does this tell you about new patients? | It will be right for all of them | Very little, until you test it on patients it has not seen | It will be wrong for all of them | The tree is certainly too small, since a larger tree would make a few mistakes on purpose | 1 | A deep tree can memorise any training set in which equal rows have equal labels. Only unseen patients show what it learned.
+?check | A tree has accuracy 1.00 on its training patients. What does this tell you about new patients? | It will be right for all of them | Very little, until you test it on patients it has not seen | It will be wrong for all of them | The tree is certainly too small | 1 | A deep tree can memorise any training set in which equal rows have equal labels. Only unseen patients show what it learned.
 
 !key Two numbers, not one | Look at the training error and at the gap to unseen data. Compare both with the baseline.
 
@@ -176,7 +176,7 @@ F("Neither is good. The best model has a little of both.", T("goal: a small sum"
 
 !def Variance (of a model) | The average squared distance between the predictions for one case, made by models trained on different samples, and the mean of those predictions.
 
-?check | Five training sets give the predictions 48, 52, 50, 49 and 51. The true value is 70. What is the main problem? | High variance | A high level of noise | High bias | Nothing is wrong, because the five predictions agree well with each other | 2 | The predictions are close together, so variance is small. Their average of 50 is 20 below the truth.
+?check | Five training sets give the predictions 48, 52, 50, 49 and 51. The true value is 70. What is the main problem? | High variance | A high level of noise | High bias | Nothing is wrong | 2 | The predictions are close together, so variance is small. Their average of 50 is 20 below the truth.
 
 ---
 The three parts add up exactly for squared error:
@@ -293,7 +293,7 @@ F("Average the misses inside each fold, then over the folds.", T("(5.25 + 1.5 + 
 
 !def Cross-validation | A way to estimate the error on new data. The rows are divided into k folds; each fold is the test once, while the model is trained on the others. The k scores are averaged.
 
-?check | You run 5-fold cross-validation on 200 rows. How often is each row used for testing? | Five times | Four times | Once | It depends on chance, because the test rows are drawn again at random for every fold | 2 | Each row belongs to one fold, and each fold is the test once.
+?check | You run 5-fold cross-validation on 200 rows. How often is each row used for testing? | Five times | Four times | Once | It depends on chance | 2 | Each row belongs to one fold, and each fold is the test once.
 
 ---
 ```python
@@ -366,7 +366,7 @@ With random folds the model looks almost perfect, although there is nothing to l
 
 For data in time order, train on the past and test on the future, as in lesson 4.
 
-?check | You have 30 photos of each of 50 machines and want a model for **new** machines. How should you make the folds? | Random photos in each fold | One photo in each fold | Any way you like, because cross-validation always removes the effect of repeated photos | Whole machines in each fold | 3 | Photos of one machine look alike. If they are on both sides of the split, the model is tested on machines it already knows.
+?check | You have 30 photos of each of 50 machines and want a model for **new** machines. How should you make the folds? | Random photos in each fold | One photo in each fold | Any way you like | Whole machines in each fold | 3 | Photos of one machine look alike. If they are on both sides of the split, the model is tested on machines it already knows.
 
 ---
 A cross-validation score is an estimate, so it needs an uncertainty.
@@ -423,7 +423,7 @@ The lowest of many CV errors is a little too good, because you picked it partly 
 
 **The cost.** Count the fits: 10 settings × 5 folds × 3 repeats is 150 fits, plus the final one. If one fit takes an hour, use a single validation set.
 
-?check | After 5-fold cross-validation you have chosen a setting. Which model do you put into use? | The one of the five with the best fold score | The average of the five scores | A new one, fitted on all the training rows | The one from the last fold, because it was trained after all of the others had finished | 2 | The fold models only served to measure the setting.
+?check | After 5-fold cross-validation you have chosen a setting. Which model do you put into use? | The one of the five with the best fold score | The average of the five scores | A new one, fitted on all the training rows | The one from the last fold | 2 | The fold models only served to measure the setting.
 
 !key Copy the real use, then count the uncertainty | Every row is tested by a model that did not see it. Keep groups whole and time in order. Report the mean with its standard error.
 
@@ -533,7 +533,7 @@ ax[0].set_ylim(-5.4, 7); ax[0].set_ylabel("weight", fontsize=11); ax[1].plot([],
 
 !def Lasso regression | Linear regression with a penalty of alpha times the sum of the absolute weights. It shrinks the weights and sets some of them to exactly zero, so it also selects columns.
 
-?check | A model may use at most a few of its 200 columns, because each lab test costs money. Which penalty fits best? | Ridge | No penalty | Ridge with a very large alpha, since it removes all the columns that are not needed | Lasso | 3 | Lasso sets weights to exactly zero, so those tests can be dropped. Ridge keeps small weights on every column.
+?check | A model may use at most a few of its 200 columns, because each lab test costs money. Which penalty fits best? | Ridge | No penalty | Ridge with a very large alpha | Lasso | 3 | Lasso sets weights to exactly zero, so those tests can be dropped. Ridge keeps small weights on every column.
 
 ---
 **When columns repeat each other.** A machine has two temperature sensors that show nearly the same value. Lasso tends to keep one and drop the other. Ridge shares the weight between them. **Elastic net** mixes both penalties: `l1_ratio` 1 is lasso, and 0 is a pure ridge penalty.
@@ -566,7 +566,7 @@ Do not read the shrunken weights as effects of each column (Data Science lesson 
 
 !def Elastic net | Linear regression with a mix of the ridge and the lasso penalty. It can set weights to zero, and it tends to keep similar columns together.
 
-?check | Two columns are almost copies of each other, and both carry the signal. What does lasso often do? | It gives both the same large weight | It keeps one and gives the other a weight near or at zero | It stops with an error message | It removes both, because repeated information is counted as noise by the penalty | 1 | One of the two is enough to lower the error, and a second weight would cost extra.
+?check | Two columns are almost copies of each other, and both carry the signal. What does lasso often do? | It gives both the same large weight | It keeps one and gives the other a weight near or at zero | It stops with an error message | It removes both | 1 | One of the two is enough to lower the error, and a second weight would cost extra.
 
 ---
 **Scale first, then choose alpha.** The penalty looks at the size of a weight, and the size depends on the unit. A distance in metres needs a weight 1,000 times smaller than in kilometres, so the penalty would hardly touch it. After standard scaling, one unit is one standard deviation in every column.
@@ -632,7 +632,7 @@ for m in [15, 30, 60, 120, 240]:
     row = []
     for d in [1, 7]:
         e = []
-        for _ in range(40):                           # average over 40 samples of m days
+        for _ in range(40):                           # median over 40 samples of m days
             x, y = days(m)
             c = np.polyfit(x, y, d)
             e.append((rmse(y, np.polyval(c, x)), rmse(y_val, np.polyval(c, x_val))))
@@ -686,7 +686,7 @@ for n, t, v in zip(sizes, -train.mean(axis=1), -val.mean(axis=1)):
 
 The gap shrinks from 17.1 to 2.0, and the validation error falls from 25.4 to 15.5. The noise in this data has a standard deviation of 15, so even many more houses can improve the model only a little.
 
-?check | With 1,000 rows the training error is 5 and the validation error is 12. With 2,000 rows they are 6 and 10. What does this suggest? | The model is too simple | The noise floor has been reached | The training data has become worse, because its error went up from 5 to 6 | More rows will probably help further | 3 | The gap fell from 7 to 4 and has not closed. A rising training error is normal: more rows are harder to fit.
+?check | With 1,000 rows the training error is 5 and the validation error is 12. With 2,000 rows they are 6 and 10. What does this suggest? | The model is too simple | The noise floor has been reached | The training data has become worse | More rows will probably help further | 3 | The gap fell from 7 to 4 and has not closed. A rising training error is normal: more rows are harder to fit.
 
 ---
 Some models learn in many small rounds: gradient descent (lesson 2), boosting (lesson 12) and neural networks. Here the **number of rounds** also sets the capacity. After many rounds the model has had time to learn the noise.
@@ -738,7 +738,7 @@ In scikit-learn, `SGDRegressor`, `MLPRegressor` and `HistGradientBoostingRegress
 
 !def Early stopping | Ending the training when the validation error has not improved for a set number of rounds, and keeping the model from the best round.
 
-?check | Validation errors after rounds 0 to 5 are 8, 6, 5, 5.4, 5.2, 5.3, and the patience is 3. Which model do you keep? | The one from round 5 | The one from round 2 | The one from round 4 | The one from round 0, because it had not yet had the time to learn any noise | 1 | The lowest error is 5 at round 2. Three rounds later the training stops, and you go back to it.
+?check | Validation errors after rounds 0 to 5 are 8, 6, 5, 5.4, 5.2, 5.3, and the patience is 3. Which model do you keep? | The one from round 5 | The one from round 2 | The one from round 4 | The one from round 0 | 1 | The lowest error is 5 at round 2. Three rounds later the training stops, and you go back to it.
 
 ---
 When a model disappoints, collect four numbers: the error of the **baseline**, the **training** error, the **validation** error (from cross-validation) and the **noise floor**, or the error that the task can accept. Then stop at the first problem in this list:
@@ -758,7 +758,7 @@ The line underfits: give it better features. The deep tree is far *below* the no
 
 Tell the managers: "The model misses by about 6 beds, against 14 with the simple rule. Most of what is left is daily chance, so plan with a reserve and do not pay for more tuning." How large the reserve must be is a decision for the hospital's staff.
 
-?check | The baseline misses by 30, the training error is 24, the validation error is 25 and the noise floor is about 10. What comes first? | A stronger penalty | Early stopping | Better features or a more flexible model | Much more data of the same kind, because the gap between the two errors is too large | 2 | The gap is only 1, but training is 14 above the floor. The model underfits, and the other steps work against overfitting.
+?check | The baseline misses by 30, the training error is 24, the validation error is 25 and the noise floor is about 10. What comes first? | A stronger penalty | Early stopping | Better features or a more flexible model | Much more data of the same kind | 2 | The gap is only 1, but training is 14 above the floor. The model underfits, and the other steps work against overfitting.
 
 !key Measure first, then act | Baseline, training error, validation error and noise floor tell you which cure can work. Buy more rows only while the learning curve is still falling.
 
@@ -812,10 +812,10 @@ drill | curves
 **Sources and further reading.** The data and examples are our own.
 
 - Ryan Tibshirani with Larry Wasserman, *Modeling Basics: Assessment, Selection, and Complexity*, notes for Statistical Machine Learning, Carnegie Mellon University, 2015: [stat.cmu.edu](https://www.stat.cmu.edu/~ryantibs/statml/review/modelbasics.pdf). Bias and variance, cross-validation, the one-standard-error rule and the ridge formula.
-- scikit-learn developers, *Cross-validation*, user guide: [scikit-learn.org](https://scikit-learn.org/stable/modules/cross_validation.html). Kinds of folds, shuffling, and why 5 or 10 folds are usual.
-- scikit-learn developers, *Linear Models*, user guide: [scikit-learn.org](https://scikit-learn.org/stable/modules/linear_model.html). Ridge, lasso, elastic net, coordinate descent and scaling.
-- scikit-learn developers, *Validation curves*, user guide: [scikit-learn.org](https://scikit-learn.org/stable/modules/learning_curve.html). How to read learning curves.
-- scikit-learn developers, *Stochastic Gradient Descent*, user guide: [scikit-learn.org](https://scikit-learn.org/stable/modules/sgd.html). Early stopping settings.
+- scikit-learn developers, *Cross-validation*, user guide: [scikit-learn.org](https://scikit-learn.org/1.6/modules/cross_validation.html). Kinds of folds, shuffling, and why 5 or 10 folds are usual.
+- scikit-learn developers, *Linear Models*, user guide: [scikit-learn.org](https://scikit-learn.org/1.6/modules/linear_model.html). Ridge, lasso, elastic net, coordinate descent and scaling.
+- scikit-learn developers, *Validation curves*, user guide: [scikit-learn.org](https://scikit-learn.org/1.6/modules/learning_curve.html). How to read learning curves.
+- scikit-learn developers, *Stochastic Gradient Descent*, user guide: [scikit-learn.org](https://scikit-learn.org/1.6/modules/sgd.html). Early stopping settings.
 - *Dive into Deep Learning*, section "Generalization in Deep Learning": [d2l.ai](https://d2l.ai/chapter_multilayer-perceptrons/generalization-deep.html). Patience, going back to the best model, and the link between early stopping and the ridge penalty.
 
 **A paper to read now.** Mikhail Belkin, Daniel Hsu, Siyuan Ma and Soumik Mandal, *Reconciling modern machine-learning practice and the classical bias–variance trade-off*, Proceedings of the National Academy of Sciences, 2019: [pmc.ncbi.nlm.nih.gov](https://pmc.ncbi.nlm.nih.gov/articles/PMC6689936). This is the published article, free to read.
@@ -835,9 +835,9 @@ You have three tries at each exam. If you do not pass in three tries, the exam l
 exam | topic
 
 === project | Mini project: a model doctor
-A company that rents out farm machines has many small prediction models. Nobody knows which of them can be trusted. Write a "model doctor": a set of functions that tests a ridge model fairly, chooses its penalty and names its problem. Use NumPy only. `X` is a 2-D array (rows × columns), `y` is a 1-D array, and all errors are RMSE, where lower is better. No column of `X` is constant.
+A company that rents out farm machines has many small prediction models. Nobody knows which of them can be trusted. Write a "model doctor": a set of functions that tests a ridge model fairly, chooses its penalty and names its problem. Use NumPy only. `X` is a 2-D array (rows × columns), `y` is a 1-D array, and all errors are RMSE, where lower is better. No column of `X` is constant, also not in the training part of any fold.
 
-1. `folds(n, k)`: a list of k lists of row numbers. Row i goes to fold i % k, and the numbers in each fold are in rising order.
+1. `folds(n, k)`: a list of k lists of row numbers. Row i goes to fold i % k, and the numbers in each fold are in rising order. This is fair only if the rows are in random order: mix them first if they are sorted or follow a calendar.
 2. `ridge(X, y, alpha)`: a tuple `(intercept, weights)`. Scale each column with its mean and its standard deviation (`ddof=0`), and subtract the mean of y. Solve (ZᵀZ + alpha × I) w = Zᵀ(y − ȳ) for the scaled weights. Then turn them back, so that `intercept + X @ weights` gives predictions for rows in the **original** units. Do not round.
 3. `cv_table(X, y, alphas, k)`: a dictionary from each alpha to a tuple `(mean, se)`. For each fold from `folds`, fit `ridge` on the other rows only and take the RMSE on the fold. `mean` is the mean of the k fold errors, and `se` is their standard deviation with `ddof=1`, divided by √k. Round both to 3.
 4. `choose(table)`: use the one-standard-error rule on such a table. The best alpha has the lowest mean; if several are equal, take the largest of them. The limit is its mean + its se. Return the **largest** alpha whose mean is not above the limit, because a larger penalty is a simpler model.

@@ -104,7 +104,7 @@ Both questions leave 25% errors. But B creates a pure group of 200 cases: that w
 
 !def Entropy | A measure of how mixed a group is, in bits: minus the sum of share × log₂(share) over the classes. It is 0 for a pure group and 1 for two equal classes.
 
-?check | Two questions leave the same number of errors, but one of them creates a large pure group. What does Gini do? | It cannot compare them, because Gini only works when the numbers of errors are different | It prefers the question with the more equal sides | It prefers the question with the pure group | It treats the two as equal | 2 | The Gini curve bends, so a pure group is worth more than two groups that are both a little better.
+?check | Two questions leave the same number of errors, but one of them creates a large pure group. What does Gini do? | It cannot compare them | It prefers the question with the more equal sides | It prefers the question with the pure group | It treats the two as equal | 2 | The Gini curve bends, so a pure group is worth more than two groups that are both a little better.
 
 ---
 Which limits should we test for a number such as days of waiting? Only the points **halfway between neighbouring values**. Every limit between 5 and 8 gives the same two groups, so one test is enough.
@@ -132,7 +132,7 @@ A tree looks only at the **order** of the values. So you do not need to scale th
 
 If a column has repeated values, two equal values can never be separated. Test only between *different* values.
 
-?check | You change a feature from euros to thousands of euros and train the tree again. What happens to the groups that it makes? | They become smaller | They change, because Gini depends on the unit | They stay the same | They become less accurate, since a tree needs features with a mean of zero | 2 | The order of the values is unchanged, so the same cases go left and right. Only the number written in the question changes.
+?check | You change a feature from euros to thousands of euros and train the tree again. What happens to the groups that it makes? | They become smaller | They change, because Gini depends on the unit | They stay the same | They become less accurate | 2 | The order of the values is unchanged, so the same cases go left and right. Only the number written in the question changes.
 
 !key What makes a good question | A good question makes both sides purer. Measure each side with Gini or entropy, weight it by its size, and take the question with the largest gain. Only the order of a feature's values matters.
 
@@ -211,7 +211,7 @@ print("175 g, sugar  9:", predict(tree, [175, 9]))
 
 Read the printed tree from the outside in. Feature 0 is weight, with limit 162.5. Yes gives 0.0. No leads to feature 1, sugar, with limit 11.
 
-?check | A leaf holds 12 training cases, and 9 of them are class 1. What does the tree give for a new case that lands there? | A new question, because the leaf still contains cases of both of the classes | Class 1, with an estimated chance of 1.0 | The class of the nearest of the 12 cases | Class 1, with an estimated chance of 0.75 | 3 | The leaf's largest class is the prediction, and its share, 9 of 12, is the estimated chance.
+?check | A leaf holds 12 training cases, and 9 of them are class 1. What does the tree give for a new case that lands there? | A new question | Class 1, with an estimated chance of 1.0 | The class of the nearest of the 12 cases | Class 1, with an estimated chance of 0.75 | 3 | The leaf's largest class is the prediction, and its share, 9 of 12, is the estimated chance.
 
 ---
 In scikit-learn the same method is `DecisionTreeClassifier`. Let us check that it agrees with the code by hand, on 400 invented apples of which some have the wrong grade.
@@ -266,7 +266,7 @@ ax[1].plot([0, 10], [10, 0], color="#B42318", lw=1.3, ls="--"); ax[0].set_ylabel
 
 Every question uses **one** feature, so every border is horizontal or vertical. If the true border is a slope (the dashed line), the tree needs many steps to follow it. A linear model describes the same border with one line.
 
-?check | The true border between two classes is a straight diagonal line. What does this mean for a tree? | It finds the line with its first question | It needs many small steps to follow the line | It works better than a linear model, because more leaves always give a better border | It cannot be trained | 1 | Each question cuts along one feature. A diagonal must be built from many small horizontal and vertical pieces.
+?check | The true border between two classes is a straight diagonal line. What does this mean for a tree? | It finds the line with its first question | It needs many small steps to follow the line | It works better than a linear model | It cannot be trained | 1 | Each question cuts along one feature. A diagonal must be built from many small horizontal and vertical pieces.
 
 ---
 When does growing stop? Without extra rules, only when a leaf is pure or its cases have identical features. You can stop earlier, for example at a maximum depth. But stopping too early has a risk, because the method is **greedy**: it takes the best question *now* and never looks ahead.
@@ -287,7 +287,7 @@ for name, settings in [("one question        ", dict(max_depth=1)),
     print(name, "leaves:", m.get_n_leaves(), " accuracy:", m.score(X, healthy))
 ```
 
-The first question alone gains nothing: wet fields and dry fields are both 50% healthy. Only the second question brings the result. A rule such as "stop when the gain is small" would give up at the root. This is one reason to grow a large tree first and then **prune** it, which is the next topic.
+The first question alone gains nothing: wet fields and dry fields are both 50% healthy. Only the second question brings the result. A rule such as "stop when the gain is small" would give up at the root. Our own `grow` has this weakness too: it stops when no question has a gain above 0, so it returns one leaf here. scikit-learn goes on, because it also accepts a question with a gain of 0. This is one reason to grow a large tree first and then **prune** it, which is the next topic.
 
 What does growing cost? With n cases, each level of the tree needs about (number of features) × n × log(n) steps, mostly for sorting. The finished tree needs little memory: only its questions and leaves are kept, not the training cases.
 
@@ -315,9 +315,9 @@ fig, ax = plt.subplots(figsize=(5.8, 3.2)); ax.plot(D, [x.score(A, a) * 100 for 
 ax.text(12, 94, "training data", color="#6B7180", fontsize=9.5); ax.text(9.2, 74, "test data", color="#2F5BD3", fontsize=9.5); ax.text(1, 66.6, "baseline: nobody pays late", fontsize=8.5); ax.set_ylim(64, 102); ax.set_xticks(range(2, 19, 2)); ax.set_xlabel("maximum depth"); ax.set_ylabel("accuracy (%)"); ax.set_title("After depth 3, more questions only learn noise", fontsize=10.5, loc="left")
 ```
 
-With no limit, the tree asks questions until every loan in the training data has the right answer. Its last leaves hold one or two loans each. This is overfitting, as in lesson 6.
+With no limit, the tree asks questions until every loan in the training data has the right answer. More than half of its leaves hold only one or two loans. This is overfitting, as in lesson 6.
 
-?check | A tree is 100% correct on its training data. What do you know about its quality on new cases? | It will also be close to 100% | Almost nothing; test it on data it has not seen | It will be wrong for every new case, because all of its leaves contain only noise | It must be a small tree | 1 | A tree without limits can always reach 100% on training data when no two identical cases have different labels.
+?check | A tree is 100% correct on its training data. What do you know about its quality on new cases? | It will also be close to 100% | Almost nothing; test it on data it has not seen | It will be wrong for every new case | It must be a small tree | 1 | A tree without limits can always reach 100% on training data when no two identical cases have different labels.
 
 ---
 The first remedy is to set limits **before** growing. This is called pre-pruning.
@@ -359,7 +359,7 @@ The tree without limits has 138 leaves for 600 loans, and on new loans it is **w
 
 !real A minimum group for each rule | A bank can set a rule that every leaf holds at least 200 past loans. Then nobody is judged by a pattern that was seen in only three people.
 
-?check | Which setting makes sure that every prediction rests on at least 50 training cases? | min_samples_leaf=50 | random_state=50, because it fixes how the training cases are divided | max_leaf_nodes=50 | max_depth=50 | 0 | min_samples_leaf refuses any question that would leave fewer than 50 cases on one side.
+?check | Which setting makes sure that every prediction rests on at least 50 training cases? | min_samples_leaf=50 | random_state=50 | max_leaf_nodes=50 | max_depth=50 | 0 | min_samples_leaf refuses any question that would leave fewer than 50 cases on one side.
 
 ---
 The second remedy is to grow a large tree and then remove weak branches. This is **cost-complexity pruning**. Give every leaf a price, called **alpha**:
@@ -425,7 +425,7 @@ To get the exact list of breaking prices instead of round numbers, call `cost_co
 
 A missed late loan and an unnecessary phone call do not cost the same. So choose the measure first (lesson 4), and pass it as `scoring`.
 
-?check | Two alphas have almost the same cross-validated score. One gives 4 leaves, the other 11. Which do you choose? | The one with 11 leaves, because it knows more | The one with 4 leaves | Neither; train the full tree again, because its training accuracy is higher | The one that scores better on the test data | 1 | When scores are within the noise of the measurement, the simpler tree is easier to read and less likely to follow noise.
+?check | Two alphas have almost the same cross-validated score. One gives 4 leaves, the other 11. Which do you choose? | The one with 11 leaves, because it knows more | The one with 4 leaves | Neither; train the full tree again | The one that scores better on the test data | 1 | When scores are within the noise of the measurement, the simpler tree is easier to read and less likely to follow noise.
 
 !key Size decides quality | A tree without limits learns the noise. Limit the size of the leaves, or prune with alpha. Choose the setting by cross-validation on the training data, and use the test data once.
 
@@ -488,7 +488,7 @@ for s in [{"max_depth": 2}, {}, {"min_samples_leaf": 10}]:
 
 The tree with at least 10 days in each leaf misses by 2.86 kWh on average. The line misses by 7.32, because the relation bends twice. The tree without limits has 184 leaves for 300 days and copies the noise again. Pruning matters for numbers too: use the same settings as before, including `ccp_alpha`.
 
-?check | Why does the tree beat the straight line here? | The tree predicts each day exactly, because it has a separate leaf for every temperature | Lines cannot predict energy | Use falls, stays flat and rises again, and a line cannot bend | The tree used more data | 2 | The tree gives each range of temperature its own level. A line has one slope everywhere.
+?check | Why does the tree beat the straight line here? | The tree predicts each day exactly | Lines cannot predict energy | Use falls, stays flat and rises again, and a line cannot bend | The tree used more data | 2 | The tree gives each range of temperature its own level. A line has one slope everywhere.
 
 ---
 ```figure A tree predicts in steps, and outside the data it repeats the last step
@@ -606,7 +606,7 @@ Permutation importance (Data Science lesson 10) shuffles a column in the **test*
 
 !warn Importance on the training data | `feature_importances_` is computed from the training cases. A tree that has learned noise gives importance to that noise. Always check with new data before you tell anyone that a feature matters.
 
-?check | A customer number has the highest impurity importance in a deep tree. What is the most likely reason? | It was scaled in the wrong way | The customer number is the best feature, and the other columns should therefore be removed | It has many different values, so some limits fit noise | Customer numbers cause the outcome | 2 | Many possible limits mean many chances to fit noise. Shuffling the column in the test data would show that it does not help.
+?check | A customer number has the highest impurity importance in a deep tree. What is the most likely reason? | It was scaled in the wrong way | The customer number is the best feature | It has many different values, so some limits fit noise | Customer numbers cause the outcome | 2 | Many possible limits mean many chances to fit noise. Shuffling the column in the test data would show that it does not help.
 
 ---
 Rules look certain. How stable are they? Take the same loans, draw 600 times from the 600 training loans **with replacement** (some loans come twice, others not at all), and grow the tree again. Do this 40 times.
@@ -659,7 +659,7 @@ If single trees differ because of noise, the **average of many trees** is steadi
 
 !def Instability | The property of a model whose structure or predictions change strongly when the training data changes a little. Deep decision trees are unstable.
 
-?check | You train a deep tree on a slightly different sample and many rules change. What does this tell you? | Single rules in a deep tree are not reliable facts | The software has an error | The features must be scaled, because the limits of the questions depend on the scale | The first sample was of poor quality | 0 | Lower questions rest on few cases, so small changes in the data change them.
+?check | You train a deep tree on a slightly different sample and many rules change. What does this tell you? | Single rules in a deep tree are not reliable facts | The software has an error | The features must be scaled | The first sample was of poor quality | 0 | Lower questions rest on few cases, so small changes in the data change them.
 
 ---
 **Categories.** The trees in scikit-learn need numbers. With one-hot columns (lesson 5), one question can separate only **one** category from the rest. With many categories that costs many questions. If the outcome is a yes or no, there is a neat solution: replace each category by its average outcome in the **training** data. One question on this number can then separate the whole group.
@@ -769,16 +769,16 @@ drill | read
 
 ?write | 4. Why can a regression tree not predict a value above the largest outcome in its training data? | A leaf predicts the mean of the training outcomes in it. A mean is never larger than the largest value that goes into it. A case outside the training range still ends in one of the existing leaves, so it gets a value from inside the range.
 
-?write | 5. Explain how a classification tree is grown. Cover the choice of a question, the recursion, the stopping rules, and what "greedy" means. | All training cases start at the root. For every feature the method sorts the values and tests each limit halfway between neighbouring different values. It calculates the impurity of the two sides, for example Gini, weights them by their numbers of cases, and takes the question with the largest fall in impurity. Then it repeats these steps inside each side, using only the cases there: this is the recursion. A group becomes a leaf when it is pure, when no question can separate its cases, or when a limit such as the maximum depth or the minimum leaf size is reached. The leaf predicts its largest class. The method is greedy because it takes the best question now and never looks ahead or goes back, so the final tree may not be the best possible one. If two features matter only together, the first question can have a gain of zero.
+?write | 5. Explain how a classification tree is grown. Cover the choice of a question, the recursion, the stopping rules, and what "greedy" means. | All training cases start at the root. For every feature the method sorts the values and tests each limit halfway between neighbouring different values. It calculates the impurity of the two sides, for example Gini, weights them by their numbers of cases, and takes the question with the largest fall in impurity. Then it repeats these steps inside each side, using only the cases there: this is the recursion. A group becomes a leaf when it is pure, when no question can separate its cases (some programs also stop when no question has a gain above 0), or when a limit such as the maximum depth or the minimum leaf size is reached. The leaf predicts its largest class. The method is greedy because it takes the best question now and never looks ahead or goes back, so the final tree may not be the best possible one. If two features matter only together, the first question can have a gain of zero.
 
 ?write | 6. A tree has 100% accuracy on the training data and 67% on the test data, where the baseline is 70%. Explain what happened, and describe how you would repair and check the model. | The tree has overfitted. It continued until every leaf was pure, so many leaves hold one or two cases and describe noise. On new cases it is worse than always predicting the larger class. To repair it, I limit its size: with a minimum number of cases in each leaf, or with cost-complexity pruning, where a branch stays only if it lowers the impurity by more than alpha for each extra leaf. I choose the setting by cross-validation on the training data, with a measure that fits the decision, and take the smallest tree within one standard error of the best score. Then I train it on all training cases and use the test data once, next to the baseline. Finally I check the rules with someone who knows the subject, and grow the tree again on resampled data to see which questions are stable.
 
 ---
 **Sources and further reading.** These pages were opened while this lesson was checked. All data in the lesson is invented.
 
-- scikit-learn user guide, section 1.10, *Decision Trees*: Gini, entropy and squared error, cost of training, missing values, cost-complexity pruning, strengths and weaknesses. [Open the guide](https://scikit-learn.org/stable/modules/tree.html)
-- scikit-learn reference, *DecisionTreeClassifier*: what each setting does, and the note that the defaults give fully grown trees. [Open the page](https://scikit-learn.org/stable/modules/generated/sklearn.tree.DecisionTreeClassifier.html)
-- scikit-learn example, *Permutation Importance vs Random Forest Feature Importance (MDI)*: why impurity importance can rate a random column highly. [Open the example](https://scikit-learn.org/stable/auto_examples/inspection/plot_permutation_importance.html)
+- scikit-learn user guide, section 1.10, *Decision Trees*: Gini, entropy and squared error, cost of training, missing values, cost-complexity pruning, strengths and weaknesses. [Open the guide](https://scikit-learn.org/1.6/modules/tree.html)
+- scikit-learn reference, *DecisionTreeClassifier*: what each setting does, and the note that the defaults give fully grown trees. [Open the page](https://scikit-learn.org/1.6/modules/generated/sklearn.tree.DecisionTreeClassifier.html)
+- scikit-learn example, *Permutation Importance vs Random Forest Feature Importance (MDI)*: why impurity importance can rate a random column highly. [Open the example](https://scikit-learn.org/1.6/auto_examples/inspection/plot_permutation_importance.html)
 - Sebastian Raschka, *STAT 479: Machine Learning, Lecture Notes*, chapter 6, University of Wisconsin–Madison, 2018: growing, entropy against the error count, pre- and post-pruning, regression trees. [Open the notes](https://sebastianraschka.com/pdf/lecture-notes/stat479fs18/06_trees_notes.pdf)
 - Pier Francesco Palamara, *Statistical Machine Learning*, lecture 12, University of Oxford: impurity measures, greedy growth, pruning with cross-validation, instability, categories. [Open the slides](https://www.stats.ox.ac.uk/~palamara/teaching/SML23_BDI/SML_lecture_12.pdf)
 
@@ -807,9 +807,9 @@ A **leaf** is the dictionary `{"n": ..., "ones": ...}`: the number of loans and 
 
 1. `gini(labels)`: the Gini impurity of a list of labels, rounded to 4. The labels may have more than two classes. An empty list gives 0.0.
 2. `best_split(X, y, min_leaf=1)`: a tuple `(column, threshold, gain)`. Test every limit halfway between neighbouring different values. Both sides must keep at least `min_leaf` loans. The gain is the Gini before, minus the weighted Gini after, from unrounded values. Round the gain to 10 decimals before you compare. For ties, take the column that comes first in `X`, then the smaller threshold. Return the gain rounded to 4. If no allowed question has a gain above 0, return `None`.
-3. `grow(X, y, max_depth=3, min_leaf=1)`: the tree. `max_depth` is the largest number of questions on a path, so 0 gives a single leaf. Make a leaf when the depth is used up or when `best_split` returns `None`.
+3. `grow(X, y, max_depth=3, min_leaf=1)`: the tree. `max_depth` is the largest number of questions on a path, so 0 gives a single leaf. Make a leaf when the depth is used up or when `best_split` returns `None`. This rule stops at the root when two columns help only together, as in the watering example, so scikit-learn can give a larger tree.
 4. `chance(tree, row)`: the share of late loans, ones ÷ n, in the leaf that `row` reaches, rounded to 3. `row` is a dictionary from column name to value.
-5. `rules(tree)`: a list with one text for each leaf, "yes" side before "no" side, for example `"debt > 0.45 and income <= 39 -> 8 of 10 late"`. Write thresholds with the format `:g`. Join conditions with `" and "`. If the tree is a single leaf, write `"all -> 3 of 9 late"`.
+5. `rules(tree)`: a list with one text for each leaf, "yes" side before "no" side, for example `"debt > 0.45 and income <= 39 -> 8 of 10 late"`. Write thresholds with the format `:g` (it shows six digits, so give large amounts in thousands). Join conditions with `" and "`. If the tree is a single leaf, write `"all -> 3 of 9 late"`.
 6. `prune(tree, alpha)`: a new, pruned tree; do not change the old one. The impurity of a leaf is its Gini × its n ÷ the n of the whole tree. Work from the bottom up: prune both sides first, then look at the node. Replace it by a leaf if its impurity as one leaf is at most the impurity of the leaves below it + alpha × (the number of those leaves − 1). Allow 1e-12 for rounding errors.
 
 project | loantree
