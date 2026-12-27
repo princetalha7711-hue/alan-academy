@@ -50,6 +50,10 @@ def md(block):
             q, opts, ans, why = p[0], p[1:5], int(p[5]), p[6]
             data = html.escape(json.dumps({"q": q, "o": opts, "a": ans, "why": why}), quote=True)
             out.append(f'<div class="quiz check" data-q="{data}"></div>'); i += 1; continue
+        if l.startswith(">"):   # a quoted text, such as a sample summary
+            q = []
+            while i < len(lines) and lines[i].startswith(">"): q.append(lines[i][1:].strip()); i += 1
+            out.append("<blockquote>" + "".join(f"<p>{inline(p)}</p>" for p in "\n".join(q).split("\n\n") if p.strip()) + "</blockquote>"); continue
         if l.startswith("!def "):
             term, txt = [x.strip() for x in l[5:].split("|", 1)]
             out.append(f'<div class="callout term"><div class="eyebrow">Definition</div><b>{inline(term)}</b><p>{inline(txt)}</p></div>'); i += 1; continue
