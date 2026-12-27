@@ -40,6 +40,7 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 | Version | What changed | Why |
 |---|---|---|
+| v49 (27 Dec) | **Deep Learning, Section 2 (Modules 3 and 4):** 12 PyTorch lessons, 6 projects, tests and papers, checked by separate reviewers (agents). | Next section of the course. |
 | v48 (27 Dec) | **Deep Learning, Section 1 (Modules 1 and 2):** 10 lessons, 6 projects, 2 module tests, the section test and 2 guided papers, checked by separate reviewers (agents). The course has its own source format in `course/deep/`; `course/shared/deep.py` turns it into normal lessons. Code boxes of these lessons share their variables. Tests use fixed banks of checked questions (10, 20 or 30 a time, no repeats until the bank is used up). | Owner: finish Deep Learning, then upgrade Python. |
 | v47 (27 Dec) | **Machine Learning lessons 6 to 10**, reviewed and passed by the council. | ML lessons 11 to 15. |
 | v46 (27 Dec) | **Machine Learning lessons 1 to 5** (new course page entry, plan in `course/plan_ml.md`), reviewed and passed by the council (`course/owner-review.md`). Boxes for key points, formulas, mistakes and real use; written exam practice; sources and a paper. **All courses:** a test now takes the topics in turn and does not repeat a question while the bank has others. Study time of the long lessons corrected to 3 to 5 hours. A lesson with `"draft": true` in meta.json is left out of the build. | ML lessons 6 to 10 are drafts under review. |

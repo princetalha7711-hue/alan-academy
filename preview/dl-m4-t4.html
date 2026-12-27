@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Normalisation layers · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m4-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>explain why the numbers inside a network drift, and how a normalisation layer brings them back</li>
+<li>work out batch normalisation and layer normalisation by hand</li>
+<li>say what the layer does while training and what it does when the network is used</li>
+<li>use <code>nn.BatchNorm1d</code> and <code>nn.LayerNorm</code>, and choose between them</li>
+<li>recognise the most common mistakes, such as a forgotten <code>eval()</code></li>
+</ul>
+<p><strong>What you need first:</strong> Module 3 (PyTorch, normalising inputs, training and evaluation mode) and Topic 3 of this module (starting weights).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>In Module 3 you normalised the <strong>inputs</strong>: every feature was moved to an average of 0 and a similar spread. That helps the first layer. But the second layer does not read the inputs. It reads whatever the first layer produces, and those numbers change after every training step.</p>
+<p>Topic 3 showed one remedy: start with weights of the right size. But that only fixes the start. After a hundred steps, the weights are different and the numbers may have drifted again.</p>
+<p>A <strong>normalisation layer</strong> repeats the cleaning step inside the network, during the whole of training. It takes the numbers that a layer has produced, moves their average to 0 and their spread to 1, and passes them on.</p>
+<p><strong>An everyday comparison.</strong> Think of a relay of singers, each copying the volume of the one before. If each sings slightly louder, the last one shouts. If each sings slightly more quietly, the last one cannot be heard. Now put a sound engineer between every two singers, who sets the volume back to normal each time. The song is the same, and nobody shouts.</p>
+<p><strong>Where the comparison stops being true.</strong> A sound engineer changes only the volume. A normalisation layer also moves the average to 0, and afterwards it lets the network choose a new average and spread if that works better.</p>
+<p>The two main kinds differ in one question only: <strong>the average of which numbers?</strong> Batch normalisation compares an example with the other examples in its batch. Layer normalisation looks at one example alone.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Normalisation layer</b><p>A <strong>normalisation layer</strong> subtracts a mean from its inputs, divides by a standard deviation, and then applies a learned scale and a learned shift. The mean and the standard deviation are computed from the inputs themselves.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Batch normalisation</b><p><strong>Batch normalisation</strong> computes one mean and one variance <strong>for each feature</strong>, over all the examples in the mini-batch. When the trained network is used, it replaces them with running averages collected during training.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Layer normalisation</b><p><strong>Layer normalisation</strong> computes one mean and one variance <strong>for each example</strong>, over all the features of that example. It does the same in training and in use.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>A normalisation layer</b><p><strong>x̂ = (x − μ) / √(σ² + ε)</strong></p>
+<p><strong>y = γ · x̂ + β</strong></p>
+<ul>
+<li>x: one number that enters the layer</li>
+<li>μ, σ²: the mean and the variance of the group of numbers to which x belongs</li>
+<li>ε: a tiny number, usually 0.00001, that prevents division by zero</li>
+<li>x̂: the normalised number</li>
+<li>γ, β: the learned scale and shift, one pair for each feature. They start at 1 and 0</li>
+<li>y: the number that leaves the layer</li>
+</ul></div>
+<p>Batch normalisation was introduced by Ioffe and Szegedy in 2015 <span class="src">[S451], and</span> layer normalisation by Ba, Kiros and Hinton in 2016 <span class="src">[S452]</span>. The formula has the same form in both <span class="src">[S453][S457]</span>. Only the group behind μ and σ² is different.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Batch normalisation</h3>
+<p><strong>Step 1: take one feature.</strong> Picture the batch as a table with one row for each example and one column for each feature. Batch normalisation works down the columns.</p>
+<p><strong>Step 2: find its mean and variance.</strong> Suppose a batch of four examples has the values 2, 4, 6 and 8 in one column.</p>
+<ul>
+<li>Mean: (2 + 4 + 6 + 8) / 4 = <strong>5</strong></li>
+<li>Variance: ((−3)² + (−1)² + 1² + 3²) / 4 = 20 / 4 = <strong>5</strong></li>
+<li>Standard deviation: √5 ≈ <strong>2.236</strong></li>
+</ul>
+<p><strong>Step 3: normalise.</strong> Subtract 5 and divide by 2.236. The column becomes −1.342, −0.447, 0.447 and 1.342. (ε is so small that it does not show here.)</p>
+<p><strong>Step 4: scale and shift.</strong> Multiply by γ and add β. At the start γ = 1 and β = 0, so nothing changes. During training, the network adjusts both by gradient descent, like any other weight.</p>
+<p>Why undo the work with γ and β? Because an average of 0 and a spread of 1 are a good start but not always the best choice. If γ is set to √(σ² + ε) and β to μ, the layer gives back exactly what came in. So the layer does not take away anything that the network could do before <span class="src">[S453]</span>.</p>
+<p><strong>In use, there may be no batch.</strong> A trained network often receives one example at a time, and the answer for one patient must not depend on who else is in the queue. So during training the layer also keeps a <strong>running mean</strong> and a <strong>running variance</strong> for each feature. Each step moves them a little towards the values of the current batch. In evaluation mode the layer uses these stored numbers, and the batch no longer matters <span class="src">[S451][S453]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The running mean in PyTorch</b><p><strong>new running mean = (1 − m) · old running mean + m · batch mean</strong></p>
+<ul>
+<li>m: the setting called <code>momentum</code>, 0.1 unless you change it <span class="src">[S456]</span></li>
+<li>the running variance is updated in the same way, with one difference: for it, PyTorch divides the squares by the number of examples minus 1, and not by the number of examples <span class="src">[S456]</span></li>
+</ul></div>
+<p>This <code>momentum</code> has nothing to do with the momentum of an optimiser. Some other libraries give the name to 1 − m instead, so check before you copy a value <span class="src">[S453]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Training mode</th>
+<th>Evaluation mode</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mean and variance come from</td>
+<td>the current batch</td>
+<td>the running averages</td>
+</tr>
+<tr>
+<td>Running averages</td>
+<td>are updated</td>
+<td>stay fixed</td>
+</tr>
+<tr>
+<td>Result for one example</td>
+<td>depends on the rest of the batch</td>
+<td>does not depend on it</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Where to put it.</strong> The original paper places the layer between the weighted sum and the activation: linear, batch normalisation, ReLU <span class="src">[S451]</span>. The bias of the linear layer is then useless, because the mean is subtracted straight after it. β does its job instead. So write <code>nn.Linear(..., bias=False)</code>.</p>
+<p><strong>Why does it help?</strong> The inventors wrote that it reduces the drift of the numbers that each layer receives, which they called internal covariate shift <span class="src">[S451]</span>. A later study argued that this drift has little to do with the success, and that the layer makes the loss surface smoother, so that each gradient step can be trusted more <span class="src">[S454]</span>. The question is still debated <span class="src">[S453]</span>. What is not in doubt is the practical effect: larger learning rates work, and the starting weights matter less.</p></div><div class="page" hidden><h3>Layer normalisation</h3>
+<p>Layer normalisation uses the same formula but works <strong>along the row</strong>. It needs only one example.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-4-axes.svg" alt="Two copies of the same table with four examples and three features. On the left, for batch normalisation, each column has its own colour, because each feature gets one mean. On the right, for layer normalisation, each row has its own colour, because each example gets one mean." loading="lazy"><figcaption>What to notice: the numbers are the same in both tables. Only the groups that share a mean have changed, from columns to rows.</figcaption></figure>
+<p>Take one example with three features: 1, 3 and 8.</p>
+<ul>
+<li>Mean: 12 / 3 = <strong>4</strong></li>
+<li>Variance: ((−3)² + (−1)² + 4²) / 3 = 26 / 3 ≈ <strong>8.667</strong></li>
+<li>Standard deviation: ≈ <strong>2.944</strong></li>
+<li>Normalised: −1.019, −0.340 and 1.359</li>
+</ul>
+<p>Three things follow from "one example at a time":</p>
+<ul>
+<li>The batch size does not matter. A batch of 1 works.</li>
+<li>There are no running averages to keep.</li>
+<li>Training mode and evaluation mode do the same calculation <span class="src">[S457]</span>.</li>
+</ul>
+<p>There is a price. Layer normalisation mixes the features of one example, so it removes information about the overall level of that example. If every feature of a customer is twice as large as those of another customer, the two become the same after layer normalisation.</p></div><div class="page" hidden><h3>Choosing between them</h3>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>A first choice</b><p>Pictures and large batches: start with <strong>batch normalisation</strong>. Text and other sequences, very small batches, or one example at a time: start with <strong>layer normalisation</strong>.</p></div>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Batch normalisation</th>
+<th>Layer normalisation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mean taken over</td>
+<td>the batch, for each feature</td>
+<td>the features, for each example</td>
+</tr>
+<tr>
+<td>Needs a reasonably large batch</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Different in training and in use</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Keeps running averages</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Often found in</td>
+<td>networks for pictures</td>
+<td>networks for text (Module 7)</td>
+</tr>
+</tbody>
+</table></div>
+<p>How bad can small batches be? <em>Dive into Deep Learning</em> reports results on a large picture dataset. With 32 pictures on each graphics card, the error of batch normalisation was <strong>23.6%</strong>. With 2 pictures it rose to <strong>34.7%</strong> <span class="src">[S453]</span>. The reason is simple: a mean of two numbers is a poor estimate of the mean of all.</p>
+<p>With a batch of <strong>two</strong>, something stranger happens. Take the values 3 and 10. The mean is 6.5, and the normalised values are −1 and 1. Take 3 and 1,000: again −1 and 1. Whatever the numbers were, only "smaller" and "larger" are left.</p>
+<p>For pictures with tiny batches there is a third way, <strong>group normalisation</strong>. It divides the features of one example into groups and normalises each group. With 2 pictures on each card, its paper reports an error that is <strong>10.6</strong> percentage points lower than that of batch normalisation: 24.1% against 34.7% <span class="src">[S455][S453]</span>.</p>
+<p>The next graph shows our own small experiment on the handwritten digits.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-4-batch-size.svg" alt="Line graph of validation accuracy against batch size, from 2 to 64. Batch normalisation reaches 14 percent with a batch of 2, 74 percent with 4 and about 94 percent from 8 upwards. Layer normalisation reaches 50 percent with a batch of 2, 75 percent with 4 and just over 80 percent after that." loading="lazy"><figcaption>What to notice: with 2 examples in a batch, batch normalisation is hardly better than guessing. From 8 examples on, it is the better of the two here. The crosses are the single runs, and those of layer normalisation lie far apart.</figcaption></figure>
+<p>One small dataset does not decide which layer is better in general. It does show the weakness of batch normalisation clearly.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple, by hand: two features on very different scales</b><p>Four customers have ages 20, 30, 40, 50 and incomes 20,000, 30,000, 40,000, 50,000 (made-up numbers). Batch normalisation treats each column alone. Ages: mean 35, variance (225 + 25 + 25 + 225) / 4 = 125, standard deviation 11.18. They become −1.342, −0.447, 0.447 and 1.342. The incomes have a mean of 35,000 and a standard deviation of 11,180, so they become <strong>the same four numbers</strong>. The different scales have disappeared.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: the same table with layer normalisation</b><p>Now take the first customer alone: age 20 and income 20,000. The mean is 10,010, and the two values become −1 and 1. The second customer also becomes −1 and 1, and so do the others. All the customers look the same. Layer normalisation on raw table columns with different units is a poor idea. It belongs <strong>inside</strong> the network, where the features come from the same layer.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: following the running mean</b><p>The running mean starts at 0 and <code>momentum</code> is 0.1. Every batch has the mean 5. After one step the running mean is 0.9 × 0 + 0.1 × 5 = <strong>0.5</strong>. After two steps it is 0.9 × 0.5 + 0.1 × 5 = <strong>0.95</strong>. After 10 steps it is about 3.26, and after 50 steps about 4.97. So a network that has seen only a few batches has poor running averages, and may do badly in evaluation mode although training looked fine.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: a hospital model that changes its mind</b><p>A team tests a network with batches of 64 mixed patients and is happy. In the clinic, someone forgets <code>eval()</code> and sends the patients of one ward together. The layer now normalises each patient against the neighbours, who all have the same illness, and the answers are wrong. No error message appears. You will repeat this mistake on purpose in the code below.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: fewer training steps</b><p>On a picture network of its time, the inventors of batch normalisation reached the same accuracy with <strong>14 times fewer</strong> training steps <span class="src">[S451]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: large pictures, small batches</b><p>Finding or outlining objects needs pictures with many pixels, and often only one or two fit into the memory of a graphics card <span class="src">[S453]</span>. Medical scans are a typical case. With so few examples in a batch, layer or group normalisation is the safer choice.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: one payment at a time</b><p>A fraud model must judge each payment within moments, alone. A network with batch normalisation must therefore run in evaluation mode, so that the stored averages are used. Otherwise the decision about one customer would depend on the payments that happened to arrive at the same time.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: messages of different lengths</b><p>Customer messages have different lengths, so a batch has gaps at the end of the short ones, and statistics over the batch are awkward. Modern networks for text normalise the features of each piece of text separately, with layer normalisation <span class="src">[S453]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code below ran with PyTorch 2.16 on a CPU.</p></div><div class="page" hidden><h3>Batch normalisation from scratch</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+from torch import nn
+
+batch = torch.tensor([[2.0, 20.0, 5.0],
+                      [4.0, 40.0, 1.0],
+                      [6.0, 60.0, 9.0],
+                      [8.0, 80.0, 3.0]])
+
+mean = batch.mean(dim=0)
+var = batch.var(dim=0, correction=0)
+by_hand = (batch - mean) / torch.sqrt(var + 1e-5)
+print(&quot;means:&quot;, mean)
+print(by_hand.round(decimals=3))
+
+layer = nn.BatchNorm1d(3)
+print(&quot;same as PyTorch:&quot;, torch.allclose(layer(batch), by_hand, atol=1e-5))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>means: tensor([ 5.0000, 50.0000,  4.5000])
+tensor([[-1.3420, -1.3420,  0.1690],
+        [-0.4470, -0.4470, -1.1830],
+        [ 0.4470,  0.4470,  1.5210],
+        [ 1.3420,  1.3420, -0.5070]])
+same as PyTorch: True</pre>
+<p>Line by line:</p>
+<ul>
+<li><code>dim=0</code> runs down the rows, so there is one mean for each column.</li>
+<li><code>correction=0</code> divides by the number of examples, 4. Without it, PyTorch would divide by 3.</li>
+<li><code>nn.BatchNorm1d(3)</code> makes a layer for 3 features. A new layer is in training mode, so it uses the statistics of the batch.</li>
+<li>The first two columns come out equal, although one was ten times larger.</li>
+</ul>
+<p><strong>The settings of <code>nn.BatchNorm1d</code></strong> <span class="src">[S456]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_features</code></td>
+<td>How many features come in</td>
+<td>It must be given</td>
+<td>It must equal the output size of the layer before</td>
+</tr>
+<tr>
+<td><code>eps</code></td>
+<td>The ε in the formula</td>
+<td><code>1e-5</code></td>
+<td>A larger value is safer for tiny variances, but normalises less exactly</td>
+</tr>
+<tr>
+<td><code>momentum</code></td>
+<td>How far the running averages move at each step</td>
+<td><code>0.1</code></td>
+<td>Larger: they follow the newest batches more quickly, but jump about more. <code>None</code>: a plain average of all batches</td>
+</tr>
+<tr>
+<td><code>affine</code></td>
+<td>Learn γ and β or not</td>
+<td><code>True</code></td>
+<td><code>False</code>: always a mean of 0 and a variance of 1</td>
+</tr>
+<tr>
+<td><code>track_running_stats</code></td>
+<td>Keep running averages or not</td>
+<td><code>True</code></td>
+<td><code>False</code>: the batch is used in evaluation mode too</td>
+</tr>
+<tr>
+<td><code>bias</code></td>
+<td>Learn β or not</td>
+<td><code>True</code></td>
+<td><code>False</code>: only γ is learned</td>
+</tr>
+</tbody>
+</table></div>
+<p>For pictures there is <code>nn.BatchNorm2d</code>, which you will need in Module 5.</p></div><div class="page" hidden><h3>Looking inside: the learned and the stored numbers</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>layer = nn.BatchNorm1d(3)
+print(&quot;learned:&quot;, [name for name, _ in layer.named_parameters()])
+print(&quot;stored: &quot;, [name for name, _ in layer.named_buffers()])
+layer(batch)
+print(&quot;running mean after 1 batch:&quot;, layer.running_mean)
+for _ in range(49):
+    layer(batch)
+print(&quot;running mean after 50 batches:&quot;, layer.running_mean)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>learned: [&#x27;weight&#x27;, &#x27;bias&#x27;]
+stored:  [&#x27;running_mean&#x27;, &#x27;running_var&#x27;, &#x27;num_batches_tracked&#x27;]
+running mean after 1 batch: tensor([0.5000, 5.0000, 0.4500])
+running mean after 50 batches: tensor([ 4.9742, 49.7423,  4.4768])</pre>
+<ul>
+<li>PyTorch calls γ <code>weight</code> and β <code>bias</code>. The optimiser changes them.</li>
+<li>A <strong>buffer</strong> is a tensor that belongs to the layer and is saved with it, but that the optimiser does not touch.</li>
+<li>After one batch, the running mean is only a tenth of the way from 0 to the true mean. After 50 batches it is close.</li>
+</ul></div><div class="page" hidden><h3>What the setting momentum changes</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+batches = 5 + 2 * torch.randn(30, 16, 1)
+for momentum in (0.01, 0.1, 0.9):
+    layer = nn.BatchNorm1d(1, momentum=momentum)
+    history = []
+    for b in batches:
+        layer(b)
+        history.append(layer.running_mean.item())
+    print(momentum, &quot;after 5, 10, 20, 30 batches:&quot;, [f&quot;{history[i]:.2f}&quot; for i in (4, 9, 19, 29)])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.01 after 5, 10, 20, 30 batches: [&#x27;0.25&#x27;, &#x27;0.48&#x27;, &#x27;0.91&#x27;, &#x27;1.35&#x27;]
+0.1 after 5, 10, 20, 30 batches: [&#x27;2.13&#x27;, &#x27;3.27&#x27;, &#x27;4.35&#x27;, &#x27;5.08&#x27;]
+0.9 after 5, 10, 20, 30 batches: [&#x27;5.20&#x27;, &#x27;4.91&#x27;, &#x27;4.43&#x27;, &#x27;4.54&#x27;]</pre>
+<p>The true mean is 5. With 0.01 the running mean is still far away after 30 batches. With 0.9 it is there at once, but it follows every accidental change from batch to batch. The default of 0.1 lies between the two.</p></div><div class="page" hidden><h3>Layer normalisation</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>example = torch.tensor([[1.0, 3.0, 8.0]])
+layer = nn.LayerNorm(3)
+print(layer(example).detach().round(decimals=3))
+print(layer(torch.cat([example, 100 * example])).detach().round(decimals=3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([[-1.0190, -0.3400,  1.3590]])
+tensor([[-1.0190, -0.3400,  1.3590],
+        [-1.0190, -0.3400,  1.3590]])</pre>
+<p>The first line matches the numbers that we found by hand. In the second, the example and a copy that is 100 times larger give the same result, because each row is normalised alone.</p>
+<p><strong>The settings of <code>nn.LayerNorm</code></strong> <span class="src">[S457]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>normalized_shape</code></td>
+<td>The size of the last axis, or of the last few axes</td>
+<td>It must be given</td>
+<td>These axes share one mean</td>
+</tr>
+<tr>
+<td><code>eps</code></td>
+<td>The ε in the formula</td>
+<td><code>1e-5</code></td>
+<td>As above</td>
+</tr>
+<tr>
+<td><code>elementwise_affine</code></td>
+<td>Learn γ and β or not</td>
+<td><code>True</code></td>
+<td><code>False</code>: no learned scale and shift</td>
+</tr>
+<tr>
+<td><code>bias</code></td>
+<td>Learn β or not</td>
+<td><code>True</code></td>
+<td><code>False</code>: only γ is learned</td>
+</tr>
+</tbody>
+</table></div>
+<p>There is no <code>momentum</code>, because nothing is stored.</p></div><div class="page" hidden><h3>Does it help? An experiment on real digits</h3>
+<p>We build a network with six hidden layers in four versions: without normalisation and with PyTorch's usual starting weights, without normalisation but with He starting weights (Topic 3), with batch normalisation, and with layer normalisation.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+
+digits = load_digits()
+X = torch.tensor(digits.data / 16, dtype=torch.float32)
+y = torch.tensor(digits.target)
+X_train, X_val, y_train, y_val = train_test_split(X, y, test_size=0.3, random_state=0, stratify=y)
+
+def make_net(norm=None, he=False, depth=6, width=32):
+    layers, size = [], 64
+    for _ in range(depth):
+        linear = nn.Linear(size, width, bias=norm is None)
+        if he:
+            nn.init.kaiming_normal_(linear.weight, nonlinearity=&quot;relu&quot;)
+            nn.init.zeros_(linear.bias)
+        layers.append(linear)
+        if norm is not None:
+            layers.append(norm(width))
+        layers.append(nn.ReLU())
+        size = width
+    return nn.Sequential(*layers, nn.Linear(size, 10))
+
+def train(net, lr, batch_size=64, epochs=10):
+    optimiser = torch.optim.SGD(net.parameters(), lr=lr)
+    loss_fn = nn.CrossEntropyLoss()
+    net.train()
+    for _ in range(epochs):
+        for idx in torch.randperm(len(X_train)).split(batch_size):
+            if len(idx) &lt; 2:
+                continue
+            optimiser.zero_grad()
+            loss_fn(net(X_train[idx]), y_train[idx]).backward()
+            optimiser.step()
+    return net
+
+def accuracy(net):
+    net.eval()
+    with torch.no_grad():
+        return (net(X_val).argmax(dim=1) == y_val).float().mean().item()
+
+print(make_net(nn.BatchNorm1d, depth=1))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Sequential(
+  (0): Linear(in_features=64, out_features=32, bias=False)
+  (1): BatchNorm1d(32, eps=1e-05, momentum=0.1, affine=True, bias=True, track_running_stats=True)
+  (2): ReLU()
+  (3): Linear(in_features=32, out_features=10, bias=True)
+)</pre>
+<p><code>make_net</code> puts the normalisation layer between the linear layer and ReLU, and leaves out the bias when there is one. <code>if len(idx) &lt; 2</code> skips a last batch with a single example, which batch normalisation cannot use.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>versions = {&quot;plain&quot;: (None, False), &quot;plain, He&quot;: (None, True),
+            &quot;batch norm&quot;: (nn.BatchNorm1d, False), &quot;layer norm&quot;: (nn.LayerNorm, False)}
+
+print(&quot;mean validation accuracy of 3 runs&quot;)
+for lr in (0.02, 0.1, 0.5):
+    for name, (norm, he) in versions.items():
+        results = []
+        for seed in range(3):
+            torch.manual_seed(seed)
+            results.append(accuracy(train(make_net(norm, he), lr)))
+        print(f&quot;lr {lr:&lt;5} {name:&lt;11} {sum(results) / 3:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>mean validation accuracy of 3 runs
+lr 0.02  plain       10.1%
+lr 0.02  plain, He   51.2%
+lr 0.02  batch norm  92.7%
+lr 0.02  layer norm  88.5%
+lr 0.1   plain       10.1%
+lr 0.1   plain, He   79.1%
+lr 0.1   batch norm  96.5%
+lr 0.1   layer norm  86.5%
+lr 0.5   plain       11.5%
+lr 0.5   plain, He   21.9%
+lr 0.5   batch norm  93.6%
+lr 0.5   layer norm  19.9%</pre>
+<p>The plain network does not learn at all in ten epochs: 10% is what guessing gives. He starting weights help a great deal, as Topic 3 promised. Batch normalisation does best at all three learning rates, and it is the only version that still works at 0.5.</p>
+<p>The graph shows more learning rates.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-4-learning-rate.svg" alt="Line graph of validation accuracy against learning rate from 0.005 to 1. The network without normalisation stays near 10 percent. With He starting weights it climbs from 19 to 83 percent at 0.2 and then falls to 10. Layer normalisation is between 78 and 90 percent up to 0.1 and then falls. Batch normalisation is above 89 percent everywhere from 0.02 to 1." loading="lazy"><figcaption>What to notice: the blue line is flat over a wide range. With batch normalisation, the choice of learning rate is less dangerous. Layer normalisation starts well too, but fails at large rates here.</figcaption></figure>
+<p>These numbers are for one small dataset and short training. Do not conclude that layer normalisation is worse in general.</p></div><div class="page" hidden><h3>Forgetting eval()</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+net = train(make_net(nn.BatchNorm1d), lr=0.1)
+print(f&quot;evaluation mode, all together: {accuracy(net):.1%}&quot;)
+
+order = y_val.argsort()
+groups = order.split(54)
+
+def grouped_accuracy(net):
+    with torch.no_grad():
+        right = sum((net(X_val[g]).argmax(dim=1) == y_val[g]).sum().item() for g in groups)
+    return right / len(y_val)
+
+print(f&quot;evaluation mode, digit by digit: {grouped_accuracy(net):.1%}&quot;)
+net.train()
+print(f&quot;training mode, digit by digit: {grouped_accuracy(net):.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>evaluation mode, all together: 97.2%
+evaluation mode, digit by digit: 97.2%
+training mode, digit by digit: 12.4%</pre>
+<p><code>argsort</code> puts all the zeros first, then all the ones, and so on. Each group of 54 pictures then holds almost only one digit. In evaluation mode the grouping makes no difference. In training mode, the accuracy falls to about that of guessing. The weights are the same. Every zero is normalised against other zeros, and what makes a zero special is subtracted as "average".</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>layer = nn.BatchNorm1d(3)
+layer(torch.ones(1, 3))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: Expected more than 1 value per channel when training, got input size torch.Size([1, 3])</pre>
+<p>One example has no spread. Either the network should be in evaluation mode, or the last batch of an epoch has one example. In the second case use <code>DataLoader(..., drop_last=True)</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.BatchNorm1d(64)(torch.randn(8, 32))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: running_mean should contain 32 elements not 64</pre>
+<p>The number in the brackets must be the number of features that arrive, here 32.</p>
+<p><code>nn.LayerNorm</code> fails in a similar way if you give it the batch size. It needs the size of the last axis.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Show that γ and β can undo the normalisation.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>layer = nn.BatchNorm1d(3)
+with torch.no_grad():
+    layer.weight.copy_(torch.sqrt(batch.var(dim=0, correction=0) + 1e-5))
+    layer.bias.copy_(batch.mean(dim=0))
+print(layer(batch).detach())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([[ 2.0000, 20.0000,  5.0000],
+        [ 4.0000, 40.0000,  1.0000],
+        [ 6.0000, 60.0000,  9.0000],
+        [ 8.0000, 80.0000,  3.0000]])</pre>
+<p><strong>Practice 2.</strong> What is left of the numbers when a batch has only two examples?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>layer = nn.BatchNorm1d(1)
+for pair in ([3.0, 10.0], [3.0, 1000.0], [-50.0, -49.0]):
+    print(pair, &quot;-&gt;&quot;, layer(torch.tensor(pair).reshape(2, 1)).detach().flatten().round(decimals=3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[3.0, 10.0] -&gt; tensor([-1.,  1.])
+[3.0, 1000.0] -&gt; tensor([-1.,  1.])
+[-50.0, -49.0] -&gt; tensor([-1.,  1.])</pre>
+<p><strong>Practice 3.</strong> Is the answer for one example influenced by its neighbours?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+me = torch.randn(1, 4)
+friends_a, friends_b = torch.randn(7, 4), torch.randn(7, 4) + 3
+for layer in (nn.BatchNorm1d(4), nn.LayerNorm(4)):
+    first = layer(torch.cat([me, friends_a]))[0]
+    second = layer(torch.cat([me, friends_b]))[0]
+    print(type(layer).__name__, &quot;same answer:&quot;, torch.allclose(first, second))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>BatchNorm1d same answer: False
+LayerNorm same answer: True</pre>
+<p><strong>Practice 4.</strong> Does depth matter? Compare 2, 6 and 12 hidden layers at a learning rate of 0.1.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for depth in (2, 6, 12):
+    row = []
+    for name, (norm, he) in versions.items():
+        torch.manual_seed(0)
+        row.append(f&quot;{name} {accuracy(train(make_net(norm, he, depth=depth), 0.1)):.0%}&quot;)
+    print(depth, &quot;layers:&quot;, &quot; | &quot;.join(row))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>2 layers: plain 84% | plain, He 90% | batch norm 97% | layer norm 97%
+6 layers: plain 10% | plain, He 56% | batch norm 97% | layer norm 81%
+12 layers: plain 10% | plain, He 52% | batch norm 91% | layer norm 29%</pre>
+<p>With two hidden layers, every version learns. The deeper the network, the more the versions differ, and with twelve layers only batch normalisation still does well here. This is one run for each case, so small differences mean nothing.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting <code>eval()</code></b><p>In training mode, a batch normalisation layer uses the current batch and changes its running averages, even inside <code>torch.no_grad()</code>. Call <code>net.eval()</code> before validation and <code>net.train()</code> before you go on training.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using batch normalisation with tiny batches</b><p>With 2 or 4 examples the mean is mostly chance. Use layer or group normalisation, or a larger batch.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mixing up the two axes</b><p>Batch normalisation: one mean for each feature, down the column. Layer normalisation: one mean for each example, along the row.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Saving only the parameters</b><p>The running averages are buffers, not parameters. Save <code>net.state_dict()</code>, which holds both, and not a list made from <code>net.parameters()</code>.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>One formula, two groups</b><p>Subtract a mean, divide by a standard deviation, then scale by γ and shift by β. Batch normalisation takes the mean over the batch. Layer normalisation takes it over the features of one example.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Two modes</b><p>Batch normalisation uses the batch in training and stored running averages in use. Layer normalisation always does the same.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>What you gain</b><p>Deep networks train more easily, and a wider range of learning rates works.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>What to watch</b><p>Batch normalisation needs batches that are large enough and mixed, and a correct switch between <code>train()</code> and <code>eval()</code>.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>One feature has the values 1, 3, 5 and 7 in a batch. Normalise the value 7 with batch normalisation (γ = 1, β = 0, ignore ε).</em> (3 marks)</li>
+</ol></summary><p> The mean is 4. The variance is (9 + 1 + 1 + 9) / 4 = 5, and the standard deviation is 2.236. The result is (7 − 4) / 2.236 = 1.342.</p>
+<ol start="2">
+<li><em>Why does batch normalisation have the parameters γ and β?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> A mean of 0 and a variance of 1 are not always best for the next step. With γ and β the network can learn another scale and mean, and could even undo the normalisation.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Why can the linear layer before batch normalisation do without a bias?</em> (2 marks)</li>
+</ol></summary><p> The bias adds the same number to every example, so it is removed again when the batch mean is subtracted. The shift β takes over its task.</p>
+<ol start="4">
+<li><em>A running mean is 2, the batch mean is 6 and <code>momentum</code> is 0.1. What is the new running mean?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> 0.9 × 2 + 0.1 × 6 = 2.4.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Explain the difference between batch normalisation in training mode and in evaluation mode. Why is it needed, and what happens if someone forgets to switch?</em> (8 marks)</li>
+</ol></summary><p> In training mode the layer uses the mean and variance of the current batch for each feature, and moves its running averages towards them. In evaluation mode it uses the stored running averages and does not change them. This is needed because a network in use may receive one example at a time, for which no useful variance exists, and because the answer for one example should not depend on the others. If the switch to evaluation mode is forgotten, a single example causes an error. A larger batch gives answers that depend on its mix. If all the examples are of one class, the features that mark this class are subtracted as part of the mean, and the accuracy can fall to the level of guessing. The running averages are also changed by the new data. No error message warns about this.</p>
+<ol start="6">
+<li><em>A team trains a network on large scans and can fit only 2 into memory at once. Compare batch and layer normalisation for this case, and recommend one.</em> (8 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Batch normalisation estimates the mean and variance of each feature from the batch. With 2 examples the estimates are very poor. In the extreme case of one value for each example, the normalised values are always −1 and 1, whatever the real distance was. The running averages then also come from unstable values, so training and use do not match. Layer normalisation computes its statistics from the features of a single scan. It does not depend on the batch size and does the same in training and in use. Its cost is that information about the overall level of one example is lost, and with large batches of pictures it may give a higher error. For batches of 2 I recommend layer normalisation, or group normalisation, which was designed for pictures with small batches. The choice should be checked with several runs on a validation set.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What spread does a normalisation layer aim for before its learned scale is used?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A variance equal to the batch size&quot;, &quot;A variance of 1&quot;, &quot;A variance of 0&quot;, &quot;A variance of \u03b5&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The values are divided by their standard deviation.&quot;, &quot;w&quot;: [&quot;The batch size does not set the spread.&quot;, &quot;&quot;, &quot;Then all values would be equal.&quot;, &quot;\u03b5 only protects the division.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which two parts of the layer are changed by gradient descent?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The running mean and running variance&quot;, &quot;The batch mean and the batch variance&quot;, &quot;The \u03b5 and the setting called momentum&quot;, &quot;The scale \u03b3 and the shift \u03b2&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;\u03b3 and \u03b2 are ordinary parameters.&quot;, &quot;w&quot;: [&quot;These are stored averages, not trained.&quot;, &quot;These are computed from the data each time.&quot;, &quot;These are fixed settings.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A sentence model must work for one sentence at a time. Which layer fits without any stored averages?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Layer normalisation&quot;, &quot;Dropout&quot;, &quot;Softmax&quot;, &quot;Batch normalisation&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Layer normalisation uses only the features of the example.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is regularisation, not normalisation.&quot;, &quot;This turns scores into probabilities.&quot;, &quot;It needs running averages for a single example.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does `net.eval()` change in a batch normalisation layer?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It trains on the validation data&quot;, &quot;It removes the learned scale&quot;, &quot;It uses the stored averages&quot;, &quot;It resets the stored averages&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;In evaluation mode the statistics of the current batch are ignored.&quot;, &quot;w&quot;: [&quot;`eval()` does not train.&quot;, &quot;\u03b3 and \u03b2 stay in use.&quot;, &quot;&quot;, &quot;Nothing is reset.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which problem do normalisation layers mainly address?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Files that are too large for the memory&quot;, &quot;Values inside a network that drift in size&quot;, &quot;Examples that appear twice in the data&quot;, &quot;Labels in the data that are wrong&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The layer moves the values back to a steady mean and spread at every step.&quot;, &quot;w&quot;: [&quot;The layer does not make files smaller.&quot;, &quot;&quot;, &quot;That is a question of cleaning the data.&quot;, &quot;Normalisation cannot correct labels.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;The values 0, 0, 0 and 4 of one feature form a batch. What does the 4 become, ignoring \u03b5?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;1.73&quot;, &quot;4&quot;, &quot;3&quot;, &quot;1&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Mean 1, variance (1 + 1 + 1 + 9) / 4 = 3, and 3 / \u221a3 = 1.73.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the value that came in.&quot;, &quot;This only subtracts the mean, 1.&quot;, &quot;This divides 3 by the variance, 3.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The running mean starts at 0, and every batch has mean 10. With PyTorch&#x27;s default, what is it after two batches?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;10.0&quot;, &quot;2.0&quot;, &quot;1.0&quot;, &quot;1.9&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;First 0.1 \u00d7 10 = 1, then 0.9 \u00d7 1 + 1 = 1.9.&quot;, &quot;w&quot;: [&quot;The running mean needs many batches to come close.&quot;, &quot;The old value is multiplied by 0.9 before the new part is added.&quot;, &quot;This is the value after one batch.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is batch normalisation called \&quot;less dangerous\&quot; for the choice of learning rate?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Good results appear only at the smallest rates&quot;, &quot;The learning rate no longer affects the weights&quot;, &quot;Good results appear over a wider range of rates&quot;, &quot;The learning rate is chosen by the layer itself&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;In our experiment the accuracy stayed high from 0.02 to 1.&quot;, &quot;w&quot;: [&quot;In the lesson the large rates worked as well.&quot;, &quot;Every step still uses it.&quot;, &quot;&quot;, &quot;The layer has no such function.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What information can layer normalisation destroy?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The order of the examples in the batch&quot;, &quot;The label that belongs to the example&quot;, &quot;The overall level of one example&quot;, &quot;The difference between two features&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Two examples that differ only by a constant factor become equal.&quot;, &quot;w&quot;: [&quot;The order is not changed.&quot;, &quot;Labels do not pass through the layer.&quot;, &quot;&quot;, &quot;Differences between features are kept, only rescaled.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A model gives a patient a different risk score depending on who else is in the batch. What should you check first?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Whether softmax was used&quot;, &quot;Whether the weights are large&quot;, &quot;Whether Adam was used&quot;, &quot;Whether eval() was called&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Batch normalisation in training mode mixes information between examples.&quot;, &quot;w&quot;: [&quot;Softmax works on one row alone.&quot;, &quot;Large weights alone do not link two patients.&quot;, &quot;The optimiser plays no part in prediction.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which pair of facts explains why batches of 1 fail in batch normalisation during training?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The mean equals the value, and the variance is 0&quot;, &quot;The mean equals the value, and the variance is 1&quot;, &quot;The mean is unknown, and the variance is infinite&quot;, &quot;The mean is 0, and the variance equals the value&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Every value minus its mean is 0, so nothing about the example would be left.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;One number has no spread.&quot;, &quot;Both can be computed, but they are useless.&quot;, &quot;The mean of one number is that number.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A feature is 0 in half of a large batch and 10 in the other half. After training with \u03b3 = 2 and \u03b2 = \u22121, which two values leave the layer?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;\u22121 and 19&quot;, &quot;\u22123 and 1&quot;, &quot;\u22124 and 0&quot;, &quot;\u22122 and 2&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Mean 5, standard deviation 5: \u22121 and 1. Then 2 \u00d7 (\u22121) \u2212 1 = \u22123 and 2 \u00d7 1 \u2212 1 = 1.&quot;, &quot;w&quot;: [&quot;This uses the raw values 0 and 10 without normalising.&quot;, &quot;&quot;, &quot;This is 2 \u00d7 (x\u0302 \u2212 1). The shift comes after the scale.&quot;, &quot;The shift of \u22121 is missing.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does the batch size graph show for this experiment?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Both layers reach their best result with a batch of 2&quot;, &quot;Layer normalisation gives the same result in every run&quot;, &quot;The order of the two layers changes with the batch size&quot;, &quot;Batch normalisation is the better layer at every size&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Layer normalisation leads at 2, the two are level at 4, and batch normalisation leads from 8 on.&quot;, &quot;w&quot;: [&quot;Both are at their worst there.&quot;, &quot;Its crosses lie far apart.&quot;, &quot;&quot;, &quot;At a batch of 2 it is far worse.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A network without normalisation fails with six layers, but works when He starting weights are used. What does this tell you?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Good starting weights solve part of the same problem&quot;, &quot;He starting weights include batch statistics&quot;, &quot;The six layers were too few for this problem&quot;, &quot;Normalisation layers are never of any use&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Both aim at signals of a steady size. Starting weights act once, normalisation at every step.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;They depend only on the sizes of the layers.&quot;, &quot;The same number of layers worked with He weights.&quot;, &quot;They did better still in the same experiment.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;During fine adjustments with batches of 2, a colleague keeps the batch normalisation layers in evaluation mode. What is the benefit?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The gradients of all the other layers become zero&quot;, &quot;Poor statistics from tiny batches are not used&quot;, &quot;The scale and shift can no longer be trained&quot;, &quot;The batch size grows to that of the first training&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The layer goes on using the running averages from the earlier training with larger batches.&quot;, &quot;w&quot;: [&quot;Evaluation mode does not stop gradients.&quot;, &quot;&quot;, &quot;Evaluation mode does not freeze \u03b3 and \u03b2.&quot;, &quot;The batch size stays 2.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S451</b> Ioffe and Szegedy, "Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift", arXiv 1502.03167, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1502.03167">Open the source</a></li><li><b>S452</b> Ba, Kiros and Hinton, "Layer Normalization", arXiv 1607.06450, 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1607.06450">Open the source</a></li><li><b>S453</b> <em>Dive into Deep Learning</em>, section 7.3, Normalization Layers. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_convolutional-modern/batch-norm.html">Open the source</a></li><li><b>S454</b> Santurkar, Tsipras, Ilyas and Madry, "How Does Batch Normalization Help Optimization?", arXiv 1805.11604, 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1805.11604">Open the source</a></li><li><b>S455</b> Wu and He, "Group Normalization", arXiv 1803.08494, 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1803.08494">Open the source</a></li><li><b>S456</b> PyTorch 2.16, documentation text of torch.nn.BatchNorm1d (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.BatchNorm1d.html">Open the source</a></li><li><b>S457</b> PyTorch 2.16, documentation text of torch.nn.LayerNorm (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.LayerNorm.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

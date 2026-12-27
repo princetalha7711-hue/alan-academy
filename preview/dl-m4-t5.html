@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Data augmentation · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m4-t5"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>explain why changed copies of the training data can improve a network</li>
+<li>decide whether a change is safe for a given task</li>
+<li>apply random changes with <code>torchvision</code>, to each picture separately and only in training</li>
+<li>measure whether a change really helps, and on which data</li>
+<li>work out a mixup example by hand and write mixup in a few lines</li>
+</ul>
+<p><strong>What you need first:</strong> Module 3 (data loaders, the training loop) and Topics 1 and 2 of this module (overfitting, regularisation, label smoothing).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>The best cure for overfitting is more data. But new data cost money and time. A doctor must label each scan, and a rare illness stays rare.</p>
+<p>There is a cheaper step. You know things about your task that the network does not know. A cat that is moved a little to the left is still a cat. So move the picture a little, keep the label "cat", and you have another training example. This is <strong>data augmentation</strong>.</p>
+<p><strong>An everyday comparison.</strong> A child learns the word "cup" with one red cup. You show the same cup from the side, from further away and in poor light. It is still one cup, but the child learns what does <em>not</em> matter: the side, the distance and the light.</p>
+<p><strong>Where the comparison stops being true.</strong> The child has seen thousands of other things and will notice if you show something silly. A network believes every label you give it. If you turn a 6 upside down and still call it "6", the network learns a false fact.</p>
+<p>So two questions run through this topic. Does the label stay true after the change? And will the network meet such changes in real use?</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Data augmentation</b><p><strong>Data augmentation</strong> means training on changed copies of the training examples. The changes are chosen so that the correct label of each changed copy is known.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Label-preserving change</b><p>A change is <strong>label-preserving</strong> for a task if the correct label after the change is the same as before.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Mixup</b><p><strong>Mixup</strong> makes a training example from two others: a weighted average of their inputs, with the same weighted average of their one-hot labels.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Mixup</b><p><strong>x̃ = λ · xᵢ + (1 − λ) · xⱼ</strong></p>
+<p><strong>ỹ = λ · yᵢ + (1 − λ) · yⱼ</strong></p>
+<ul>
+<li>xᵢ, xⱼ: the inputs of two training examples, for example two pictures</li>
+<li>yᵢ, yⱼ: their labels in one-hot form</li>
+<li>λ (lambda): a random share between 0 and 1, drawn from a Beta distribution with the setting α</li>
+<li>x̃, ỹ: the new input and the new label</li>
+</ul></div>
+<p>The mixup formula is from Zhang and others, 2017 <span class="src">[S461]</span>. "Safe" in this topic is a short word for label-preserving. A widely read survey also describes safety in this way, as the chance that the label survives the change <span class="src">[S462]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Making more from what you have</h3>
+<p>For pictures, the usual changes are:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Change</th>
+<th>What the network learns to ignore</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Move (shift) or cut out a part (crop)</td>
+<td>the exact position</td>
+</tr>
+<tr>
+<td>Turn by a few degrees</td>
+<td>a camera held at a slight angle</td>
+</tr>
+<tr>
+<td>Mirror left and right</td>
+<td>the side from which something is seen</td>
+</tr>
+<tr>
+<td>Make lighter, darker or change the colours</td>
+<td>the light and the camera</td>
+</tr>
+<tr>
+<td>Make larger or smaller</td>
+<td>the distance</td>
+</tr>
+<tr>
+<td>Add a little noise</td>
+<td>a grainy sensor</td>
+</tr>
+</tbody>
+</table></div>
+<p>Cutting out random parts and mirroring make the network rely less on where an object stands, and changing the colours makes it rely less on colour <span class="src">[S464]</span>.</p>
+<p><strong>Fresh changes in every epoch.</strong> You could store ten changed copies of each picture. It is better to change each picture at random <strong>at the moment when it is loaded</strong>. Then a picture looks a little different in every epoch, and the disk holds only the originals. After 50 epochs the network has seen up to 50 versions of each picture.</p>
+<p><strong>Only in training.</strong> Validation and test data stay as they are. They must show how the network does on real data. A random change would also give a different result every time <span class="src">[S464]</span>.</p>
+<p><strong>It is a kind of regularisation.</strong> The training task becomes harder, because the network can no longer memorise exact pixels. The training loss is then often <strong>higher</strong> than without augmentation. That is not a fault. Compare validation results, not training losses.</p>
+<p><strong>What it cannot do.</strong> Ten turned copies of one cat are not ten cats. If the training data contain no black cats, turning the pictures does not create one. No augmentation makes up for data that are very poor in variety compared with what comes later <span class="src">[S462]</span>.</p></div><div class="page" hidden><h3>Safe and unsafe changes</h3>
+<p>The same change can be safe for one task and unsafe for another. Look at a real handwritten 6.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-5-safe.svg" alt="Six versions of one handwritten 6. The original, a copy moved by one pixel, a copy turned by 10 degrees and a copy with a little noise all look like a 6 and are marked safe. The mirrored copy is marked unsafe because it is no digit. The copy turned by 180 degrees is marked unsafe because it looks like a 9." loading="lazy"><figcaption>What to notice: all six come from the same numbers. The two in orange would teach the network something false if they kept the label 6.</figcaption></figure>
+<p>Turning and mirroring are usually harmless for cats and dogs, but not for telling 6 from 9 <span class="src">[S462]</span>. For digits, small turns of up to about <strong>20</strong> degrees may help. With larger angles the label is no longer safe <span class="src">[S462]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Safe</th>
+<th>Unsafe</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cats and dogs</td>
+<td>mirror left and right, small turns, light</td>
+<td>cutting so much away that the animal is gone</td>
+</tr>
+<tr>
+<td>Handwritten digits</td>
+<td>small moves, small turns</td>
+<td>mirroring, half turns</td>
+</tr>
+<tr>
+<td>Is this fruit ripe?</td>
+<td>mirroring, turning</td>
+<td>changing the colours</td>
+</tr>
+<tr>
+<td>Which hand is on this X-ray?</td>
+<td>small turns, light</td>
+<td>mirroring: a left hand becomes a right hand</td>
+</tr>
+<tr>
+<td>Cells under a microscope</td>
+<td>turning by any angle, mirroring</td>
+<td>strong blur that hides the cell wall</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Three questions before you use a change</b><ol>
+<li>Would an expert still give the <strong>same label</strong>?</li>
+<li>Can such an example <strong>appear in real use</strong>?</li>
+<li>Does the validation result <strong>improve</strong> over several runs?</li>
+</ol></div>
+<p>Question 2 matters more than many people think. Our own experiment shows it. We train a small network on only 100 digits and test it on two sets: new digits that are centred like the training digits, and the same new digits moved by up to one pixel.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-5-results.svg" alt="Bar chart with two bars for each kind of change. With no change: 89 percent on centred pictures and 37 on moved ones. Small turn: 89 and 37. Small move: 82 and 69. Mirror: 85 and 36. Any turn: 57 and 23." loading="lazy"><figcaption>What to notice: training with small moves raises the accuracy on moved pictures from 37% to 69%, and costs about seven points on centred ones. The unsafe changes, on the right, bring nothing in return for the loss.</figcaption></figure>
+<p>Three lessons follow:</p>
+<ul>
+<li><strong>Augmentation teaches exactly what you put in.</strong> Moving helps against moves. Small turns do nothing against moves.</li>
+<li><strong>There can be a price.</strong> The task is harder, so it needs longer training. With 100 epochs instead of 60 the same network reached 87% and 76% (mean of five runs, with the program behind the graph). But if all future pictures are perfectly centred, moving them in training is wasted effort.</li>
+<li><strong>Unsafe changes do harm.</strong> Mirroring cost about four points on centred pictures, and turning by any angle cost 32.</li>
+</ul></div><div class="page" hidden><h3>Mixup</h3>
+<p>All the changes above need knowledge about the task. <strong>Mixup</strong> does not. It lays two examples on top of each other and mixes the labels in the same way.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-5-mixup.svg" alt="Five pictures that go from a 3 to an 8. At lambda 1 the picture is a clear 3 with the label 100 percent 3. At 0.75 the 3 is stronger, with 75 percent 3 and 25 percent 8. At 0.5 both are equally strong. At 0.25 the 8 is stronger. At 0 it is a clear 8." loading="lazy"><figcaption>What to notice: the label changes in step with the picture. At λ = 0.75 it says "75% a 3, 25% an 8".</figcaption></figure>
+<p><strong>By hand.</strong> Take a tiny "picture" with three pixels. The first is (8, 0, 4) with the label "cat" = (1, 0). The second is (0, 4, 4) with the label "dog" = (0, 1). Let λ = 0.75.</p>
+<ul>
+<li>New input: 0.75 × (8, 0, 4) + 0.25 × (0, 4, 4) = (6, 0, 3) + (0, 1, 1) = <strong>(6, 1, 4)</strong></li>
+<li>New label: 0.75 × (1, 0) + 0.25 × (0, 1) = <strong>(0.75, 0.25)</strong></li>
+</ul>
+<p><strong>Where λ comes from.</strong> It is drawn at random from a <strong>Beta distribution</strong>, a source of random numbers between 0 and 1 whose shape is set by α. In mixup both of its parameters are the same α.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-5-beta.svg" alt="Three histograms of lambda. With alpha 0.2, most draws are close to 0 or 1, about 34 percent in each outer tenth. With alpha 1, all values are equally likely. With alpha 5, most draws lie around 0.5." loading="lazy"><figcaption>What to notice: a small α gives mostly almost pure examples. A large α gives mostly half-and-half mixtures.</figcaption></figure>
+<p>On a very large picture dataset the authors used α between <strong>0.1 and 0.4</strong>, and they report that large values led to underfitting. On a smaller one they used α = <strong>1</strong> <span class="src">[S461]</span>. As α goes to 0, mixup turns into ordinary training.</p>
+<p><strong>Why does such an odd picture help?</strong> The network is asked to change its answer gradually between two examples, instead of jumping from "surely a 3" to "surely an 8". This works against overconfidence, much like label smoothing in Topic 2. It also makes it harder to memorise single examples. The authors found that networks with mixup memorise fewer <strong>wrong labels</strong> <span class="src">[S461]</span>. You will see that effect in the code.</p>
+<p><strong>In practice</strong> one batch is enough. Mix it with a shuffled copy of itself <span class="src">[S461]</span>.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: counting versions</b><p>A shop has 200 product pictures. Each may be mirrored or not (2 ways) and moved to one of 9 positions. That gives 2 × 9 = <strong>18</strong> versions of each picture, 3,600 in all. But there are still only 200 products. Eighteen versions teach far less than eighteen new products would.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: one change, two tasks</b><p>A photo of a street is mirrored. For the task "is there a car?" the change is safe. For the task "does the car drive on the left?" it turns every correct label into a wrong one. The picture is the same. Only the question has changed.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: mixup with three classes</b><p>Example A has the label (1, 0, 0), example B the label (0, 0, 1), and λ = 0.9. The new label is (0.9, 0, 0.1). If A and B belong to the same class, the label stays pure, whatever λ is.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: a factory camera</b><p>A factory trains a network on photos of faultless and damaged bottles, all taken in the morning. After the summer the light is weaker and the error rate goes up. The team adds random changes of brightness in training. It measures on photos from the evening as well as the morning, because the morning photos alone could not show the gain.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: mirrored X-rays</b><p>CheXNet, a network that looks for pneumonia, was trained with chest X-rays that were mirrored left and right at random <span class="src">[S465]</span>. In a mirrored picture the heart seems to be on the other side. That may be acceptable for "is there pneumonia?". It would be a serious mistake for a question about which side of the body is affected.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: speech recognition</b><p>Augmentation is not only for pictures. SpecAugment changes the sound features that enter a speech network. On a well-known set of read books, the share of wrong words was <strong>6.8%</strong>, against 7.5% for the best earlier system of another kind <span class="src">[S463]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: very few cases of fraud</b><p>Fraud is rare, so there are few examples of it. SMOTE is an old and simple method that makes artificial examples of the rare class in a table. Together with using fewer examples of the common class, it gave better classifiers in its paper than the second step alone <span class="src">[S466]</span>. The artificial rows belong in the training set only.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: privacy and rare illnesses</b><p>Medical picture collections are often small, because some illnesses are rare, patients' data are protected and experts must do the labelling. This makes augmentation especially interesting there <span class="src">[S462]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 and torchvision 0.29 on a CPU. Install torchvision with <code>pip install torchvision</code>.</p></div><div class="page" hidden><h3>Random changes with torchvision</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+from torch import nn
+from torchvision.transforms import v2
+
+picture = torch.arange(9.0).reshape(1, 3, 3)
+print(&quot;original\n&quot;, picture[0])
+print(&quot;mirrored\n&quot;, v2.RandomHorizontalFlip(p=1.0)(picture)[0])
+
+flip = v2.RandomHorizontalFlip(p=0.5)
+torch.manual_seed(0)
+print(&quot;mirrored?&quot;, [not torch.equal(flip(picture), picture) for _ in range(8)])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>original
+ tensor([[0., 1., 2.],
+        [3., 4., 5.],
+        [6., 7., 8.]])
+mirrored
+ tensor([[2., 1., 0.],
+        [5., 4., 3.],
+        [8., 7., 6.]])
+mirrored? [True, False, True, True, True, False, True, False]</pre>
+<ul>
+<li>A picture for torchvision has the shape (channels, rows, columns). A grey picture has 1 channel.</li>
+<li><code>p</code> is the probability of the change. With <code>p=1.0</code> it always happens.</li>
+<li>The transform is random: the same line gives a different result from call to call.</li>
+</ul>
+<p><strong>The settings of the most useful transforms</strong> <span class="src">[S467]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Transform</th>
+<th>Setting</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>RandomHorizontalFlip</code></td>
+<td><code>p</code>: probability of mirroring</td>
+<td><code>0.5</code></td>
+<td>0: never, 1: always</td>
+</tr>
+<tr>
+<td><code>RandomRotation</code></td>
+<td><code>degrees</code>: 10 means between −10 and 10</td>
+<td>must be given</td>
+<td>Larger: stronger turns, more danger for the label</td>
+</tr>
+<tr>
+<td></td>
+<td><code>interpolation</code>: how new pixels are computed</td>
+<td>nearest</td>
+<td><code>BILINEAR</code> is smoother</td>
+</tr>
+<tr>
+<td></td>
+<td><code>fill</code>: value for the empty corners</td>
+<td><code>0</code></td>
+<td>Use the colour of the background</td>
+</tr>
+<tr>
+<td><code>RandomCrop</code></td>
+<td><code>size</code>: rows and columns to keep</td>
+<td>must be given</td>
+<td>Smaller: more is cut away</td>
+</tr>
+<tr>
+<td></td>
+<td><code>padding</code>: border added first</td>
+<td>none</td>
+<td>With it, a crop of full size becomes a small move</td>
+</tr>
+<tr>
+<td><code>RandomAffine</code></td>
+<td><code>degrees</code>, <code>translate</code>, <code>scale</code>, <code>shear</code></td>
+<td>only <code>degrees</code> must be given</td>
+<td>Turning, moving, resizing and slanting in one step</td>
+</tr>
+</tbody>
+</table></div>
+<p>What does <code>degrees</code> change? We turn real digits by growing angles and measure how far the pixels move away from the original.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+
+digits = load_digits()
+X = torch.tensor(digits.images / 16, dtype=torch.float32).unsqueeze(1)
+y = torch.tensor(digits.target)
+smooth = v2.InterpolationMode.BILINEAR
+
+torch.manual_seed(0)
+for degrees in (0, 5, 10, 45, 180):
+    turn = v2.RandomRotation(degrees, interpolation=smooth)
+    difference = torch.stack([(turn(p) - p).abs().mean() for p in X[:200]]).mean()
+    print(f&quot;degrees={degrees:&lt;3} average change of a pixel: {difference:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>degrees=0   average change of a pixel: 0.000
+degrees=5   average change of a pixel: 0.025
+degrees=10  average change of a pixel: 0.050
+degrees=45  average change of a pixel: 0.170
+degrees=180 average change of a pixel: 0.271</pre>
+<p><code>unsqueeze(1)</code> adds the channel axis, so the shape is (1797, 1, 8, 8).</p></div><div class="page" hidden><h3>One random choice for each picture</h3>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>A batch gets one random choice</b><p>If you give a whole batch to a torchvision transform, the random choice is made <strong>once</strong> and used for every picture. Change each picture separately, for example inside the dataset.</p></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+batch = picture.repeat(6, 1, 1, 1)
+together = flip(batch)
+separate = torch.stack([flip(p) for p in batch])
+changed = lambda t: [not torch.equal(p, picture) for p in t]
+print(&quot;whole batch:&quot;, changed(together))
+print(&quot;one by one: &quot;, changed(separate))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>whole batch: [True, True, True, True, True, True]
+one by one:  [False, True, True, True, False, True]</pre>
+<p>The clean solution is a dataset that changes a picture when it is asked for it:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from torch.utils.data import Dataset, DataLoader
+
+class PictureData(Dataset):
+    def __init__(self, X, y, transform=None):
+        self.X, self.y, self.transform = X, y, transform
+
+    def __len__(self):
+        return len(self.X)
+
+    def __getitem__(self, i):
+        x = self.X[i]
+        if self.transform is not None:
+            x = self.transform(x)
+        return x, self.y[i]
+
+X_train, X_rest, y_train, y_rest = train_test_split(X, y, train_size=100, random_state=0, stratify=y)
+X_val, X_spare, y_val, y_spare = train_test_split(X_rest, y_rest, test_size=0.5, random_state=0, stratify=y_rest)
+
+small_turn = v2.RandomRotation(10, interpolation=smooth)
+train_data = PictureData(X_train, y_train, transform=small_turn)
+val_data = PictureData(X_val, y_val)
+print(&quot;same picture, asked twice:&quot;, torch.equal(train_data[0][0], train_data[0][0]))
+print(&quot;validation, asked twice:  &quot;, torch.equal(val_data[0][0], val_data[0][0]))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>same picture, asked twice: False
+validation, asked twice:   True</pre>
+<p>The training set gives a new version each time. The validation set has no transform and always gives the same picture.</p></div><div class="page" hidden><h3>Does it help? A fair test</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def fit(data, epochs=60, seed=0, mix=None):
+    torch.manual_seed(seed)
+    net = nn.Sequential(nn.Flatten(), nn.Linear(64, 64), nn.ReLU(), nn.Linear(64, 10))
+    optimiser = torch.optim.Adam(net.parameters(), lr=0.003)
+    loss_fn = nn.CrossEntropyLoss()
+    for _ in range(epochs):
+        for xb, yb in DataLoader(data, batch_size=25, shuffle=True):
+            if mix is not None:
+                xb, yb = mix(xb, yb)
+            optimiser.zero_grad()
+            loss_fn(net(xb), yb).backward()
+            optimiser.step()
+    return net
+
+def accuracy(net, X, y):
+    with torch.no_grad():
+        return (net(X).argmax(dim=1) == y).float().mean().item()
+
+small_move = v2.RandomCrop(8, padding=1)
+torch.manual_seed(9)
+X_moved = torch.stack([small_move(p) for p in X_val])
+
+changes = {&quot;no change&quot;: None, &quot;small turn&quot;: small_turn, &quot;small move&quot;: small_move,
+           &quot;mirror&quot;: v2.RandomHorizontalFlip(0.5), &quot;any turn&quot;: v2.RandomRotation(180, interpolation=smooth)}
+print(&quot;mean of 3 runs   centred  moved&quot;)
+for name, transform in changes.items():
+    nets = [fit(PictureData(X_train, y_train, transform), seed=s) for s in range(3)]
+    centred = sum(accuracy(n, X_val, y_val) for n in nets) / 3
+    moved = sum(accuracy(n, X_moved, y_val) for n in nets) / 3
+    print(f&quot;{name:&lt;16} {centred:.1%}    {moved:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>mean of 3 runs   centred  moved
+no change        88.8%    35.2%
+small turn       88.7%    36.7%
+small move       82.7%    65.9%
+mirror           84.2%    32.9%
+any turn         56.0%    23.5%</pre>
+<p><code>RandomCrop(8, padding=1)</code> adds a border of one pixel and then cuts out 8 × 8 pixels at a random place. The result is a move of at most one pixel in each direction. The numbers differ a little from the graph, which shows five runs.</p></div><div class="page" hidden><h3>Augment after the split, never before</h3>
+<p>Data leakage (Topic 1) has a special form here. If you make copies first and split afterwards, copies of the same picture land on both sides.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+X_copies = torch.cat([torch.stack([small_turn(p) for p in X_train]) for _ in range(10)])
+y_copies = y_train.repeat(10)
+A, B, a, b = train_test_split(X_copies, y_copies, test_size=0.2, random_state=0)
+net = fit(PictureData(A, a), epochs=15)
+print(f&quot;validation on copies: {accuracy(net, B, b):.1%}&quot;)
+print(f&quot;really new pictures:  {accuracy(net, X_val, y_val):.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>validation on copies: 100.0%
+really new pictures:  89.6%</pre>
+<p>The first number looks perfect, and it is worthless. The network had already seen turned copies of every validation picture.</p></div><div class="page" hidden><h3>Mixup from scratch</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def mixup(xb, yb, alpha=1.0, classes=10):
+    share = torch.distributions.Beta(alpha, alpha).sample()
+    partner = torch.randperm(len(xb))
+    labels = nn.functional.one_hot(yb, classes).float()
+    x_new = share * xb + (1 - share) * xb[partner]
+    y_new = share * labels + (1 - share) * labels[partner]
+    return x_new, y_new
+
+torch.manual_seed(3)
+x_new, y_new = mixup(X_train[:4], y_train[:4])
+print(&quot;old labels:&quot;, y_train[:4].tolist())
+print(y_new.round(decimals=2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>old labels: [7, 2, 8, 7]
+tensor([[0.0000, 0.0000, 0.3400, 0.0000, 0.0000, 0.0000, 0.0000, 0.6600, 0.0000,
+         0.0000],
+        [0.0000, 0.0000, 0.6600, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.3400,
+         0.0000],
+        [0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.3400, 0.6600,
+         0.0000],
+        [0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 1.0000, 0.0000,
+         0.0000]])</pre>
+<ul>
+<li><code>share</code> is λ. One value is used for the whole batch here.</li>
+<li><code>partner</code> is a random order. Example 0 is mixed with example <code>partner[0]</code>, and so on for the others.</li>
+<li><code>nn.CrossEntropyLoss</code> accepts such labels: a row of probabilities instead of a class number.</li>
+</ul>
+<p>torchvision has the same thing ready: <code>v2.MixUp(alpha=1.0, num_classes=10)</code>. It works on batches only <span class="src">[S467]</span>.</p>
+<p>Now the test that shows its strength. We take 600 digits and replace the labels of one part with random ones, as if a tired person had done the labelling.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>X_big, X_new, y_big, y_new_true = train_test_split(X_rest, y_rest, train_size=600, random_state=1, stratify=y_rest)
+
+for wrong in (0.0, 0.4):
+    torch.manual_seed(5)
+    labels = y_big.clone()
+    chosen = torch.rand(600) &lt; wrong
+    labels[chosen] = torch.randint(0, 10, (int(chosen.sum()),))
+    for name, mix in ((&quot;without mixup&quot;, None), (&quot;with mixup&quot;, mixup)):
+        nets = [fit(PictureData(X_big, labels), epochs=60, seed=s, mix=mix) for s in range(2)]
+        train = sum(accuracy(n, X_big, labels) for n in nets) / 2
+        new = sum(accuracy(n, X_new, y_new_true) for n in nets) / 2
+        print(f&quot;{wrong:.0%} random labels, {name:&lt;13} training {train:.1%}  new digits {new:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0% random labels, without mixup training 100.0%  new digits 97.2%
+0% random labels, with mixup    training 99.3%  new digits 97.4%
+40% random labels, without mixup training 68.5%  new digits 80.4%
+40% random labels, with mixup    training 62.4%  new digits 87.5%</pre>
+<p>With correct labels, mixup makes no real difference here. With 40% random labels it helps clearly. Without mixup, the network fits more of the false labels, so its training accuracy is higher and its result on new digits is lower.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>v2.RandomCrop(10)(X_train[0])  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: Required crop size (10, 10) is larger than input image size (8, 8).</pre>
+<p>The crop is larger than the picture. Add <code>padding</code>, or ask for a smaller size.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>loss_fn = nn.CrossEntropyLoss()
+loss_fn(torch.randn(4, 10), nn.functional.one_hot(torch.tensor([1, 2, 3, 4]), 10))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Expected floating point type for target with class probabilities, got Long</pre>
+<p><code>one_hot</code> gives whole numbers. Labels in the form of probabilities must be decimal numbers: add <code>.float()</code>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Work out the example with λ = 0.75 from above in code.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>a, b = torch.tensor([8.0, 0.0, 4.0]), torch.tensor([0.0, 4.0, 4.0])
+print(0.75 * a + 0.25 * b, 0.75 * torch.tensor([1.0, 0.0]) + 0.25 * torch.tensor([0.0, 1.0]))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([6., 1., 4.]) tensor([0.7500, 0.2500])</pre>
+<p><strong>Practice 2.</strong> How pure are the mixtures for different α? Print the average share of the stronger example.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+for alpha in (0.1, 0.4, 1.0, 10.0):
+    share = torch.distributions.Beta(alpha, alpha).sample((10000,))
+    print(alpha, f&quot;{torch.maximum(share, 1 - share).mean():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.1 0.94
+0.4 0.84
+1.0 0.75
+10.0 0.59</pre>
+<p><strong>Practice 3.</strong> Chain two changes. <code>Compose</code> applies them in order.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+both = v2.Compose([v2.RandomRotation(10, interpolation=smooth), v2.RandomCrop(8, padding=1)])
+net = fit(PictureData(X_train, y_train, both))
+print(f&quot;centred {accuracy(net, X_val, y_val):.1%}, moved {accuracy(net, X_moved, y_val):.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>centred 82.0%, moved 65.4%</pre>
+<p>Compare this with "small move" in the table above. Adding a second change brought nothing here. More changes are not always better.</p>
+<p><strong>Practice 4.</strong> Use changes at prediction time. Show the network several moved versions of each picture and average its probabilities. This is called <strong>test-time augmentation</strong>. It costs one forward pass for each version <span class="src">[S462]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>net = fit(PictureData(X_train, y_train, small_move))
+torch.manual_seed(0)
+with torch.no_grad():
+    versions = [torch.stack([small_move(p) for p in X_val]) for _ in range(10)]
+    average = sum(net(v).softmax(dim=1) for v in versions) / 10
+print(f&quot;one look: {accuracy(net, X_val, y_val):.1%}, average of ten: {(average.argmax(dim=1) == y_val).float().mean():.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>one look: 82.1%, average of ten: 83.6%</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Copying a list of changes from another project</b><p>A list made for animals can ruin digits, traffic signs or X-rays. Look at twenty changed examples and name their labels yourself.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Augmenting the validation or test set at random</b><p>The result then changes from run to run and no longer describes real data.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Making copies before the split</b><p>Copies of one picture land in training and validation. The result looks wonderful and is false.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Worrying about a higher training loss</b><p>With augmentation and mixup the training task is harder. Judge by the validation set.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mixing the inputs but not the labels</b><p>A picture that is half 3 and half 8 with the label "3" is a wrong example. Both parts of the formula belong together.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>What augmentation is</b><p>Training on changed copies whose correct label is known. It works against overfitting and is used only in training.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Safe depends on the task</b><p>A change is safe if an expert would still give the same label. Mirroring is fine for cats and wrong for digits.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>It teaches what you put in</b><p>Choose changes that will appear in real use, and test on data that contain them.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Mixup</b><p>Average two inputs and their labels with the same λ. It needs no knowledge of the task and helps against memorising wrong labels.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>What is a label-preserving change? Give one safe and one unsafe change for handwritten digits.</em> (3 marks)</li>
+</ol></summary><p> A change after which the correct label is still the same. Safe: moving the digit by one pixel. Unsafe: turning it by 180 degrees, because a 6 then looks like a 9.</p>
+<ol start="2">
+<li><em>Why is the test set not changed at random?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> It should show how the network does on real data, and the result should be repeatable. Random changes would alter both.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Two examples have the inputs (10, 2) and (0, 6) and the labels (1, 0) and (0, 1). Apply mixup with λ = 0.5.</em> (3 marks)</li>
+</ol></summary><p> Input: (5, 1) + (0, 3) = (5, 4). Label: (0.5, 0.5).</p>
+<ol start="4">
+<li><em>With augmentation the training loss is higher than without. Is that a problem?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Not by itself. The training examples are harder and different in each epoch, so they cannot be memorised. What counts is the validation result.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A team has 500 photos of skin spots and wants to tell harmless from dangerous ones. Suggest three changes for training, one that you would avoid, and a plan to test them.</em> (8 marks)</li>
+</ol></summary><p> Mirroring and turning by any angle are reasonable, because a spot has no natural top or side. Small changes of brightness copy different lamps and cameras. I would avoid strong changes of colour, because the colour of a spot may matter for the diagnosis. A doctor should look at a sample of changed pictures and confirm the labels. For the test, first split the photos by patient, so that no patient is in two sets. Changes are applied only to the training part, at random in every epoch. Then train the network without changes and with each change, several times with different seeds, and compare the mean and the spread on the same validation set. Also measure recall for the dangerous spots. The best version is measured once on the untouched test set. Finally, note that changed copies do not replace missing groups, such as skin colours that are absent from the photos.</p>
+<ol start="6">
+<li><em>Explain mixup: the formula, the role of α, why it can help, and when it may disappoint.</em> (8 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Mixup makes a new input λxᵢ + (1 − λ)xⱼ and a new label λyᵢ + (1 − λ)yⱼ from two training examples. The share λ is drawn from a Beta distribution with both parameters equal to α. A small α gives values near 0 or 1, so the mixtures are almost pure. With α = 1 every share is equally likely, and with a large α most shares are near one half. The method can help because the network learns to change its answer gradually between examples, is less overconfident and finds it harder to memorise single examples or wrong labels. It may disappoint when the labels are clean and the task is already easy, as in our experiment with correct labels, or when α is too large and the network underfits. It must be compared on a validation set with several runs.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which cheap step gives a network more variety when new photos are too expensive?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Doubling the number of layers&quot;, &quot;Changing the photos you have&quot;, &quot;Removing the photos you doubt&quot;, &quot;Repeating the photos unchanged&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Safe random changes make new versions of existing examples.&quot;, &quot;w&quot;: [&quot;More layers give no more variety in the data.&quot;, &quot;&quot;, &quot;This leaves fewer examples.&quot;, &quot;Exact copies add no variety.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does the letter \u03bb stand for in mixup?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The number of mixed examples&quot;, &quot;The learning rate of the network&quot;, &quot;The share of the first example&quot;, &quot;The size of each training batch&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The second example gets the share 1 \u2212 \u03bb.&quot;, &quot;w&quot;: [&quot;Mixup uses two examples.&quot;, &quot;The learning rate is a separate setting.&quot;, &quot;&quot;, &quot;The batch size is set in the loader.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Who can best judge whether a changed medical scan keeps its label?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A doctor who knows the illness&quot;, &quot;The network after training&quot;, &quot;The program that turned the scan&quot;, &quot;The person who bought the server&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The test is whether an expert would still give the same label.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;It learns from the labels and cannot judge them.&quot;, &quot;A program that turns pictures knows nothing about labels.&quot;, &quot;This needs medical knowledge.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is noise on a digit usually safe when it is weak?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The noise removes the label&quot;, &quot;The network ignores all noise&quot;, &quot;The noise is always the same&quot;, &quot;The digit can still be read&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The correct label is unchanged as long as the digit is recognisable.&quot;, &quot;w&quot;: [&quot;The label stays with the picture.&quot;, &quot;It learns this only through training.&quot;, &quot;It is random.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A torchvision transform gets a batch of 32 pictures in one call. How many random choices are made?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;One for the whole batch&quot;, &quot;One for each pixel&quot;, &quot;One for each picture&quot;, &quot;One for each class&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;All 32 pictures are changed in the same way.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The transform acts on whole pictures.&quot;, &quot;For that you must call it once for each picture.&quot;, &quot;The transform knows nothing about classes.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A tree expert classifies leaves photographed on a table from above. Which change is safe here but not for digits?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Adding very weak noise&quot;, &quot;Turning by any angle&quot;, &quot;Moving by one pixel&quot;, &quot;Making it slightly lighter&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;A leaf on a table has no fixed top, but a 6 turned round looks like a 9.&quot;, &quot;w&quot;: [&quot;This is safe for digits as well.&quot;, &quot;&quot;, &quot;This is safe for digits as well.&quot;, &quot;This is safe for digits as well.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Two pixels with the values 10 and 2 were mixed, in this order, and the result is 8. What was \u03bb?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;0.50&quot;, &quot;0.80&quot;, &quot;0.25&quot;, &quot;0.75&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;0.75 \u00d7 10 + 0.25 \u00d7 2 = 7.5 + 0.5 = 8.&quot;, &quot;w&quot;: [&quot;This would give 6.&quot;, &quot;This is 8 \u00f7 10 and forgets the part of the second pixel.&quot;, &quot;This is the share of the second example. It would give 4.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A loader changes 500 photos at random in each of 30 epochs. How many photos must be stored on the disk?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;15,000&quot;, &quot;530&quot;, &quot;500&quot;, &quot;30&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The change is made when a photo is loaded, so only the originals are stored.&quot;, &quot;w&quot;: [&quot;This is how many changed versions the network sees in all.&quot;, &quot;Photos and epochs are not added.&quot;, &quot;&quot;, &quot;This is the number of epochs.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which result shows that a change is useful?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A larger number of files on the disk&quot;, &quot;A longer time for each epoch of training&quot;, &quot;Better validation results over several runs&quot;, &quot;A lower training loss in the first epoch&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The aim is a better result on unseen, unchanged data.&quot;, &quot;w&quot;: [&quot;The number of files says nothing about quality.&quot;, &quot;More time is a cost, not a benefit.&quot;, &quot;&quot;, &quot;Augmentation often raises the training loss.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does mixup work without knowledge about the task?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It only averages inputs and labels&quot;, &quot;It asks an expert for each new label&quot;, &quot;It uses pairs with equal labels only&quot;, &quot;It looks up the meaning of each class&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;No one has to decide which changes keep the label.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The label follows from the formula.&quot;, &quot;Partners are chosen at random.&quot;, &quot;It treats all classes alike.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;For ripe and unripe tomatoes, a team shifts all colours at random. Accuracy falls. Why?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Colour is ignored by all networks&quot;, &quot;Colour changes need a larger batch&quot;, &quot;Colour changes make files unreadable&quot;, &quot;Colour carries the label in this task&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The change destroys the very sign that separates the classes, so labels become wrong.&quot;, &quot;w&quot;: [&quot;Networks can use colour very well.&quot;, &quot;The batch size is not the problem.&quot;, &quot;The files are still valid pictures.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A team compares \&quot;augmentation, 100 epochs\&quot; with \&quot;no augmentation, 10 epochs\&quot;. Why is the comparison unfair?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Ten epochs are always too many&quot;, &quot;Two things differ at the same time&quot;, &quot;Epochs do not affect the accuracy&quot;, &quot;Augmentation may never use 100 epochs&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The gain could come from longer training alone. Give both versions the same chance.&quot;, &quot;w&quot;: [&quot;Nothing suggests this.&quot;, &quot;&quot;, &quot;They do, often strongly.&quot;, &quot;It often needs longer training.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;With 40% random labels, training accuracy is 68% without mixup and 62% with it, but new digits are read better with it. What explains both?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The network has learned nothing at all&quot;, &quot;The new digits have false labels too&quot;, &quot;The network fits more of the false labels&quot;, &quot;The network fits fewer false labels&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;A lower accuracy on false labels is a good sign. It leaves more room for the true pattern.&quot;, &quot;w&quot;: [&quot;It reads most of the new digits correctly.&quot;, &quot;The new digits were tested with true labels.&quot;, &quot;Then the training accuracy would be higher.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In the six pictures, why is \&quot;mirrored\&quot; unsafe although no other digit appears?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The label 6 would be changed into the label 9&quot;, &quot;The mirrored version has lost half of its pixels&quot;, &quot;The label 6 would be given to a sign that is no 6&quot;, &quot;The mirrored version is an exact copy of the first&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Such signs do not occur in real use, and the network would learn something false about the 6.&quot;, &quot;w&quot;: [&quot;The label is not changed. That is the problem.&quot;, &quot;Mirroring keeps every pixel.&quot;, &quot;&quot;, &quot;It differs clearly from the original.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The label (0.5, 0.5) is used for a half-and-half mixture. What is the smallest cross-entropy loss the network can reach on it, in natural logarithms?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;About 0.69&quot;, &quot;About 1.39&quot;, &quot;Exactly 0&quot;, &quot;About 0.35&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The best answer is (0.5, 0.5), with the loss \u2212ln 0.5 = 0.69. So a higher training loss is normal with mixup.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the loss when the right class gets a probability of 0.25.&quot;, &quot;A loss of 0 is possible only for a pure label.&quot;, &quot;This counts only one of the two classes.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S461</b> Zhang, Cisse, Dauphin and Lopez-Paz, "mixup: Beyond Empirical Risk Minimization", arXiv 1710.09412, 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1710.09412">Open the source</a></li><li><b>S462</b> Shorten and Khoshgoftaar, "A survey on Image Data Augmentation for Deep Learning", Journal of Big Data, 2019. <a target="_blank" rel="noopener" href="https://link.springer.com/article/10.1186/s40537-019-0197-0">Open the source</a></li><li><b>S463</b> Park and others, "SpecAugment", arXiv 1904.08779, 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1904.08779">Open the source</a></li><li><b>S464</b> <em>Dive into Deep Learning</em>, section 20.1, Image Augmentation. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_computer-vision/image-augmentation.html">Open the source</a></li><li><b>S465</b> Rajpurkar and others, "CheXNet", arXiv 1711.05225, 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1711.05225">Open the source</a></li><li><b>S466</b> Chawla, Bowyer, Hall and Kegelmeyer, "SMOTE: Synthetic Minority Over-sampling Technique", Journal of Artificial Intelligence Research 16, 2002 (arXiv copy 1106.1813). <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1106.1813">Open the source</a></li><li><b>S467</b> torchvision 0.29, documentation text of transforms.v2 (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/vision/stable/transforms.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

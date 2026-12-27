@@ -62,3 +62,10 @@ Next check of versions and links: 27 June 2027.
 **Most worth a look:** Module 1, lesson 2 (level and pace for a beginner) and the three projects of Module 1.
 
 **Still open:** the data files of the six projects were not opened, only their pages; some papers were read as abstracts only; no real student has tried the lessons. Next check: 27 June 2027.
+
+## Deep Learning, Section 2 (Modules 3 and 4): reviewed, council has not voted, owner has not reviewed yet
+27 December 2026. Two separate reviewers (agents, not people) repaired 57 problems. Details: `course/deep/section-2/module-3/review.md` and `module-4/review.md`.
+
+**Decide:** the gas sensor data in Module 4, project 2, says both "CC BY 4.0" and "research only" on its page. Students are told to follow the stricter rule. If the course is ever sold, ask the authors of the data or use another data set.
+
+**Still open:** the data files of the projects were not opened, only their pages. The authors of source S462 are not confirmed. Next check: 27 June 2027.

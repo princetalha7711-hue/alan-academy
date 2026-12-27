@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Models and the training loop · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m3-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>build a network as an <code>nn.Module</code> and count its parameters</li>
+<li>write the five steps of training from memory, and say what breaks if one is missing</li>
+<li>switch between training mode and evaluation mode at the right moments</li>
+<li>save a trained network and load it again, safely</li>
+<li>write a training script that works for more than one dataset</li>
+</ul>
+<p><strong>What you need first:</strong> Topics 1 and 2, and Module 2, Topic 5 (the training loop from scratch).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>You already know every part of training: forward pass, loss, gradients, update. In Module 2 you wrote all of it yourself. In PyTorch, ready-made parts do the routine work:</p>
+<ul>
+<li>a <strong>module</strong> holds the weights and does the forward pass</li>
+<li>a <strong>loss function</strong> measures the error</li>
+<li>an <strong>optimiser</strong> changes the weights</li>
+</ul>
+<p><strong>An everyday comparison.</strong> Think of a cook who improves a soup. The soup is cooked (forward pass) and a guest rates it (loss). The cook works out which ingredient caused the problem (backward pass), and changes the recipe a little (update). Then it all starts again. The recipe book is the model: it holds all amounts, and it can be copied and given to somebody else.</p>
+<p><strong>Where the comparison stops being true.</strong> A cook changes one or two ingredients at a time and uses experience. The optimiser changes thousands of numbers at once, and it knows nothing about soup. It only follows the slopes.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Module</b><p>A <strong>module</strong> is an object that holds parameters and possibly other modules, and that defines a forward calculation from inputs to outputs. A single layer is a module, and so is a whole network.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Optimiser</b><p>An <strong>optimiser</strong> is an object that holds a list of parameters and changes them by a fixed rule, using their gradients.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Training mode and evaluation mode</b><p><strong>Training mode</strong> and <strong>evaluation mode</strong> are two states of a module. Some layers calculate differently in the two states. The mode does not decide whether gradients are recorded.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>state_dict</b><p>The <strong>state_dict</strong> of a module is a dictionary that maps the name of each parameter, and of each other stored tensor, to its values.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>One step of plain gradient descent</b><p><strong>θ ← θ − η · g</strong></p>
+<ul>
+<li>θ ("theta"): a parameter, for example one weight matrix</li>
+<li>η ("eta"): the learning rate</li>
+<li><em>g</em>: the gradient of the loss for this parameter, from the current batch</li>
+<li>←: "is replaced by"</li>
+</ul></div>
+<p>The definitions follow the PyTorch documentation <span class="src">[S316] [S318] and</span> <em>Dive into Deep Learning</em>, section 5.1 <span class="src">[S321]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>nn.Module</h3>
+<p><code>nn</code> is the part of PyTorch with ready-made building blocks. The most important one here is <code>nn.Linear(64, 32)</code>: a layer with 64 inputs and 32 outputs. It creates its own weights and biases, fills them with small random numbers, and marks them for autograd.</p>
+<p>To make a network of your own, you write a class that builds on <code>nn.Module</code>. It needs two methods:</p>
+<ul>
+<li><code>__init__</code> creates the layers and stores them in the object</li>
+<li><code>forward</code> says how the input travels through them</li>
+</ul>
+<p>When you store a layer with <code>self.hidden = …</code>, PyTorch notes it down. So the network is a tree, and PyTorch can find every parameter in it.</p>
+<figure class="figure"><img src="/preview/dl/m3/topic-3-tree.svg" alt="A tree. At the top is DigitNet, your nn.Module. Below are three parts: hidden, nn.Linear(64, 32), with 2,048 weights and 32 biases; relu, nn.ReLU(), with no parameters; and output, nn.Linear(32, 10), with 320 weights and 10 biases. Together 2,410 numbers." loading="lazy"><figcaption>What to notice: only the two linear layers hold parameters. The weight of a layer from 64 to 32 has the shape (32, 64), outputs first.</figcaption></figure>
+<p>Let us check the count by hand. The first layer has 64 × 32 + 32 = 2,080 numbers. The second has 32 × 10 + 10 = 330. The sum is <strong>2,410</strong>.</p>
+<p>Why are outputs first in the weight's shape? PyTorch calculates y = x·<strong>W</strong>ᵀ + b <span class="src">[S316]</span>. Each row of <strong>W</strong> then belongs to one neuron of the layer.</p></div><div class="page" hidden><h3>The five steps of training</h3>
+<figure class="figure"><img src="/preview/dl/m3/topic-3-steps.svg" alt="A circle of five boxes with arrows. 1, predict: scores = model(xb). 2, measure: loss = loss_fn(...). 3, clear: zero_grad(). 4, backward: loss.backward(). 5, update: optimiser.step(). In the middle: repeat for every batch." loading="lazy"><figcaption>What to notice: clearing comes before the backward pass, and the update comes after it.</figcaption></figure>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Code</th>
+<th>If you forget it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Predict</td>
+<td><code>scores = model(xb)</code></td>
+<td>There is nothing to measure</td>
+</tr>
+<tr>
+<td>2. Measure</td>
+<td><code>loss = loss_fn(scores, yb)</code></td>
+<td>There is nothing to improve</td>
+</tr>
+<tr>
+<td>3. Clear</td>
+<td><code>optimiser.zero_grad()</code></td>
+<td>Old gradients are added to new ones. No error message</td>
+</tr>
+<tr>
+<td>4. Backward</td>
+<td><code>loss.backward()</code></td>
+<td>There are no gradients, so nothing is learned. No error message</td>
+</tr>
+<tr>
+<td>5. Update</td>
+<td><code>optimiser.step()</code></td>
+<td>The weights never change. No error message</td>
+</tr>
+</tbody>
+</table></div>
+<p>Three of the five mistakes are silent. That is why you should always look at the loss while training.</p>
+<p>You may also clear at the very start of the step, or after the update. What counts is that it happens between one update and the next backward pass.</p>
+<p><strong>One step by hand.</strong> A model has one weight w = 0.5 and one bias b = 0. The input is 2, the target is 3, the loss is the squared error and the learning rate is 0.05.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Calculation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Predict</td>
+<td>0.5 × 2 + 0 = 1</td>
+</tr>
+<tr>
+<td>Measure</td>
+<td>(1 − 3)² = 4</td>
+</tr>
+<tr>
+<td>Backward</td>
+<td>slope for w: 2 × (1 − 3) × 2 = −8; slope for b: 2 × (1 − 3) = −4</td>
+</tr>
+<tr>
+<td>Update</td>
+<td>w = 0.5 + 0.05 × 8 = <strong>0.9</strong>; b = 0 + 0.05 × 4 = <strong>0.2</strong></td>
+</tr>
+<tr>
+<td>Predict again</td>
+<td>0.9 × 2 + 0.2 = 2, so the loss is now 1</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Training and evaluation mode</h3>
+<p>Some layers behave differently during training. The first one you will meet is <strong>dropout</strong>. While training, it sets a random part of the values to 0. This can help a network to work better on new data, as Module 4 explains. When you use the network, you want all its values, so dropout must be off.</p>
+<p>You switch by hand:</p>
+<ul>
+<li><code>model.train()</code> before training</li>
+<li><code>model.eval()</code> before validation, testing and real use</li>
+</ul>
+<p>The next graph shows one digit that went 200 times through the same trained network with dropout.</p>
+<figure class="figure"><img src="/preview/dl/m3/topic-3-modes.svg" alt="Two histograms of the largest probability in 200 runs with the same digit. In training mode the values are spread from about 0.2 to 0.95. In evaluation mode all 200 runs give the same value, about 0.75." loading="lazy"><figcaption>What to notice: the network and the digit are the same on both sides. Only the mode differs.</figcaption></figure>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Two switches, two jobs</b><p><code>model.eval()</code> changes how layers calculate. <code>torch.no_grad()</code> stops the recording of gradients. For validation you need the first, and you also want the second, because it saves memory.</p></div>
+<p><code>eval()</code> alone does not switch off gradients <span class="src">[S304]</span>.</p></div><div class="page" hidden><h3>Saving and loading</h3>
+<p>A trained network is worth keeping. PyTorch can store the whole object, but its documentation recommends that you save only the <code>state_dict</code>, for compatibility <span class="src">[S320]</span>. To load it, you first build the same network, then fill in the saved values.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Files can contain harmful code</b><p>Loading a file from an unknown source can be dangerous. Since version 2.6, <code>torch.load</code> uses <code>weights_only=True</code>, which accepts little more than tensors and simple Python data. That lowers the risk, but does not remove it. Load only files that you trust <span class="src">[S319] [S320]</span>.</p></div>
+<p>Also save what belongs to the network but is not a weight: the layer sizes, and the mean and standard deviation of the inputs. Without them, the weights are of little use.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: counting parameters</b><p>A network goes from 10 inputs to 5 hidden neurons to 2 outputs. The first layer has 10 × 5 + 5 = 55 parameters. The second has 5 × 2 + 2 = 12. Together there are 67.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: is the first loss sensible?</b><p>A new network for 10 classes knows nothing, so it gives each class a probability of about 1/10. The cross-entropy is then −ln(1/10) = ln 10 ≈ 2.30. If your first loss is 2.3, all is well. If it is 25, something is wrong, perhaps the inputs are not normalised.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: which epoch to keep?</b><p>The validation loss after five epochs is 0.90, 0.60, 0.45, 0.47 and 0.52. The best epoch is the third. If you save the weights each time the validation loss reaches a new low, you will have the weights of epoch 3 at the end.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: reading digits</b><p>There are 1,797 pictures with 64 pixels each. We use 60% for training, 20% for validation and 20% for the test. A network with 32 hidden neurons trains for 40 epochs. It gets about 96% of the validation digits right. The code below does this from start to end.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: evaluation mode matters for patients</b><p>Suppose a network with dropout reads scans, and somebody forgets <code>model.eval()</code>. The same scan could get a different answer each time. A simple safety check is to send one scan through twice and compare the two answers.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: proving which model decided</b><p>A bank may have to explain a decision from two years ago. So it keeps for each model the file with the weights, the settings, the code version and the test results. A saved file with a clear name is the start of such a record.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: training that survives a power cut</b><p>Long training runs cost money. Teams save a <strong>checkpoint</strong> at fixed times: the weights, the state of the optimiser and the number of the epoch. After a crash, they go on from the last checkpoint instead of starting again.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: one script, many experiments</b><p>Engineers rarely write a new training loop for each idea. They keep one tested script and change its settings from outside. Then two results differ only because of the settings, not because of two different scripts. The small project at the end of the Code section builds such a script.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><h3>The data</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+from torch import nn
+from torch.utils.data import TensorDataset, DataLoader
+from sklearn.datasets import load_digits
+
+digits = load_digits()
+X = torch.tensor(digits.data, dtype=torch.float32) / 16
+y = torch.tensor(digits.target)
+order = torch.randperm(len(X), generator=torch.Generator().manual_seed(0))
+train_i, val_i, test_i = order[:1077], order[1077:1437], order[1437:]
+print(X.shape, y.dtype, len(train_i), len(val_i), len(test_i))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>torch.Size([1797, 64]) torch.int64 1077 360 360</pre>
+<p>The pixels go from 0 to 16 <span class="src">[S9]</span>. Dividing by 16 brings them between 0 and 1, which is a simple form of normalising. The labels must stay <code>int64</code>, because they are class numbers.</p></div><div class="page" hidden><h3>A network as a class</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class DigitNet(nn.Module):
+    def __init__(self, hidden_size=32):
+        super().__init__()
+        self.hidden = nn.Linear(64, hidden_size)
+        self.relu = nn.ReLU()
+        self.output = nn.Linear(hidden_size, 10)
+
+    def forward(self, x):
+        return self.output(self.relu(self.hidden(x)))
+
+torch.manual_seed(0)
+model = DigitNet()
+print(model)
+for name, p in model.named_parameters():
+    print(f&quot;{name:14s} {tuple(p.shape)}  {p.numel()}&quot;)
+print(&quot;total:&quot;, sum(p.numel() for p in model.parameters()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>DigitNet(
+  (hidden): Linear(in_features=64, out_features=32, bias=True)
+  (relu): ReLU()
+  (output): Linear(in_features=32, out_features=10, bias=True)
+)
+hidden.weight  (32, 64)  2048
+hidden.bias    (32,)  32
+output.weight  (10, 32)  320
+output.bias    (10,)  10
+total: 2410</pre>
+<ul>
+<li><code>super().__init__()</code> prepares the object. It must come before the first layer is stored.</li>
+<li><code>forward</code> returns ten raw scores, called <strong>logits</strong>. There is no softmax here, because the loss function does it.</li>
+<li><code>numel()</code> is the number of entries. The total agrees with our count by hand.</li>
+</ul>
+<p>Now use it:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>xb, yb = X[train_i[:5]], y[train_i[:5]]
+scores = model(xb)
+print(&quot;scores:&quot;, tuple(scores.shape))
+print(&quot;first loss:&quot;, round(nn.CrossEntropyLoss()(scores, yb).item(), 2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>scores: (5, 10)
+first loss: 2.34</pre>
+<p>Write <code>model(xb)</code>, not <code>model.forward(xb)</code>. The first form also runs extra functions that may be attached to the model <span class="src">[S321]</span>. The first loss is near ln 10 ≈ 2.30, as expected.</p>
+<p>For a simple chain of layers there is a shorter way, <code>nn.Sequential</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+short = nn.Sequential(nn.Linear(64, 32), nn.ReLU(), nn.Linear(32, 10))
+print(&quot;same scores:&quot;, torch.equal(short(xb), scores))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>same scores: True</pre>
+<p><strong>The settings of <code>nn.Linear</code></strong> <span class="src">[S316]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>in_features</code></td>
+<td>Numbers coming in for each example</td>
+<td>It must be given</td>
+<td>It must match the last size of the input</td>
+</tr>
+<tr>
+<td><code>out_features</code></td>
+<td>Number of neurons</td>
+<td>It must be given</td>
+<td>More neurons, more parameters</td>
+</tr>
+<tr>
+<td><code>bias</code></td>
+<td>Add a bias for each neuron?</td>
+<td><code>True</code></td>
+<td><code>False</code> removes <code>out_features</code> parameters</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>The loss and the optimiser</h3>
+<p><code>nn.CrossEntropyLoss</code> takes raw scores with shape (batch, classes) and class numbers with shape (batch,). It applies the softmax itself <span class="src">[S317]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>scores = torch.tensor([[2.0, 0.0, 0.0], [0.0, 1.0, 3.0]])
+labels = torch.tensor([0, 1])
+for reduction in (&quot;none&quot;, &quot;mean&quot;, &quot;sum&quot;):
+    print(f&quot;{reduction:5s}&quot;, nn.CrossEntropyLoss(reduction=reduction)(scores, labels))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>none  tensor([0.2395, 2.1698])
+mean  tensor(1.2047)
+sum   tensor(2.4094)</pre>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>reduction</code></td>
+<td>How the losses of a batch are combined</td>
+<td><code>"mean"</code></td>
+<td>With <code>"sum"</code>, the gradient grows with the batch size</td>
+</tr>
+<tr>
+<td><code>weight</code></td>
+<td>One weight for each class</td>
+<td>None</td>
+<td>A class with a larger weight counts more. Useful for rare classes</td>
+</tr>
+<tr>
+<td><code>label_smoothing</code></td>
+<td>Softens the target</td>
+<td><code>0.0</code></td>
+<td>Explained in Module 4</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>torch.optim.SGD(model.parameters(), lr=0.1)</code> is plain gradient descent. Its most important setting is <code>lr</code>, the learning rate, which is 0.001 if you do not choose one <span class="src">[S318]</span>. Topic 4 explains the other settings and other optimisers.</p></div><div class="page" hidden><h3>The hand example, checked</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>tiny = nn.Linear(1, 1)
+with torch.no_grad():
+    tiny.weight.fill_(0.5)
+    tiny.bias.fill_(0.0)
+optimiser = torch.optim.SGD(tiny.parameters(), lr=0.05)
+loss = nn.MSELoss()(tiny(torch.tensor([[2.0]])), torch.tensor([[3.0]]))
+optimiser.zero_grad()
+loss.backward()
+optimiser.step()
+print(&quot;loss:&quot;, loss.item(), &quot;new w:&quot;, round(tiny.weight.item(), 4), &quot;new b:&quot;, round(tiny.bias.item(), 4))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>loss: 4.0 new w: 0.9 new b: 0.2</pre></div><div class="page" hidden><h3>The training loop</h3>
+<p>We write two functions: one that trains for one epoch, and one that only measures.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def train_one_epoch(model, loader, loss_fn, optimiser):
+    model.train()
+    for xb, yb in loader:
+        scores = model(xb)            # 1. predict
+        loss = loss_fn(scores, yb)    # 2. measure
+        optimiser.zero_grad()         # 3. clear
+        loss.backward()               # 4. backward
+        optimiser.step()              # 5. update
+
+@torch.no_grad()
+def evaluate(model, loader, loss_fn):
+    model.eval()
+    total, right, count = 0.0, 0, 0
+    for xb, yb in loader:
+        scores = model(xb)
+        total += loss_fn(scores, yb).item() * len(xb)
+        right += (scores.argmax(dim=1) == yb).sum().item()
+        count += len(xb)
+    return total / count, right / count</pre></div>
+<ul>
+<li><code>@torch.no_grad()</code> above a function switches recording off for the whole function.</li>
+<li><code>* len(xb)</code> weights each batch by its size. Otherwise a small last batch would count too much.</li>
+<li><code>argmax(dim=1)</code> picks the class with the highest score for each example.</li>
+</ul>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>train_loader = DataLoader(TensorDataset(X[train_i], y[train_i]), batch_size=32, shuffle=True)
+val_loader = DataLoader(TensorDataset(X[val_i], y[val_i]), batch_size=256)
+loss_fn = nn.CrossEntropyLoss()
+
+torch.manual_seed(0)
+model = DigitNet()
+optimiser = torch.optim.SGD(model.parameters(), lr=0.1)
+for epoch in range(1, 41):
+    train_one_epoch(model, train_loader, loss_fn, optimiser)
+    if epoch in (1, 2, 5, 10, 20, 40):
+        train_loss, _ = evaluate(model, train_loader, loss_fn)
+        val_loss, val_right = evaluate(model, val_loader, loss_fn)
+        print(f&quot;epoch {epoch:2d}  training loss {train_loss:.3f}  validation loss {val_loss:.3f}  right {val_right:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>epoch  1  training loss 2.152  validation loss 2.157  right 40.6%
+epoch  2  training loss 1.841  validation loss 1.863  right 67.2%
+epoch  5  training loss 0.640  validation loss 0.697  right 86.7%
+epoch 10  training loss 0.278  validation loss 0.358  right 89.7%
+epoch 20  training loss 0.150  validation loss 0.214  right 93.3%
+epoch 40  training loss 0.082  validation loss 0.160  right 95.8%</pre>
+<figure class="figure"><img src="/preview/dl/m3/topic-3-curves.svg" alt="Two graphs over 40 epochs. Left: the training loss and the validation loss both fall from about 2.2, quickly in the first ten epochs. At the end the training loss is about 0.08 and the validation loss about 0.15. Right: the share of right validation answers rises from about 41 percent to about 96 percent." loading="lazy"><figcaption>What to notice: most of the learning happens in the first ten epochs. Later, a small gap opens between the two loss curves.</figcaption></figure></div><div class="page" hidden><h3>The effect of two settings</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for hidden, rate in [(32, 0.001), (32, 0.1), (32, 10.0), (2, 0.1), (128, 0.1)]:
+    torch.manual_seed(0)
+    m = DigitNet(hidden)
+    opt = torch.optim.SGD(m.parameters(), lr=rate)
+    for epoch in range(15):
+        train_one_epoch(m, train_loader, loss_fn, opt)
+    val_loss, val_right = evaluate(m, val_loader, loss_fn)
+    print(f&quot;hidden {hidden:3d}  rate {rate:&lt;6g} validation loss {val_loss:6.3f}  right {val_right:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>hidden  32  rate 0.001  validation loss  2.301  right 9.4%
+hidden  32  rate 0.1    validation loss  0.258  right 93.1%
+hidden  32  rate 10     validation loss  2.508  right 9.7%
+hidden   2  rate 0.1    validation loss  1.836  right 23.1%
+hidden 128  rate 0.1    validation loss  0.230  right 93.3%</pre>
+<p>The rate 0.001 is too small for 15 epochs, and 10 is far too large. Two hidden neurons are too few to keep ten digits apart. Going from 32 to 128 neurons changes little.</p></div><div class="page" hidden><h3>Seeing the two modes</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+drop = nn.Dropout(p=0.5)
+v = torch.ones(8)
+drop.train()
+print(&quot;training:  &quot;, drop(v).tolist())
+drop.eval()
+print(&quot;evaluation:&quot;, drop(v).tolist())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>training:   [0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 2.0]
+evaluation: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]</pre>
+<p>In training mode about half the values become 0, and the others are doubled, so that the average stays about the same <span class="src">[S316]</span>. In evaluation mode nothing changes.</p></div><div class="page" hidden><h3>Saving and loading a model</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.save({&quot;hidden_size&quot;: 32, &quot;weights&quot;: model.state_dict()}, &quot;digits.pt&quot;)
+
+saved = torch.load(&quot;digits.pt&quot;, map_location=&quot;cpu&quot;)
+again = DigitNet(saved[&quot;hidden_size&quot;])
+print(again.load_state_dict(saved[&quot;weights&quot;]))
+again.eval()
+print(&quot;same result:&quot;, evaluate(again, val_loader, loss_fn) == evaluate(model, val_loader, loss_fn))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>&lt;All keys matched successfully&gt;
+same result: True</pre>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Function and setting</th>
+<th>Meaning</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>torch.load</code>, <code>map_location</code></td>
+<td>On which device the tensors should land</td>
+<td>The device they were saved from</td>
+</tr>
+<tr>
+<td><code>torch.load</code>, <code>weights_only</code></td>
+<td>Accept only tensors and simple data</td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>load_state_dict</code>, <code>strict</code></td>
+<td>Must all the names match?</td>
+<td><code>True</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Use <code>map_location="cpu"</code> when a model was trained on a graphics card and your computer has none <span class="src">[S319]</span>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>state_dict does not copy</b><p><code>best = model.state_dict()</code> only points to the living weights. After the next step, <code>best</code> has changed too. Use <code>copy.deepcopy(model.state_dict())</code>, or save to a file.</p></div></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Forgot(nn.Module):
+    def __init__(self):
+        self.layer = nn.Linear(2, 2)
+
+Forgot()  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AttributeError: cannot assign module before Module.__init__() call</pre>
+<p>The line <code>super().__init__()</code> is missing.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>model(torch.ones(5, 8, 8))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: addmm: mat1 and mat2 shapes cannot be multiplied (40x8 and 64x32)</pre>
+<p>The layer wants 64 numbers in the last axis. Flatten the pictures first: <code>x.reshape(len(x), 64)</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>loss_fn(model(xb), yb.float())  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: expected target dtype to be Long or Byte, but got Float</pre>
+<p>Class numbers must be whole numbers. Leave out <code>.float()</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>DigitNet(16).load_state_dict(saved[&quot;weights&quot;])  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Error(s) in loading state_dict for DigitNet:
+	size mismatch for hidden.weight: copying a param with shape torch.Size([32, 64]) from checkpoint, the shape in current model is torch.Size([16, 64]).
+	size mismatch for hidden.bias: copying a param with shape torch.Size([32]) from checkpoint, the shape in current model is torch.Size([16]).
+	size mismatch for output.weight: copying a param with shape torch.Size([10, 32]) from checkpoint, the shape in current model is torch.Size([10, 16]).</pre>
+<p>The new network has another size than the saved one. That is why we saved <code>hidden_size</code> as well.</p>
+<p>One mistake gives no error at all. Layers in a normal Python list are not found:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Hidden(nn.Module):
+    def __init__(self, box):
+        super().__init__()
+        self.layers = box([nn.Linear(4, 4), nn.Linear(4, 4)])
+
+for box in (list, nn.ModuleList):
+    print(box.__name__, &quot;-&gt;&quot;, sum(p.numel() for p in Hidden(box).parameters()), &quot;parameters found&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>list -&gt; 0 parameters found
+ModuleList -&gt; 40 parameters found</pre>
+<p>With a plain list, the optimiser would never see these layers. Use <code>nn.ModuleList</code>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Count the parameters of a network 30 → 16 → 16 → 2 by hand, then check. By hand: 496 + 272 + 34 = 802.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>net = nn.Sequential(nn.Linear(30, 16), nn.ReLU(), nn.Linear(16, 16), nn.ReLU(), nn.Linear(16, 2))
+print(sum(p.numel() for p in net.parameters()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>802</pre>
+<p><strong>Practice 2.</strong> Before a long run, test whether the network can learn 20 examples by heart. If it cannot, there is a bug.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(1)
+m = DigitNet()
+opt = torch.optim.SGD(m.parameters(), lr=0.5)
+few = DataLoader(TensorDataset(X[:20], y[:20]), batch_size=20)
+for _ in range(300):
+    train_one_epoch(m, few, loss_fn, opt)
+print(&quot;loss and share right:&quot;, [round(v, 3) for v in evaluate(m, few, loss_fn)])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>loss and share right: [0.004, 1.0]</pre>
+<p><strong>Practice 3.</strong> Leave out <code>zero_grad</code> and compare.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for clear in (True, False):
+    torch.manual_seed(0)
+    m = DigitNet()
+    opt = torch.optim.SGD(m.parameters(), lr=0.1)
+    for epoch in range(5):
+        for xb, yb in train_loader:
+            if clear:
+                opt.zero_grad()
+            loss_fn(m(xb), yb).backward()
+            opt.step()
+    print(&quot;clear:&quot;, clear, &quot;right:&quot;, f&quot;{evaluate(m, val_loader, loss_fn)[1]:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>clear: True right: 86.9%
+clear: False right: 62.2%</pre>
+<p><strong>Practice 4.</strong> Show the three most confident mistakes on the validation set.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>with torch.no_grad():
+    p = torch.softmax(model(X[val_i]), dim=1)
+sure, guess = p.max(dim=1)
+wrong = (guess != y[val_i]).nonzero().flatten()
+for k in wrong[sure[wrong].argsort(descending=True)][:3]:
+    print(f&quot;true {y[val_i][k].item()}  guess {guess[k].item()}  probability {sure[k].item():.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>true 8  guess 1  probability 89%
+true 3  guess 5  probability 88%
+true 9  guess 5  probability 88%</pre></div><div class="page" hidden><h3>Small project: a reusable training script</h3>
+<p><strong>Task.</strong> Write one script that trains a classifier on any table of numbers with class labels. It must work for the digits <em>and</em> for the breast cancer data without any change in the code, only with other settings.</p>
+<p><strong>Your script should:</strong></p>
+<ol>
+<li>take its settings from outside: data, hidden size, learning rate, batch size, epochs, seed, output file</li>
+<li>split the data 60 : 20 : 20 and normalise with numbers from the training set only</li>
+<li>train with the five steps and check the validation loss after each epoch</li>
+<li>save the best weights so far, together with all that is needed to use them</li>
+<li>load the best weights at the end, and measure once on the test set</li>
+</ol>
+<p><strong>Hints</strong></p>
+<ul>
+<li>Take the number of inputs from <code>X.shape[1]</code> and the number of classes from the largest label plus 1.</li>
+<li>Some pixels of the digits are always 0. Protect the division from a standard deviation of 0 (Topic 2, Practice 5). Others are nearly always 0, so a rare 1 becomes a huge normalised value. <code>clamp(-10, 10)</code> limits such values.</li>
+<li><code>argparse</code> from Python's standard library reads settings from the command line.</li>
+<li>To test a script, train twice with the same seed. The results must be equal.</li>
+</ul>
+<p><strong>A solution.</strong> Try it yourself first. Save the code as <code>train.py</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import argparse
+import torch
+from torch import nn
+from torch.utils.data import TensorDataset, DataLoader
+from sklearn.datasets import load_digits, load_breast_cancer
+
+DATA = {&quot;digits&quot;: load_digits, &quot;cancer&quot;: load_breast_cancer}
+
+def make_model(inputs, hidden, classes):
+    return nn.Sequential(nn.Linear(inputs, hidden), nn.ReLU(), nn.Linear(hidden, classes))
+
+def load_data(name, batch_size, seed):
+    raw = DATA[name]()
+    X = torch.tensor(raw.data, dtype=torch.float32)
+    y = torch.tensor(raw.target, dtype=torch.int64)
+    order = torch.randperm(len(X), generator=torch.Generator().manual_seed(seed))
+    a, b = int(0.6 * len(X)), int(0.8 * len(X))
+    parts = order[:a], order[a:b], order[b:]
+    mean = X[parts[0]].mean(dim=0)
+    std = X[parts[0]].std(dim=0).clamp(min=1e-6)
+    X = ((X - mean) / std).clamp(-10, 10)
+    loaders = [DataLoader(TensorDataset(X[i], y[i]), batch_size, shuffle=(k == 0)) for k, i in enumerate(parts)]
+    return loaders, mean, std, X.shape[1], int(y.max()) + 1
+
+def run_epoch(model, loader, optimiser=None):
+    &quot;&quot;&quot;Trains if an optimiser is given, otherwise only measures.&quot;&quot;&quot;
+    training = optimiser is not None
+    model.train(training)
+    total, right, count = 0.0, 0, 0
+    with torch.set_grad_enabled(training):
+        for xb, yb in loader:
+            scores = model(xb)
+            loss = nn.functional.cross_entropy(scores, yb)
+            if training:
+                optimiser.zero_grad()
+                loss.backward()
+                optimiser.step()
+            total += loss.item() * len(xb)
+            right += (scores.argmax(dim=1) == yb).sum().item()
+            count += len(xb)
+    return total / count, right / count
+
+def main(words=None):
+    p = argparse.ArgumentParser()
+    p.add_argument(&quot;--data&quot;, choices=DATA, default=&quot;digits&quot;)
+    p.add_argument(&quot;--hidden&quot;, type=int, default=32)
+    p.add_argument(&quot;--lr&quot;, type=float, default=0.05)
+    p.add_argument(&quot;--batch-size&quot;, type=int, default=32)
+    p.add_argument(&quot;--epochs&quot;, type=int, default=30)
+    p.add_argument(&quot;--seed&quot;, type=int, default=0)
+    p.add_argument(&quot;--out&quot;, default=&quot;best.pt&quot;)
+    s = p.parse_args(words)
+
+    torch.manual_seed(s.seed)
+    (train, val, test), mean, std, inputs, classes = load_data(s.data, s.batch_size, s.seed)
+    sizes = (inputs, s.hidden, classes)
+    model = make_model(*sizes)
+    optimiser = torch.optim.SGD(model.parameters(), lr=s.lr)
+
+    best = float(&quot;inf&quot;)
+    for epoch in range(1, s.epochs + 1):
+        run_epoch(model, train, optimiser)
+        val_loss, val_right = run_epoch(model, val)
+        if val_loss &lt; best:
+            best, best_epoch = val_loss, epoch
+            torch.save({&quot;sizes&quot;: sizes, &quot;weights&quot;: model.state_dict(), &quot;mean&quot;: mean, &quot;std&quot;: std,
+                        &quot;epoch&quot;: epoch, &quot;settings&quot;: vars(s)}, s.out)
+
+    saved = torch.load(s.out)
+    model = make_model(*saved[&quot;sizes&quot;])
+    model.load_state_dict(saved[&quot;weights&quot;])
+    test_loss, test_right = run_epoch(model, test)
+    print(f&quot;{s.data}: best epoch {best_epoch}, validation loss {best:.3f}, test {test_right:.1%} right&quot;)
+    return best, test_right</pre></div>
+<p><code>parse_args(None)</code> reads the words from the command line, and <code>parse_args([...])</code> reads them from a list. <code>vars(s)</code> turns the settings into a dictionary, so that they can be saved.</p>
+<p>Outside a lesson, the last two lines of the file are:</p>
+<pre>if __name__ == &quot;__main__&quot;:
+    main()</pre>
+<p>Then you run it in a terminal, for example with <code>python train.py --data cancer --hidden 16 --epochs 40</code>. Here we call <code>main</code> directly with the same words:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>first = main([&quot;--data&quot;, &quot;digits&quot;])
+second = main([&quot;--data&quot;, &quot;cancer&quot;, &quot;--hidden&quot;, &quot;16&quot;, &quot;--epochs&quot;, &quot;40&quot;])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>digits: best epoch 30, validation loss 0.118, test 95.0% right
+cancer: best epoch 40, validation loss 0.054, test 96.5% right</pre>
+<p><strong>Checking it.</strong> A script is finished when a test says so, not when it runs.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>assert main([&quot;--data&quot;, &quot;digits&quot;]) == first, &quot;same seed, but another result&quot;
+assert first[1] &gt; 0.9 and second[1] &gt; 0.9, &quot;too many mistakes&quot;
+
+saved = torch.load(&quot;best.pt&quot;)
+assert saved[&quot;sizes&quot;] == (64, 32, 10)
+model = make_model(*saved[&quot;sizes&quot;])
+model.load_state_dict(saved[&quot;weights&quot;])
+raw = torch.tensor(load_digits().data[:200], dtype=torch.float32)
+ready = ((raw - saved[&quot;mean&quot;]) / saved[&quot;std&quot;]).clamp(-10, 10)
+guess = model(ready).argmax(dim=1)
+assert (guess == torch.tensor(load_digits().target[:200])).float().mean() &gt; 0.9
+print(&quot;all checks passed&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>digits: best epoch 30, validation loss 0.118, test 95.0% right
+all checks passed</pre>
+<p><strong>How to judge your own version.</strong> It should pass the same four kinds of check: equal results for equal seeds, a sensible score on both datasets, a file that holds all that is needed, and a test set that is used only once, after the last choice.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Softmax before the loss</b><p><code>nn.CrossEntropyLoss</code> expects raw scores. With a softmax in the network, softmax is applied twice. The code runs, but training is slower and the loss cannot come near 0.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting <code>model.eval()</code></b><p>With dropout, the results then change by chance. And after validation, do not forget to go back with <code>model.train()</code>.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Building the optimiser for another model</b><p>If you create a new model but keep the old optimiser, it changes the old weights. The new model never learns.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Loading weights and forgetting the preparation</b><p>New inputs must be normalised with the saved mean and standard deviation, not left raw.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Looking only at the training loss</b><p>It can fall while the validation loss rises. Print both.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>A module holds parameters and a forward pass</b><p>Layers stored in <code>__init__</code> are found automatically. Call the model like a function: <code>model(x)</code>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The five steps</b><p>Predict, measure, clear, backward, update. Then the next batch.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The two modes</b><p><code>train()</code> for learning, <code>eval()</code> for everything else. For measuring, add <code>torch.no_grad()</code>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Save the state_dict and the settings</b><p>Weights, sizes, and the numbers for normalising belong in one file. Load only files you trust.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Test the loop before you trust it</b><p>Check the first loss, and let the network learn 20 examples by heart.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Write the five steps of training one batch in PyTorch code.</em> (5 marks)</li>
+</ol></summary><p> <code>scores = model(xb)</code>; <code>loss = loss_fn(scores, yb)</code>; <code>optimiser.zero_grad()</code>; <code>loss.backward()</code>; <code>optimiser.step()</code>.</p>
+<ol start="2">
+<li><em>How many parameters has <code>nn.Linear(100, 20)</code>, and how many without a bias?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> 100 × 20 + 20 = 2,020. Without a bias there are 2,000.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>What is the difference between <code>model.eval()</code> and <code>torch.no_grad()</code>?</em> (3 marks)</li>
+</ol></summary><p> <code>model.eval()</code> puts layers such as dropout into evaluation mode, which changes how they calculate. It does not stop autograd. <code>torch.no_grad()</code> stops the recording of operations, which saves memory, but does not change the layers. Validation normally uses both.</p>
+<ol start="4">
+<li><em>The first loss of a new network with 4 classes is 1.39. Is this what you expect?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Yes. An untrained network gives each class a probability of about 1/4, and −ln(1/4) = ln 4 ≈ 1.39.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A student trains with this loop and the loss does not fall. Name and correct four mistakes: the model ends with <code>nn.Softmax</code>; in the loop stand <code>loss = loss_fn(model(xb), yb)</code>, <code>optimiser.step()</code>, <code>loss.backward()</code>; the training loader has no <code>shuffle</code>, and the data is sorted by class.</em> (10 marks)</li>
+</ol></summary><p> First, the softmax must go, because <code>nn.CrossEntropyLoss</code> applies it itself. Second, <code>optimiser.step()</code> comes before <code>loss.backward()</code>. The update must follow the backward pass, otherwise it uses no gradients or old ones. Third, <code>optimiser.zero_grad()</code> is missing, so the gradients of all batches add up. It belongs between the last update and the next <code>backward()</code>. Fourth, the sorted data must be shuffled with <code>shuffle=True</code>, otherwise each batch shows only one class. The correct order is: predict, measure, clear, backward, update.</p>
+<ol start="6">
+<li><em>Describe what a file for a trained network should contain so that a colleague can use it next year, and how the colleague loads it safely.</em> (8 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The file should contain the <code>state_dict</code> with all weights, the sizes needed to build the same network, and the mean and standard deviation for normalising the inputs. The class names, the training settings, the seed, the versions of the libraries and the validation result are useful as well. To go on training, the state of the optimiser is needed too. The colleague builds the network with the saved sizes, reads the file with <code>torch.load</code> and its default <code>weights_only=True</code>, fills the network with <code>load_state_dict</code>, and calls <code>eval()</code>. The file must come from a trusted source, because loading can run harmful code. A test with a few known examples shows whether the answers are the same as before.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which line calculates the gradients?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;model.eval()&quot;, &quot;optimiser.step()&quot;, &quot;loss.backward()&quot;, &quot;optimiser.zero_grad()&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The backward pass fills `.grad` for each parameter.&quot;, &quot;w&quot;: [&quot;This changes the mode of the layers.&quot;, &quot;This uses the gradients to change the weights.&quot;, &quot;&quot;, &quot;This clears the gradients.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which line must come first in __init__ of your own module?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;super().__init__()&quot;, &quot;self.eval()&quot;, &quot;self.forward()&quot;, &quot;self.layer = nn.Linear(2, 2)&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;It prepares the object so that layers can be registered.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The object is not ready yet.&quot;, &quot;There is nothing to calculate yet.&quot;, &quot;Without the preparation, this gives an error.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does scores.argmax(dim=1) give for a batch of class scores?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The total score of each example&quot;, &quot;The probability of the best class&quot;, &quot;The best example for each class&quot;, &quot;The best class for each example&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;It returns the position of the largest score in each row.&quot;, &quot;w&quot;: [&quot;This would be a sum.&quot;, &quot;It gives a position, not a probability.&quot;, &quot;This would be `dim=0`.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which mode does a newly made module have?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A random mode&quot;, &quot;Training mode&quot;, &quot;No mode at all&quot;, &quot;Evaluation mode&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;`model.training` is True until you call `eval()`.&quot;, &quot;w&quot;: [&quot;Nothing is random here.&quot;, &quot;&quot;, &quot;The attribute `training` always exists.&quot;, &quot;You have to switch to this one yourself.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does a loop call model.train() again after validation?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;To clear the gradients of the last batch&quot;, &quot;To mix the training examples once more&quot;, &quot;To load the best weights from the file&quot;, &quot;To switch layers such as dropout back on&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Validation had put the model into evaluation mode.&quot;, &quot;w&quot;: [&quot;This is the job of `zero_grad`.&quot;, &quot;This is the job of the data loader.&quot;, &quot;This is the job of `load_state_dict`.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which list is enough to rebuild and use a network?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Layer sizes, loss curve, learning rate&quot;, &quot;Layer sizes, weights, mean and spread&quot;, &quot;Weights, batch size, number of epochs&quot;, &quot;Loss curve, test result, library version&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;You need to build it, fill it, and prepare inputs in the same way.&quot;, &quot;w&quot;: [&quot;The weights are missing.&quot;, &quot;&quot;, &quot;The sizes and the preparation of inputs are missing.&quot;, &quot;No part of the network itself is stored.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;w = 2, its gradient is \u22123 and the learning rate is 0.1. What is w after one step of plain SGD?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;2.3&quot;, &quot;1.4&quot;, &quot;\u22121&quot;, &quot;1.7&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;2 \u2212 0.1 \u00d7 (\u22123) = 2.3.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The gradient is not multiplied by w.&quot;, &quot;The learning rate is missing.&quot;, &quot;Minus a negative number is plus.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A layer nn.Linear(12, 7) loses its bias. How many parameters go away?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;84&quot;, &quot;12&quot;, &quot;7&quot;, &quot;1&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Each output neuron has one bias.&quot;, &quot;w&quot;: [&quot;This is the number of weights, which stay.&quot;, &quot;There is one bias for each output, not for each input.&quot;, &quot;&quot;, &quot;Each of the 7 neurons has its own bias.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which two calls belong together when you only measure?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;model.train() and loss.backward()&quot;, &quot;optimiser.step() and model.eval()&quot;, &quot;model.eval() and torch.no_grad()&quot;, &quot;optimiser.zero_grad() and model.train()&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The first sets the layers right, and the second saves memory.&quot;, &quot;w&quot;: [&quot;These belong to learning.&quot;, &quot;Measuring must not change the weights.&quot;, &quot;&quot;, &quot;These belong to learning.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which mistake gives an error message?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;An input with the wrong last size&quot;, &quot;A missing call of model.eval()&quot;, &quot;A softmax before the cross-entropy&quot;, &quot;A missing call of zero_grad()&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;`nn.Linear` cannot multiply matrices whose inner sizes differ.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The results only become random.&quot;, &quot;The code runs, only worse.&quot;, &quot;The gradients add up in silence.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does load_state_dict need before it can work?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A training set with the same examples&quot;, &quot;An optimiser with the same learning rate&quot;, &quot;A graphics card of the same type&quot;, &quot;A network with the same names and shapes&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;With `strict=True`, names must match exactly, and shapes must fit.&quot;, &quot;w&quot;: [&quot;Loading does not use any data.&quot;, &quot;The optimiser has its own state.&quot;, &quot;Tensors can be loaded onto the CPU.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Accuracy on the same validation set changes a little with every measurement. Nothing is trained in between. What is the first thing to check?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Whether the training set was shuffled&quot;, &quot;Whether model.eval() was called&quot;, &quot;Whether the test set is large enough&quot;, &quot;Whether the learning rate is too high&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Active dropout makes the outputs random.&quot;, &quot;w&quot;: [&quot;The weights are fixed by now.&quot;, &quot;&quot;, &quot;The test set is not used here.&quot;, &quot;No update takes place in between.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why do you save the optimiser&#x27;s state as well when you want to continue training later?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The loss cannot be calculated without it&quot;, &quot;The weights are stored inside the optimiser&quot;, &quot;Some optimisers remember earlier steps&quot;, &quot;The model will not load without its state&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Without this memory, training goes on, but not in the same way as before.&quot;, &quot;w&quot;: [&quot;The loss needs only scores and labels.&quot;, &quot;The weights belong to the model.&quot;, &quot;&quot;, &quot;The model loads on its own.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The first loss with 10 classes is 40 instead of about 2.3. What is the most likely cause?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The labels are stored as whole numbers&quot;, &quot;The inputs have very large values&quot;, &quot;The number of epochs is too small&quot;, &quot;The validation set is not shuffled&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Large inputs give large scores, so the untrained network is very sure and mostly wrong.&quot;, &quot;w&quot;: [&quot;This is what the loss expects.&quot;, &quot;&quot;, &quot;No epoch has been trained yet.&quot;, &quot;This does not affect the first training loss.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A script reports the test result after every epoch, and you stop when it looks best. What is wrong?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The test set is now used to make a choice&quot;, &quot;The test set is now used to find gradients&quot;, &quot;The test set must be larger than the training set&quot;, &quot;The test set needs a loader that shuffles&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The validation set should decide when to stop. The test result is otherwise too optimistic.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Measuring calculates no gradients.&quot;, &quot;It is usually smaller.&quot;, &quot;The order has no effect.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S304</b> PyTorch 2.16, note "Autograd mechanics". <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/notes/autograd.html">Open the source</a></li><li><b>S312</b> Wolberg, Mangasarian, Street and Street, Breast Cancer Wisconsin (Diagnostic), UCI, 1993, donated 1995. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/17/breast+cancer+wisconsin+diagnostic">Open the source</a></li><li><b>S316</b> PyTorch 2.16, documentation text of torch.nn: Module (with train, eval, parameters, state_dict, load_state_dict), Linear, Sequential, Dropout (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.nn.Module.html">Open the source</a></li><li><b>S317</b> PyTorch 2.16, documentation text of torch.nn.CrossEntropyLoss (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.nn.CrossEntropyLoss.html">Open the source</a></li><li><b>S318</b> PyTorch 2.16, documentation text of torch.optim.SGD, Optimizer.zero_grad and Optimizer.step (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.optim.SGD.html">Open the source</a></li><li><b>S319</b> PyTorch 2.16, documentation text of torch.save and torch.load (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.load.html">Open the source</a></li><li><b>S320</b> PyTorch 2.16, note "Serialization semantics". <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/notes/serialization.html">Open the source</a></li><li><b>S321</b> <em>Dive into Deep Learning</em>, section 5.1, Modules and Model Construction. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_builders-guide/model-construction.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Optimisers · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m3-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>explain why plain gradient descent is slow in a long, narrow valley</li>
+<li>work out one step of momentum, RMSProp, Adam and AdamW by hand</li>
+<li>say what each setting of a PyTorch optimiser does, and what happens when you change it</li>
+<li>explain the difference between Adam with an L2 penalty and AdamW</li>
+<li>choose an optimiser and a first learning rate, and compare optimisers fairly</li>
+</ul>
+<p><strong>What you need first:</strong> gradient descent and mini-batches (Module 2, Topic 3), and the PyTorch training loop (Topic 3 of this module).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>After the backward pass, every weight has a gradient. The gradient says which way the loss rises. An <strong>optimiser</strong> is the part of the program that reads the gradients and decides how far to move each weight.</p>
+<p>Plain gradient descent uses a very simple rule: step = learning rate × gradient. It has no memory, and it uses the same learning rate for every weight. Both facts cause trouble. The optimisers in this topic repair them, one at a time.</p>
+<p><strong>An everyday comparison.</strong> A heavy ball rolls down a long valley. It builds up speed along the valley, because the slope there always points the same way. The bumps to the left and right push it one way and then the other, so they nearly cancel. This is <strong>momentum</strong>.</p>
+<p>Now think of a group of walkers with very different legs. A good guide does not order everybody to "take steps in proportion to the slope". The guide looks at how large each walker's steps have usually been and adjusts the order for each one. This is the idea of <strong>RMSProp</strong>. <strong>Adam</strong> uses both ideas together.</p>
+<p><strong>Where the comparison stops being true.</strong> A real ball obeys physics and stops because of friction. In training, we choose the "friction" ourselves, with a number called β. Also, a ball rolls in a landscape that stays still. In mini-batch training the landscape changes a little at every step, because every batch gives a slightly different loss.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Optimiser</b><p>An <strong>optimiser</strong> is a rule that turns the gradients of the loss into changes of the parameters. It may also store numbers from earlier steps. These stored numbers are called its <strong>state</strong>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Momentum</b><p><strong>Momentum</strong> is a method that moves the parameters along a running sum of past gradients, called the <strong>velocity</strong>, in which older gradients count less and less.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Exponential moving average</b><p>An <strong>exponential moving average</strong> of a series is updated by new average = β × old average + (1 − β) × new value, with β between 0 and 1. The nearer β is to 1, the longer the average remembers.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Adaptive optimiser</b><p>An <strong>adaptive optimiser</strong> gives every parameter its own step size, worked out from the past gradients of that parameter.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Weight decay</b><p><strong>Weight decay</strong> pulls every weight a little towards 0 at each step, by an amount in proportion to the weight.</p></div>
+<p>The rules below follow <em>Dive into Deep Learning</em> <span class="src">[S351] [S352] [S353] and</span> the documentation of PyTorch <span class="src">[S358] [S359] [S360]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>In every formula, <em>w</em> is one weight, <em>g</em> is its gradient in the current batch, and η ("eta") is the learning rate. The small <em>t</em> counts the steps.</p></div><div class="page" hidden><h3>Momentum</h3>
+<p>Imagine a loss with a shape like a long, narrow valley: steep from side to side, almost flat along the bottom. The steep direction forces you to use a small learning rate, or the steps will jump out of the valley. But then you creep along the flat direction.</p>
+<p>Momentum keeps a velocity <em>v</em>. Each step, the old velocity shrinks a little and the new gradient is added.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Momentum, as PyTorch computes it</b><p><strong>vₜ = β·vₜ₋₁ + gₜ</strong></p>
+<p><strong>wₜ = wₜ₋₁ − η·vₜ</strong></p>
+<ul>
+<li><em>v</em>: the velocity, one number for each weight, starting at 0</li>
+<li>β: the momentum setting, from 0 up to but not including 1; often 0.9</li>
+<li><em>g</em>: the gradient of this batch</li>
+<li>η: the learning rate</li>
+</ul></div>
+<p>With β = 0 the old velocity disappears, and we have plain gradient descent again.</p>
+<p><strong>By hand.</strong> Let β = 0.9 and let the gradient be 2 at every step.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>0.9 × old velocity</th>
+<th>+ gradient</th>
+<th>New velocity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>0</td>
+<td>2</td>
+<td>2</td>
+</tr>
+<tr>
+<td>2</td>
+<td>1.8</td>
+<td>2</td>
+<td>3.8</td>
+</tr>
+<tr>
+<td>3</td>
+<td>3.42</td>
+<td>2</td>
+<td>5.42</td>
+</tr>
+</tbody>
+</table></div>
+<p>The velocity keeps growing, but not for ever. It comes nearer and nearer to 2 ÷ (1 − 0.9) = <strong>20</strong>, which is ten times the gradient. Now let the gradient change its sign at every step: 2, −2, 2. The velocities are 2, then 1.8 − 2 = −0.2, then −0.18 + 2 = 1.82. The velocity no longer grows.</p>
+<p>So steps that agree add up, and steps that disagree cancel. This is exactly what a long valley needs.</p>
+<figure class="figure"><img src="/preview/dl/m3/topic-4-valley.svg" alt="Two maps of the same long valley, seen from above. Without momentum, twelve steps zigzag from side to side and end 3.23 from the lowest point. With momentum 0.6, twelve steps curve along the valley and end 0.25 from the lowest point." loading="lazy"><figcaption>What to notice: both runs use the same learning rate, 0.09. The run with momentum covers far more ground along the valley.</figcaption></figure>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>How long momentum remembers</b><p>A setting of β remembers roughly the last <strong>1 ÷ (1 − β)</strong> steps <span class="src">[S351]</span>. For 0.9 that is about <strong>10</strong> steps, and for 0.99 about <strong>100</strong>. With steady gradients, the steps also become about 1 ÷ (1 − β) times as long. So if you raise β, you usually need a lower learning rate.</p></div></div><div class="page" hidden><h3>RMSProp and Adam</h3>
+<p>Momentum still uses one learning rate for all weights. But gradients can differ greatly in size. One weight may have gradients near 100 and another near 0.01. No single learning rate suits both.</p>
+<p><strong>RMSProp</strong> was proposed by Tieleman and Hinton in a lecture in 2012 <span class="src">[S352]</span>. It keeps an exponential moving average of the <strong>squared</strong> gradient of each weight. The square root of this average tells how large the gradients of that weight usually are. The step is divided by it.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>RMSProp, as PyTorch computes it</b><p><strong>sₜ = α·sₜ₋₁ + (1 − α)·gₜ²</strong></p>
+<p><strong>wₜ = wₜ₋₁ − η · gₜ / (√sₜ + ε)</strong></p>
+<ul>
+<li><em>s</em>: the moving average of the squared gradient, starting at 0</li>
+<li>α: how much of the old average to keep; the PyTorch default is 0.99</li>
+<li>ε ("epsilon"): a tiny number, by default 0.00000001, that prevents a division by 0</li>
+</ul></div>
+<p>After the division, a weight with large gradients and a weight with small gradients take steps of similar size.</p>
+<p><strong>Adam</strong> was published by Kingma and Ba in 2015 <span class="src">[S354]</span>. It keeps two moving averages for each weight: one of the gradient, as momentum does, and one of the squared gradient, as RMSProp does.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Adam</b><p><strong>mₜ = β₁·mₜ₋₁ + (1 − β₁)·gₜ</strong></p>
+<p><strong>sₜ = β₂·sₜ₋₁ + (1 − β₂)·gₜ²</strong></p>
+<p><strong>m̂ₜ = mₜ / (1 − β₁ᵗ)</strong>  and  <strong>ŝₜ = sₜ / (1 − β₂ᵗ)</strong></p>
+<p><strong>wₜ = wₜ₋₁ − η · m̂ₜ / (√ŝₜ + ε)</strong></p>
+<ul>
+<li><em>m</em>: the moving average of the gradient, starting at 0</li>
+<li><em>s</em>: the moving average of the squared gradient, starting at 0. Many books write <em>v</em>; we use <em>s</em> so that it is not mixed up with the velocity</li>
+<li>β₁, β₂: how much of each old average to keep; the defaults are 0.9 and 0.999</li>
+<li>β₁ᵗ: β₁ multiplied by itself <em>t</em> times</li>
+<li>m̂, ŝ: the two averages after bias correction</li>
+</ul></div>
+<p><strong>Why the correction?</strong> Both averages start at 0, so in the first steps they are far too small. After one step, <em>m</em> is only 0.1 × <em>g</em>. Dividing by 1 − 0.9 = 0.1 repairs this. This is called <strong>bias correction</strong>. As <em>t</em> grows, β₁ᵗ goes to 0 and the correction fades away.</p>
+<p><strong>The first step by hand.</strong> Two weights have gradients 100 and 0.01, and η = 0.001.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Weight A</th>
+<th>Weight B</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gradient <em>g</em></td>
+<td>100</td>
+<td>0.01</td>
+</tr>
+<tr>
+<td><em>m</em> = 0.1 × <em>g</em></td>
+<td>10</td>
+<td>0.001</td>
+</tr>
+<tr>
+<td>m̂ = <em>m</em> ÷ 0.1</td>
+<td>100</td>
+<td>0.01</td>
+</tr>
+<tr>
+<td><em>s</em> = 0.001 × <em>g</em>²</td>
+<td>10</td>
+<td>0.0000001</td>
+</tr>
+<tr>
+<td>ŝ = <em>s</em> ÷ 0.001</td>
+<td>10,000</td>
+<td>0.0001</td>
+</tr>
+<tr>
+<td>√ŝ</td>
+<td>100</td>
+<td>0.01</td>
+</tr>
+<tr>
+<td>step = 0.001 × m̂ ÷ √ŝ</td>
+<td><strong>0.001</strong></td>
+<td><strong>0.001</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>The gradients differ by a factor of 10,000, but both weights move by the same amount: the learning rate. In plain gradient descent the first weight would move 0.1 and the second only 0.00001.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>What the learning rate means in Adam</b><p>In Adam, the learning rate is roughly the <strong>largest usual step of each weight</strong>, whatever the size of its gradient. This is why the same first value, 0.001, is a sensible start in many tasks.</p></div>
+<p>The next picture shows what β does to a moving average. The gradients here are made up. Their true direction changes at step 30.</p>
+<figure class="figure"><img src="/preview/dl/m3/topic-4-memory.svg" alt="A line graph of 60 made-up noisy gradients that lie around plus 1 for 30 steps and then around minus 1. The average with beta 0.5 follows every jump. The average with beta 0.9 is smooth and crosses zero about six steps after the change. The average with beta 0.98 is the smoothest and is still near zero at the end." loading="lazy"><figcaption>What to notice: a large β gives a smooth line, but it notices the change late. A small β notices at once, but it also follows the noise.</figcaption></figure></div><div class="page" hidden><h3>AdamW</h3>
+<p>Large weights often go together with a network that fits the training data too closely. Module 4 explains this. A common remedy is weight decay: at each step, pull all weights a little towards 0.</p>
+<p>There are two ways to program it:</p>
+<ol>
+<li><strong>L2 penalty:</strong> add λ × <em>w</em> to the gradient, then let the optimiser work as usual. This is what <code>weight_decay</code> does in <code>SGD</code>, <code>RMSprop</code> and <code>Adam</code> <span class="src">[S358] [S359] [S360]</span>.</li>
+<li><strong>Decoupled weight decay:</strong> leave the gradient alone, and shrink the weight directly.</li>
+</ol>
+<p>For plain gradient descent the two ways can be made equal by choosing λ suitably. For Adam they are different, as Loshchilov and Hutter showed <span class="src">[S355]</span>. The reason is the division by √ŝ. It also divides the penalty, so weights with large gradients are pulled less than the others.</p>
+<p><strong>AdamW</strong> is Adam with the second way.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>AdamW</b><p><strong>wₜ = wₜ₋₁ − η·λ·wₜ₋₁ − η · m̂ₜ / (√ŝₜ + ε)</strong></p>
+<ul>
+<li>λ ("lambda"): the strength of the weight decay; the default in PyTorch is 0.01</li>
+<li>η·λ·w: the pull towards 0. It is not divided by √ŝ</li>
+<li>all other symbols: as in Adam</li>
+</ul></div>
+<p><strong>By hand.</strong> Take <em>w</em> = 2, η = 0.01, and suppose the loss gives no gradient at all, so <em>g</em> = 0.</p>
+<ul>
+<li><strong>AdamW with λ = 0.1:</strong> the pull is 0.01 × 0.1 × 2 = 0.002. The new weight is 1.998.</li>
+<li><strong>Adam with L2, λ = 0.1:</strong> the gradient becomes 0.1 × 2 = 0.2. Adam divides it by its own size, so the step is the full 0.01. The new weight is 1.99.</li>
+<li><strong>Adam with L2, λ = 0.001:</strong> the gradient becomes 0.002. Adam again divides it by its own size. The step is again 0.01.</li>
+</ul>
+<p>In the last two lines λ changed by a factor of 100, and the first step did not change at all. In AdamW, λ does what its name promises.</p></div><div class="page" hidden><h3>Choosing an optimiser</h3>
+<p>No optimiser wins everywhere. A comparison of 15 optimisers in more than <strong>50,000</strong> runs found that results depend strongly on the task, that no single method was clearly best, and that Adam remained a strong candidate <span class="src">[S357]</span>. Another study found that adaptive methods did worse on new data than SGD on the models it tested, often clearly, even when their training results were better <span class="src">[S356]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>Sensible first choice</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>New task, little time to tune</td>
+<td>AdamW, learning rate 0.001</td>
+<td>Works over a wide range of rates</td>
+</tr>
+<tr>
+<td>Transformer models for text</td>
+<td>Adam or AdamW</td>
+<td>The original Transformer was trained with Adam <span class="src">[S362]</span></td>
+</tr>
+<tr>
+<td>Convolutional networks for pictures</td>
+<td>SGD with momentum 0.9, or AdamW</td>
+<td>The ResNet networks were trained with SGD and momentum 0.9 <span class="src">[S361]</span></td>
+</tr>
+<tr>
+<td>Very little memory</td>
+<td>SGD without momentum</td>
+<td>It stores nothing between steps</td>
+</tr>
+</tbody>
+</table></div>
+<p>Convolutional networks, such as ResNet, are designs for pictures, and Transformers are designs for text. You will build them in Modules 5 and 7.</p>
+<p>The last row is about cost. Adam stores two extra numbers for every weight, and momentum stores one.</p>
+<figure class="figure"><img src="/preview/dl/m3/topic-4-rates.svg" alt="A line graph of validation accuracy against the learning rate from 0.0001 to 1 for four optimisers on handwritten digits. Adam is best near 0.01 with 97 percent. RMSprop is best near 0.003 with 94 percent. SGD with momentum is best between 0.03 and 0.1 with 95 percent. Plain SGD is best near 0.1 with 90 percent. All fall at a rate of 1." loading="lazy"><figcaption>What to notice: at a rate of 0.001 plain SGD looks useless, and at 0.3 it looks better than Adam. A comparison at one single rate proves nothing.</figcaption></figure>
+<p>Each mark in this graph is the average of three runs of 10 epochs with different random starts. The data are the digit pictures from Module 1 <span class="src">[S9]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>A fair comparison</b><p>Give every optimiser its own search for a good learning rate, with the same number of tries, the same epochs and the same data. Then repeat with several seeds.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: one step of momentum</b><p>A weight is 5, the learning rate is 0.1, β is 0.9, the old velocity is 4 and the gradient is 1. The new velocity is 0.9 × 4 + 1 = 4.6. The new weight is 5 − 0.1 × 4.6 = 4.54. Plain gradient descent would give 5 − 0.1 × 1 = 4.9.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: the size of the state</b><p>A network has 1,000,000 weights, stored as <code>float32</code> with 4 bytes each, so 4 MB. Momentum needs another 4 MB. Adam needs another 8 MB, because it stores two numbers for each weight. The gradients need 4 MB in every case.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. Realistic: a rare word</b><p>In a language task, the weights that belong to a rare word receive a gradient in only a few batches. With plain SGD they hardly move during training. Adam divides by the usual size of their gradients, which is small, so they still take useful steps when the word does appear.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: pictures</b><p>The ResNet networks for picture recognition, published in 2015, were trained with SGD, momentum <strong>0.9</strong>, weight decay 0.0001 and batches of 256 pictures <span class="src">[S361]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: language models</b><p>The Transformer, the design behind today's large language models, was first trained with Adam. Its authors used β₁ = 0.9 and changed β₂ to <strong>0.98</strong>, so that the average of the squared gradients forgets faster than with the default 0.999 <span class="src">[S362]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: few examples, few tries</b><p>Imagine a hospital team with 800 labelled scans and little computing time. They start with AdamW at 0.001 and try three or four rates on the validation set. The time they save goes into better data.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 on a normal processor.</p></div><div class="page" hidden><h3>Momentum in five lines, and in PyTorch</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+from torch import nn
+
+w, v = 5.0, 0.0
+for step in range(3):
+    g = 2.0
+    v = 0.9 * v + g
+    w = w - 0.1 * v
+    print(&quot;by hand &quot;, step + 1, &quot;velocity&quot;, round(v, 3), &quot;weight&quot;, round(w, 3))
+
+p = torch.tensor([5.0], requires_grad=True)
+opt = torch.optim.SGD([p], lr=0.1, momentum=0.9)
+for step in range(3):
+    p.grad = torch.tensor([2.0])
+    opt.step()
+    print(&quot;PyTorch &quot;, step + 1, &quot;weight&quot;, round(p.item(), 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>by hand  1 velocity 2.0 weight 4.8
+by hand  2 velocity 3.8 weight 4.42
+by hand  3 velocity 5.42 weight 3.878
+PyTorch  1 weight 4.8
+PyTorch  2 weight 4.42
+PyTorch  3 weight 3.878</pre>
+<p>Line by line:</p>
+<ul>
+<li><code>v = 0.9 * v + g</code> shrinks the old velocity and adds the gradient.</li>
+<li><code>torch.optim.SGD([p], ...)</code> receives a list of the tensors that it may change. For a network you write <code>net.parameters()</code>.</li>
+<li><code>p.grad = ...</code> puts a gradient in by hand, so that we can follow the numbers. In real training <code>loss.backward()</code> does this.</li>
+<li><code>opt.step()</code> changes the weights. The velocity is kept inside the optimiser.</li>
+</ul>
+<p>The two versions agree. The velocities are those of our table: 2, 3.8 and 5.42.</p>
+<p><strong>The main settings of <code>torch.optim.SGD</code></strong> <span class="src">[S358]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>params</code></td>
+<td>The tensors to change</td>
+<td>It must be given</td>
+<td>Weights that are not in the list never move</td>
+</tr>
+<tr>
+<td><code>lr</code></td>
+<td>Learning rate</td>
+<td>0.001</td>
+<td>Larger: longer steps, and danger of jumping out</td>
+</tr>
+<tr>
+<td><code>momentum</code></td>
+<td>β, how much velocity to keep</td>
+<td>0</td>
+<td>0 is plain gradient descent; 0.9 is common</td>
+</tr>
+<tr>
+<td><code>weight_decay</code></td>
+<td>λ of the L2 penalty</td>
+<td>0</td>
+<td>Larger: stronger pull towards 0</td>
+</tr>
+<tr>
+<td><code>nesterov</code></td>
+<td>A variant that looks one step ahead</td>
+<td><code>False</code></td>
+<td>Needs momentum above 0</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Momentum is off by default</b><p><code>torch.optim.SGD(net.parameters(), lr=0.01)</code> has no momentum. You must ask for it.</p></div></div><div class="page" hidden><h3>What the momentum setting changes</h3>
+<p>We go back to the long valley and count the steps until the loss stays below 0.001.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def steps_needed(momentum, lr=0.09, limit=400):
+    w = torch.tensor([-10.0, 1.5], requires_grad=True)
+    opt = torch.optim.SGD([w], lr=lr, momentum=momentum)
+    last_above = 0
+    for step in range(1, limit + 1):
+        loss = 0.5 * (w[0] ** 2 + 20 * w[1] ** 2)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        if loss.item() &gt; 0.001:
+            last_above = step
+    return last_above
+
+for m in (0.0, 0.3, 0.6, 0.8, 0.9, 0.95):
+    print(&quot;momentum&quot;, m, &quot;steps&quot;, steps_needed(m))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>momentum 0.0 steps 58
+momentum 0.3 steps 38
+momentum 0.6 steps 21
+momentum 0.8 steps 47
+momentum 0.9 steps 106
+momentum 0.95 steps 219</pre>
+<p>A moderate momentum needs the fewest steps here. With 0.9 and 0.95 the ball is so heavy that it rolls past the lowest point again and again. More momentum is not always better: the best value depends on the task and on the learning rate.</p></div><div class="page" hidden><h3>RMSProp and Adam on two very different gradients</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def first_step(make):
+    p = torch.tensor([0.0, 0.0], requires_grad=True)
+    opt = make([p])
+    p.grad = torch.tensor([100.0, 0.01])
+    opt.step()
+    return [f&quot;{x:.5f}&quot; for x in p.tolist()]
+
+O = torch.optim
+print(&quot;SGD     &quot;, first_step(lambda p: O.SGD(p, lr=0.001)))
+print(&quot;RMSprop &quot;, first_step(lambda p: O.RMSprop(p, lr=0.001)))
+print(&quot;Adam    &quot;, first_step(lambda p: O.Adam(p, lr=0.001)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>SGD      [&#x27;-0.10000&#x27;, &#x27;-0.00001&#x27;]
+RMSprop  [&#x27;-0.01000&#x27;, &#x27;-0.01000&#x27;]
+Adam     [&#x27;-0.00100&#x27;, &#x27;-0.00100&#x27;]</pre>
+<ul>
+<li><code>make</code> is a small function that builds the optimiser. <code>lambda p: ...</code> is a short way to write such a function.</li>
+<li>SGD moves the first weight 10,000 times as far as the second.</li>
+<li>RMSprop and Adam move both weights equally far. The RMSprop step is ten times as long as the learning rate, because RMSprop has no bias correction: its average starts at 0 and is too small at first.</li>
+</ul>
+<p><strong>The main settings of <code>torch.optim.RMSprop</code></strong> <span class="src">[S359]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lr</code></td>
+<td>Learning rate</td>
+<td>0.01</td>
+<td>As above</td>
+</tr>
+<tr>
+<td><code>alpha</code></td>
+<td>How much of the old average to keep</td>
+<td>0.99</td>
+<td>Lower: forgets faster, step sizes change more quickly</td>
+</tr>
+<tr>
+<td><code>eps</code></td>
+<td>Small number in the division</td>
+<td>0.00000001</td>
+<td>Larger: the smallest gradients are enlarged less</td>
+</tr>
+<tr>
+<td><code>momentum</code></td>
+<td>Momentum on top of the scaled steps</td>
+<td>0</td>
+<td>As in SGD</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The main settings of <code>torch.optim.Adam</code> and <code>torch.optim.AdamW</code></strong> <span class="src">[S360]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lr</code></td>
+<td>Learning rate</td>
+<td>0.001</td>
+<td>About the largest usual step of a weight</td>
+</tr>
+<tr>
+<td><code>betas</code></td>
+<td>β₁ and β₂</td>
+<td>(0.9, 0.999)</td>
+<td>Lower β₁: less smoothing. Lower β₂: step sizes adapt faster</td>
+</tr>
+<tr>
+<td><code>eps</code></td>
+<td>Small number in the division</td>
+<td>0.00000001</td>
+<td>Larger: Adam behaves more like SGD with momentum</td>
+</tr>
+<tr>
+<td><code>weight_decay</code></td>
+<td>λ</td>
+<td>0 in Adam, <strong>0.01</strong> in AdamW</td>
+<td>In Adam an L2 penalty, in AdamW a direct pull towards 0</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Adam written out, and checked</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>g_list = [100.0, -20.0, 60.0, 5.0]
+w = m = s = 0.0
+for t, g in enumerate(g_list, start=1):
+    m = 0.9 * m + 0.1 * g
+    s = 0.999 * s + 0.001 * g ** 2
+    m_hat = m / (1 - 0.9 ** t)
+    s_hat = s / (1 - 0.999 ** t)
+    w = w - 0.001 * m_hat / (s_hat ** 0.5 + 1e-8)
+
+p = torch.zeros(1, dtype=torch.float64, requires_grad=True)
+opt = torch.optim.Adam([p], lr=0.001)
+for g in g_list:
+    p.grad = torch.tensor([g], dtype=torch.float64)
+    opt.step()
+print(&quot;by hand:&quot;, round(w, 9), &quot; PyTorch:&quot;, round(p.item(), 9))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>by hand: -0.002744025  PyTorch: -0.002744025</pre>
+<p><code>enumerate(..., start=1)</code> counts the steps from 1, which the bias correction needs. Our short loop and PyTorch give the same weight.</p></div><div class="page" hidden><h3>AdamW against Adam with a penalty</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def one_pull(cls, decay):
+    p = torch.tensor([2.0], requires_grad=True)
+    opt = cls([p], lr=0.01, weight_decay=decay)
+    p.grad = torch.zeros(1)
+    opt.step()
+    return round(p.item(), 5)
+
+for decay in (0.001, 0.1, 1.0):
+    print(&quot;decay&quot;, decay, &quot; Adam:&quot;, one_pull(O.Adam, decay), &quot; AdamW:&quot;, one_pull(O.AdamW, decay))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>decay 0.001  Adam: 1.99  AdamW: 1.99998
+decay 0.1  Adam: 1.99  AdamW: 1.998
+decay 1.0  Adam: 1.99  AdamW: 1.98</pre>
+<p>The loss gives no gradient here, so we see only the pull towards 0. In AdamW the pull grows with λ. In Adam the first step is the same for all three values, as we found by hand.</p></div><div class="page" hidden><h3>Four optimisers on real digits</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+
+X, y = load_digits(return_X_y=True)
+Xtr, Xva, ytr, yva = train_test_split(X / 16, y, test_size=0.25, random_state=0, stratify=y)
+Xtr, Xva = torch.tensor(Xtr, dtype=torch.float32), torch.tensor(Xva, dtype=torch.float32)
+ytr, yva = torch.tensor(ytr), torch.tensor(yva)
+loss_fn = nn.CrossEntropyLoss()
+
+def train(make, epochs=10, seed=0):
+    torch.manual_seed(seed)
+    net = nn.Sequential(nn.Linear(64, 64), nn.ReLU(), nn.Linear(64, 10))
+    opt = make(net.parameters())
+    for epoch in range(epochs):
+        for b in torch.randperm(len(Xtr)).split(64):
+            loss = loss_fn(net(Xtr[b]), ytr[b])
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+    with torch.no_grad():
+        return (net(Xva).argmax(1) == yva).float().mean().item()
+
+rows = {
+    &quot;SGD&quot;: lambda p, lr: O.SGD(p, lr=lr),
+    &quot;SGD + momentum&quot;: lambda p, lr: O.SGD(p, lr=lr, momentum=0.9),
+    &quot;RMSprop&quot;: lambda p, lr: O.RMSprop(p, lr=lr),
+    &quot;AdamW&quot;: lambda p, lr: O.AdamW(p, lr=lr),
+}
+for name, make in rows.items():
+    scores = [train(lambda p: make(p, lr)) for lr in (0.001, 0.01, 0.1)]
+    print(f&quot;{name:15}&quot;, &quot;  &quot;.join(f&quot;{s:.1%}&quot; for s in scores))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>SGD             10.0%  54.4%  87.1%
+SGD + momentum  52.4%  91.1%  95.3%
+RMSprop         92.0%  94.0%  73.3%
+AdamW           92.2%  96.7%  91.3%</pre>
+<ul>
+<li><code>train_test_split(..., stratify=y)</code> puts one quarter of the pictures aside for validation and keeps the share of each digit equal in both parts.</li>
+<li><code>torch.randperm(n)</code> gives the numbers 0 to n − 1 in random order, and <code>.split(64)</code> cuts them into batches of 64.</li>
+<li>The seed is the same in every run, so all optimisers start from the same weights and see the same batches.</li>
+</ul>
+<p>The columns are the learning rates 0.001, 0.01 and 0.1. Read down one column, then along one row. The order of the optimisers changes from column to column. Read along the rows to find the best rate for each.</p></div><div class="page" hidden><h3>Saving the optimiser</h3>
+<p>The velocity and the averages belong to the training. If you stop and want to continue later, save them too.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>p = nn.Linear(3, 2)
+opt = O.Adam(p.parameters(), lr=0.001)
+p(torch.ones(1, 3)).sum().backward()
+opt.step()
+state = opt.state_dict()
+print(&quot;parts:&quot;, list(state))
+print(&quot;stored for the first weight tensor:&quot;, list(state[&quot;state&quot;][0]))
+print(&quot;shape of one average:&quot;, tuple(state[&quot;state&quot;][0][&quot;exp_avg&quot;].shape))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>parts: [&#x27;state&#x27;, &#x27;param_groups&#x27;]
+stored for the first weight tensor: [&#x27;step&#x27;, &#x27;exp_avg&#x27;, &#x27;exp_avg_sq&#x27;]
+shape of one average: (2, 3)</pre>
+<p><code>exp_avg</code> is <em>m</em> and <code>exp_avg_sq</code> is <em>s</em>. Each has the shape of the weight tensor. Save <code>opt.state_dict()</code> next to <code>net.state_dict()</code>, and load both.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>net = nn.Linear(2, 1)
+O.Adam(net, lr=0.001)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>TypeError: &#x27;Linear&#x27; object is not iterable</pre>
+<p>The optimiser wants the parameters, not the network. Write <code>net.parameters()</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>O.SGD(net.parameters(), lr=0.1, nesterov=True)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: Nesterov momentum requires a momentum and zero dampening</pre>
+<p>The Nesterov variant needs momentum. Add <code>momentum=0.9</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>O.AdamW(net.parameters(), lr=0.001, betas=0.9)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>TypeError: &#x27;float&#x27; object is not subscriptable</pre>
+<p><code>betas</code> must be a pair, for example <code>betas=(0.9, 0.999)</code>.</p>
+<p>A mistake that gives <strong>no</strong> error message: building the optimiser, and afterwards replacing a layer. The optimiser still holds the old layer.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+net = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 1))
+opt = O.SGD(net.parameters(), lr=0.1)
+net[1] = nn.Linear(2, 1)          # new layer, unknown to opt
+before = net[1].weight.detach().clone()
+net(torch.ones(1, 2)).sum().backward()
+opt.step()
+print(&quot;new layer changed:&quot;, not torch.equal(before, net[1].weight))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>new layer changed: False</pre>
+<p>Build the optimiser after the network is complete.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Which value does the velocity approach when the gradient is always 3 and β = 0.8?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>v = 0.0
+for _ in range(100):
+    v = 0.8 * v + 3
+print(round(v, 4), round(3 / (1 - 0.8), 4))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>15.0 15.0</pre>
+<p><strong>Practice 2.</strong> How do larger values of <code>eps</code> change Adam's first step for a tiny gradient?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for eps in (1e-8, 1e-3, 1e-1):
+    p = torch.zeros(1, requires_grad=True)
+    opt = O.Adam([p], lr=0.001, eps=eps)
+    p.grad = torch.tensor([0.001])
+    opt.step()
+    print(&quot;eps&quot;, eps, &quot;step&quot;, f&quot;{-p.item():.6f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>eps 1e-08 step 0.001000
+eps 0.001 step 0.000500
+eps 0.1 step 0.000010</pre>
+<p>With a large <code>eps</code>, the division no longer enlarges small gradients.</p>
+<p><strong>Practice 3.</strong> Use a different learning rate for each layer. A list of dictionaries makes <strong>parameter groups</strong>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>net = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2))
+opt = O.AdamW([{&quot;params&quot;: net[0].parameters(), &quot;lr&quot;: 0.0001},
+               {&quot;params&quot;: net[2].parameters()}], lr=0.001)
+print([g[&quot;lr&quot;] for g in opt.param_groups])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[0.0001, 0.001]</pre>
+<p>The second group has no rate of its own, so it uses the general one.</p>
+<p><strong>Practice 4.</strong> Does the result of the digits test depend on the seed?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>scores = [train(lambda p: O.AdamW(p, lr=0.01), seed=s) for s in range(5)]
+print([f&quot;{s:.1%}&quot; for s in scores], &quot;spread:&quot;, f&quot;{max(scores) - min(scores):.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;96.7%&#x27;, &#x27;97.3%&#x27;, &#x27;97.1%&#x27;, &#x27;96.4%&#x27;, &#x27;97.1%&#x27;] spread: 0.9%</pre>
+<p>If two optimisers differ by less than this spread, you cannot say which one is better.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using the same learning rate for every optimiser</b><p>A rate of 0.3 worked with SGD on our digits and failed with Adam. When you change the optimiser, search for the rate again.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Believing that Adam needs no tuning</b><p>Adam accepts a wider range of rates, but the rate still matters. In our graph Adam falls from 97% at 0.01 to 41% at 0.3.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Copying a weight decay from Adam to AdamW</b><p>The same number means two different things in the two methods. Choose it again.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting the state when you continue training</b><p>If you load only the weights, momentum and the averages start again from 0. Save <code>opt.state_dict()</code> too.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Momentum</b><p>Velocity = β × old velocity + gradient. Directions that agree add up, and directions that change sign cancel.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>RMSProp</b><p>Divides each gradient by its usual size, so that every weight takes steps of a similar length.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Adam</b><p>Momentum and RMSProp together, with a correction for the start at 0. The first step of each weight is about as long as the learning rate.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>AdamW</b><p>Adam with weight decay applied directly to the weights, and not mixed into the gradient.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Choosing</b><p>Start with AdamW at 0.001, or SGD with momentum 0.9. Search for the learning rate of each one. No optimiser is best everywhere.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Write the two equations of momentum and explain β.</em> (3 marks)</li>
+</ol></summary><p> vₜ = β·vₜ₋₁ + gₜ and wₜ = wₜ₋₁ − η·vₜ. β says how much of the old velocity is kept. With β = 0 the method is plain gradient descent. With β = 0.9 it remembers about the last 10 steps.</p>
+<ol start="2">
+<li><em>A weight is 1, the velocity is 2, the gradient is −1, β = 0.5 and η = 0.1. Work out the new velocity and the new weight.</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> New velocity: 0.5 × 2 + (−1) = 0. New weight: 1 − 0.1 × 0 = 1. The weight does not move, because the old velocity and the new gradient cancel.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Why does Adam need bias correction?</em> (3 marks)</li>
+</ol></summary><p> Both moving averages start at 0. In the first steps they are therefore much smaller than the true averages. Dividing by 1 − β₁ᵗ and 1 − β₂ᵗ makes up for this. The correction fades away as the number of steps grows.</p>
+<ol start="4">
+<li><em>What is the difference between weight decay in <code>Adam</code> and in <code>AdamW</code> in PyTorch?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> <code>Adam</code> adds λ·w to the gradient. The penalty then goes through the averages and is divided by √ŝ, so its strength depends on the size of the gradients. <code>AdamW</code> leaves the gradient alone and subtracts η·λ·w directly from the weight.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Two weights have gradients 4 and 0.04 in the first step, and η = 0.01. Work out the first step of plain gradient descent and of Adam (ignore ε). Explain what the result shows.</em> (8 marks)</li>
+</ol></summary><p> Plain gradient descent: 0.01 × 4 = 0.04 and 0.01 × 0.04 = 0.0004. The first weight moves 100 times as far. Adam: m = 0.1·g, and after correction m̂ = g, so 4 and 0.04. s = 0.001·g², and after correction ŝ = g², so √ŝ is 4 and 0.04. The steps are 0.01 × 4 ÷ 4 = 0.01 and 0.01 × 0.04 ÷ 0.04 = 0.01. Both weights move equally far. This shows that Adam removes the influence of the gradient's size and keeps its direction. The learning rate itself sets the length of the step. This helps when the gradients of different weights differ greatly.</p>
+<ol start="6">
+<li><em>A colleague trains a network with SGD and with Adam, both at a learning rate of 0.001, once each. Adam wins, and the colleague concludes that Adam is the better optimiser. Criticise this and describe a better test.</em> (8 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The rate 0.001 is a usual value for Adam but often very small for SGD, so SGD may simply have been too slow. Its rate should be searched separately. One run each is also not enough, because the random start and the order of the batches change the result. A better test gives each optimiser the same number of learning rates to try, on the same training data and for the same number of epochs. The best rate for each is chosen on the validation set. Then each is repeated with several seeds, and the averages and the spread are reported. The test set is used only once, at the end. Even then the conclusion holds only for this task, because large comparisons found no optimiser that is best everywhere.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is the \&quot;state\&quot; of an optimiser?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Numbers it keeps from earlier steps&quot;, &quot;The list of all training examples&quot;, &quot;The mode set by train() or eval()&quot;, &quot;The final accuracy after training&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Examples are the velocity of momentum and the two averages of Adam.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Those belong to the data set.&quot;, &quot;This belongs to the network, not to the optimiser.&quot;, &quot;That is a result, not something the optimiser stores.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which of these PyTorch optimisers uses a weight decay of 0.01 unless you change it?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Adam&quot;, &quot;SGD&quot;, &quot;RMSprop&quot;, &quot;AdamW&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;AdamW is built around weight decay, and its default is 1e-2.&quot;, &quot;w&quot;: [&quot;Its default is 0.&quot;, &quot;Its default is 0.&quot;, &quot;Its default is 0.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which value of \u03b2 gives an average that remembers about the last 100 steps?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;100&quot;, &quot;0.99&quot;, &quot;0.5&quot;, &quot;0.9&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;1 \u00f7 (1 \u2212 0.99) = 100.&quot;, &quot;w&quot;: [&quot;\u03b2 must lie between 0 and 1.&quot;, &quot;&quot;, &quot;This remembers about 2 steps.&quot;, &quot;This remembers about 10 steps.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;An exponential moving average is 10, the new value is 20 and \u03b2 = 0.9. What is the new average?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;29&quot;, &quot;15&quot;, &quot;11&quot;, &quot;19&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;0.9 \u00d7 10 + 0.1 \u00d7 20 = 9 + 2 = 11.&quot;, &quot;w&quot;: [&quot;This forgets the factor 0.1 for the new value.&quot;, &quot;This is the ordinary mean of the two.&quot;, &quot;&quot;, &quot;This gives the weight 0.9 to the new value.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which method gives each weight its own step size?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Plain SGD&quot;, &quot;RMSProp&quot;, &quot;Momentum&quot;, &quot;A larger batch&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;RMSProp divides each weight&#x27;s gradient by its own usual size.&quot;, &quot;w&quot;: [&quot;One learning rate multiplies every gradient.&quot;, &quot;&quot;, &quot;It adds a memory, but still uses one rate.&quot;, &quot;This is not an optimiser.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Weight 3, velocity 1, gradient 0.5, \u03b2 = 0.6, learning rate 0.1. What is the new weight after one momentum step?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;2.95&quot;, &quot;3.11&quot;, &quot;2.89&quot;, &quot;2.85&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;New velocity: 0.6 \u00d7 1 + 0.5 = 1.1. New weight: 3 \u2212 0.1 \u00d7 1.1 = 2.89.&quot;, &quot;w&quot;: [&quot;This is plain gradient descent without the old velocity.&quot;, &quot;The step must go against the velocity.&quot;, &quot;&quot;, &quot;This does not shrink the old velocity by 0.6.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why can a run with high momentum roll past the lowest point?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The loss is not measured any longer&quot;, &quot;The learning rate grows with every step&quot;, &quot;The gradient at the lowest point is huge&quot;, &quot;The old velocity still points forward&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The gradient has turned round, but the stored velocity needs some steps to follow.&quot;, &quot;w&quot;: [&quot;The loss is still calculated.&quot;, &quot;The rate is fixed.&quot;, &quot;At the lowest point the gradient is 0.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A colleague moves from SGD at 0.1 to Adam and keeps the rate of 0.1. What is the main risk?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Every weight takes steps near 0.1&quot;, &quot;The gradients are no longer computed&quot;, &quot;Adam refuses rates larger than 0.01&quot;, &quot;The steps become too small to matter&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;In Adam the rate is about the usual step of each weight, and 0.1 is large next to typical weights.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The backward pass is unchanged.&quot;, &quot;PyTorch accepts the value without an error.&quot;, &quot;0.1 is a very long step for most weights.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which part of Adam makes the steps smoother from batch to batch?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The average *m* of the gradients&quot;, &quot;The small number \u03b5 in the division&quot;, &quot;The correction 1 \u2212 \u03b2\u2082\u1d57 of the square&quot;, &quot;The default value of the weight decay&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;*m* works like momentum: noise that changes its sign cancels.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;It only prevents division by 0.&quot;, &quot;It repairs the start at 0.&quot;, &quot;In Adam the default is 0.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In AdamW, a weight is 4, the rate is 0.1, \u03bb = 0.05 and the gradient has always been 0. What is the weight after one step?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;3.80&quot;, &quot;4.00&quot;, &quot;3.90&quot;, &quot;3.98&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The pull is 0.1 \u00d7 0.05 \u00d7 4 = 0.02.&quot;, &quot;w&quot;: [&quot;This forgets the learning rate: 4 \u00d7 0.05 = 0.2.&quot;, &quot;The decay acts even when the gradient is 0.&quot;, &quot;This is the full step that Adam with an L2 penalty would take.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Without bias correction, how would Adam&#x27;s first step with \u03b2\u2081 = 0.9 and \u03b2\u2082 = 0.999 compare with the normal one?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;About 1,000 times longer&quot;, &quot;About 10 times shorter&quot;, &quot;About 3 times as long&quot;, &quot;Exactly the same length&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;m = 0.1\u00b7g and \u221as = \u221a0.001\u00b7|g| \u2248 0.0316\u00b7|g|. The ratio is 0.1 \u00f7 0.0316 \u2248 3.2.&quot;, &quot;w&quot;: [&quot;The square root and the small *m* reduce this.&quot;, &quot;*m* is 10 times too small, but \u221as is also too small.&quot;, &quot;&quot;, &quot;The two errors do not cancel.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;For a loss with a very round valley, equally steep in all directions, how useful is momentum?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Harmful always, as the velocity can never shrink&quot;, &quot;Less useful, as one rate already suits all directions&quot;, &quot;Essential, as plain descent cannot go round corners&quot;, &quot;More useful, as round valleys need a longer memory&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Momentum helps most when some directions are much steeper than others.&quot;, &quot;w&quot;: [&quot;The velocity shrinks by \u03b2 at every step.&quot;, &quot;&quot;, &quot;In a round valley the path goes straight down.&quot;, &quot;The main gain comes from long, narrow valleys.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Two optimisers differ by 0.3 percentage points in one run each. Runs of the same optimiser with new seeds spread over 0.9 points. What follows?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The runs do not show which one is better&quot;, &quot;The seeds were chosen wrongly and must be removed&quot;, &quot;The two optimisers must be exactly equal in quality&quot;, &quot;The one with the higher score is proved to be better&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;More seeds for both are needed before a claim can be made.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The spread is useful information.&quot;, &quot;A small real difference may still exist.&quot;, &quot;The gap is smaller than the spread between seeds.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Most of your network was already trained on another task, and only the last layer is new. You want smaller steps in the old part. What fits best?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Two loss functions with different batches&quot;, &quot;One optimiser with a very large value of \u03b5&quot;, &quot;Two parameter groups with different rates&quot;, &quot;One group with the momentum set to zero&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;PyTorch optimisers accept a list of dictionaries, each with its own `lr`.&quot;, &quot;w&quot;: [&quot;This does not set the step size of each part.&quot;, &quot;This would change all weights.&quot;, &quot;&quot;, &quot;One group treats all weights alike.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Adam keeps an average of g\u00b2 and not of g itself in the denominator. Why?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Squares are whole numbers, so they stay exact&quot;, &quot;Squares are smaller, so they need less memory&quot;, &quot;Squares keep the sign, so they give a direction&quot;, &quot;Squares cannot cancel, so they measure size&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;An average of g could be near 0 for large gradients that change sign. The average of g\u00b2 stays large.&quot;, &quot;w&quot;: [&quot;Squares of decimals are decimals.&quot;, &quot;One number per weight is stored either way.&quot;, &quot;Squaring removes the sign.&quot;, &quot;&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S351</b> <em>Dive into Deep Learning</em>, section on momentum. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_optimization/momentum.html">Open the source</a></li><li><b>S352</b> <em>Dive into Deep Learning</em>, section on RMSProp. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_optimization/rmsprop.html">Open the source</a></li><li><b>S353</b> <em>Dive into Deep Learning</em>, section on Adam. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_optimization/adam.html">Open the source</a></li><li><b>S354</b> Kingma and Ba, "Adam: A Method for Stochastic Optimization", ICLR 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1412.6980">Open the source</a></li><li><b>S355</b> Loshchilov and Hutter, "Decoupled Weight Decay Regularization", ICLR 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1711.05101">Open the source</a></li><li><b>S356</b> Wilson, Roelofs, Stern, Srebro and Recht, "The Marginal Value of Adaptive Gradient Methods in Machine Learning", 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1705.08292">Open the source</a></li><li><b>S357</b> Schmidt, Schneider and Hennig, "Descending through a Crowded Valley", 2020, revised 2021. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2007.01547">Open the source</a></li><li><b>S358</b> PyTorch 2.16, documentation text of torch.optim.SGD (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.optim.SGD.html">Open the source</a></li><li><b>S359</b> PyTorch 2.16, documentation text of torch.optim.RMSprop (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.optim.RMSprop.html">Open the source</a></li><li><b>S360</b> PyTorch 2.16, documentation text of torch.optim.Adam and torch.optim.AdamW (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.optim.AdamW.html">Open the source</a></li><li><b>S361</b> He, Zhang, Ren and Sun, "Deep Residual Learning for Image Recognition", 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1512.03385">Open the source</a></li><li><b>S362</b> Vaswani and others, "Attention Is All You Need", 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1706.03762">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

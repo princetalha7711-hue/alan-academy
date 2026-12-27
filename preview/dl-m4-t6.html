@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tuning a network · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m4-t6"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>tell parameters from hyperparameters, and decide which hyperparameters to tune first</li>
+<li>run a random search on the right scale, and explain what a guided search adds</li>
+<li>keep records that let someone else repeat your work</li>
+<li>compare two networks fairly, with the same effort and several runs</li>
+<li>write a short tuning report with an honest baseline</li>
+</ul>
+<p><strong>What you need first:</strong> Module 3 (optimisers, schedules, training, validation and test sets) and Topics 1 to 5 of this module.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>By now you know many knobs: learning rate, width, depth, dropout, weight decay, batch size, augmentation. Gradient descent does not set them. You do. <strong>Tuning</strong> means looking for good values.</p>
+<p>Two things make it hard. There are too many combinations to try them all. And every result contains some luck, because a different seed gives a different accuracy.</p>
+<p><strong>An everyday comparison.</strong> You want to improve a bread recipe. You could change the oven temperature, the time, the flour and the water. If you change all four at once and the bread gets better, you do not know why. If you bake each version only once, you may praise a recipe that was simply lucky. So you start with a recipe that works, look first at the thing that matters most, write everything down, and bake the winner again before you tell your friends.</p>
+<p><strong>Where the comparison stops being true.</strong> Bread is judged by eating it. A network is judged on validation data, and you can look at them as often as you like. That is a trap: with enough attempts, something will look good on them by chance.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Hyperparameter</b><p>A <strong>hyperparameter</strong> is a setting that is chosen before training and is not changed by gradient descent, such as the learning rate or the number of layers. Weights and biases are <strong>parameters</strong>: they are learned.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Trial and search space</b><p>A <strong>trial</strong> is one training run with one combination of hyperparameters. The <strong>search space</strong> lists the hyperparameters to be tuned and the values that each may take.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Random search</b><p><strong>Random search</strong> draws the values of every trial at random from the search space, independently of all the other trials.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Guided search</b><p>A <strong>guided search</strong> uses the results of earlier trials to choose the next one. <strong>Bayesian optimisation</strong> is a family of such methods that builds a statistical model of the results.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Baseline</b><p>A <strong>baseline</strong> is a simpler solution, tested on the same data, that a new solution has to beat.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The chance that random search finds a good region</b><p><strong>P = 1 − (1 − q)ⁿ</strong></p>
+<ul>
+<li>q: the share of the search space that counts as good, for example 0.05</li>
+<li>n: the number of independent random trials</li>
+<li>P: the probability that at least one trial lands in the good region</li>
+</ul></div>
+<p>The formula follows from simple probability. Each trial misses with the probability 1 − q, and all n miss with (1 − q)ⁿ.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>What to tune first</h3>
+<p>Start with a simple version that works. Choose a well-known design, a common optimiser and its usual settings, and train it once <span class="src">[S472]</span>. Check that the training loss falls. Do not search before that: a search on top of a bug only finds the best way to live with the bug.</p>
+<p>Then ask which knob matters most. Here is an experiment with 400 handwritten digits and one hidden layer.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-6-what-matters.svg" alt="Four line graphs of validation accuracy. For the learning rate, accuracy rises from 14 percent at 0.0001 to 92 percent at 0.01 and falls to 10 percent at 1. For the width it rises from 58 percent at 4 units to 92 at 16 and then stays flat. For dropout and weight decay the lines are almost flat between 84 and 92 percent." loading="lazy"><figcaption>What to notice: a wrong learning rate ruins everything. Dropout and weight decay change little here, except at extreme values.</figcaption></figure>
+<p>A useful order for a first project:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Order</th>
+<th>Hyperparameter</th>
+<th>Why</th>
+<th>Typical first range</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Learning rate</td>
+<td>A wrong value can ruin everything</td>
+<td>0.0001 to 0.1, on a logarithmic scale</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Length of training</td>
+<td>Too short looks like a bad network</td>
+<td>Until the validation loss stops falling</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Size of the network</td>
+<td>Too small cannot learn the task</td>
+<td>Double or halve it</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Dropout, weight decay, augmentation</td>
+<td>They help once the network overfits</td>
+<td>0 to 0.5 for dropout</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Other settings of the optimiser</td>
+<td>Usually small gains</td>
+<td>Leave them at the default at first</td>
+</tr>
+</tbody>
+</table></div>
+<p>The ranges are starting points for small networks, not laws. A guide by experienced practitioners gives the same first step: with fewer than <strong>10</strong> trials, tune only the learning rate and leave the other settings of Adam alone <span class="src">[S472]</span>.</p>
+<p><strong>The batch size is special.</strong> The same guide advises against tuning it to improve the validation result. Choose it for speed, usually as large as the hardware handles well. If you change it, tune the learning rate again <span class="src">[S472]</span>.</p>
+<p><strong>Three roles.</strong> When you compare two ideas, sort your settings <span class="src">[S472]</span>:</p>
+<ul>
+<li><strong>Scientific</strong>: the one you want to learn about, such as "with or without dropout"</li>
+<li><strong>Nuisance</strong>: settings that must be tuned again for each version, or the comparison is unfair. The learning rate is nearly always one of them</li>
+<li><strong>Fixed</strong>: settings that stay the same in all trials. Your conclusion holds only for these values</li>
+</ul></div><div class="page" hidden><h3>Random and guided search</h3>
+<p>The obvious method is a <strong>grid</strong>: choose a few values for each hyperparameter and try every combination. With 3 values for each of 5 hyperparameters, that is 3⁵ = <strong>243</strong> trials. Worse, most of them repeat values that you have already tried.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-6-grid-random.svg" alt="Two scatter plots of dropout against learning rate, with the accuracy beside each of nine points. The grid tries only three learning rates: 0.0001 gives about 15 percent, 0.01 about 92 and 1 gives 10. The random search tries nine learning rates and its best result is 94 percent." loading="lazy"><figcaption>What to notice: look at the marks at the bottom. For the same nine trials, the grid tests three learning rates and the random search tests nine.</figcaption></figure>
+<p>In the grid, three trials differ only in dropout, which hardly matters here. They are almost wasted. A study of many datasets found that usually only a few hyperparameters matter, and that they are different ones for different datasets. Random search therefore found networks that were as good or better in a small fraction of the time of a grid <span class="src">[S471]</span>. This picture shows a single small case, and a grid can be lucky too.</p>
+<p><strong>How many trials?</strong> If the best 5% of the space is good enough:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Trials n</th>
+<th>1 − 0.95ⁿ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10</td>
+<td>40%</td>
+</tr>
+<tr>
+<td>20</td>
+<td>64%</td>
+</tr>
+<tr>
+<td>60</td>
+<td>95%</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Use the right scale.</strong> Good learning rates may be 0.0003 or 0.03. If you draw evenly between 0.0001 and 1, about 90% of the draws are above 0.1, and small values almost never appear. Draw the <strong>exponent</strong> evenly instead: 10 to the power of a number between −4 and 0. Then each factor of ten gets the same share. This is a <strong>logarithmic scale</strong>. Use it for the learning rate and for weight decay. Use an even scale for dropout, and doubling steps for the width.</p>
+<p><strong>Look at the edges.</strong> If the best trial lies at the end of your range, the best value may be outside. Move the range and search again.</p>
+<p><strong>Guided search</strong> learns from the trials so far. A well-known method, called TPE, starts with random trials, 30 in the original paper. Then it splits the results into the best few and the rest. It proposes new values that are common among the best and rare among the rest <span class="src">[S476]</span>. In that paper, on one dataset of simple shapes, guided search reached a test error of <strong>14.1%</strong>, against 19.0% for random search, each with up to 200 trials. These are the numbers of the results table. The text of the same paper gives 17% for random search, so treat the size of the gap with care <span class="src">[S476]</span>.</p>
+<p>Our own very simple version copies the best trial so far and changes it a little.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-6-guided.svg" alt="Line graph of the best validation accuracy so far against the number of trials, averaged over 20 searches. Both lines are the same for six trials and reach 90 percent. After 20 trials the guided search has 94 percent and random search 93." loading="lazy"><figcaption>What to notice: most of the gain comes in the first five trials. After that, the guided search is ahead by only about one point.</figcaption></figure>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Random search</th>
+<th>Guided search</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Good for</td>
+<td>exploring, learning what matters</td>
+<td>squeezing out the last gain</td>
+</tr>
+<tr>
+<td>Many trials at the same time</td>
+<td>easy</td>
+<td>harder, because it waits for results</td>
+</tr>
+<tr>
+<td>Danger</td>
+<td>wastes trials in bad regions</td>
+<td>gets stuck near an early lucky result</td>
+</tr>
+</tbody>
+</table></div>
+<p>A sensible plan is to explore with random search first and to use a guided search at the end <span class="src">[S472]</span>.</p></div><div class="page" hidden><h3>Keeping records</h3>
+<p>After thirty trials, nobody remembers what trial 12 was. Write one row for each trial, at the moment when it ends. Record at least:</p>
+<ul>
+<li>all the hyperparameters, also those you did not change</li>
+<li>the seed, and which split of the data was used</li>
+<li>the validation result, and the training result if you can</li>
+<li>the version of the code, the date and the time it took</li>
+<li>failed trials too: "learning rate 1 gives 10%" is useful knowledge</li>
+</ul>
+<p>A plain CSV file is enough at the beginning. Special programs for tracking experiments do the same with more comfort.</p></div><div class="page" hidden><h3>Fair comparisons</h3>
+<p>Suppose your new idea reaches 93.5% and the old network 92.8%. Is the idea better? Three questions decide it.</p>
+<p><strong>1. Did both get the same effort?</strong> If you tried 50 settings for your idea and none for the old network, you have measured effort, not the idea. A research team tuned several language networks again, all with the same large automatic search. A standard older network, the LSTM (Module 6), beat the newer ones when it was properly regularised <span class="src">[S474]</span>.</p>
+<p><strong>2. Is the difference larger than luck?</strong> Train each version several times with different seeds and compare the mean and the spread. The choice of the data, the starting weights and the hyperparameters all move the result noticeably <span class="src">[S473]</span>.</p>
+<figure class="figure"><img src="/preview/dl/m4/topic-6-spread.svg" alt="Dot plot of four versions with 20 runs each. The start version lies between 74 and 86 percent, with a mean of 81. With 30 epochs it lies around 91. With a tuned learning rate it lies around 93, between 91.5 and 94.5. A wider network lies around 93 as well and overlaps completely." loading="lazy"><figcaption>What to notice: "start" against "tuned rate" is a clear win, because the dots do not overlap. The two lowest rows overlap completely, so one run of each could name either as the winner.</figcaption></figure>
+<p><strong>3. Was the test set kept apart?</strong> Choosing the best of 100 trials makes its validation score too good, because some of its lead was luck. Only a test set that played no part in any choice gives an honest number. Use it once, at the end.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>A fair comparison</b><p>Same data, same splits, same number of trials, several seeds for each version, and the test set only once.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple, by hand: is 20 enough?</b><p>You accept any setting in the best 10% of the space. With 20 random trials, the chance to find one is 1 − 0.9²⁰ = 1 − 0.12 = <strong>88%</strong>. With 30 trials it is 96%.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: reading a small record</b><p>Four trials gave: rate 0.001, dropout 0.1: 81%. Rate 0.001, dropout 0.4: 78%. Rate 0.01, dropout 0.1: 92%. Rate 0.01, dropout 0.4: 91%. Raising the rate brought 11 to 13 points. Raising dropout cost 1 to 3 points. So the next trials should look more closely at the learning rate, including values above 0.01.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: a gain or luck?</b><p>Version A gives 92, 93, 91, 94 and 92 (mean 92.4). Version B gives 93, 92, 94, 93 and 92 (mean 92.8). The means differ by 0.4, but the results of each version differ by 2 to 3 points among themselves. This does not show that B is better.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: the unfair race</b><p>A company wants to replace a simple model for forecasting orders. The new network was tuned for three weeks and has an error of 8.1%. The old model runs with settings from five years ago and has 8.9%. After one afternoon of tuning, the old model reaches 8.2%. The gain is now 0.1 points, and the network costs far more to run. (Made-up numbers.)</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: tuning a champion</b><p>Before AlphaGo played against Lee Sedol, its hyperparameters were tuned with Bayesian optimisation. In games against itself, the win rate of the latest version rose from <strong>50% to 66.5%</strong> through tuning alone <span class="src">[S475]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: old networks were underrated</b><p>The study of language networks named above <span class="src">[S474]</span> is a warning for every reader of papers. When a new method wins, first ask how carefully the old one was tuned.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: the test set is not a tuning tool</b><p>A hospital keeps the data of its last 500 patients apart. If the team looks at them after each trial and changes the settings, those patients become part of the tuning. The reported accuracy is then too good, and the first really new patients pay for it.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: many attempts, one lucky winner</b><p>Try 200 trading rules on old prices, and some will look excellent by chance alone. The same happens with 200 settings of a network. A report should therefore always say how many were tried.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><h3>A training function that takes its settings as a dictionary</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math, random, statistics
+import torch
+from torch import nn
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+
+digits = load_digits()
+X = torch.tensor(digits.data / 16, dtype=torch.float32)
+y = torch.tensor(digits.target)
+X_train, X_rest, y_train, y_rest = train_test_split(X, y, train_size=400, random_state=0, stratify=y)
+X_val, X_test, y_val, y_test = train_test_split(X_rest, y_rest, test_size=0.5, random_state=0, stratify=y_rest)
+
+START = {&quot;lr&quot;: 0.001, &quot;width&quot;: 32, &quot;dropout&quot;: 0.0, &quot;decay&quot;: 0.01, &quot;epochs&quot;: 10}
+
+def fit(settings, seed=0):
+    unknown = set(settings) - set(START)
+    if unknown:
+        raise ValueError(f&quot;unknown setting: {sorted(unknown)}&quot;)
+    s = {**START, **settings}
+    torch.manual_seed(seed)
+    net = nn.Sequential(nn.Linear(64, s[&quot;width&quot;]), nn.ReLU(), nn.Dropout(s[&quot;dropout&quot;]), nn.Linear(s[&quot;width&quot;], 10))
+    optimiser = torch.optim.AdamW(net.parameters(), lr=s[&quot;lr&quot;], weight_decay=s[&quot;decay&quot;])
+    loss_fn = nn.CrossEntropyLoss()
+    for _ in range(s[&quot;epochs&quot;]):
+        net.train()
+        for idx in torch.randperm(len(X_train)).split(32):
+            optimiser.zero_grad()
+            loss_fn(net(X_train[idx]), y_train[idx]).backward()
+            optimiser.step()
+    return net.eval()
+
+def accuracy(net, X, y):
+    with torch.no_grad():
+        return (net(X).argmax(dim=1) == y).float().mean().item()
+
+print(&quot;training, validation, test:&quot;, len(X_train), len(X_val), len(X_test))
+print(f&quot;start settings: {accuracy(fit({}), X_val, y_val):.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>training, validation, test: 400 698 699
+start settings: 85.1%</pre>
+<ul>
+<li><code>{**START, **settings}</code> takes the start settings and replaces those that you give.</li>
+<li>The check at the top stops spelling mistakes. Without it, a wrong name would be ignored and you would believe that you had tried something.</li>
+</ul>
+<p><strong>The settings of our search</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Start</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lr</code></td>
+<td>Learning rate of AdamW</td>
+<td>0.001</td>
+<td>Too small: hardly learns. Too large: fails</td>
+</tr>
+<tr>
+<td><code>width</code></td>
+<td>Units in the hidden layer</td>
+<td>32</td>
+<td>More units can learn more and take longer</td>
+</tr>
+<tr>
+<td><code>dropout</code></td>
+<td>Share of units switched off in training</td>
+<td>0.0</td>
+<td>More regularisation</td>
+</tr>
+<tr>
+<td><code>decay</code></td>
+<td>Weight decay</td>
+<td>0.01</td>
+<td>Larger values keep the weights smaller</td>
+</tr>
+<tr>
+<td><code>epochs</code></td>
+<td>Length of training</td>
+<td>10</td>
+<td>Too few looks like a bad network</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>First the learning rate alone</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for lr in (0.0001, 0.001, 0.01, 0.1, 1.0):
+    print(f&quot;lr {lr:&lt;7} {accuracy(fit({&#x27;lr&#x27;: lr}), X_val, y_val):.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>lr 0.0001  15.6%
+lr 0.001   85.1%
+lr 0.01    92.0%
+lr 0.1     91.8%
+lr 1.0     10.2%</pre>
+<p>Five short runs already show the useful region. Our start value of 0.001 was too small for ten epochs.</p></div><div class="page" hidden><h3>Drawing on the right scale</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>rng = random.Random(0)
+even = [rng.uniform(0.0001, 1) for _ in range(1000)]
+logarithmic = [10 ** rng.uniform(-4, 0) for _ in range(1000)]
+for name, values in ((&quot;even&quot;, even), (&quot;logarithmic&quot;, logarithmic)):
+    share = [sum(low &lt;= v &lt; 10 * low for v in values) / 1000 for low in (0.0001, 0.001, 0.01, 0.1)]
+    print(f&quot;{name:&lt;12}&quot;, [f&quot;{s:.0%}&quot; for s in share])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>even         [&#x27;0%&#x27;, &#x27;1%&#x27;, &#x27;10%&#x27;, &#x27;89%&#x27;]
+logarithmic  [&#x27;24%&#x27;, &#x27;25%&#x27;, &#x27;24%&#x27;, &#x27;27%&#x27;]</pre>
+<p>The four numbers are the shares of the draws between 0.0001 and 0.001, between 0.001 and 0.01, and so on for the next two factors of ten. The even scale spends nearly everything on the last group.</p></div><div class="page" hidden><h3>Random search with a record</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import pandas as pd
+
+def draw(rng):
+    return {&quot;lr&quot;: 10 ** rng.uniform(-4, 0), &quot;width&quot;: rng.choice([8, 16, 32, 64]), &quot;dropout&quot;: rng.uniform(0, 0.6)}
+
+rng = random.Random(1)
+record = []
+for trial in range(12):
+    settings = draw(rng)
+    net = fit(settings, seed=0)
+    record.append({&quot;trial&quot;: trial, &quot;seed&quot;: 0, **settings,
+                   &quot;train&quot;: accuracy(net, X_train, y_train), &quot;val&quot;: accuracy(net, X_val, y_val)})
+
+table = pd.DataFrame(record).sort_values(&quot;val&quot;, ascending=False)
+table.to_csv(&quot;trials.csv&quot;, index=False)
+print(table.round(4).to_string(index=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre> trial  seed     lr  width  dropout  train    val
+     1     0 0.0096     64   0.2833 0.9800 0.9341
+    11     0 0.0510     64   0.5713 0.9550 0.9198
+     2     0 0.0033     16   0.0563 0.8800 0.8453
+     8     0 0.0033     16   0.5814 0.8025 0.7923
+     9     0 0.0801     16   0.4582 0.7625 0.7092
+     5     0 0.0012     16   0.3547 0.6000 0.5788
+     4     0 0.1120      8   0.4175 0.4850 0.4613
+     3     0 0.0001     64   0.2597 0.3825 0.3653
+     6     0 0.0003     32   0.0184 0.3250 0.2966
+     0     0 0.0003      8   0.1530 0.1900 0.1877
+     7     0 0.0001      8   0.5635 0.1525 0.1404
+    10     0 0.5710     16   0.2074 0.0975 0.0989</pre>
+<ul>
+<li><strong>pandas</strong> is a library for tables (<code>pip install pandas</code>). A <code>DataFrame</code> is a table with named columns.</li>
+<li><code>random.Random(1)</code> is a generator of its own, so the same trials come out each time.</li>
+<li><code>to_csv</code> writes the record to a file that any spreadsheet program can open.</li>
+<li>Read the table from top to bottom and look at the column <code>lr</code>. All the good trials lie in one region.</li>
+</ul></div><div class="page" hidden><h3>A small guided search</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def near(best, rng):
+    lr = best[&quot;lr&quot;] * 10 ** rng.gauss(0, 0.3)
+    return {&quot;lr&quot;: min(1.0, max(0.0001, lr)),
+            &quot;width&quot;: rng.choice([best[&quot;width&quot;], min(64, 2 * best[&quot;width&quot;])]),
+            &quot;dropout&quot;: min(0.6, max(0.0, best[&quot;dropout&quot;] + rng.gauss(0, 0.1)))}
+
+rng = random.Random(2)
+history = [(r[&quot;val&quot;], {k: r[k] for k in (&quot;lr&quot;, &quot;width&quot;, &quot;dropout&quot;)}) for r in record[:6]]
+print(f&quot;best of the first 6 random trials: {max(h[0] for h in history):.1%}&quot;)
+for _ in range(6):
+    best = max(history, key=lambda h: h[0])[1]
+    settings = near(best, rng)
+    history.append((accuracy(fit(settings), X_val, y_val), settings))
+print(f&quot;after 6 guided trials:             {max(h[0] for h in history):.1%}&quot;)
+print(f&quot;best of 12 random trials:          {table[&#x27;val&#x27;].max():.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>best of the first 6 random trials: 93.4%
+after 6 guided trials:             94.1%
+best of 12 random trials:          93.4%</pre>
+<p><code>rng.gauss(0, 0.3)</code> gives small random steps, and they are made on the logarithmic scale for the learning rate. This is a teaching version. For real projects there are tested libraries for guided search.</p></div><div class="page" hidden><h3>A fair comparison with several seeds</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>versions = {&quot;start&quot;: {}, &quot;tuned rate&quot;: {&quot;lr&quot;: 0.01}, &quot;tuned rate, dropout 0.2&quot;: {&quot;lr&quot;: 0.01, &quot;dropout&quot;: 0.2}}
+for name, settings in versions.items():
+    scores = [100 * accuracy(fit(settings, seed=s), X_val, y_val) for s in range(8)]
+    print(f&quot;{name:&lt;24} mean {statistics.mean(scores):.1f}  spread {statistics.stdev(scores):.1f}  &quot;
+          f&quot;lowest {min(scores):.1f}  highest {max(scores):.1f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>start                    mean 81.5  spread 3.3  lowest 74.9  highest 85.1
+tuned rate               mean 92.5  spread 0.7  lowest 91.5  highest 93.4
+tuned rate, dropout 0.2  mean 92.3  spread 1.0  lowest 90.5  highest 93.7</pre>
+<p><code>stdev</code> is the standard deviation: how far a single run typically lies from the mean. Tuning the learning rate brings much more than the spread. Dropout does not.</p></div><div class="page" hidden><h3>The best of many looks too good</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>val_scores, test_scores = [], []
+for seed in range(40):
+    net = fit({&quot;lr&quot;: 0.01}, seed=seed)
+    val_scores.append(accuracy(net, X_val, y_val))
+    test_scores.append(accuracy(net, X_test, y_test))
+
+winner = val_scores.index(max(val_scores))
+print(f&quot;validation: mean {statistics.mean(val_scores):.1%}, best {val_scores[winner]:.1%}&quot;)
+print(f&quot;test:       mean {statistics.mean(test_scores):.1%}, the same winner {test_scores[winner]:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>validation: mean 92.8%, best 94.4%
+test:       mean 94.1%, the same winner 95.0%</pre>
+<p>All 40 networks have the <strong>same</strong> settings. The "best" one leads by luck, not because of better settings. Its lead over the average is 1.6 points on the validation set, but only 0.9 on the test set. The more trials you make, the more the best validation score promises. (The test pictures happen to be a little easier here, so all its numbers are higher.)</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>fit({&quot;learning_rate&quot;: 0.01})  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: unknown setting: [&#x27;learning_rate&#x27;]</pre>
+<p>Our own check caught a wrong name. Use <code>lr</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>random.Random(0).choice({8, 16, 32})  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>TypeError: &#x27;set&#x27; object is not subscriptable</pre>
+<p><code>choice</code> needs something with an order. Use a list instead of a set.</p>
+<p>A third error gives no message: a loss of <code>nan</code> when the learning rate is far too large. Do not let the search stop. Record the trial as failed and go on.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> How many trials do you need for a 95% chance to land in the best 5%?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>print(math.ceil(math.log(1 - 0.95) / math.log(1 - 0.05)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>59</pre>
+<p><strong>Practice 2.</strong> How many trials does a grid with 4 values for each hyperparameter need?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for count in (2, 3, 4, 6):
+    print(count, &quot;hyperparameters:&quot;, 4 ** count, &quot;trials&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>2 hyperparameters: 16 trials
+3 hyperparameters: 64 trials
+4 hyperparameters: 256 trials
+6 hyperparameters: 4096 trials</pre>
+<p><strong>Practice 3.</strong> Does the best width depend on the learning rate? Try pairs.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for lr in (0.001, 0.01):
+    print(lr, {w: f&quot;{accuracy(fit({&#x27;lr&#x27;: lr, &#x27;width&#x27;: w}), X_val, y_val):.0%}&quot; for w in (8, 32, 128)})</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.001 {8: &#x27;27%&#x27;, 32: &#x27;85%&#x27;, 128: &#x27;89%&#x27;}
+0.01 {8: &#x27;83%&#x27;, 32: &#x27;92%&#x27;, 128: &#x27;92%&#x27;}</pre>
+<p>With the small rate, the wide network looks far better. With a good rate, much of the difference disappears. This is why the learning rate must be tuned again for each version.</p>
+<p><strong>Practice 4.</strong> Read the record back and answer a question with it.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>saved = pd.read_csv(&quot;trials.csv&quot;)
+good = saved[saved[&quot;val&quot;] &gt; 0.9]
+print(len(good), &quot;good trials, learning rates from&quot;, f&quot;{good[&#x27;lr&#x27;].min():.4f} to {good[&#x27;lr&#x27;].max():.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>2 good trials, learning rates from 0.0096 to 0.0510</pre></div><div class="page" hidden><h3>Small project: a tuning report with a fair baseline</h3>
+<p><strong>The task.</strong> A clinic has 30 measurements for each of 569 tumours (a real public dataset in scikit-learn) and asks: "Is a neural network better than a simple model at telling harmful from harmless tumours?" Answer with a short report that a doctor can trust.</p>
+<p><strong>Steps</strong></p>
+<ol>
+<li>Split the data into 60% training, 20% validation and 20% test. Normalise with the training data only.</li>
+<li>Take two baselines: always choosing the more common class, and logistic regression. Logistic regression is a single layer with a sigmoid, without a hidden layer.</li>
+<li>Give logistic regression and the network the <strong>same number of trials</strong>, 15 each, with random search on a sensible scale.</li>
+<li>Choose by the validation <strong>loss</strong>. With 114 patients, many trials have exactly the same accuracy, and the loss separates them.</li>
+<li>Train the chosen network with 5 seeds. Only now use the test set, once.</li>
+<li>Write the report: the question, data, search space, number of trials, results with spread, and an honest conclusion.</li>
+</ol>
+<p><strong>Hints</strong></p>
+<ul>
+<li><code>StandardScaler</code> learns the mean and the spread in <code>fit</code> and applies them in <code>transform</code>.</li>
+<li>The setting of logistic regression is <code>C</code>. A <strong>small</strong> <code>C</code> means strong regularisation. Draw it on a logarithmic scale.</li>
+<li>In this dataset 0 means harmful and 1 means harmless. Count missed harmful tumours separately, because this error matters most (Module 3, Topic 6).</li>
+<li>One patient in 114 is 0.9 points. Do not celebrate a difference of one patient.</li>
+</ul>
+<p>Try it yourself before you read on.</p>
+<p><strong>A checked solution</strong></p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.datasets import load_breast_cancer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import log_loss
+from sklearn.preprocessing import StandardScaler
+
+data = load_breast_cancer()
+A, rest, a, b_rest = train_test_split(data.data, data.target, train_size=0.6, random_state=0, stratify=data.target)
+V, T, v, t = train_test_split(rest, b_rest, test_size=0.5, random_state=0, stratify=b_rest)
+scaler = StandardScaler().fit(A)
+A, V, T = (scaler.transform(part) for part in (A, V, T))
+print(&quot;patients:&quot;, len(A), len(V), len(T))
+
+def tumour_net(settings, seed):
+    torch.manual_seed(seed)
+    net = nn.Sequential(nn.Linear(30, settings[&quot;width&quot;]), nn.ReLU(), nn.Dropout(settings[&quot;dropout&quot;]), nn.Linear(settings[&quot;width&quot;], 2))
+    optimiser = torch.optim.AdamW(net.parameters(), lr=settings[&quot;lr&quot;], weight_decay=0.01)
+    inputs, labels = torch.tensor(A, dtype=torch.float32), torch.tensor(a)
+    for _ in range(20):
+        for idx in torch.randperm(len(inputs)).split(32):
+            optimiser.zero_grad()
+            nn.functional.cross_entropy(net(inputs[idx]), labels[idx]).backward()
+            optimiser.step()
+    net.eval()
+    def predict(part):
+        with torch.no_grad():
+            return net(torch.tensor(part, dtype=torch.float32)).double().softmax(dim=1).numpy()
+    return predict
+
+TRIALS = 15
+rng = random.Random(0)
+simple_trials, net_trials = [], []
+for _ in range(TRIALS):
+    c = 10 ** rng.uniform(-3, 2)
+    model = LogisticRegression(C=c, max_iter=5000).fit(A, a)
+    simple_trials.append((log_loss(v, model.predict_proba(V)), c))
+    settings = {&quot;lr&quot;: 10 ** rng.uniform(-4, -1), &quot;width&quot;: rng.choice([8, 16, 32, 64]), &quot;dropout&quot;: rng.uniform(0, 0.5)}
+    net_trials.append((log_loss(v, tumour_net(settings, seed=0)(V)), settings))
+best_c = min(simple_trials)[1]
+best_net = min(net_trials, key=lambda pair: pair[0])[1]
+print(f&quot;logistic regression: C = {best_c:.3f}, validation loss {min(simple_trials)[0]:.3f}&quot;)
+print(&quot;network:&quot;, {k: round(x, 4) for k, x in best_net.items()}, f&quot;validation loss {min(net_trials, key=lambda pair: pair[0])[0]:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>patients: 341 114 114
+logistic regression: C = 0.571, validation loss 0.096
+network: {&#x27;lr&#x27;: 0.0029, &#x27;width&#x27;: 32, &#x27;dropout&#x27;: 0.4839} validation loss 0.098</pre>
+<p>Now the test set, once:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def report(name, answers):
+    right = [(p == t).mean() * 100 for p in answers]
+    missed = [int(((p == 1) &amp; (t == 0)).sum()) for p in answers]
+    low_high = f&quot;{min(right):.1f} to {max(right):.1f}&quot; if len(right) &gt; 1 else &quot;one result&quot;
+    print(f&quot;{name:&lt;20} accuracy {statistics.mean(right):.1f}% ({low_high}), missed harmful tumours {missed}&quot;)
+    return right
+
+common = report(&quot;more common class&quot;, [t * 0 + 1])
+simple = report(&quot;logistic regression&quot;, [LogisticRegression(C=best_c, max_iter=5000).fit(A, a).predict(T)])
+network = report(&quot;network, 5 seeds&quot;, [tumour_net(best_net, seed=s)(T).argmax(axis=1) for s in range(5)])
+print(&quot;harmful tumours in the test set:&quot;, int((t == 0).sum()))
+
+assert len(A) + len(V) + len(T) == 569
+assert len(simple_trials) == len(net_trials) == TRIALS
+assert min(simple) &gt; common[0] and min(network) &gt; common[0]</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>more common class    accuracy 62.3% (one result), missed harmful tumours [43]
+logistic regression  accuracy 98.2% (one result), missed harmful tumours [1]
+network, 5 seeds     accuracy 97.5% (96.5 to 98.2), missed harmful tumours [2, 1, 2, 2, 1]
+harmful tumours in the test set: 43</pre>
+<p>The last three lines are checks. They stop the program if a patient was lost, if the two models had a different number of trials, or if a model is no better than the simplest baseline.</p>
+<p><strong>The report</strong></p>
+<blockquote>
+<p><strong>Question.</strong> Is a small neural network better than logistic regression at telling harmful from harmless tumours?</p>
+<p><strong>Data and method.</strong> 569 patients, split 341 / 114 / 114 at random with equal shares of both classes. Each model had 15 random trials, chosen by validation loss. Searched: <code>C</code> from 0.001 to 100; learning rate from 0.0001 to 0.1, width 8 to 64, dropout 0 to 0.5. The test set was used once.</p>
+<p><strong>Results on 114 test patients.</strong> Always "harmless": 62.3%, and all 43 harmful tumours missed. Logistic regression: 98.2%, 1 missed. Network, 5 seeds: mean 97.5%, from 96.5% to 98.2%, 1 or 2 missed.</p>
+<p><strong>Conclusion.</strong> Both models are far better than guessing. We found no advantage of the network. The difference is less than one patient, so we cannot say that it is worse either. We recommend logistic regression, because it is simpler and gives the same answer in every run.</p>
+<p><strong>Limits.</strong> One dataset, one split and a small test set. Neither model has been tested in a clinic.</p>
+</blockquote>
+<p>"No advantage" is a proper result. A report that hides it would lead the clinic to pay for a network that it does not need.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Tuning everything at once</b><p>Then you do not know what helped. Begin with the learning rate, and change few things at a time.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Drawing the learning rate on an even scale</b><p>Nearly all the trials are then at large values. Draw the exponent.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>A weak baseline</b><p>A new idea with 50 trials against an old one with none proves nothing. Give both the same budget.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Believing one run</b><p>A different seed can change the result by more than your "improvement". Report the mean and the spread.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Looking at the test set again and again</b><p>Each look that leads to a change makes the test result less honest.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>What to tune first</b><p>Get a simple version to work. Then tune the learning rate, the length of training and the size. Finer settings come later.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>How to search</b><p>Random search tries more values of the settings that matter than a grid does. A guided search helps at the end.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>What to write down</b><p>Every trial, with all its settings, the seed and the result, including the failures.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>When a win counts</b><p>Same data, same budget, several seeds, a difference clearly larger than the spread, and a test set used once.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>What is the difference between a parameter and a hyperparameter? Give one example of each.</em> (3 marks)</li>
+</ol></summary><p> A parameter is learned by gradient descent, for example a weight. A hyperparameter is chosen before training and not changed by gradient descent, for example the learning rate.</p>
+<ol start="2">
+<li><em>A grid has 3 learning rates, 4 widths and 2 values of dropout. How many trials are needed, and how many different learning rates are tested?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> 3 × 4 × 2 = 24 trials, but only 3 different learning rates.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>You make 20 random trials. What is the chance that at least one lies in the best 5% of the space?</em> (3 marks)</li>
+</ol></summary><p> 1 − 0.95²⁰ = 1 − 0.36 = 0.64, so about 64%.</p>
+<ol start="4">
+<li><em>Why is the learning rate drawn on a logarithmic scale?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Useful values can lie several factors of ten apart. On a logarithmic scale each factor of ten gets the same share of the trials. On an even scale nearly all of them would be large values.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A colleague reports: "My new layer reaches 94.1%, the old network only 93.6%, so the layer works." Name four questions that you would ask, and explain why each matters.</em> (8 marks)</li>
+</ol></summary><p> First, how many runs were made? One run of each says little, because different seeds can change the result by more than 0.5 points. I would like to see the mean and the spread. Second, did both networks get the same number of tuning trials? Otherwise the gain may come from the effort. In particular, the learning rate should be tuned for both. Third, are the data and the splits the same? A different split can be easier. Fourth, is 94.1% a validation or a test result? If the best of many trials was chosen on the validation set, its result is too good. The chosen version must be measured once on a test set that played no part in any choice. It would also help to know whether the new network is larger or was trained for longer, since that alone could explain the gain.</p>
+<ol start="6">
+<li><em>You have a budget of 40 trials for a new classification task. Describe a plan from the first run to the final number.</em> (8 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Split the data into training, validation and test sets, and put the test set away. Measure a simple baseline. Then train a small, well-known network with the usual settings and check that the training loss falls. Use about 5 trials for the learning rate alone, with one value for each factor of ten. Next, make about 20 random trials over the learning rate on a logarithmic scale, the width, dropout and weight decay, and write every trial down. Check that the best values do not lie at the edge of the range, and move the range if they do. Use about 5 trials close to the best region. Spend the last 10 on repeats: 5 seeds for the best version and 5 for the tuned baseline or the second-best version. Compare the means and the spread. Finally, measure the chosen version once on the test set, and report the result together with the number of trials and the search space.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Who sets the hyperparameters of a network?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Gradient descent, a little in every training step&quot;, &quot;The person, or a search program, before training&quot;, &quot;The labels, as soon as the first batch is read&quot;, &quot;The test set, after the last epoch has finished&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;They are not learned by gradient descent, so something else must choose them.&quot;, &quot;w&quot;: [&quot;It sets the weights and biases.&quot;, &quot;&quot;, &quot;Labels are data and set nothing.&quot;, &quot;The test set only measures.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does \&quot;search space\&quot; mean?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The part of the data kept for the final test&quot;, &quot;The place on the disk where results are stored&quot;, &quot;The settings to tune and their allowed values&quot;, &quot;The time that is left until the project ends&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Every trial takes its values from the search space.&quot;, &quot;w&quot;: [&quot;This is the test set.&quot;, &quot;This is the place of the record.&quot;, &quot;&quot;, &quot;This limits the number of trials.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which record of a trial is most useful?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;All settings, the seed and the result&quot;, &quot;Only the result, rounded to whole numbers&quot;, &quot;Only the name of the person who ran it&quot;, &quot;Only the settings that seemed important&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Someone else should be able to repeat the trial exactly.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Without the settings nobody can repeat it.&quot;, &quot;This does not describe the trial.&quot;, &quot;You may find later that others mattered.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;On which scale should dropout between 0 and 0.5 be drawn?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A scale of whole numbers&quot;, &quot;A logarithmic scale&quot;, &quot;A scale of doubling steps&quot;, &quot;An even scale from 0 to 0.5&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The useful values lie close together and need no factors of ten.&quot;, &quot;w&quot;: [&quot;Then only 0 would be left.&quot;, &quot;This suits values that span several factors of ten, and it cannot include 0.&quot;, &quot;This suits the width of a layer.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Nobody tunes the seed. Why does it still belong in the record of a trial?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;So that the network gets more parameters&quot;, &quot;So that the same run can be made again&quot;, &quot;So that the best seed can be used for ever&quot;, &quot;So that the test set stays a secret&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The seed fixes the starting weights and the order of the batches. With another seed, the same settings give another result.&quot;, &quot;w&quot;: [&quot;The seed does not change the size.&quot;, &quot;&quot;, &quot;A lucky seed does not make better settings.&quot;, &quot;The seed has nothing to do with that.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A search with 3 values for each of 4 hyperparameters is planned as a grid. Each trial takes 10 minutes. How long does it take, one after another?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;2 hours&quot;, &quot;10.7 hours&quot;, &quot;40 hours&quot;, &quot;13.5 hours&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;3\u2074 = 81 trials, and 81 \u00d7 10 minutes = 810 minutes.&quot;, &quot;w&quot;: [&quot;This adds 3 + 3 + 3 + 3 = 12 trials.&quot;, &quot;This is 4\u00b3 = 64 trials. It must be 3\u2074.&quot;, &quot;This is 3\u2075 = 243 trials, for five hyperparameters.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Ten seeds give a mean of 88.0 with a spread of 1.5. A single run of a new version gives 89.0. What can you say?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The new version is one point better&quot;, &quot;The old version was run too often&quot;, &quot;This could easily be luck, so repeat it&quot;, &quot;The new version is certainly worse&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;A single run of the old version is often one point above its mean, too.&quot;, &quot;w&quot;: [&quot;One run cannot show this.&quot;, &quot;Several runs are a strength.&quot;, &quot;&quot;, &quot;Its result is above the mean.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In what way can a guided search be slower to run than a random one?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It must wait for results before it goes on&quot;, &quot;It must use a larger validation set&quot;, &quot;It must train every network for more epochs&quot;, &quot;It must repeat all earlier trials each time&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Random trials do not depend on each other, so many can run at the same time.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Both use the same data.&quot;, &quot;The length of training is the same.&quot;, &quot;It only uses their results.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why should you remove bugs before you start a search?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The search would delete the training data&quot;, &quot;The search would repair the bug by itself&quot;, &quot;The search would only tune around the bug&quot;, &quot;The search would stop at the first trial&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Settings that are best for faulty code may be useless after the repair.&quot;, &quot;w&quot;: [&quot;It does not touch the data.&quot;, &quot;A search only changes settings.&quot;, &quot;&quot;, &quot;Many bugs give no error message.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What share of learning rates falls between 0.001 and 0.01 when you draw on a logarithmic scale from 0.0001 to 1?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;About 25%&quot;, &quot;About 90%&quot;, &quot;About 1%&quot;, &quot;About 50%&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The range has four factors of ten, and each gets the same share.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the share above 0.1 on an even scale.&quot;, &quot;This is the share on an even scale.&quot;, &quot;Only one of four factors of ten is meant.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Two teams tune the same network on the same data. Team A tries 10 settings, team B 500. Whose best validation score is more likely to fall on the test set?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Neither, since the network is the same&quot;, &quot;Team B&#x27;s, since it chose from more trials&quot;, &quot;Team A&#x27;s, since it chose from fewer trials&quot;, &quot;Both by the same amount, since the data are the same&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The more trials, the larger the part of luck in the best validation score.&quot;, &quot;w&quot;: [&quot;The number of choices matters, not only the network.&quot;, &quot;&quot;, &quot;Fewer trials leave less room for lucky winners.&quot;, &quot;The effect grows with the number of trials.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A new layer wins in 9 of 10 paired runs, by 0.6 points on average. The spread of the paired differences is 0.4. How would you describe this?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;No evidence, because one run was lost&quot;, &quot;Proof that it helps on every dataset&quot;, &quot;Proof that the test set was misused&quot;, &quot;Good evidence for a small gain&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The gain is steady across the runs, but it is small and shown for these data only.&quot;, &quot;w&quot;: [&quot;One loss in ten is normal for a small real gain.&quot;, &quot;Only one dataset was tested.&quot;, &quot;Nothing here points to this.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In the tumour project the network got 97.5% on average and logistic regression 98.2%, with 114 test patients. What is the honest conclusion?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;No advantage of the network was found&quot;, &quot;The network needs more trials than its rival&quot;, &quot;The network is clearly the worse model&quot;, &quot;The test set should be drawn again until it wins&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The simpler model does as well here, so there is no reason to pay for the network.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;More trials for one side would be unfair.&quot;, &quot;The difference is less than one patient.&quot;, &quot;This would be a choice made with the test set.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which fact about the grid explains why three of its columns look so alike from top to bottom?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Every trial of the grid used the best learning rate&quot;, &quot;Every point in a column was given the same dropout&quot;, &quot;Dropout hardly changes the result here&quot;, &quot;The learning rate hardly changes the result here&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Going up a column changes only dropout, so most of these trials teach little.&quot;, &quot;w&quot;: [&quot;Two of the three rates give poor results.&quot;, &quot;The dropout differs within a column.&quot;, &quot;&quot;, &quot;It changes the result from about 10% to 92%.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;AlphaGo&#x27;s win rate against itself rose from 50% to 66.5% through tuning. Why does this matter when you read about a new method?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Tuning always adds exactly 16.5 points&quot;, &quot;Tuning alone can look like a better idea&quot;, &quot;Tuning is useful only for board games&quot;, &quot;Tuning makes comparisons unnecessary&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;If only one side is tuned, the gain from tuning is mistaken for a gain from the method.&quot;, &quot;w&quot;: [&quot;The gain differs from case to case.&quot;, &quot;&quot;, &quot;The same effect exists in other tasks.&quot;, &quot;It makes careful comparisons more important.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S471</b> Bergstra and Bengio, "Random Search for Hyper-Parameter Optimization", Journal of Machine Learning Research 13, pages 281 to 305, 2012. <a target="_blank" rel="noopener" href="https://www.jmlr.org/papers/v13/bergstra12a.html">Open the source</a></li><li><b>S472</b> Godbole, Dahl, Gilmer, Shallue and Nado, "Deep Learning Tuning Playbook", version 1.0, 2023. <a target="_blank" rel="noopener" href="https://github.com/google-research/tuning_playbook">Open the source</a></li><li><b>S473</b> Bouthillier and others, "Accounting for Variance in Machine Learning Benchmarks", arXiv 2103.03098, 2021. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2103.03098">Open the source</a></li><li><b>S474</b> Melis, Dyer and Blunsom, "On the State of the Art of Evaluation in Neural Language Models", arXiv 1707.05589, 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1707.05589">Open the source</a></li><li><b>S475</b> Chen and others, "Bayesian Optimization in AlphaGo", arXiv 1812.06855, 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1812.06855">Open the source</a></li><li><b>S476</b> Bergstra, Bardenet, Bengio and Kégl, "Algorithms for Hyper-Parameter Optimization", NIPS 2011. <a target="_blank" rel="noopener" href="https://proceedings.nips.cc/paper_files/paper/2011/file/86e8f7ab32cfd12577bc2619bc635690-Paper.pdf">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

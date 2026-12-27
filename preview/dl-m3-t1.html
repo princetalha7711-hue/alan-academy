@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>PyTorch tensors and autograd · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m3-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>install PyTorch and check that it works</li>
+<li>make tensors, change their number type, and move them between NumPy, the main processor and a graphics card</li>
+<li>let PyTorch find gradients for you, and check them by hand</li>
+<li>explain why gradients build up, and clear them at the right moment</li>
+<li>read the most common error messages and fix their cause</li>
+</ul>
+<p><strong>What you need first:</strong> Module 1, Topic 2 (shapes, <code>@</code> and broadcasting) and Module 2, Topics 2 to 4 (gradients, gradient descent and backpropagation).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>In Module 2 you wrote backpropagation yourself. For every new layer you had to work out the slopes on paper and turn them into code. One wrong sign, and the network learned badly without any error message.</p>
+<p><strong>PyTorch</strong> is a Python library that takes over this work. You write only the forward pass. PyTorch keeps notes of every calculation, then walks back through its notes and works out all the slopes.</p>
+<p><strong>An everyday comparison.</strong> Think of walking through a strange town while a friend writes down every turn. When you want to go back, the friend reads the notes from the last turn to the first. You did not have to plan the way back. It follows from the way there.</p>
+<p><strong>Where the comparison stops being true.</strong> The friend only repeats your turns in reverse. PyTorch does more: at each step back it multiplies by the slope of that step, which is the chain rule. It also throws the notes away after one trip back, and writes new ones on the next trip.</p>
+<p>PyTorch tensors look very much like NumPy arrays. Two things are new: they can live on a graphics card, and they can remember how they were made.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Automatic differentiation</b><p><strong>Automatic differentiation</strong> is a family of methods that calculate the derivatives of a function written as a computer program, by applying the chain rule to the simple operations that the program carries out.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Computational graph</b><p>A <strong>computational graph</strong> is a record of a calculation. It holds the values and the operations, and shows which result was used to make which other result.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Autograd</b><p><strong>Autograd</strong> is the part of PyTorch that records operations on tensors in a computational graph during the forward pass, and then calculates gradients by going through that graph backwards.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Leaf tensor</b><p>A <strong>leaf tensor</strong> is a tensor that was not made by a recorded operation. Weights and biases that you create yourself are leaves.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>What a backward pass calculates</b><p><strong>∂L/∂w = ∂L/∂r · ∂r/∂w</strong></p>
+<ul>
+<li><em>L</em>: the loss, one single number</li>
+<li><em>w</em>: a parameter, such as a weight</li>
+<li><em>r</em>: any value that was calculated from <em>w</em> and is used to calculate <em>L</em></li>
+<li>∂L/∂w: how fast <em>L</em> changes when <em>w</em> changes a little</li>
+</ul>
+<p>This is the chain rule from Module 2, Topic 2. When <em>w</em> reaches <em>L</em> by several ways, the products of all the ways are added.</p></div>
+<p>Backpropagation is one member of this family. Automatic differentiation is the more general idea <span class="src">[S306]</span>. The definitions above agree with the PyTorch notes <span class="src">[S304] and</span> with <em>Dive into Deep Learning</em>, section 1.5 <span class="src">[S305]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Tensors and devices</h3>
+<p>A PyTorch tensor has a shape, like a NumPy array. It also has three properties that you should be able to name at any time.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Question it answers</th>
+<th>Common values</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dtype</code></td>
+<td>Which kind of number is stored?</td>
+<td><code>torch.float32</code>, <code>torch.int64</code></td>
+</tr>
+<tr>
+<td><code>device</code></td>
+<td>Where are the numbers stored?</td>
+<td><code>cpu</code>, <code>cuda</code></td>
+</tr>
+<tr>
+<td><code>requires_grad</code></td>
+<td>Should autograd record what happens to it?</td>
+<td><code>False</code>, <code>True</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The number type.</strong> NumPy uses <code>float64</code> for decimal numbers. PyTorch uses <strong><code>float32</code></strong> unless you say otherwise <span class="src">[S302]</span>. When you mix the two, some operations stop with an error, so it pays to choose one type at the start.</p>
+<p><strong>The device.</strong> The main processor of a computer is called the <strong>CPU</strong>. A graphics card, or <strong>GPU</strong>, has its own memory, and it is good at doing many simple calculations at the same time. In PyTorch, NVIDIA cards have the name <code>cuda</code>. A tensor lives in one place. To use it in the other place, you make a copy there.</p>
+<figure class="figure"><img src="/preview/dl/m3/topic-1-devices.svg" alt="Two large boxes. The left box is the main processor, device cpu, and holds x. An arrow named .to(&quot;cuda&quot;) goes to the right box, the graphics card, device cuda, which holds a copy of x and a matrix W. Text below: x @ W works only when both sit on the same device." loading="lazy"><figcaption>What to notice: <code>.to("cuda")</code> makes a second tensor. The first one stays where it was.</figcaption></figure>
+<p>You do not need a graphics card for this course. Everything in these lessons runs on the CPU.</p></div><div class="page" hidden><h3>Automatic gradients</h3>
+<p>Autograd works in four steps:</p>
+<ol>
+<li>You mark the tensors whose gradients you want, with <code>requires_grad=True</code>.</li>
+<li>You calculate the loss as usual. Autograd records each operation.</li>
+<li>You call <code>backward()</code> on the loss. Autograd goes back through the record and applies the chain rule.</li>
+<li>You read the gradients from the <code>.grad</code> attribute of each marked leaf.</li>
+</ol>
+<p>Let us do one by hand. A neuron without an activation has w = 2 and b = 1. The input is x = 3 and the true answer is y = 10.</p>
+<figure class="figure"><img src="/preview/dl/m3/topic-1-graph.svg" alt="A row of boxes from left to right: w = 2, then w times x = 6, then plus b = 7, then minus y = minus 3, then square, L = 9. Below are x = 3, b = 1 and y = 10. Orange arrows go from right to left with the slopes minus 6, minus 6, minus 6 and minus 18. A fourth slope of minus 6 goes to b." loading="lazy"><figcaption>What to notice: the values travel from left to right, and the slopes travel from right to left. The slope jumps from −6 to −18 where it passes the multiplication by x = 3.</figcaption></figure>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Calculation</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Prediction</td>
+<td>ŷ = w·x + b = 2 × 3 + 1</td>
+<td>7</td>
+</tr>
+<tr>
+<td>Error</td>
+<td>r = ŷ − y = 7 − 10</td>
+<td>−3</td>
+</tr>
+<tr>
+<td>Loss</td>
+<td>L = r²</td>
+<td>9</td>
+</tr>
+<tr>
+<td>Slope for the error</td>
+<td>∂L/∂r = 2r</td>
+<td>−6</td>
+</tr>
+<tr>
+<td>Slope for w</td>
+<td>∂L/∂r · ∂r/∂w = −6 × x = −6 × 3</td>
+<td><strong>−18</strong></td>
+</tr>
+<tr>
+<td>Slope for b</td>
+<td>∂L/∂r · ∂r/∂b = −6 × 1</td>
+<td><strong>−6</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>Both slopes are negative, so raising w or b lowers the loss. That makes sense, because the prediction 7 is too low. In the code below, PyTorch finds the same two numbers.</p>
+<p><strong>A new graph every time.</strong> PyTorch builds the graph again on each forward pass <span class="src">[S304]</span>. So your code may contain ordinary <code>if</code> and <code>for</code> lines, and the gradient belongs to the lines that really ran. This style, in which the model is ordinary Python code, was one of the main aims of PyTorch's authors <span class="src">[S307]</span>.</p>
+<p>After <code>backward()</code>, the saved values in the graph are freed to save memory. A second call on the same graph fails, unless you set <code>retain_graph=True</code> <span class="src">[S303]</span>.</p>
+<p>Autograd can do more than single numbers. Here it found the slope of a curve at 201 points in one call:</p>
+<figure class="figure"><img src="/preview/dl/m3/topic-1-slopes.svg" alt="Two graphs, one above the other. The top one shows y = x times sin x between minus 4 and 4, with two hills at about minus 2 and 2 and a valley at 0. The bottom one shows its slope, which is zero exactly below the two hills and the valley." loading="lazy"><figcaption>What to notice: wherever the curve is flat, at a hilltop or in a valley, the slope below it crosses zero.</figcaption></figure></div><div class="page" hidden><h3>When gradients build up</h3>
+<p>This is the surprise that catches almost every beginner. <code>backward()</code> does not replace the number in <code>.grad</code>. It <strong>adds</strong> the new gradient to what is already there <span class="src">[S303]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Gradients are added, not replaced</b><p>Clear the gradients before every new backward pass. Otherwise each step uses the sum of all gradients so far.</p></div>
+<p>Why did the designers choose this? Because adding is sometimes what you want. If a batch is too big for the memory, you can split it into parts, call <code>backward()</code> for each part, and for a loss that is a sum the gradients add up to those of the whole batch. (For a loss that is an average, you must also divide by the number of equal parts.) Module 9 comes back to this.</p>
+<p>What happens if you forget? The next graph shows the task "find the w that makes (w − 3)² smallest". Start and learning rate are the same in both runs.</p>
+<figure class="figure"><img src="/preview/dl/m3/topic-1-accumulate.svg" alt="Line graph of w over 40 steps. The solid line, cleared before every step, rises smoothly to 3 and stays there. The dashed line, never cleared, swings between about 0 and 6 and never settles." loading="lazy"><figcaption>What to notice: the dashed line passes the goal again and again. Old gradients keep pushing it after they are out of date.</figcaption></figure></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: one square</b><p>Let y = x² and x = 5. By hand, the slope is 2x = 10. In PyTorch you make <code>x</code> with <code>requires_grad=True</code>, calculate <code>y = x ** 2</code>, call <code>y.backward()</code> and read 10 from <code>x.grad</code>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: one value used twice</b><p>Let y = x² + 3x and x = 2. The value x reaches y by two ways. The first way gives 2x = 4 and the second gives 3. Autograd adds them: 4 + 3 = 7. Adding is correct here, because both ways belong to the same calculation.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: forgetting to clear</b><p>Take L = w² with w = 3. The first <code>backward()</code> puts 6 into <code>w.grad</code>. You calculate L again and call <code>backward()</code> again, without clearing. Now <code>w.grad</code> holds 6 + 6 = 12, although the true slope is still 6.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: learning the price of a taxi ride</b><p>Imagine rides that cost a fixed part plus a price for each kilometre. You know the length and price of 50 rides, and want the two hidden numbers. You guess, measure the error, call <code>backward()</code>, move both numbers a little, clear, and repeat. The code below does this and gets close to the true values.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: trying new ideas quickly</b><p>A researcher who invents a new layer writes only its forward pass. The gradients come by themselves, so an idea can be tested the same day, and there is no hand-written backward code that could be wrong.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: the same code on a laptop and on a server</b><p>Teams often write and test code on a laptop without a graphics card, then run it on a large computer. If the device is chosen in one line at the top, nothing else has to change.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: how a price reacts</b><p>Banks need to know how much the value of a contract changes when an interest rate or a share price moves a little. That is a gradient. If the pricing formula is written as a program, automatic differentiation can calculate all such slopes in one backward pass.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: which measurement matters here</b><p>For a trained network, you can also ask for the slope of the output with respect to the <em>input</em>. It shows which of a patient's measurements would change the answer most if it moved a little. This is a hint about the network, not a medical cause.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><h3>Installing PyTorch</h3>
+<p>You need Python <strong>3.11</strong> or newer for the version used here <span class="src">[S301]</span>. Open a terminal and type:</p>
+<pre>pip install torch torchvision scikit-learn matplotlib</pre>
+<ul>
+<li><code>torch</code> is PyTorch itself. <code>torchvision</code> adds tools for pictures, which we need later.</li>
+<li>On Linux, this command also downloads large files for NVIDIA cards. If you have no such card, open the installation page of PyTorch, choose "CPU", and copy the command that it shows <span class="src">[S301]</span>.</li>
+<li>In an online notebook, PyTorch is often installed already. Run the test below first.</li>
+</ul>
+<p>Now test it:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+
+print(&quot;version:&quot;, torch.__version__.split(&quot;+&quot;)[0])
+x = torch.rand(2, 3)
+print(&quot;shape:&quot;, x.shape, &quot;type:&quot;, x.dtype, &quot;device:&quot;, x.device)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>version: 2.16.0
+shape: torch.Size([2, 3]) type: torch.float32 device: cpu</pre>
+<p>The library is called <code>torch</code> in Python, not <code>pytorch</code>. If you see a version and a shape, you are ready. If you see <code>ModuleNotFoundError</code>, the package went into another Python than the one you are using. Then type <code>python -m pip install torch</code> with exactly the <code>python</code> that runs your code.</p></div><div class="page" hidden><h3>Making tensors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import numpy as np
+
+a = torch.tensor([[7, 2, 5], [1, 0, 3]])
+b = torch.tensor([0.5, 1.5])
+print(a.dtype, b.dtype)
+print(torch.zeros(2, 2))
+print(torch.arange(0, 6).reshape(2, 3))
+print(a.sum(dim=0), a.float().mean().item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>torch.int64 torch.float32
+tensor([[0., 0.],
+        [0., 0.]])
+tensor([[0, 1, 2],
+        [3, 4, 5]])
+tensor([8, 2, 8]) 3.0</pre>
+<p>Line by line:</p>
+<ul>
+<li><code>torch.tensor</code> copies Python numbers into a tensor. Whole numbers become <code>int64</code> and decimal numbers <code>float32</code>.</li>
+<li><code>torch.zeros</code>, <code>torch.arange</code> and <code>reshape</code> work as you know them from NumPy.</li>
+<li>PyTorch says <code>dim</code> where NumPy says <code>axis</code>. The meaning is the same.</li>
+<li><code>.float()</code> changes the type to <code>float32</code>. The average needs decimal numbers.</li>
+<li><code>.item()</code> turns a tensor with one number into an ordinary Python number.</li>
+</ul>
+<p><strong>The settings of <code>torch.tensor</code></strong> <span class="src">[S302]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>data</code></td>
+<td>A number, a list, or an array</td>
+<td>It must be given</td>
+<td>The nesting decides the shape</td>
+</tr>
+<tr>
+<td><code>dtype</code></td>
+<td>Kind of number</td>
+<td>Taken from the data</td>
+<td><code>float32</code> is smaller, <code>float64</code> keeps more digits</td>
+</tr>
+<tr>
+<td><code>device</code></td>
+<td>Where to store it</td>
+<td>The CPU</td>
+<td><code>"cuda"</code> puts it on an NVIDIA card</td>
+</tr>
+<tr>
+<td><code>requires_grad</code></td>
+<td>Should autograd record it?</td>
+<td><code>False</code></td>
+<td><code>True</code> makes <code>.grad</code> available after <code>backward()</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Here is the effect of <code>dtype</code> on the same number:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for kind in (torch.float16, torch.float32, torch.float64):
+    t = torch.tensor(1 / 3, dtype=kind)
+    print(kind, t.element_size(), &quot;bytes&quot;, f&quot;{t.item():.12f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>torch.float16 2 bytes 0.333251953125
+torch.float32 4 bytes 0.333333343267
+torch.float64 8 bytes 0.333333333333</pre>
+<p>Half the memory costs about half the digits. For most networks <code>float32</code> is a good balance.</p></div><div class="page" hidden><h3>Between NumPy and PyTorch</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>array = np.array([1.0, 2.0, 3.0])
+shared = torch.from_numpy(array)
+copied = torch.tensor(array)
+array[0] = 100
+print(&quot;shared:&quot;, shared)
+print(&quot;copied:&quot;, copied)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shared: tensor([100.,   2.,   3.], dtype=torch.float64)
+copied: tensor([1., 2., 3.], dtype=torch.float64)</pre>
+<p><code>torch.from_numpy</code> does not copy. Both names point to the same memory, so a change in one is seen in the other. <code>torch.tensor</code> always makes a copy <span class="src">[S302]</span>. Also note <code>float64</code> in both results: it came from NumPy. The usual cure is <code>.float()</code>.</p></div><div class="page" hidden><h3>Choosing the device once</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>device = &quot;cuda&quot; if torch.cuda.is_available() else &quot;cpu&quot;
+x = torch.ones(2, 3).to(device)
+print(x.device.type == device)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True</pre>
+<p>Write this line once at the top of your program, and send every tensor to <code>device</code>. The same program then runs with and without a graphics card.</p></div><div class="page" hidden><h3>The hand example, checked</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>w = torch.tensor(2.0, requires_grad=True)
+b = torch.tensor(1.0, requires_grad=True)
+x, y = 3.0, 10.0
+
+loss = (w * x + b - y) ** 2
+print(&quot;loss:&quot;, loss.item(), &quot;made by:&quot;, type(loss.grad_fn).__name__)
+loss.backward()
+print(&quot;slope for w:&quot;, w.grad.item(), &quot;slope for b:&quot;, b.grad.item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>loss: 9.0 made by: PowBackward0
+slope for w: -18.0 slope for b: -6.0</pre>
+<p>The two slopes are −18 and −6, as in the table above. <code>grad_fn</code> is the last note in the record: it says that <code>loss</code> was made by raising something to a power.</p>
+<p>A second check compares autograd with a small nudge, as in Module 2, Topic 4:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def f(w):
+    return (w * 3 + 1 - 10) ** 2
+
+h = 1e-4
+print(&quot;nudge:&quot;, round((f(2 + h) - f(2 - h)) / (2 * h), 4))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>nudge: -18.0</pre></div><div class="page" hidden><h3>A function with a loop and an if</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def odd_function(x):
+    while x &lt; 100:
+        x = x * 3
+    if x &gt; 150:
+        return x + 5
+    return x * 10
+
+for start in (2.0, 5.0):
+    x = torch.tensor(start, requires_grad=True)
+    out = odd_function(x)
+    out.backward()
+    print(&quot;start&quot;, start, &quot;result&quot;, out.item(), &quot;slope&quot;, x.grad.item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>start 2.0 result 167.0 slope 81.0
+start 5.0 result 1350.0 slope 270.0</pre>
+<p>Follow the first one: 2, 6, 18, 54, 162. That is four times × 3, so the slope is 3⁴ = <strong>81</strong>, and the added 5 does not change it. From 5 it goes 5, 15, 45, 135: three times × 3 and then × 10, so the slope is 27 × 10 = <strong>270</strong>. Autograd followed the lines that really ran.</p></div><div class="page" hidden><h3>Gradients of many numbers</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>X = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+y = torch.tensor([5.0, 11.0, 17.0])
+w = torch.zeros(2, requires_grad=True)
+
+loss = ((X @ w - y) ** 2).mean()
+loss.backward()
+by_hand = 2 / 3 * X.T @ (X @ w - y)
+print(&quot;autograd:&quot;, w.grad)
+print(&quot;by hand: &quot;, by_hand.detach())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>autograd: tensor([ -82., -104.])
+by hand:  tensor([ -82., -104.])</pre>
+<p>The gradient has the same shape as the parameter: two weights, two slopes. The last lines use the formula from Module 2 for the mean squared error. <code>.detach()</code> gives the same numbers without their history <span class="src">[S303]</span>.</p>
+<p><strong>The settings of <code>backward</code></strong> <span class="src">[S303]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gradient</code></td>
+<td>A weight for each entry of the result</td>
+<td>None: the result must be one number</td>
+<td>Needed when the result has several numbers</td>
+</tr>
+<tr>
+<td><code>retain_graph</code></td>
+<td>Keep the saved values?</td>
+<td>Freed after use</td>
+<td><code>True</code> allows a second pass through the same graph and uses more memory</td>
+</tr>
+<tr>
+<td><code>create_graph</code></td>
+<td>Record the backward pass too?</td>
+<td><code>False</code></td>
+<td><code>True</code> allows slopes of slopes</td>
+</tr>
+</tbody>
+</table></div>
+<p>Here is the effect of <code>gradient</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
+y = x ** 2
+y.backward(gradient=torch.tensor([1.0, 1.0, 1.0]))
+print(&quot;equal weights: &quot;, x.grad)
+
+x.grad = None
+y = x ** 2
+y.backward(gradient=torch.tensor([1.0, 0.0, 10.0]))
+print(&quot;other weights:&quot;, x.grad)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>equal weights:  tensor([2., 4., 6.])
+other weights: tensor([ 2.,  0., 60.])</pre>
+<p>The plain slopes are 2, 4 and 6. With the weights 1, 0 and 10 they become 2, 0 and 60. In training you hardly need this setting, because the loss is a single number.</p></div><div class="page" hidden><h3>Seeing gradients build up</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>w = torch.tensor(3.0, requires_grad=True)
+print(&quot;before:&quot;, w.grad)
+for i in range(3):
+    loss = w ** 2
+    loss.backward()
+    print(&quot;pass&quot;, i + 1, &quot;-&gt;&quot;, w.grad.item())
+
+w.grad = None
+(w ** 2).backward()
+print(&quot;after clearing -&gt;&quot;, w.grad.item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>before: None
+pass 1 -&gt; 6.0
+pass 2 -&gt; 12.0
+pass 3 -&gt; 18.0
+after clearing -&gt; 6.0</pre>
+<p>The true slope is 6 each time, but <code>.grad</code> shows 6, 12 and 18. Before the first <code>backward()</code> it is <code>None</code>, which means "nothing yet". Setting it back to <code>None</code> clears it. In Topic 3 an optimiser will do this for you with one call.</p></div><div class="page" hidden><h3>Learning with autograd</h3>
+<p>Now the taxi example. The data is made up: each ride costs 3 plus 2 for each kilometre, with a little random noise.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+km = torch.rand(50) * 10
+price = 3 + 2 * km + 0.3 * torch.randn(50)
+
+fixed = torch.tensor(0.0, requires_grad=True)
+per_km = torch.tensor(0.0, requires_grad=True)
+rate = 0.02
+
+for step in range(1001):
+    loss = ((fixed + per_km * km - price) ** 2).mean()
+    loss.backward()
+    with torch.no_grad():
+        fixed -= rate * fixed.grad
+        per_km -= rate * per_km.grad
+    fixed.grad = None
+    per_km.grad = None
+    if step in (0, 10, 100, 1000):
+        print(f&quot;step {step:4d}  loss {loss.item():8.3f}  fixed {fixed.item():.2f}  per km {per_km.item():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>step    0  loss  177.831  fixed 0.48  per km 2.82
+step   10  loss    1.538  fixed 0.68  per km 2.39
+step  100  loss    0.310  fixed 2.08  per km 2.16
+step 1000  loss    0.108  fixed 2.92  per km 2.02</pre>
+<ul>
+<li><code>torch.manual_seed(0)</code> fixes the random numbers, so that you get the same result each time.</li>
+<li><code>torch.no_grad()</code> switches the recording off. The update is not part of the model, so it should not be recorded.</li>
+<li><code>-=</code> changes the tensor <strong>in place</strong>: the same tensor gets new numbers. <code>fixed = fixed - …</code> would make a new tensor instead. Inside <code>no_grad</code> this new tensor is not tracked, so autograd finds no gradient for it on the next round.</li>
+</ul>
+<p>The result is close to 3 and 2, but not equal, because of the noise.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.tensor([1.0, 2.0], requires_grad=True)
+(x * 2).backward()  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: grad can be implicitly created only for scalar outputs</pre>
+<p>The result has two numbers. Turn it into one first, for example with <code>.sum()</code> or <code>.mean()</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>w = torch.tensor(1.0, requires_grad=True)
+w -= 0.1  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: a leaf Variable that requires grad is being used in an in-place operation.</pre>
+<p>Autograd is still recording. Put the update inside <code>with torch.no_grad():</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.tensor([1.0, 2.0], requires_grad=True)
+x.numpy()  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Can&#x27;t call numpy() on Tensor that requires grad. Use tensor.detach().numpy() instead.</pre>
+<p>NumPy cannot carry the history. The message itself gives the cure: <code>x.detach().numpy()</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.ones(2, 3) @ torch.ones(3, dtype=torch.float64)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: addmv input tensors must have the same dtype, but got Double, Float, and Double</pre>
+<p>One side is <code>float32</code> and the other <code>float64</code>. Data from NumPy is the usual cause. Add <code>.float()</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.tensor([1, 2, 3], requires_grad=True)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Only Tensors of floating point and complex dtype can require gradients</pre>
+<p>Whole numbers cannot move by a tiny amount, so they have no slope. Write <code>1.0, 2.0, 3.0</code>.</p>
+<p>Another common one appears only with a graphics card: "Expected all tensors to be on the same device". One tensor is on the card and the other is not. Send both to <code>device</code>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Find the slope of y = x³ − 4x at x = 2. By hand: 3 × 4 − 4 = 8.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.tensor(2.0, requires_grad=True)
+(x ** 3 - 4 * x).backward()
+print(x.grad)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor(8.)</pre>
+<p><strong>Practice 2.</strong> Show that the slope of the sigmoid is largest at 0, where it is 0.25.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>z = torch.tensor([-4.0, -2.0, 0.0, 2.0, 4.0], requires_grad=True)
+torch.sigmoid(z).sum().backward()
+print(z.grad)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([0.0177, 0.1050, 0.2500, 0.1050, 0.0177])</pre>
+<p>Using <code>.sum()</code> is a useful trick. Each output depends only on its own input, so the slope of the sum gives each single slope.</p>
+<p><strong>Practice 3.</strong> Split one batch into two halves and show that the gradients add up to those of the full batch.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>X = torch.arange(8.0).reshape(4, 2)
+w = torch.ones(2, requires_grad=True)
+((X @ w) ** 2).sum().backward()
+full = w.grad.clone()
+
+w.grad = None
+for part in (X[:2], X[2:]):
+    ((part @ w) ** 2).sum().backward()
+print(full, w.grad, torch.equal(full, w.grad))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([248., 304.]) tensor([248., 304.]) True</pre>
+<p><strong>Practice 4.</strong> Use gradient descent to find √2, by making (x² − 2)² small.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.tensor(1.0, requires_grad=True)
+for _ in range(100):
+    ((x ** 2 - 2) ** 2).backward()
+    with torch.no_grad():
+        x -= 0.05 * x.grad
+    x.grad = None
+print(round(x.item(), 4))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1.4142</pre>
+<p><strong>Practice 5.</strong> Treat one factor as a fixed number with <code>detach</code>. For y = x · x² at x = 3 the slope is 27. If x² is detached, only the first x counts, and the slope is 9.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for cut in (False, True):
+    x = torch.tensor(3.0, requires_grad=True)
+    square = (x ** 2).detach() if cut else x ** 2
+    (x * square).backward()
+    print(&quot;detached:&quot;, cut, &quot;slope:&quot;, x.grad.item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>detached: False slope: 27.0
+detached: True slope: 9.0</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting to clear the gradients</b><p>There is no error message. The steps use old gradients, and training swings about or fails. Clear before every new backward pass.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mixing number types</b><p>Data from NumPy arrives as <code>float64</code>, while weights in PyTorch are <code>float32</code>. Convert the data once, with <code>.float()</code>, right after loading it.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Updating weights while autograd is recording</b><p>Put the update inside <code>torch.no_grad()</code>, and write it with <code>-=</code>. Outside <code>no_grad</code>, <code>w -= …</code> gives an error, and <code>w = w - …</code> makes a new tensor that is no longer a leaf.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Keeping whole losses in a list</b><p><code>losses.append(loss)</code> also keeps the history of each loss in memory. Write <code>losses.append(loss.item())</code>, which stores only the number.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Being surprised by shared memory</b><p>After <code>torch.from_numpy(array)</code>, a change in the array changes the tensor too. Use <code>torch.tensor(array)</code> if you want a copy.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>A tensor is an array with extra abilities</b><p>It has a shape, a <code>dtype</code> and a <code>device</code>, and with <code>requires_grad=True</code> autograd records what happens to it.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>You write the forward pass, autograd does the backward pass</b><p>Call <code>backward()</code> on a loss that is one number. The gradients then appear in <code>.grad</code> of the leaves.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The graph is made new on each forward pass</b><p>So loops and <code>if</code> lines are allowed. After <code>backward()</code> the saved values are freed.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Gradients add up</b><p>Clear them before each new backward pass.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>One device, one number type</b><p>Tensors in the same calculation must share a device, and usually a <code>dtype</code>.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>What is autograd, and what do you still have to write yourself?</em> (3 marks)</li>
+</ol></summary><p> Autograd is the part of PyTorch that records the operations on tensors and calculates gradients by going back through this record with the chain rule. You still write the forward pass and the loss, and call <code>backward()</code>.</p>
+<ol start="2">
+<li><em>A weight w = 4 is used in L = w². <code>backward()</code> is called three times on freshly calculated losses, without clearing. What is in <code>w.grad</code>, and what should be there?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The true slope is 2 × 4 = 8. Because gradients are added, <code>w.grad</code> holds 8 + 8 + 8 = 24.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Why do we put the update of the weights inside <code>torch.no_grad()</code>?</em> (2 marks)</li>
+</ol></summary><p> The update is not part of the calculation of the loss, so it must not be recorded. Without <code>no_grad</code>, an in-place change of a leaf that needs gradients gives an error.</p>
+<ol start="4">
+<li><em>Give two differences between a NumPy array and a PyTorch tensor.</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> A tensor can be stored on a graphics card, and it can take part in automatic calculation of gradients. (Also accepted: decimal numbers are <code>float32</code> by default instead of <code>float64</code>.)</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A neuron has w = 1, b = 2, input x = 4 and target y = 3. The loss is L = (w·x + b − y)². Work out the loss and both gradients by hand. Then do one step of gradient descent with learning rate 0.01, and show that the loss falls.</em> (10 marks)</li>
+</ol></summary><p> The prediction is 1 × 4 + 2 = 6. The error is 6 − 3 = 3, and the loss is 9. The slope for the error is 2 × 3 = 6. The slope for w is 6 × 4 = 24, and the slope for b is 6 × 1 = 6. The new values are w = 1 − 0.01 × 24 = 0.76 and b = 2 − 0.01 × 6 = 1.94. The new prediction is 0.76 × 4 + 1.94 = 4.98, the error is 1.98, and the loss is about 3.92. It fell from 9 to 3.92.</p>
+<ol start="6">
+<li><em>Explain what happens in the memory of the program during one forward pass and one backward pass. Say what <code>retain_graph</code> and <code>detach</code> change.</em> (8 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> In the forward pass, PyTorch calculates each result and adds the operation to a graph, if at least one input needs gradients. Values that are needed later for the slopes are saved. In the backward pass, autograd starts at the loss, goes through the graph in reverse, multiplies the slopes by the chain rule, and adds the final values to <code>.grad</code> of the leaves. Then the saved values are freed. With <code>retain_graph=True</code> they are kept, so that a second backward pass through the same graph is possible, at the cost of memory. <code>detach</code> gives a tensor with the same numbers but without history. Gradients stop there, and it is treated as a fixed number.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which property tells you whether a tensor holds float32 or int64 numbers?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;shape&quot;, &quot;dtype&quot;, &quot;grad&quot;, &quot;device&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;`dtype` is short for data type.&quot;, &quot;w&quot;: [&quot;This lists the sizes along the axes.&quot;, &quot;&quot;, &quot;This holds the gradient after a backward pass.&quot;, &quot;This tells you where the numbers are stored.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which call starts the backward pass?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;loss.backward()&quot;, &quot;loss.detach()&quot;, &quot;loss.to(\&quot;cpu\&quot;)&quot;, &quot;loss.item()&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;`backward()` goes through the recorded graph in reverse.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This cuts the tensor off from its history.&quot;, &quot;This only concerns the place of storage.&quot;, &quot;This only reads the number out of the tensor.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does x.item() return for a tensor with one number?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A tensor with two axes&quot;, &quot;The position of x in a list&quot;, &quot;A normal Python number&quot;, &quot;The slope that belongs to x&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;`.item()` is useful for printing and for storing losses.&quot;, &quot;w&quot;: [&quot;It is no longer a tensor.&quot;, &quot;It gives the value, not a position.&quot;, &quot;&quot;, &quot;The slope is in `x.grad`.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which device name stands for an NVIDIA graphics card?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;grad&quot;, &quot;numpy&quot;, &quot;cpu&quot;, &quot;cuda&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;You choose it with `.to(\&quot;cuda\&quot;)`, if such a card is present.&quot;, &quot;w&quot;: [&quot;This is a stored slope, not a device.&quot;, &quot;This is another Python library.&quot;, &quot;This is the main processor.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In what order does the backward pass go through the graph?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;From the largest to the smallest&quot;, &quot;In a random order every time&quot;, &quot;From the leaves to the loss&quot;, &quot;From the loss to the leaves&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;It starts at the final result and works back.&quot;, &quot;w&quot;: [&quot;The size of the values does not matter.&quot;, &quot;The chain rule needs a fixed order.&quot;, &quot;That is the forward pass.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;By hand: y = 4x\u00b2 and x = 3. What does x.grad hold after one backward pass?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;24&quot;, &quot;8&quot;, &quot;12&quot;, &quot;36&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The slope is 8x = 8 \u00d7 3 = 24.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the slope at x = 1.&quot;, &quot;This is 4x. The factor 2 is missing.&quot;, &quot;This is the value of y, not its slope.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;After three passes without clearing, w.grad shows 21, and w never changed. What is the true slope?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;63&quot;, &quot;21&quot;, &quot;7&quot;, &quot;18&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The same slope was added three times: 21 / 3 = 7.&quot;, &quot;w&quot;: [&quot;The sum must be divided by three, not multiplied.&quot;, &quot;This is the sum of three equal gradients.&quot;, &quot;&quot;, &quot;Three is not subtracted from the sum.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The data comes from NumPy and has float64 numbers. What is the usual first step?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Call .backward() on the tensor&quot;, &quot;Call .float() on the tensor&quot;, &quot;Call .detach() on the tensor&quot;, &quot;Call .item() on the tensor&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;`.float()` turns the numbers into float32, like the weights.&quot;, &quot;w&quot;: [&quot;This has nothing to do with number types.&quot;, &quot;&quot;, &quot;This removes history, but keeps float64.&quot;, &quot;This works only for a single number.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which code makes a real copy of a NumPy array?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;torch.no_grad()&quot;, &quot;torch.tensor(array)&quot;, &quot;torch.from_numpy(array)&quot;, &quot;torch.manual_seed(0)&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;`torch.tensor` always copies its data.&quot;, &quot;w&quot;: [&quot;This switches the recording off.&quot;, &quot;&quot;, &quot;This shares the memory with the array.&quot;, &quot;This fixes the random numbers.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;When is it right not to clear the gradients between two backward passes?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;When the loss gives the same value two times&quot;, &quot;When the learning rate is very close to zero&quot;, &quot;When one batch is worked through in parts&quot;, &quot;When the network has only one hidden layer&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Then the added gradients together belong to one and the same step.&quot;, &quot;w&quot;: [&quot;The value of the loss does not matter.&quot;, &quot;Old gradients would still be mixed in.&quot;, &quot;&quot;, &quot;The number of layers does not matter.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is freed after a normal backward pass?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The values saved in the graph&quot;, &quot;The gradients in the leaves&quot;, &quot;The weights of the network&quot;, &quot;The training data in memory&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;PyTorch no longer needs these values, unless you ask for a second pass.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;They stay until you clear them.&quot;, &quot;You need them for the next step.&quot;, &quot;Your data is not touched.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;x = 2 enters a function that multiplies by 5 until the value is above 60. What is the slope of the result?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;15&quot;, &quot;25&quot;, &quot;250&quot;, &quot;125&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;2, 10, 50, 250: three times \u00d7 5, so the slope is 5\u00b3 = 125.&quot;, &quot;w&quot;: [&quot;The factors are multiplied, not added.&quot;, &quot;After two steps the value is 50, which is not above 60 yet.&quot;, &quot;This is the result, 2 \u00d7 125.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A line of code says only x.to(\&quot;cuda\&quot;), and x was on the CPU. Later, x @ W fails, although W is on the card. Why?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;x may be used only once per device&quot;, &quot;x was deleted after it was copied&quot;, &quot;x has lost its shape on the card&quot;, &quot;x itself is still on the CPU&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;`.to(\&quot;cuda\&quot;)` returns a second tensor. Without `x = x.to(\&quot;cuda\&quot;)`, nobody keeps it.&quot;, &quot;w&quot;: [&quot;A tensor can be used as often as you like.&quot;, &quot;The first tensor stays where it was.&quot;, &quot;Moving a tensor does not change its shape.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Both weights and data are float32, but training stops with a message about devices. What is the likely cause?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The data is still on the CPU&quot;, &quot;The data has too many rows&quot;, &quot;The weights were not cleared&quot;, &quot;The loss has become negative&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The model was moved to the card, but the batch was not.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This would not lead to a message about devices.&quot;, &quot;Gradients are cleared, and forgetting it gives no message.&quot;, &quot;This is not a matter of devices.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is it useful to call y.sum().backward() when each y\u1d62 depends only on its own x\u1d62?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;x.grad then holds only the total slope&quot;, &quot;y then needs no recorded graph at all&quot;, &quot;x.grad then holds each single slope&quot;, &quot;y is then calculated with more digits&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;In the sum, x\u1d62 changes only y\u1d62, so the slope of the sum for x\u1d62 is the slope of y\u1d62.&quot;, &quot;w&quot;: [&quot;The gradient has one entry for each x\u1d62.&quot;, &quot;The graph is still needed.&quot;, &quot;&quot;, &quot;The precision stays the same.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S301</b> PyTorch, Get started: start locally, page as stored in December 2026. <a target="_blank" rel="noopener" href="https://pytorch.org/get-started/locally/">Open the source</a></li><li><b>S302</b> PyTorch 2.16, documentation text of torch.tensor, torch.from_numpy, torch.as_tensor, torch.set_default_dtype, torch.manual_seed and Tensor.item (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.tensor.html">Open the source</a></li><li><b>S303</b> PyTorch 2.16, documentation text of Tensor.backward, Tensor.grad, Tensor.detach and torch.no_grad (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.Tensor.backward.html">Open the source</a></li><li><b>S304</b> PyTorch 2.16, note "Autograd mechanics". <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/notes/autograd.html">Open the source</a></li><li><b>S305</b> <em>Dive into Deep Learning</em>, section 1.5, Automatic Differentiation. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_preliminaries/autograd.html">Open the source</a></li><li><b>S306</b> Baydin, Pearlmutter, Radul and Siskind, Automatic differentiation in machine learning: a survey, arXiv 1502.05767, 2015, revised 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1502.05767">Open the source</a></li><li><b>S307</b> Paszke and others, PyTorch: An Imperative Style, High-Performance Deep Learning Library, NeurIPS 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1912.01703">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

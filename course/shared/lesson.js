@@ -10,7 +10,7 @@ let ST={drills:{},quiz:{},project:false,tests:{},seen:{},pos:{sec:0,page:0},read
 try{ST=Object.assign(ST,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(ST))}catch(e){}paint()}
 /* ---------- Python in the browser ---------- */
-let pyP=null;const ps=$('#pystat');
+let pyP=null;const ps=$('#pystat');if(LMETA.deep&&!LMETA.run)ps.hidden=true;   // nothing runs in the browser in this lesson
 function pyState(c,t){ps.className='pystat '+c;ps.lastElementChild.textContent=t}
 function py(){if(!pyP){pyState('busy','Starting Python…');const t0=Date.now();
  pyP=new Promise((ok,no)=>{const timer=setTimeout(()=>no(new Error('Python is taking too long to start. This happens on a slow or blocked connection. Press Run to try again.')),(LMETA.packages||[]).length?150000:60000);
