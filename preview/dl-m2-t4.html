@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Backpropagation · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m2-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>explain how one error at the end of a network is shared out among all its weights</li>
+<li>work out every slope of a small network by hand</li>
+<li>write the backward pass for a network with one hidden layer, for a whole batch at once</li>
+<li>check your slopes against small measured steps, and find a mistake with that check</li>
+<li>say why backpropagation is fast, and what it costs in memory</li>
+</ul>
+<p><strong>What you need first:</strong> Module 1, and Topics 1 to 3 of this module: losses, partial derivatives, the chain rule and gradient descent.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>In Topic 3 you walked downhill. For that you needed the slope of the loss for every weight. With one or two weights, that is easy. A real network may have millions. How do you find millions of slopes without waiting for days?</p>
+<p><strong>An everyday comparison.</strong> A restaurant gets a bill that is 40 coins too high. The manager asks the kitchen: how much of this comes from you? The kitchen asks its three cooks the same question. Each cook looks only at two things: the share of the blame that arrived, and their own part in the work. Nobody has to study the whole restaurant.</p>
+<p>A network does the same. The loss is known at the end. The last layer works out its share and hands a message to the layer before it. That layer does the same, back to the first layer. This is <strong>backpropagation</strong>: sending the error backwards.</p>
+<p><strong>Where the comparison stops being true.</strong> Blame in a restaurant adds up to 40 coins. Slopes do not add up to the loss. A slope says how fast the loss would change if you moved one weight a little. It can also be negative, which means that raising this weight would lower the loss.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Backpropagation</b><p><strong>Backpropagation</strong> is a method for computing the gradient of a loss with respect to all parameters of a network. It applies the chain rule layer by layer, from the output back to the input, and uses each intermediate result again instead of working it out anew.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Forward pass and backward pass</b><p>The <strong>forward pass</strong> computes and stores the values of each layer, from the input to the loss. The <strong>backward pass</strong> computes the slopes of the loss, from the loss back to the first layer, with the help of the stored values.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Local slope</b><p>The <strong>local slope</strong> of one calculation step is the derivative of its output with respect to its input. It depends only on that step, not on the rest of the network.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The one rule behind everything</b><p><strong>slope arriving at the input = slope arriving at the output × local slope</strong></p>
+<p>In symbols: <strong>∂L/∂a = ∂L/∂b × ∂b/∂a</strong></p>
+<ul>
+<li>L: the loss, a single number</li>
+<li>a: the input of one step</li>
+<li>b: the output of that step</li>
+<li>∂L/∂b: how the loss changes when b changes. It is known already, because we work backwards</li>
+<li>∂b/∂a: the local slope</li>
+</ul></div>
+<p>These definitions follow two textbooks <span class="src">[S251] [S252]</span>. One of them stresses a point that is often confused: backpropagation only <strong>computes</strong> the gradient. Another method, such as gradient descent, <strong>uses</strong> it to change the weights <span class="src">[S252]</span>.</p>
+<p>The idea was found several times. A paper by Rumelhart, Hinton and Williams in <em>Nature</em> in <strong>1986</strong> showed that hidden neurons trained in this way come to stand for useful features of the task <span class="src">[S253]</span>. Related methods from the 1960s and 1970s served mainly to control machines and processes <span class="src">[S252]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Sending the error backwards</h3>
+<p>Break a network into tiny steps: multiply, add, apply an activation. Each step needs only its own small rule. Three rules cover most of what you need <span class="src">[S254]</span>.</p>
+<figure class="figure"><img src="/preview/dl/m2/topic-4-rules.svg" alt="Three small steps with values going forward and slopes coming back. Add: inputs 3 and 4 give 7, and a returning slope of 5 goes to both inputs as 5 and 5. Multiply: inputs 3 and 4 give 12, and a returning slope of 5 becomes 20 for the input 3 and 15 for the input 4. ReLU: the input minus 2 gives 0, and the returning slope of 5 becomes 0." loading="lazy"><figcaption>What to notice: when two numbers are multiplied, each one receives the slope times the other number.</figcaption></figure>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Forward</th>
+<th>Local slope</th>
+<th>What goes back</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Add</td>
+<td>b = a₁ + a₂</td>
+<td>1 for both</td>
+<td>The slope, unchanged, to both inputs</td>
+</tr>
+<tr>
+<td>Multiply</td>
+<td>b = w × a</td>
+<td>a for w, and w for a</td>
+<td>Slope × the other factor</td>
+</tr>
+<tr>
+<td>ReLU</td>
+<td>b = max(0, a)</td>
+<td>1 if a &gt; 0, otherwise 0</td>
+<td>The slope, or nothing</td>
+</tr>
+<tr>
+<td>Sigmoid</td>
+<td>b = σ(a)</td>
+<td>b × (1 − b)</td>
+<td>Slope × b × (1 − b)</td>
+</tr>
+<tr>
+<td>Tanh</td>
+<td>b = tanh(a)</td>
+<td>1 − b²</td>
+<td>Slope × (1 − b²)</td>
+</tr>
+</tbody>
+</table></div>
+<p>At a = 0 the ReLU has a corner, so it has no single slope there. Programs simply choose a value. We use 0.</p>
+<p><strong>What if one value is used twice?</strong> A hidden neuron often feeds several neurons in the next layer. Then a slope comes back along every one of these paths. You <strong>add</strong> them <span class="src">[S254]</span>. If a neuron receives 3 from one path and −1 from another, its slope is 2.</p>
+<p><strong>Why go backwards?</strong> Look at the number of paths. Take three hidden layers with 10 neurons each. One input can reach the output along 10 × 10 × 10 = <strong>1,000</strong> paths. If you followed each path alone, you would repeat the same multiplications over and over. Going backwards, you finish each neuron once, and all paths through it share that result. The work then grows with the number of connections, which is the same order of work as the forward pass <span class="src">[S252]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>What each layer needs</b><p>To find its slopes, a layer needs only two things: the slope that arrives from the layer after it, and the values that it stored in the forward pass.</p></div></div><div class="page" hidden><h3>A worked example by hand</h3>
+<p>The network has 2 inputs, 2 hidden neurons with ReLU, and 1 output without an activation. The loss is the squared error for one example.</p>
+<ul>
+<li>Inputs: x₁ = 1, x₂ = 2. The right answer is y = 3.</li>
+<li>Weights into h₁: 1 (from x₁) and 0.5 (from x₂). Weights into h₂: −1 (from x₁) and 1 (from x₂).</li>
+<li>Weights into the output: v₁ = 0.5 (from h₁) and v₂ = −1 (from h₂).</li>
+<li>Biases: 0 for both hidden neurons, and c = 1 for the output.</li>
+</ul>
+<p><strong>Forward pass</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Working</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Weighted sum of neuron 1</td>
+<td>1×1 + 2×0.5 + 0</td>
+<td>z₁ = 2</td>
+</tr>
+<tr>
+<td>Weighted sum of neuron 2</td>
+<td>1×(−1) + 2×1 + 0</td>
+<td>z₂ = 1</td>
+</tr>
+<tr>
+<td>ReLU</td>
+<td>both sums are positive</td>
+<td>h₁ = 2, h₂ = 1</td>
+</tr>
+<tr>
+<td>Output</td>
+<td>2×0.5 + 1×(−1) + 1</td>
+<td>ŷ = 1</td>
+</tr>
+<tr>
+<td>Loss</td>
+<td>(1 − 3)²</td>
+<td>L = <strong>4</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Backward pass</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Rule</th>
+<th>Working</th>
+<th>Slope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Output ŷ</td>
+<td>2(ŷ − y)</td>
+<td>2 × (1 − 3)</td>
+<td>−4</td>
+</tr>
+<tr>
+<td>Weight v₁</td>
+<td>slope of ŷ × h₁</td>
+<td>−4 × 2</td>
+<td><strong>−8</strong></td>
+</tr>
+<tr>
+<td>Weight v₂</td>
+<td>slope of ŷ × h₂</td>
+<td>−4 × 1</td>
+<td><strong>−4</strong></td>
+</tr>
+<tr>
+<td>Bias c</td>
+<td>slope of ŷ × 1</td>
+<td>−4 × 1</td>
+<td><strong>−4</strong></td>
+</tr>
+<tr>
+<td>Hidden value h₁</td>
+<td>slope of ŷ × v₁</td>
+<td>−4 × 0.5</td>
+<td>−2</td>
+</tr>
+<tr>
+<td>Hidden value h₂</td>
+<td>slope of ŷ × v₂</td>
+<td>−4 × (−1)</td>
+<td>4</td>
+</tr>
+<tr>
+<td>Sums z₁ and z₂</td>
+<td>× 1, because both sums are positive</td>
+<td>−2 × 1 and 4 × 1</td>
+<td>−2 and 4</td>
+</tr>
+<tr>
+<td>Weights into h₁</td>
+<td>slope of z₁ × input</td>
+<td>−2 × 1 and −2 × 2</td>
+<td><strong>−2 and −4</strong></td>
+</tr>
+<tr>
+<td>Weights into h₂</td>
+<td>slope of z₂ × input</td>
+<td>4 × 1 and 4 × 2</td>
+<td><strong>4 and 8</strong></td>
+</tr>
+<tr>
+<td>Biases of h₁ and h₂</td>
+<td>slope of z × 1</td>
+<td>−2 × 1 and 4 × 1</td>
+<td><strong>−2 and 4</strong></td>
+</tr>
+</tbody>
+</table></div>
+<figure class="figure"><img src="/preview/dl/m2/topic-4-worked.svg" alt="The same network drawn twice. Forward: inputs 1 and 2 lead to hidden values 2 and 1, an output of 1 and a loss of 4. Backward: the slope 1 at the loss becomes minus 4 at the output, then minus 2 and 4 at the hidden neurons. The slopes of the weights are minus 8 and minus 4 in the last layer, and minus 2, minus 4, 4 and 8 in the first." loading="lazy"><figcaption>What to notice: to get the slope of a weight, multiply the orange number after it by the blue number before it. For the last top line: −4 × 2 = −8.</figcaption></figure>
+<p><strong>One step of gradient descent.</strong> Take a learning rate of 0.01 and subtract 0.01 × slope from every parameter. For example, v₁ becomes 0.5 − 0.01 × (−8) = 0.58. With all nine parameters changed, the output moves from 1 to 1.54, and the loss falls from 4 to about <strong>2.13</strong>. The code below confirms it.</p></div><div class="page" hidden><h3>Backpropagation in code</h3>
+<p>For a whole batch, the same rules become matrix products. As in Module 1, each row of <strong>X</strong> is one example. The network has one hidden layer with ReLU, and a softmax with cross-entropy at the end.</p>
+<p>The start is pleasant. For softmax followed by cross-entropy, the slope of the loss for each score is simply <strong>probability minus target</strong>. Here is why. For one example with right class <em>k</em>, the loss is −ln(p of class <em>k</em>), which can be written as −(score of <em>k</em>) + ln(sum of e to each score). The slope of the first part is −1 for class <em>k</em> and 0 for the others. The slope of the second part is e to that score, divided by the sum, and that is the probability. Together: p − 1 for the right class, and p for every other class.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The backward pass for one hidden layer</b><ol>
+<li><strong>D₂ = (P − Y) / n</strong></li>
+<li>slope of <strong>W₂</strong> = <strong>HᵀD₂</strong>, and slope of <strong>b₂</strong> = column sums of <strong>D₂</strong></li>
+<li><strong>D₁ = (D₂W₂ᵀ) ⊙ f′(Z₁)</strong></li>
+<li>slope of <strong>W₁</strong> = <strong>XᵀD₁</strong>, and slope of <strong>b₁</strong> = column sums of <strong>D₁</strong></li>
+</ol>
+<ul>
+<li><strong>X</strong>: inputs, one row for each of the <em>n</em> examples</li>
+<li><strong>Z₁ = XW₁ + b₁</strong>: weighted sums of the hidden layer</li>
+<li><strong>H</strong> = f(<strong>Z₁</strong>): hidden values, with activation f</li>
+<li><strong>P</strong>: softmax probabilities, and <strong>Y</strong>: one-hot targets</li>
+<li><strong>D₂</strong>, <strong>D₁</strong>: slopes of the loss for the weighted sums of the output layer and the hidden layer</li>
+<li>f′: slope of the activation. For ReLU it is 1 or 0</li>
+<li>⊙: multiply matching entries, <code>*</code> in NumPy</li>
+<li>ᵀ: rows and columns swapped, <code>.T</code> in NumPy</li>
+</ul></div>
+<p>Step 1 divides by <em>n</em> because the loss is the average over the batch. The other steps follow a textbook's version <span class="src">[S251]</span>.</p>
+<p>Shapes are the best memory aid. <strong>A gradient has the same shape as its parameter.</strong> Suppose 32 examples have 4 inputs, and there are 6 hidden neurons and 3 classes. <strong>H</strong> is (32, 6) and <strong>D₂</strong> is (32, 3). The slope of <strong>W₂</strong> must be (6, 3). The only product that gives this is <strong>Hᵀ</strong> times <strong>D₂</strong>: (6, 32) times (32, 3).</p>
+<p><strong>The price: memory.</strong> The backward pass needs <strong>X</strong>, <strong>H</strong> and <strong>P</strong>, so the forward pass must keep them. The stored values grow with the batch size, while the weights do not <span class="src">[S251]</span>. When a trained network only predicts, there is no backward pass, and it can throw each layer's values away as soon as the next layer has used them. This is one reason why training needs more memory than use.</p></div><div class="page" hidden><h3>Checking gradients</h3>
+<p>A wrong backward pass often gives no error message. The loss may even fall, only more slowly. You need an independent check.</p>
+<p>You know one from Topic 2: move a weight a little and see how the loss changes. This is far too slow for training, but it is simple, and it does not use your backward pass at all.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Gradient check</b><p>A <strong>gradient check</strong> compares the slopes from backpropagation with slopes measured by moving each parameter a small step to both sides.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Measured slope and relative difference</b><p><strong>measured slope = (L(w + h) − L(w − h)) / (2h)</strong></p>
+<p><strong>relative difference = ‖g − m‖ / (‖g‖ + ‖m‖)</strong></p>
+<ul>
+<li>L(w + h): the loss when only the weight w is raised by h</li>
+<li>h: a small step, such as 0.00001</li>
+<li><strong>g</strong>: all slopes from backpropagation, in one long vector</li>
+<li><strong>m</strong>: all measured slopes, in the same order</li>
+<li>‖ ‖: the length of a vector, the square root of the sum of its squares</li>
+</ul></div>
+<p>Why divide by the sizes? A difference of 0.001 is tiny if the slopes are near 100, and terrible if they are near 0.001.</p>
+<p>As a rough guide, a relative difference near <strong>10⁻⁷</strong> or below is good, and one above <strong>10⁻²</strong> probably means a mistake <span class="src">[S255]</span>. Values in between ask for a closer look. In a network with ReLU, up to about 10⁻⁴ can still be fine, because of the corners <span class="src">[S255]</span>. That source compares slopes one by one, and divides by the larger of the two sizes, not by their sum. For the same two slopes, our number is therefore between half as large and equally large. For a guide in powers of ten, this makes no real difference. Use <code>float64</code> for the check, since <code>float32</code> alone can cause large differences <span class="src">[S255]</span>.</p>
+<figure class="figure"><img src="/preview/dl/m2/topic-4-step.svg" alt="Relative difference against the step h, both on scales of powers of ten. For the central method it falls from about 10 to the minus 3 at the smallest step to about 4 times 10 to the minus 11 at a step of 10 to the minus 5, then rises again. Stepping forward only is never better than about 3 times 10 to the minus 8." loading="lazy"><figcaption>What to notice: both curves are lowest in the middle. A long step misses the bend of the curve. A tiny step subtracts two almost equal numbers, and rounding ruins the result.</figcaption></figure></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: a chain of two multiplications</b><p>Let a = 3w and L = 2a, with w = 5. Forward: a = 15 and L = 30. Backward: the slope at a is 2, and the slope at w is 2 × 3 = <strong>6</strong>. Check: with w = 6, a = 18 and L = 36. The loss rose by 6 for a step of 1.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: a silent neuron</b><p>Take the network above, but set the bias of h₂ to −2. Now z₂ = 1 − 2 = −1, so h₂ = 0. The output is 2 × 0.5 + 0 + 1 = 2, and the loss is (2 − 3)² = 1. The slope at ŷ is −2. The slope at h₂ is −2 × (−1) = 2, but the ReLU multiplies it by 0. All weights <strong>into</strong> h₂ get slope 0, and so does v₂, because h₂ = 0. This example teaches h₂ nothing. Another example in the batch may still do so.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: softmax and cross-entropy</b><p>The probabilities are 0.7, 0.2 and 0.1, and the second class is right. The target is (0, 1, 0). The slopes for the scores are (0.7, −0.8, 0.1). Gradient descent subtracts them, so the second score goes up and the other two go down. Note that the slopes add up to 0.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: counting the work</b><p>A network for digits has 64 inputs, 32 hidden neurons and 10 outputs. It has 64×32 + 32 + 32×10 + 10 = <strong>2,410</strong> parameters. Measuring every slope with steps to both sides needs 2 × 2,410 = <strong>4,820</strong> forward passes for one update. Backpropagation needs one forward and one backward pass. That is why the measured slopes are for checking only.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: the risk of a bank's contracts</b><p>Banks want to know how the value of a contract reacts to many market prices. That is a gradient. Giles and Glasserman published a backward method for it in the magazine <em>Risk</em> in <strong>2006</strong>, for cases with many inputs <span class="src">[S256]</span>. A later talk by Giles puts the cost at no more than about <strong>4 times</strong> the original calculation, however many sensitivities are wanted <span class="src">[S257]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: weather forecasts</b><p>Before a forecast starts, the computer needs the best picture of today's weather. The European weather centre ECMWF compares a model run with measurements, and finds the gradient by running a companion model <strong>backward in time</strong>. Its training course also teaches staff to test that code with small steps, just as you do here <span class="src">[S258]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: reading bank cheques</b><p>In 1998 LeCun and others described a system that reads the amounts on cheques. Gradients flow back through several connected parts, not just one network. The paper reports that it was in commercial use and read <strong>several million cheques a day</strong> <span class="src">[S259]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: programs that write the backward pass</b><p>Libraries record the forward calculation and work out the backward pass by themselves. This is called <strong>automatic differentiation</strong>, and backpropagation is a special case of it <span class="src">[S260]</span>. Module 3 uses such a library.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer: in the browser you may see <code>int32</code> in place of <code>int64</code>, and the last digits of very small numbers can differ.</p><p>All you need is NumPy. First, the example that you worked out by hand.</p></div><div class="page" hidden><h3>The worked example, checked</h3>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="26" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+
+x = np.array([1.0, 2.0])
+y = 3.0
+W1 = np.array([[1.0, -1.0], [0.5, 1.0]])   # one column for each hidden neuron
+b1 = np.zeros(2)
+v = np.array([0.5, -1.0])
+c = 1.0
+
+# forward
+z = x @ W1 + b1
+h = np.maximum(0, z)
+y_hat = h @ v + c
+loss = (y_hat - y) ** 2
+print(&quot;h:&quot;, h, &quot;output:&quot;, y_hat, &quot;loss:&quot;, loss)
+
+# backward
+d_out = 2 * (y_hat - y)
+g_v, g_c = d_out * h, d_out
+d_h = d_out * v
+d_z = d_h * (z &gt; 0)
+g_W1, g_b1 = np.outer(x, d_z), d_z
+print(&quot;slopes of v:&quot;, g_v, &quot; of c:&quot;, g_c)
+print(&quot;slopes of W1:\n&quot;, g_W1)
+print(&quot;slopes of b1:&quot;, g_b1)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>h: [2. 1.] output: 1.0 loss: 4.0
+slopes of v: [-8. -4.]  of c: -4.0
+slopes of W1:
+ [[-2.  4.]
+ [-4.  8.]]
+slopes of b1: [-2.  4.]</pre>
+<ul>
+<li><code>np.maximum(0, z)</code> is the ReLU: it compares each entry with 0.</li>
+<li><code>(z &gt; 0)</code> gives True or False. In a multiplication they count as 1 and 0, so this is the slope of the ReLU.</li>
+<li><code>np.outer(x, d_z)</code> multiplies every entry of <code>x</code> with every entry of <code>d_z</code>. Row <em>i</em>, column <em>j</em> is the slope of the weight from input <em>i</em> to neuron <em>j</em>.</li>
+</ul>
+<p>Now one step downhill:</p>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="5" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">lr = 0.01
+W1n, b1n, vn, cn = W1 - lr * g_W1, b1 - lr * g_b1, v - lr * g_v, c - lr * g_c
+new = np.maximum(0, x @ W1n + b1n) @ vn + cn
+print(f&quot;output {new:.4f}, loss {(new - y) ** 2:.4f}&quot;)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>output 1.5400, loss 2.1316</pre></div><div class="page" hidden><h3>A backward pass for a whole batch</h3>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="22" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def softmax(S):
+    E = np.exp(S - S.max(axis=1, keepdims=True))
+    return E / E.sum(axis=1, keepdims=True)
+
+def forward(params, X):
+    W1, b1, W2, b2 = params
+    Z1 = X @ W1 + b1
+    H = np.maximum(0, Z1)
+    P = softmax(H @ W2 + b2)
+    return P, (X, Z1, H)
+
+def cross_entropy(P, labels):
+    return -np.log(P[np.arange(len(labels)), labels]).mean()
+
+def backward(params, P, store, labels):
+    W1, b1, W2, b2 = params
+    X, Z1, H = store
+    n = len(labels)
+    D2 = (P - np.eye(P.shape[1])[labels]) / n
+    D1 = (D2 @ W2.T) * (Z1 &gt; 0)
+    return [X.T @ D1, D1.sum(axis=0), H.T @ D2, D2.sum(axis=0)]</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<ul>
+<li><code>forward</code> returns the probabilities <strong>and</strong> the values that the backward pass will need.</li>
+<li>In <code>softmax</code>, the largest score of each row is subtracted first. This does not change the result, and it keeps <code>np.exp</code> from growing too large.</li>
+<li><code>P[np.arange(n), labels]</code> picks, for each row, the probability of the right class.</li>
+<li><code>np.eye(...)[labels]</code> makes the one-hot targets, as in Module 1, Topic 2.</li>
+<li><code>backward</code> holds the four steps of the formula box, one after the other.</li>
+</ul>
+<p>Try it on a small made-up batch, and compare the shapes:</p>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">rng = np.random.default_rng(0)
+X = rng.normal(size=(32, 4))
+labels = rng.integers(0, 3, size=32)
+params = [rng.normal(size=(4, 6)), np.zeros(6), rng.normal(size=(6, 3)), np.zeros(3)]
+
+P, store = forward(params, X)
+grads = backward(params, P, store, labels)
+print(f&quot;loss {cross_entropy(P, labels):.4f}&quot;)
+for name, p, g in zip([&quot;W1&quot;, &quot;b1&quot;, &quot;W2&quot;, &quot;b2&quot;], params, grads):
+    print(name, p.shape, g.shape)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>loss 3.0750
+W1 (4, 6) (4, 6)
+b1 (6,) (6,)
+W2 (6, 3) (6, 3)
+b2 (3,) (3,)</pre>
+<p><strong>The setting <code>keepdims</code></strong> of <code>sum</code> and <code>max</code>:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>axis</code></td>
+<td>The direction to add along</td>
+<td><code>None</code>: everything</td>
+<td><code>axis=1</code> gives one total for each row</td>
+</tr>
+<tr>
+<td><code>keepdims</code></td>
+<td>Keep the used-up axis with size 1</td>
+<td><code>False</code></td>
+<td>With <code>True</code>, a (32, 3) array gives (32, 1), which can be broadcast back over the rows</td>
+</tr>
+</tbody>
+</table></div>
+<div class="ex lab" data-k="4"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="4" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">E = np.exp(np.array([[1.0, 2.0, 0.0], [0.0, 0.0, 3.0]]))
+print(E.sum(axis=1).shape, E.sum(axis=1, keepdims=True).shape)
+print((E / E.sum(axis=1, keepdims=True)).round(3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(2,) (2, 1)
+[[0.245 0.665 0.09 ]
+ [0.045 0.045 0.909]]</pre></div><div class="page" hidden><h3>Checking the slopes</h3>
+<div class="ex lab" data-k="5"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="23" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def measured(params, X, labels, h=1e-5):
+    out = []
+    for p in params:
+        m = np.zeros_like(p)
+        for i in np.ndindex(p.shape):
+            old = p[i]
+            p[i] = old + h
+            up = cross_entropy(forward(params, X)[0], labels)
+            p[i] = old - h
+            down = cross_entropy(forward(params, X)[0], labels)
+            p[i] = old
+            m[i] = (up - down) / (2 * h)
+        out.append(m)
+    return out
+
+def relative_difference(a, b):
+    a = np.concatenate([g.ravel() for g in a])
+    b = np.concatenate([g.ravel() for g in b])
+    return np.linalg.norm(a - b) / (np.linalg.norm(a) + np.linalg.norm(b))
+
+m = measured(params, X, labels)
+print(f&quot;relative difference: {relative_difference(grads, m):.1e}&quot;)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>relative difference: 3.0e-11</pre>
+<ul>
+<li><code>np.ndindex(p.shape)</code> walks through every position of the array.</li>
+<li><code>p[i] = old</code> puts the weight back. Forget it, and the next slopes are measured on a changed network.</li>
+<li><code>ravel()</code> turns an array into one long vector, and <code>np.linalg.norm</code> is the length of a vector.</li>
+</ul>
+<p>The difference is tiny, so the backward pass is right.</p>
+<p><strong>The settings of <code>measured</code></strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>params</code></td>
+<td>The list of weights and biases</td>
+<td>It must be given</td>
+<td>Must hold <code>float64</code> numbers, or rounding spoils the check</td>
+</tr>
+<tr>
+<td><code>X</code>, <code>labels</code></td>
+<td>The examples</td>
+<td>They must be given</td>
+<td>A few examples are enough, and faster</td>
+</tr>
+<tr>
+<td><code>h</code></td>
+<td>The size of the step</td>
+<td>0.00001</td>
+<td>Too long: the curve bends. Too short: rounding</td>
+</tr>
+</tbody>
+</table></div>
+<div class="ex lab" data-k="6"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="3" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">for h in (1e-1, 1e-3, 1e-5, 1e-9, 1e-13):
+    print(f&quot;h = {h:.0e}   relative difference {relative_difference(grads, measured(params, X, labels, h)):.1e}&quot;)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>h = 1e-01   relative difference 8.1e-03
+h = 1e-03   relative difference 2.0e-08
+h = 1e-05   relative difference 3.0e-11
+h = 1e-09   relative difference 2.4e-07
+h = 1e-13   relative difference 3.2e-03</pre>
+<p>This is the U shape of the graph above, now for our ReLU network. Again, a step near 10⁻⁵ works well.</p></div><div class="page" hidden><h3>Finding a mistake with the check</h3>
+<p>Here is a backward pass that forgets the slope of the ReLU. It runs without complaint.</p>
+<div class="ex lab" data-k="7"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="12" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def backward_wrong(params, P, store, labels):
+    W1, b1, W2, b2 = params
+    X, Z1, H = store
+    D2 = (P - np.eye(P.shape[1])[labels]) / len(labels)
+    D1 = D2 @ W2.T                      # the slope of the ReLU is missing
+    return [X.T @ D1, D1.sum(axis=0), H.T @ D2, D2.sum(axis=0)]
+
+wrong = backward_wrong(params, P, store, labels)
+print(f&quot;all together: {relative_difference(wrong, m):.1e}&quot;)
+for name, a, b in zip([&quot;W1&quot;, &quot;b1&quot;, &quot;W2&quot;, &quot;b2&quot;], wrong, m):
+    print(f&quot;{name}: {relative_difference([a], [b]):.1e}&quot;)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>all together: 2.8e-01
+W1: 5.4e-01
+b1: 2.8e-01
+W2: 2.5e-11
+b2: 4.8e-12</pre>
+<p>The check on each parameter shows <strong>where</strong> the mistake is. W2 and b2 are right, W1 and b1 are wrong. So the mistake lies between them, in the step from <code>D2</code> to <code>D1</code>.</p>
+<p>The next picture shows the same kind of mistake in a network with tanh.</p>
+<figure class="figure"><img src="/preview/dl/m2/topic-4-check.svg" alt="Two scatter plots of backpropagation slopes against measured slopes for 51 parameters. With correct code all points lie on the diagonal. Without the slope of tanh, many points lie far away from it, and some even have the wrong sign." loading="lazy"><figcaption>What to notice: some points on the right still lie on the line. They belong to the last layer, which the mistake does not touch.</figcaption></figure></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="ex lab" data-k="8" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="4" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">P, (X_, Z1, H) = forward(params, X)
+D2 = (P - np.eye(3)[labels]) / 32
+D2 @ H.T @ X  # error</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: matmul: Input operand 1 has a mismatch in its core dimension 0, with gufunc signature (n?,k),(k,m?)-&gt;(n?,m?) (size 6 is different from 3)</pre>
+<p>The factors are in the wrong order. Write the shape that you want, here (4, 6) for <code>W1</code>, and find the product that gives it.</p>
+<div class="ex lab" data-k="9" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="3" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">int_params = [np.array([1, 2, 3])]
+int_params[0] -= 0.1 * np.array([1.0, 1.0, 1.0])  # error</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>UFuncTypeError: Cannot cast ufunc &#x27;subtract&#x27; output from dtype(&#x27;float64&#x27;) to dtype(&#x27;int64&#x27;) with casting rule &#x27;same_kind&#x27;</pre>
+<p>Whole numbers cannot hold a small change. Create weights with decimal numbers, such as <code>1.0</code>, or use <code>astype(float)</code>.</p>
+<p>The next mistake gives no message at all. If you forget to divide by <em>n</em>, every slope is 32 times too large, which acts like a learning rate that is 32 times too high:</p>
+<div class="ex lab" data-k="10"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="3" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">too_big = [32 * g for g in grads]
+print(f&quot;{relative_difference(too_big, m):.2f}&quot;)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.94</pre></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Show that the slope of the sigmoid is never above 0.25.</p>
+<div class="ex lab" data-k="11"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="4" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">a = np.linspace(-6, 6, 13)
+s = 1 / (1 + np.exp(-a))
+print((s * (1 - s)).round(3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[0.002 0.007 0.018 0.045 0.105 0.197 0.25  0.197 0.105 0.045 0.018 0.007
+ 0.002]</pre>
+<p>So every sigmoid step cuts the slope to a quarter or less. In deep networks this can make the slopes of the first layers very small. Module 4 returns to this problem.</p>
+<p><strong>Practice 2.</strong> Check "probability minus target" with measured slopes.</p>
+<div class="ex lab" data-k="12"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="10" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">s = np.array([[2.0, 0.5, -1.0]])
+right = np.array([1])
+rule = softmax(s) - np.eye(3)[right]
+m3 = np.zeros((1, 3))
+for j in range(3):
+    step = np.zeros((1, 3)); step[0, j] = 1e-5
+    m3[0, j] = (cross_entropy(softmax(s + step), right) - cross_entropy(softmax(s - step), right)) / 2e-5
+print(rule.round(4))
+print(m3.round(4))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[[ 0.7856 -0.8247  0.0391]]
+[[ 0.7856 -0.8247  0.0391]]</pre>
+<p><strong>Practice 3.</strong> Find hidden neurons that are silent for the whole batch, and look at their slopes.</p>
+<div class="ex lab" data-k="13"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="7" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">quiet = [p.copy() for p in params]
+quiet[1][2] = -50.0
+P4, store4 = forward(quiet, X)
+g4 = backward(quiet, P4, store4, labels)
+print(&quot;active examples for each neuron:&quot;, (store4[1] &gt; 0).sum(axis=0))
+print(&quot;largest slope into each neuron:&quot;, abs(g4[0]).max(axis=0).round(3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>active examples for each neuron: [12 16  0 13 18 14]
+largest slope into each neuron: [0.063 0.12  0.    0.439 0.276 0.087]</pre>
+<p>Neuron 2 has a bias of −50, so it is off for all 32 examples. Its weights get no slope and cannot learn from this batch.</p>
+<p><strong>Practice 4.</strong> Take 200 steps of gradient descent with your own backward pass.</p>
+<div class="ex lab" data-k="14"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="7" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">p5 = [p.copy() for p in params]
+for step in range(201):
+    P5, st = forward(p5, X)
+    if step % 50 == 0:
+        print(step, f&quot;{cross_entropy(P5, labels):.3f}&quot;)
+    p5 = [p - 0.5 * g for p, g in zip(p5, backward(p5, P5, st, labels))]</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0 3.075
+50 0.600
+100 0.469
+150 0.400
+200 0.343</pre>
+<p>The labels are random, so there is nothing useful to learn here. The network is only memorising 32 examples. The next topic uses real data.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Calling backpropagation the learning itself</b><p>Backpropagation finds the slopes. Gradient descent changes the weights.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting the slope of the activation</b><p>The code still runs, because the shapes stay the same. Only a gradient check finds it.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Changing weights before all slopes are ready</b><p>The slopes for the first layer use the <strong>old</strong> <strong>W₂</strong>. Compute all slopes first, then update everything.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Alarm at a corner of the ReLU</b><p>If a small step pushes a sum across 0, the measured slope mixes two sides. A single difference may then be larger even though your code is right <span class="src">[S255]</span>. Try other examples or a smaller step before you change the code.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>One rule</b><p>Slope at the input = slope at the output × local slope. Slopes from several paths are added.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Two passes</b><p>Forward: compute and store. Backward: from the loss to the first layer, using the stored values.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Speed and price</b><p>One backward pass gives all slopes, for about as much work as a forward pass. The price is memory for the stored values.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Softmax with cross-entropy</b><p>The slope for the scores is probability minus target.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Check once</b><p>Compare with measured slopes, in <code>float64</code>, with a step near 10⁻⁵. Around 10⁻⁷ or less is good.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>What does backpropagation compute, and what does it not do?</em> (2 marks)</li>
+</ol></summary><p> It computes the gradient of the loss with respect to all parameters. It does not change the parameters. An optimisation method such as gradient descent does that.</p>
+<ol start="2">
+<li><em>A multiplication step has inputs 6 and −2. The slope at its output is 3. Find the slopes at both inputs.</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Each input gets the slope times the other input. For 6: 3 × (−2) = −6. For −2: 3 × 6 = 18.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Why must the forward pass store its values during training?</em> (2 marks)</li>
+</ol></summary><p> The local slopes depend on them. For example, the slope of a weight is the arriving slope times the input of that weight, and the ReLU needs to know whether its input was positive.</p>
+<ol start="4">
+<li><em>Why is a gradient check not used in place of backpropagation?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> It needs two forward passes for each parameter and each update. With thousands or millions of parameters that is far too slow. Backpropagation finds all slopes with one forward and one backward pass.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A network has one input x = 2, one hidden neuron with ReLU (weight 1.5, bias −1) and one output without an activation (weight 2, bias 0). The target is 6 and the loss is the squared error. Do the forward pass, find all four slopes, and make one step with learning rate 0.01.</em> (10 marks)</li>
+</ol></summary><p> Forward: z = 2 × 1.5 − 1 = 2, h = 2, ŷ = 2 × 2 + 0 = 4, L = (4 − 6)² = 4. Backward: the slope at ŷ is 2 × (4 − 6) = −4. Output weight: −4 × h = −8. Output bias: −4. Slope at h: −4 × 2 = −8. The ReLU is active, so the slope at z is −8. Hidden weight: −8 × x = −16. Hidden bias: −8. Update: hidden weight 1.5 + 0.16 = 1.66, hidden bias −1 + 0.08 = −0.92, output weight 2 + 0.08 = 2.08, output bias 0 + 0.04 = 0.04. All slopes were negative, so all parameters rise, and so does the output, towards 6.</p>
+<ol start="6">
+<li><em>Explain why backpropagation is efficient, what it costs in memory, and how you would test your own version.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Many paths lead from a weight to the loss, and they share most of their steps. Following each path alone would repeat work, and the number of paths multiplies with each layer. Backpropagation starts at the loss, finishes each neuron once and uses that result for all paths through it. The work grows with the number of connections, like that of the forward pass. In return, the values of all layers must be stored until the backward pass uses them, and this memory grows with the batch size. To test it, take a small network and a few examples in <code>float64</code>. Move each parameter by a small step, such as 10⁻⁵, to both sides, and divide the change of the loss by twice the step. Compare these slopes with those from backpropagation by the relative difference, for each parameter array separately. About 10⁻⁷ or less is good. A value above 10⁻² suggests a mistake, and the wrong array nearest to the output shows where to look.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Put these in the order of training: update weights, backward pass, forward pass. Which order is right?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Update, forward pass, backward pass&quot;, &quot;Forward pass, update, backward pass&quot;, &quot;Forward pass, backward pass, update&quot;, &quot;Backward pass, forward pass, update&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;First compute the loss, then the slopes, then change the weights.&quot;, &quot;w&quot;: [&quot;There are no slopes yet for the first update.&quot;, &quot;The update needs the slopes, so they must come first.&quot;, &quot;&quot;, &quot;The backward pass needs the values stored by the forward pass.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A weight has the slope \u22123. What happens to the loss if you raise this weight a tiny bit?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It becomes negative&quot;, &quot;It falls&quot;, &quot;It rises&quot;, &quot;It stays the same&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;A negative slope means that the loss goes down as the weight goes up.&quot;, &quot;w&quot;: [&quot;The slope is negative, not the loss.&quot;, &quot;&quot;, &quot;This would need a positive slope.&quot;, &quot;This would need a slope of 0.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Who published the 1986 paper in Nature on learning by back-propagating errors?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Rumelhart, Hinton and Williams&quot;, &quot;LeCun, Bottou, Bengio and Haffner&quot;, &quot;Giles and Glasserman&quot;, &quot;Goodfellow, Bengio and Courville&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The paper showed that hidden neurons can come to stand for useful features.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;They wrote the 1998 paper on reading documents.&quot;, &quot;They wrote on finance in 2006.&quot;, &quot;They wrote the textbook of 2016.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The slope that arrives at a neuron&#x27;s weighted sum is 5. What is the slope of its bias?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;1&quot;, &quot;0&quot;, &quot;6&quot;, &quot;5&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The bias is simply added, so its local slope is 1 and the slope passes unchanged.&quot;, &quot;w&quot;: [&quot;This is the local slope. It must be multiplied by 5.&quot;, &quot;The bias does influence the sum, so its slope is not 0.&quot;, &quot;Nothing is added to the slope.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which method is right for the slopes in every training step?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Backpropagation&quot;, &quot;Gradient check&quot;, &quot;Random guessing&quot;, &quot;One-hot encoding&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;It gives all slopes with one forward and one backward pass.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;It needs two forward passes for each parameter.&quot;, &quot;Slopes can be computed exactly, so there is no need to guess.&quot;, &quot;This turns categories into numbers.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;The arriving slope at \u0177 is 6, the hidden value is 0.5 and its weight is 4. What is the slope of the weight?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;24&quot;, &quot;2&quot;, &quot;12&quot;, &quot;3&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The slope of a weight is the arriving slope times the value that goes into it: 6 \u00d7 0.5.&quot;, &quot;w&quot;: [&quot;This is the slope of the hidden value, 6 \u00d7 4.&quot;, &quot;This is the hidden value times its weight.&quot;, &quot;This multiplies all three numbers.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In the right-hand graph, why do some points still lie on the line?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;They belong to the first layer, where the slopes are always zero&quot;, &quot;They belong to weights that have been trained for a longer time&quot;, &quot;They belong to the last layer, which the mistake does not touch&quot;, &quot;They belong to examples that the network already answers rightly&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Slopes of the last layer are computed before the slope of tanh is needed.&quot;, &quot;w&quot;: [&quot;The first layer is the one that is wrong here.&quot;, &quot;Nothing was trained for this graph.&quot;, &quot;&quot;, &quot;Each point stands for a parameter, not for an example.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does the backward pass need to know whether a ReLU input was positive?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The loss is only defined for inputs that are positive&quot;, &quot;The local slope of the ReLU is 1 or 0 depending on it&quot;, &quot;The learning rate changes sign when an input is negative&quot;, &quot;The bias is only added to the sum for positive inputs&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Where the input was negative, the output does not react to small changes.&quot;, &quot;w&quot;: [&quot;The loss is computed from the output in any case.&quot;, &quot;&quot;, &quot;The learning rate does not depend on inputs.&quot;, &quot;The bias is always added.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Your check gives a relative difference of 0.3 in float64. What should you think?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The backward pass is right, as 0.3 is below 1&quot;, &quot;The network needs more hidden neurons to learn&quot;, &quot;The backward pass very probably has a mistake&quot;, &quot;The training data has too many wrong labels in it&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Values above about 0.01 usually mean a wrong slope.&quot;, &quot;w&quot;: [&quot;Right code gives values near 0.0000001 or less.&quot;, &quot;The check does not test how well the network learns.&quot;, &quot;&quot;, &quot;Both kinds of slope use the same labels.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Weather centres run a companion model backward in time. What do they get from it?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The gradient of the mismatch with the measurements&quot;, &quot;The number of measurements needed for a forecast&quot;, &quot;The forecast for days that already lie in the past&quot;, &quot;The exact weather at places without any instrument&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;It is the same idea as the backward pass of a network.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The number is not what the backward run computes.&quot;, &quot;The backward run gives slopes, not weather.&quot;, &quot;It helps to improve the starting picture, but nothing makes it exact.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;One output depends on 2,000 inputs, and one run of the calculation takes 1 second. Following the 4 times rule for backward methods, how long do all 2,000 slopes take at most?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;About 2,000 seconds&quot;, &quot;About 4 seconds&quot;, &quot;About 500 seconds&quot;, &quot;About 8,000 seconds&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The cost of the backward method does not grow with the number of slopes wanted.&quot;, &quot;w&quot;: [&quot;This is about the cost of moving each input separately.&quot;, &quot;&quot;, &quot;The number of inputs is not divided by 4 either.&quot;, &quot;The factor 4 is not multiplied by the number of inputs.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;All weights between the hidden layer and the output are 0, and the scores are wrong. Which slopes are then 0 for certain?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Those of the scores at the output layer&quot;, &quot;Those of the weights into the output layer&quot;, &quot;Those of the biases of the output layer&quot;, &quot;Those of the weights into the hidden layer&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The hidden slopes are the output slopes times these weights, so they are 0. Nothing reaches the first layer.&quot;, &quot;w&quot;: [&quot;They are probability minus target, and the scores are wrong.&quot;, &quot;They depend on hidden values and output slopes, which need not be 0.&quot;, &quot;They are sums of output slopes, which need not be 0.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why should a gradient check be done for each parameter array and not only once for all together?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A bias can never be tested together with any weight matrix&quot;, &quot;A single check for all would need far more forward passes&quot;, &quot;A single check for all would change the weights for good&quot;, &quot;A small wrong array can hide among many correct slopes&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Biases are few. If only they are wrong, the total may still look good, and you would not know where to search.&quot;, &quot;w&quot;: [&quot;It can. The result is only harder to read.&quot;, &quot;The number of passes is the same.&quot;, &quot;The weights are put back in both cases.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;For which step does the backward pass need NO stored value from the forward pass?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;When the step multiplies by a weight&quot;, &quot;When the step applies a ReLU&quot;, &quot;When the step only adds a bias&quot;, &quot;When the step applies a sigmoid&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The local slope of an addition is always 1, whatever the numbers are.&quot;, &quot;w&quot;: [&quot;The slope of the weight needs the input value.&quot;, &quot;The slope depends on the sign of the input.&quot;, &quot;&quot;, &quot;The slope depends on the sigmoid&#x27;s value.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;An input reaches the loss through two paths. Path one has local slopes 2 and 3, path two has \u22121 and 4. What is the slope of the loss for this input?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;\u221224&quot;, &quot;2&quot;, &quot;10&quot;, &quot;8&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Path one: 2 \u00d7 3 = 6. Path two: \u22121 \u00d7 4 = \u22124. Together 6 \u2212 4 = 2.&quot;, &quot;w&quot;: [&quot;Multiply along a path, but add between paths.&quot;, &quot;&quot;, &quot;The second path counts with its minus sign.&quot;, &quot;This adds all four local slopes.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S251</b> <em>Dive into Deep Learning</em> (Zhang, Lipton, Li and Smola), section "Forward Propagation, Backward Propagation, and Computational Graphs". <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_multilayer-perceptrons/backprop.html">Open the source</a></li><li><b>S252</b> Goodfellow, Bengio and Courville, <em>Deep Learning</em>, MIT Press, 2016, chapter 6. <a target="_blank" rel="noopener" href="https://www.deeplearningbook.org/contents/mlp.html">Open the source</a></li><li><b>S253</b> Rumelhart, Hinton and Williams, "Learning representations by back-propagating errors", Nature 323, 533-536, 1986. <a target="_blank" rel="noopener" href="https://ui.adsabs.harvard.edu/abs/1986Natur.323..533R/abstract">Open the source</a></li><li><b>S254</b> Stanford CS231n course notes, "Backpropagation, Intuitions". <a target="_blank" rel="noopener" href="https://cs231n.github.io/optimization-2/">Open the source</a></li><li><b>S255</b> Stanford CS231n course notes, "Learning and evaluation". <a target="_blank" rel="noopener" href="https://cs231n.github.io/neural-networks-3/">Open the source</a></li><li><b>S256</b> Giles and Glasserman, "Smoking adjoints: fast Monte Carlo Greeks", Risk, January 2006. <a target="_blank" rel="noopener" href="https://www.risk.net/derivatives/interest-rate-derivatives/1500261/smoking-adjoints-fast-monte-carlo-greeks">Open the source</a></li><li><b>S257</b> Mike Giles, University of Oxford, talk at Quant Congress 2008. <a target="_blank" rel="noopener" href="https://people.maths.ox.ac.uk/gilesm/talks/quant08.pdf">Open the source</a></li><li><b>S258</b> Chrust and Massart, "Tangent Linear and Adjoint Models for Variational Data Assimilation", ECMWF training course, no date given. <a target="_blank" rel="noopener" href="https://events.ecmwf.int/event/498/contributions/5447/attachments/3499/5910/lectureTLAD.pdf">Open the source</a></li><li><b>S259</b> LeCun, Bottou, Bengio and Haffner, "Gradient-based learning applied to document recognition", Proceedings of the IEEE 86(11), 2278-2324, 1998. <a target="_blank" rel="noopener" href="https://gwern.net/doc/ai/nn/cnn/1998-lecun.pdf">Open the source</a></li><li><b>S260</b> Baydin, Pearlmutter, Radul and Siskind, "Automatic differentiation in machine learning: a survey", arXiv version 4, 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1502.05767">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

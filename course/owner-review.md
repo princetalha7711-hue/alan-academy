@@ -55,3 +55,10 @@ All points marked MUST were fixed: the opening example of lesson 9, the factory 
 4. Projects: constant columns inside a fold (lesson 6), distance limit for many columns (lesson 7).
 
 Next check of versions and links: 27 June 2027.
+
+## Deep Learning, Section 1 (Modules 1 and 2): reviewed, council has not voted, owner has not reviewed yet
+27 December 2026. Two separate reviewers (agents, not people) checked all lessons, questions, pictures, projects and papers and repaired 37 problems. Details: `course/deep/section-1/module-1/review.md` and `module-2/review.md`.
+
+**Most worth a look:** Module 1, lesson 2 (level and pace for a beginner) and the three projects of Module 1.
+
+**Still open:** the data files of the six projects were not opened, only their pages; some papers were read as abstracts only; no real student has tried the lessons. Next check: 27 June 2027.

@@ -116,4 +116,6 @@ for cid, C in COURSES.items():
         open(f"{OUT}/{slug}-data.js", "w").write(data)
         out = page.replace("__SLUG__", slug).replace("__TITLE__", html.escape(m["title"])).replace("__BODY__", body)
         open(f"{OUT}/{slug}.html", "w").write(out); print(cid, slug, len(out))
+if os.path.exists("deep/release.json"):   # the Deep Learning course has its own source format, see shared/deep.py
+    import deep; index["dl"] = deep.build(OUT)
 json.dump(index, open(f"{OUT}/courses.json", "w"), ensure_ascii=False)
