@@ -1,5 +1,5 @@
 === plan | What every lesson will contain
-Each lesson takes about two hours with practice and is split into short topics shown one page at a time: the problem first with a real example from business or healthcare, every idea taught on its own with worked examples that run in the browser, animated explainers for the hard steps, a quick check after each idea, practice with new data every time, mistakes, a summary with interview questions, two exams and a mini project checked by hidden tests.
+Each lesson takes about three to five hours with practice, tests and the project, and is split into short topics shown one page at a time: the problem first with a real example from business or healthcare, every idea taught on its own with worked examples that run in the browser, animated explainers for the hard steps, a quick check after each idea, practice with new data every time, mistakes, a summary with interview questions, two exams and a mini project checked by hidden tests.
 
 Start with Python Foundations if you have not used pandas before: this course assumes you can load, filter and group a DataFrame.
 

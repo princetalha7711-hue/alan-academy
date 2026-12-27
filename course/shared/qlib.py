@@ -68,15 +68,18 @@ def task(key, title, prompt, setup, starter, checks, hint, solution):
 
 DRILL_SUB = {}
 def make_test(subs, kind, n, seed, seen=()):
-    """Build a fresh test: mix templates across the given subtopics, skip question keys seen before when possible."""
-    rng = random.Random(seed); out = []; used = set(); seen = set(seen)
-    pool_m = [(s, f) for s in subs for f in MCQ.get(s, [])]; pool_c = [(s, f) for s in subs for f in CODE.get(s, [])]
+    """Build a fresh test: topics in turn, so none is skipped; templates used least and not seen before come first; no question twice."""
+    rng = random.Random(seed); out = []; seen = set(seen); topic = {s: 0 for s in subs}; used = {}; asked = set()
     kinds = ["mcq"] * n if kind == "mcq" else ["code"] * n if kind == "code" else [("mcq" if i % 2 == 0 else "code") for i in range(n)]
-    for i, k in enumerate(kinds):
-        pool = pool_m if k == "mcq" else pool_c
-        rng.shuffle(pool); fresh = sorted(pool, key=lambda p: (p[1].__name__ in used) * 2 + (p[1].__name__ in seen))
-        s, f = fresh[0]; used.add(f.__name__)
-        q = f(random.Random(rng.random())); q["kind"] = k; q["sub"] = s; q["uid"] = f"{f.__name__}:{rng.random():.12f}"; out.append(q)
+    for k in kinds:
+        pool = [(s, f) for s in subs for f in (MCQ if k == "mcq" else CODE).get(s, [])]
+        rng.shuffle(pool); pool.sort(key=lambda p: (topic[p[0]], used.get(p[1], 0), p[1].__name__ in seen))
+        for t in range(60):   # draw again while the same question is already in this test, then try the next template
+            s, f = pool[t // 10 % len(pool)]; q = f(random.Random(rng.random()))
+            same = (q.get("q") or q.get("prompt"), q.get("code") or q.get("setup"), tuple(sorted(map(str, q.get("o", [])))))
+            if same not in asked: break
+        asked.add(same); topic[s] += 1; used[f] = used.get(f, 0) + 1
+        q["kind"] = k; q["sub"] = s; q["uid"] = f"{f.__name__}:{rng.random():.12f}"; out.append(q)
     return out
 
 def make(name, seed):

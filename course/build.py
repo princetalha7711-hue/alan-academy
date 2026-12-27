@@ -6,7 +6,9 @@ def inline(t):
     t = re.sub(r"`([^`]+)`", lambda m: "<code>" + m[1].replace("*", "&#42;") + "</code>", t)   # a * inside code is never bold or italic
     t = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", t)
     t = re.sub(r"(?<![\w*])\*([^*\n]+)\*(?!\w)", r"<i>\1</i>", t)
-    return t
+    return re.sub(r"\[([^\]]+)\]\((https://[^\s)]+)\)", r'<a href="\2" target="_blank" rel="noopener">\1</a>', t)
+
+BOX = {"key": "Key point", "formula": "Formula", "warn": "Common mistake", "real": "In the real world"}   # !key Title | text
 
 def md(block):
     out, lines, i = [], block.split("\n"), 0
@@ -57,6 +59,12 @@ def md(block):
         if l.startswith("!def "):
             term, txt = [x.strip() for x in l[5:].split("|", 1)]
             out.append(f'<div class="callout term"><div class="eyebrow">Definition</div><b>{inline(term)}</b><p>{inline(txt)}</p></div>'); i += 1; continue
+        b = re.match(r"!(key|formula|warn|real) ([^|]+)\|(.+)", l)
+        if b:
+            out.append(f'<div class="callout box-{b[1]}"><div class="eyebrow">{BOX[b[1]]}</div><b>{inline(b[2].strip())}</b><p>{inline(b[3].strip())}</p></div>'); i += 1; continue
+        if l.startswith("?write |"):   # written exam practice: question, then a model answer to open
+            q, a = [x.strip() for x in l[8:].split("|", 1)]
+            out.append(f'<details class="written"><summary>{inline(q)}</summary><p>{inline(a)}</p></details>'); i += 1; continue
         if l.startswith("exam |"):
             out.append('<div class="exam"></div>'); i += 1; continue
         if l.startswith("project |"):
@@ -65,7 +73,7 @@ def md(block):
             out.append(f'<div class="drill" data-drill="{l.split("|")[1].strip()}"></div>'); i += 1; continue
         if l.strip():
             para = []
-            while i < len(lines) and lines[i].strip() and not re.match(r"^(```|\||- |\d+\. |\?check|drill \||project \||exam \||!def |---$)", lines[i]): para.append(lines[i]); i += 1
+            while i < len(lines) and lines[i].strip() and not re.match(r"^(```|\||- |\d+\. |\?check|drill \||project \||exam \||!def |!key |!formula |!warn |!real |\?write|---$)", lines[i]): para.append(lines[i]); i += 1
             out.append(f"<p>{inline(' '.join(para))}</p>"); continue
         i += 1
     return "\n".join(out)
@@ -96,7 +104,7 @@ open(f"{OUT}/pf-lesson.js", "w").write(open("shared/lesson.js").read())
 index = {}   # preview/courses.json: what the app needs for the course page, search and the next-lesson button
 for cid, C in COURSES.items():
     allL = [l for lv in C["levels"] for l in lv["lessons"]]
-    built = [s for _, _, s in allL if os.path.exists(f"lessons/{s}/meta.json")]
+    built = [s for _, _, s in allL if all(os.path.exists(f"lessons/{s}/{f}") for f in ("meta.json", "questions.py", "project.py")) and not json.load(open(f"lessons/{s}/meta.json")).get("draft")]   # drafts are left out
     index[cid] = {"name": C["name"], "desc": C["desc"], "levels": [{"name": lv["name"], "about": lv["about"], "lessons": [[n, t, s, s in built] for n, t, s in lv["lessons"]]} for lv in C["levels"]]}
     for slug in built:
         d = f"lessons/{slug}"; m = json.load(open(f"{d}/meta.json")); m["course"] = cid; m["num"] = next(n for n, _, s2 in allL if s2 == slug)
