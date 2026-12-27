@@ -1,8 +1,8 @@
 // Run every example, project and question of lessons in real Pyodide, as the browser does. usage: node pyodide_check.mjs <slug> ...
-// First unpack github.com/pyodide/pyodide releases 0.27.2 (pyodide-0.27.2.tar.bz2) into /tmp/pyo. Lessons that show an error on purpose are listed as problems; ds-sql needs its helper module.
+// First unpack github.com/pyodide/pyodide releases 0.27.2 (pyodide-0.27.2.tar.bz2) into /tmp/pyo, or set PYO to its folder. Lessons that show an error on purpose are listed as problems; ds-sql needs its helper module.
 import {createRequire} from 'module'; import fs from 'fs'; const require=createRequire(import.meta.url);
-const {loadPyodide}=require('/tmp/pyo/pyodide/pyodide.js'); const C='/home/claude/repo/course';
-const py=await loadPyodide({indexURL:'/tmp/pyo/pyodide/'}); py.setStdout({batched:()=>{}}); py.setStderr({batched:()=>{}});
+const P=process.env.PYO||'/tmp/pyo', C=new URL('..',import.meta.url).pathname; const {loadPyodide}=require(P+'/pyodide/pyodide.js');
+const py=await loadPyodide({indexURL:P+'/pyodide/'}); py.setStdout({batched:()=>{}}); py.setStderr({batched:()=>{}});
 await py.loadPackage(['numpy','pandas','scipy','matplotlib','scikit-learn','sqlite3'],{messageCallback:()=>{}});
 py.FS.writeFile('/home/pyodide/qlib.py',fs.readFileSync(C+'/shared/qlib.py','utf8'));
 for(const s of process.argv.slice(2)){const d=`${C}/lessons/${s}/`; for(const f of['content.md','questions.py','project.py','answers.py','meta.json'])py.FS.writeFile('/home/pyodide/'+f,fs.readFileSync(d+f,'utf8'));
