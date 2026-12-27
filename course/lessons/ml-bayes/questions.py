@@ -25,7 +25,7 @@ def inbox(rng, per=3):
 @mcq_t("rule")
 def m_post(rng):
     what, a, b, clue = rng.choice(CASES); na, nb = rng.choice([100, 200, 300]), rng.choice([600, 800, 900]); ca, cb = na * rng.choice([3, 4, 6]) // 10, nb * rng.choice([1, 2, 3]) // 20; r = ca / (ca + cb)
-    return finish(rng, "m_post", f"There are {na} {a} and {nb} {b} {what}. {clue[0].upper() + clue[1:]} appears in {ca} of the {a} ones and {cb} of the {b} ones. A new case has it. What is the posterior of “{a}”?", "", f"{r:.1%}",
+    return finish(rng, "m_post", f"There are {na} {a} and {nb} {b} {what}. The clue “{clue}” appears in {ca} of the {a} ones and {cb} of the {b} ones. A new case has it. What is the posterior of “{a}”?", "", f"{r:.1%}",
                   [f"{ca / na:.1%}", f"{ca / (na + nb):.1%}", f"{ca / na / (ca / na + cb / nb):.1%}", f"{cb / (ca + cb):.1%}", f"{na / (na + nb):.1%}"], f"Look only at the cases with the clue: {ca} / ({ca} + {cb}). Forgetting that “{a}” is rare gives a number that is too high.")
 @mcq_t("rule")
 def m_scores(rng):
@@ -35,7 +35,7 @@ def m_scores(rng):
 @mcq_t("rule")
 def m_shift(rng):
     what, a, b, clue = rng.choice(CASES); ratio = rng.choice([4, 5, 10, 20]); q = rng.choice([1, 2, 5, 10]); p = ratio * q / (ratio * q + 100 - q)
-    return finish(rng, "m_shift", f"{clue[0].upper() + clue[1:]} is {ratio} times as common in {a} {what} as in {b} ones. Only {q}% of all {what} are {a}. What is the posterior of “{a}” for a case with this clue?", "", f"{p:.1%}",
+    return finish(rng, "m_shift", f"The clue “{clue}” is {ratio} times as common in {a} {what} as in {b} ones. Only {q}% of all {what} are {a}. What is the posterior of “{a}” for a case with this clue?", "", f"{p:.1%}",
                   [f"{ratio / (ratio + 1):.1%}", f"{ratio * q / 100:.1%}" if ratio * q < 100 else "95.0%", f"{1 - p:.1%}", f"{q / 100:.1%}", f"{p / 2:.1%}"], f"Scores in proportion: {ratio} × {q} against 1 × {100 - q}. A rare class needs strong evidence.")
 @mcq_t("rule")
 def m_name(rng):
@@ -61,6 +61,7 @@ def m_copies(rng):
 @mcq_t("smooth")
 def m_share(rng):
     c, t, v = rng.randint(0, 6), rng.choice([20, 30, 40, 60]), rng.choice([10, 25, 50])
+    while c * v == t: c = rng.randint(0, 6)   # the plain share would be the same number
     return finish(rng, "m_share", f"A class has {t} words in total, and the count of “refund” is {c}. The vocabulary has {v} words. What is the smoothed share with α = 1?", "", f"{c + 1} / {t + v}", [f"{c} / {t}", f"{c + 1} / {t + 1}", f"{c} / {t + v}"], "Add 1 to the count, and 1 for every vocabulary word to the total.")
 @mcq_t("smooth")
 def m_yesno(rng):

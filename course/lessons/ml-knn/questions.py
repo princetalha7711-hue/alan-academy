@@ -24,9 +24,9 @@ def m_euclid(rng):
 @mcq_t("near")
 def m_vote(rng):
     t, p, n = rng.choice(PAIRS); k = rng.choice([3, 5]); maj = rng.choice([p, n]); oth = n if maj == p else p
-    first = [maj] * (k // 2 + 1) + [oth] * (k // 2); rng.shuffle(first); rest = [oth] * 4
+    first = [maj] * (k // 2 + 1) + [oth] * (k // 2); rng.shuffle(first); rest = [oth] * 4 + [maj]; rng.shuffle(rest)
     return finish(rng, "m_vote", f"The labels of the known cases, from nearest to farthest, are: {', '.join(first + rest)}. What does k-NN with k = {k} predict for the new {t}?", "", maj.capitalize(),
-                  [oth.capitalize(), "It is a tie", f"{first[0].capitalize()} and {oth} together"], f"Only the first {k} count: {first.count(maj)} of them are “{maj}”.")
+                  [oth.capitalize(), "It is a tie", "It cannot be decided"], f"Only the first {k} count: {first.count(maj)} of them are “{maj}”.")
 @mcq_t("near")
 def m_share(rng):
     t, p, n = rng.choice(PAIRS); k = rng.choice([10, 20, 25]); m = rng.randint(6, 12) * k // 20; s = m / k; up = rng.random() < .5; th = round(s - .1 if up else s + .15, 2)

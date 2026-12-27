@@ -172,7 +172,7 @@ F("Add them. This is the mean squared distance from the truth: 25.8 and 29.6.", 
 F("Neither is good. The best model has a little of both.", T("goal: a small sum"), P("simple: bias²", 25.0, hl=True), P("flexible: variance", b.var(), hl=True))
 ```
 
-!def Bias (of a model) | The average prediction over many training sets minus the true value. High bias means that the model is wrong in the same direction every time.
+!def Bias (of a model) | The average prediction over many training sets minus the true value. High bias means that the model is wrong in the same direction every time. This is not the bias b (the intercept) of lesson 2: same word, different idea.
 
 !def Variance (of a model) | The average squared distance between the predictions for one case, made by models trained on different samples, and the mean of those predictions.
 
@@ -204,7 +204,7 @@ for d in [1, 2, 3, 6, 9]:
 
 The last two columns agree. Degree 1 is almost all bias, and degree 9 is almost all variance. Degree 3 has the smallest sum here, 19.1.
 
-The noise has standard deviation 4, so its variance is 4² = 16. That is the **noise floor**. Even a perfect model would have a mean squared error of 16, which is an RMSE of 4 MWh.
+The noise has standard deviation 4. The variance of a list of numbers is its standard deviation squared, so here it is 4² = 16. That is the **noise floor**. Even a perfect model would have a mean squared error of 16, which is an RMSE of 4 MWh.
 
 !def Noise floor | The error that remains even with the best possible model, because the outcome varies for reasons that the features do not contain. Also called the irreducible error.
 
@@ -460,9 +460,9 @@ Check it: `Ridge(alpha=10)` gives 1.0 and `Lasso(alpha=1)` gives 1.5 on these ro
 ?check | Ridge with one centred column: Σxy = 60, Σx² = 20 and alpha = 10. What is the weight? | 2 | 3 | 6 | 0, because the penalty is large enough to remove the column from the model | 0 | 60 / (20 + 10) = 2. Without the penalty it would be 60 / 20 = 3.
 
 ---
-With several columns, ridge still has a short formula. First centre X and y. The intercept only sets the level, so it is not punished.
+With several columns, ridge still has a short formula. First centre X and y: subtract the mean of each column. The intercept only sets the level, so it is not punished.
 
-!formula Ridge | Minimise Σ(y − Xw)² + alpha × Σw². The solution is w = (XᵀX + alpha × I)⁻¹ Xᵀy, where X holds the centred features, y the centred outcomes, w the weights, alpha ≥ 0 the price of large weights, and I is the identity matrix (ones on the diagonal, zeros elsewhere).
+!formula Ridge | Minimise Σ(y − Xw)² + alpha × Σw². The best w solves (XᵀX + alpha × I) w = Xᵀy, the normal equation of lesson 2 with one extra part. Here X holds the centred features, y the centred outcomes, w the weights, alpha ≥ 0 the price of large weights, and I is the identity matrix (ones on the diagonal, zeros elsewhere).
 
 A farm adviser predicts the yield of a field from 30 measurements of soil and weather. She has 45 fields. Only six measurements matter, but she does not know which.
 
@@ -521,7 +521,7 @@ print("RMSE on new fields:", np.sqrt(np.mean((model.predict(Z_new) - b) ** 2)).r
 
 Lasso keeps 8 of the 30 columns: the six real ones and two useless ones (Data Science lesson 10 says more about choosing features). Its error of 5.32 is lower than the best ridge result above, because here only a few columns matter.
 
-```figure Ridge makes every weight smaller; lasso sets them to zero one by one
+```figure Ridge pulls the weights towards zero together; lasso sets them to zero one by one
 from sklearn.linear_model import Ridge, Lasso
 rng = np.random.default_rng(4); wt = np.r_[4, -3, 3, 2, -2, 1.5, np.zeros(24)]; X = 0.5 * rng.normal(size=(300, 1)) + rng.normal(size=(300, 30)); y = 50 + X @ wt + rng.normal(0, 5, 300); A, a = X[:45], y[:45]; Z = (A - A.mean(0)) / A.std(0)
 fig, ax = plt.subplots(1, 2, figsize=(6.4, 3.3), sharey=True)
@@ -785,7 +785,7 @@ drill | curves
 | expected squared error | bias² + variance + noise floor |
 | k-fold | every row is tested once by a model that did not see it |
 | one-standard-error rule | simplest setting within one SE of the best |
-| ridge | squared weights; all smaller; (XᵀX + alpha × I)⁻¹ Xᵀy |
+| ridge | squared weights; all smaller; solve (XᵀX + alpha × I) w = Xᵀy |
 | lasso | absolute weights; some exactly zero |
 | elastic net | a mix, good for groups of similar columns |
 | learning curve | an open gap: more rows; flat and high: a better model |

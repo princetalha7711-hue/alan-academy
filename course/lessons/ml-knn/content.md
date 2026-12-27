@@ -339,7 +339,7 @@ With k = 1, every wrong label creates an island around itself. With k = 25, the 
 
 For k-NN the boundary can have any shape, and it becomes smoother as k grows.
 
-A famous result explains why even k = 1 is not foolish. In 1967 Thomas Cover and Peter Hart proved that, as the amount of data grows without limit and under mild conditions, the error of one nearest neighbour is at most **twice** the smallest error that any model could reach. The data you have is limited, so choose k with care.
+A famous result explains why even k = 1 is not foolish. In 1967 Thomas Cover and Peter Hart compared one nearest neighbour with the best model that could exist. With endless data, and under mild conditions, its error is at most **twice** the smallest possible error. Your data is limited, so choose k with care.
 
 ?check | You see many small islands on the map of predictions. What should you try? | A larger k | A smaller k | Removing the scaling | More decimals in the features | 0 | Islands come from single training cases, often noisy ones. More neighbours outvote them.
 
@@ -370,7 +370,7 @@ The best mean is at k = 25, but 15 and 45 are within one standard error. Any of 
 Three practical rules:
 
 1. Try values that grow in steps, such as 1, 3, 5, 9, 15, 25, 45. The difference between 24 and 25 is only noise.
-2. A common first guess is the square root of the number of training rows: here √400 = 20. It is a place to start the search, not an answer.
+2. A common first guess is the square root of the number of training rows. Here each fold trains on 400 of the 500 rows, and √400 = 20. It is a place to start the search, not an answer.
 3. The best k depends on the amount of data and the noise. Choose it again when the data grows.
 
 ?check | Accuracy in cross-validation: k = 5: 0.78, k = 15: 0.81, k = 45: 0.81, k = 155: 0.76. The standard error is about 0.01. Which reading is right? | Only k = 15 is correct | k = 5 is best | All four are equally good | Both 15 and 45 are reasonable | 3 | They have the same score. 5 and 155 are lower by several standard errors.

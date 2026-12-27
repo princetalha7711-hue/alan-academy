@@ -36,7 +36,7 @@ Bayes' rule gives the same answer from three parts. Each has a name that you wil
 - the **likelihood**: how common the clue is inside that class, here 80 / 200 = 0.4;
 - the **posterior**: how probable the class is after you have seen the clue.
 
-!formula Bayes' rule for a classifier | `P(c given x) = P(c) × P(x given c) / S`. Here c is a class, x is the observed clue, P(c) is the prior, P(x given c) is the likelihood, and S is the sum of P(c) × P(x given c) over all classes. The top line alone is the score of the class.
+!formula Bayes' rule for a classifier | `P(c given x) = P(c) × P(x given c) / S`. Here c is a class, x is the observed clue, P(c) is the prior, P(x given c) is the likelihood, and S is the sum of P(c) × P(x given c) over all classes. The top line alone is the score of the class. Textbooks write a vertical line for "given".
 
 ```python
 spam, normal = 200, 800                  # messages of each kind
@@ -461,7 +461,7 @@ for text in ["bill refund", "Stromausfall seit gestern", "the bill is fine but n
 Three things to notice:
 
 1. **Unknown words are skipped.** The second message is German, with no known word. The model still gives an answer: it is only the prior, 50 and 50. If a text has few known words, send it to a person.
-2. **A message can have two topics.** The third one says that the bill is *fine*, but the model sees only "bill" and "power". It cannot understand "fine but no".
+2. **A message can have two topics.** The third one says that the bill is *fine*, but the model adds up single words such as "bill", "no" and "power", and cannot connect them. It cannot understand "fine but no".
 3. **"not good" is two separate words.** With `ngram_range=(1, 2)` pairs such as "not good" become columns too. The table grows, so it needs more data.
 
 Language also changes: new products, new street names, new spellings. A message model needs fresh training data from time to time.

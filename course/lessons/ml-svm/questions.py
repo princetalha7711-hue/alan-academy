@@ -35,7 +35,7 @@ def m_remove(rng):
     x = rng.choice(PAIR)[2]; k = rng.choice([3, 5, 10])
     case, a = rng.choice([(f"{k} cases far outside the street, on the right side", "The boundary stays where it is"), ("one case on the edge of the street, the only support vector of its class", "The boundary can move, and the street can become wider")])
     return finish(rng, "m_remove", f"A separable data set describes one {x} per row. You delete **{case}**, and train the hard-margin SVM again. What happens?", "", a,
-                  [o for o in ["The boundary stays where it is", "The boundary can move, and the street can become wider", "The boundary moves towards the deleted rows", "The street becomes narrower, because there is less data"] if o != a], "Only support vectors hold the street. Taking one away removes a limit, so the street can only stay or grow.")
+                  [o for o in ["The boundary stays where it is", "The boundary can move, and the street can become wider", "The boundary moves away from the deleted rows", "The street becomes narrower, because there is less data"] if o != a], "Only support vectors hold the street. Taking one away removes a limit, so the street can only stay or grow.")
 @mcq_t("soft")
 def m_hinge(rng):
     y = rng.choice([-1, 1]); s = rng.choice([-1.6, -0.7, -0.4, 0.3, 0.6, 0.8, 1.4, 2.2]); h = max(0, 1 - y * s); o = max(0, 1 + y * s)

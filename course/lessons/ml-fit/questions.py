@@ -23,7 +23,7 @@ RM = "np.sqrt(np.mean(({}) ** 2))"
 @mcq_t("gap")
 def m_diag(rng):
     who, what, u = rng.choice(CASES); base = rng.randint(30, 50); kind = rng.randrange(3); t = rng.randint(8, 10)
-    tr, va = [(base - rng.randint(4, 8), base - rng.randint(2, 3)), (rng.randint(1, 4), base - rng.randint(4, 10)), (t, t + 1)][kind]
+    tr, va = [(base - 5, base - rng.randint(3, 4)), (rng.randint(1, 4), base - rng.randint(4, 10)), (t, t + 1)][kind]
     opts = ["It underfits: it has not learned the pattern", "It overfits: it learned details that do not repeat", "The fit is good: low error and a small gap", "It cannot be judged without more columns"]
     return finish(rng, "m_diag", f"For {who}, a model predicts {what}. The baseline misses by {base} {u}, the model by {tr} on training rows and by {va} on new rows. What is the best diagnosis?", "", opts[kind], [o for i, o in enumerate(opts) if i != kind],
                   f"Compare the level with the baseline ({tr} against {base}) and look at the gap ({va} − {tr} = {va - tr}).")
@@ -73,8 +73,8 @@ def m_split(rng):
     return finish(rng, "m_split", f"Your data: **{q}**. How should you make the folds?", "", o[a], [x for i, x in enumerate(o) if i != a], "The split must copy the way the model will be used, and each fold must look like the whole.")
 @mcq_t("cv")
 def m_onese(rng):
-    d = rng.choice(["degree", "depth"]); b = round(rng.uniform(3, 6), 1); se = rng.choice([.3, .4, .5]); rows = {2: b + se + .3, 3: b + se - .1, 4: b + .1, 6: b, 8: b + .2}
-    return finish(rng, "m_onese", f"CV errors by {d}: " + ", ".join(f"{k}: {v:.1f}" for k, v in rows.items()) + f". The standard error at the lowest one is {se}. What does the one-standard-error rule choose?", "", "3", ["2", "4", "6"], f"The limit is {b} + {se} = {b + se:.1f}. The simplest setting that is not above it is 3.")
+    d = rng.choice(["degree", "depth"]); b = round(rng.uniform(3, 6), 1); se = rng.choice([.3, .4, .5]); i = rng.choice([1, 2, 3]); ks = [2, 3, 4, 6, 8, 10]; rows = {k: b + se + .3 * (i - j) if j < i else b + se - .1 if j == i else b if j == i + 1 else b + .1 * (j - i - 1) for j, k in enumerate(ks)}
+    return finish(rng, "m_onese", f"CV errors by {d}: " + ", ".join(f"{k}: {v:.1f}" for k, v in rows.items()) + f". The standard error at the lowest one is {se}. What does the one-standard-error rule choose?", "", str(ks[i]), [str(ks[i - 1]), str(ks[i + 1]), str(rng.choice([k for k in ks if k not in ks[i - 1:i + 2]]))], f"The limit is {b} + {se} = {b + se:.1f}. The simplest setting that is not above it is {ks[i]}.")
 @mcq_t("cv")
 def m_after(rng):
     k = rng.choice([5, 10])

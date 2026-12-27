@@ -1,7 +1,7 @@
 === why | Three rules, no mistakes, and one good choice
 A factory fills glass bottles. A cracked bottle must not leave the building. Two sensors look at each bottle: one measures the echo of a small tap, the other measures the weight. A worker marks 20 bottles by hand as sound or cracked.
 
-Three engineers each write a rule: one uses only the echo, one only the weight, one both. **All three rules sort the 20 bottles without a single mistake.** Which one should run the line?
+Three engineers each write a rule. All use both sensors: they add up number × echo + number × weight, and call a bottle cracked when the sum is above a limit. Only their numbers differ. **All three rules sort the 20 bottles without a single mistake.** Which one should run the line?
 
 ```python
 import numpy as np
@@ -13,18 +13,18 @@ def bottles(n):
 
 X, y = bottles(20)                                    # the 20 bottles checked by hand
 new, truth = bottles(4000)                            # bottles made later
-for name, w in [("echo only", [1, 0]), ("weight only", [0, 1]), ("both", [1, 1])]:
+for name, w in [("Ana", [0.98, -0.17]), ("Ben", [0.17, 0.98]), ("Chen", [0.77, 0.64])]:
     s = X @ np.array(w) / np.linalg.norm(w)
     low, high = s[y == -1].max(), s[y == 1].min()     # last sound, first cracked
     cut = (low + high) / 2
     said = np.where(new @ np.array(w) / np.linalg.norm(w) > cut, 1, -1)
-    print(f"{name:12} errors on the 20: {(np.where(s > cut, 1, -1) != y).sum()}"
+    print(f"{name:5} errors on the 20: {(np.where(s > cut, 1, -1) != y).sum()}"
           f"   gap: {high - low:.2f}   errors on 4,000 new: {(said != truth).mean():.1%}")
 ```
 
-The rules looked equal on 20 bottles. On 4,000 new ones, the first is wrong for **2.3%** and the second for **3.6%**, but the third for only **0.4%**.
+The rules looked equal on 20 bottles. On 4,000 new ones, Ana's rule is wrong for **5.0%** and Ben's for **1.8%**, but Chen's for only **0.3%**.
 
-The column `gap` is the empty space between the last sound bottle and the first cracked one. The third rule has the widest gap. New bottles are never exactly like the old ones. A rule with much empty space on both sides survives small differences; a rule that passes close to the known bottles does not.
+The column `gap` is the empty space between the last sound bottle and the first cracked one. Chen's rule has the widest gap. New bottles are never exactly like the old ones. A rule with much empty space on both sides survives small differences; a rule that passes close to the known bottles does not.
 
 This idea is the whole of this lesson: **among all the rules that work, choose the one with the most space around it.** A model that does this is a **support vector machine**, or SVM.
 
@@ -32,7 +32,7 @@ The data in this lesson is invented.
 
 !def Support vector machine (SVM) | A supervised learning method that separates two classes with the linear boundary that has the largest margin, that is, the largest distance to the nearest training cases. With a kernel, the boundary is linear in an expanded space and can be curved in the original columns.
 
-?check | Three rules make no mistakes on 20 bottles. Why is the third one a better choice? | It leaves the most space between the two classes | It was written by the best engineer | It was the only one with no mistakes on the 20 bottles | It needs fewer sensors | 0 | All three were perfect on the 20 bottles. The space around the boundary is what protects a rule against small differences in new cases.
+?check | Three rules make no mistakes on 20 bottles. Why is Chen's rule the best choice? | It leaves the most space between the two classes | It was written by the best engineer | It was the only one with no mistakes on the 20 bottles | It uses more sensors than the others | 0 | All three were perfect on the 20 bottles. The space around the boundary is what protects a rule against small differences in new cases.
 
 === margin | The widest street
 A laundry has six machines. For each one we know the vibration and the heat, both in simple units above normal. Three are healthy and three are failing. The two classes are always written as **−1** and **+1**.
@@ -184,7 +184,7 @@ ax[0].set_ylabel("heat", fontsize=9.5); ax[0].legend(fontsize=8.5, frameon=False
 
 !real Machine checks in a laundry or a factory | Sensors measure vibration and heat all day. A team can use the distance to the boundary to plan its work: machines far on the healthy side wait, those near the boundary are inspected this week.
 
-!def Soft margin | A form of the SVM that lets training cases stand inside the street or on the wrong side, and adds a cost for each one to the goal. It can be used when the classes overlap.
+!def Soft margin | A form of the SVM that lets training cases stand inside the street or on the wrong side, and adds a cost for each one to the goal. It can be used when the classes overlap. The version that allows no case in the street is called the **hard margin**. It works only if a straight boundary can separate the classes without mistakes; such data is called **linearly separable**.
 
 ?check | Why can a model that makes one mistake on the training data be the better model? | Mistakes always make a model more careful | It has more support vectors | Its wide street can fit new cases better than a narrow street bent by one unusual case | A model without training mistakes is always wrong on new cases | 2 | The aim is to be right on new cases. Obeying one strange case can cost many errors later.
 
@@ -199,7 +199,8 @@ The product y × score is positive when the class is right:
 |---|---|---|
 | 1 or more | outside the street, right side | 0 |
 | between 0 and 1 | in the street, still right | between 0 and 1 |
-| below 0 | wrong side | more than 1, and it grows |
+| between −1 and 0 | in the street, wrong side | between 1 and 2 |
+| below −1 | outside the street, wrong side | 2 or more, and it grows |
 
 A case with y × score = 0.4 is classified correctly, but it still costs 0.6, because it stands in the street. The model wants to be right **with space to spare**.
 
@@ -210,12 +211,12 @@ A case with y × score = 0.4 is classified correctly, but it still costs 0.6, be
 ---
 ```figure Hinge loss is exactly zero for easy cases; log loss never is
 z = np.linspace(-2.5, 3.5, 300); fig, ax = plt.subplots(figsize=(6.4, 3.2))
-ax.axvspan(0, 1, color="#EAF0FF"); ax.plot(z, np.maximum(0, 1 - z), color="#2F5BD3", lw=2.4); ax.plot(z, np.log(1 + np.exp(-z)), color="#8A92A6", lw=2.4)
-ax.text(-1.15, 2.4, "hinge loss (SVM)", color="#2F5BD3", fontsize=10); ax.text(-2.45, .72, "log loss\n(logistic regression)", color="#5F6779", fontsize=9.5, va="center"); ax.text(.5, 2.95, "in the\nstreet", ha="center", fontsize=9, va="center"); ax.text(2.3, 1.1, "right side:\nhinge loss 0", ha="center", fontsize=9.5)
+ax.axvspan(-1, 1, color="#EAF0FF"); ax.axvline(0, color="#8A92A6", lw=1, ls=":"); ax.plot(z, np.maximum(0, 1 - z), color="#2F5BD3", lw=2.4); ax.plot(z, np.log(1 + np.exp(-z)), color="#8A92A6", lw=2.4)
+ax.text(1.12, 2.75, "blue: hinge loss (SVM)", color="#2F5BD3", fontsize=9.5); ax.text(1.12, 2.4, "grey: log loss (lesson 3)", color="#5F6779", fontsize=9.5); ax.text(0, 3.15, "in the street", ha="center", fontsize=9.5); ax.text(-.5, .12, "wrong side", ha="center", fontsize=8.5); ax.text(.42, .12, "right side", ha="center", fontsize=8.5); ax.text(2.3, 1.1, "outside, right side:\nhinge loss 0", ha="center", fontsize=9.5)
 ax.set_ylim(-.08, 3.4); ax.set_xlim(-2.5, 3.5); ax.set_xlabel("y × score", fontsize=9.5); ax.set_ylabel("cost of one case", fontsize=9.5); ax.spines[["top", "right"]].set_visible(False)
 ```
 
-Notice the flat part of the blue line. Log loss (lesson 3) becomes small for an easy case, but never zero, so every case keeps a small influence. Hinge loss is exactly zero from the edge of the street on. That is why support vectors exist.
+The street goes from −1 to 1: a case can stand in it and still be on the wrong side. Notice the flat part of the blue line. Log loss (lesson 3) becomes small for an easy case, but never zero, so every case keeps a small influence. Hinge loss is exactly zero from the edge of the street on. That is why support vectors exist.
 
 Now put the two wishes together. The SVM looks for the w and b with the smallest total of
 
@@ -440,7 +441,7 @@ for a in ax: a.set_xlabel("temperature (°C)", fontsize=9.5); a.set_xticks(t); a
 ---
 You could add all squares and products, but with many columns this explodes. The **kernel trick** avoids the cost.
 
-An SVM can be solved in a second, equivalent form, called the *dual*. There the data appears only in **dot products** between pairs of cases: multiply two rows value by value and add up. So we need only the dot products of the expanded rows, and for some expansions there is a shortcut.
+An SVM can be solved in a second, equivalent form, called the *dual*. The best w is always a sum over the support vectors: weight × label × row. So the score of a new case needs only its products with the support vectors, and in the dual the data appears only in **dot products** between pairs of cases: multiply two rows value by value and add up. So we need only the dot products of the expanded rows, and for some expansions there is a shortcut.
 
 For all terms up to degree 2, the shortcut is (a · b + 1)².
 
@@ -484,7 +485,7 @@ With a kernel, the score of a new case is a weighted vote of the support vectors
 
 score = Σ (weight × label × similarity to the support vector) + b
 
-scikit-learn stores "weight × label" in `dual_coef_`. So we can rebuild its score by hand.
+A weight in the dual is 0 for a case outside the street, C for a case inside it or on the wrong side, and between 0 and C on the edge. scikit-learn stores "weight × label" in `dual_coef_`. So we can rebuild its score by hand.
 
 ```python
 import numpy as np
@@ -798,9 +799,9 @@ A factory measures each part that leaves the line. A machine must reject faulty 
 
 1. `fit_scale(X)`: a tuple `(mean, sd)` of two arrays with one value per column, not rounded. Use the standard deviation that divides by n (NumPy's default). If a column never changes, its sd is 0: put 1 there instead, so that you can divide by it.
 2. `objective(w, b, X, y, lam)`: lam / 2 × ‖w‖² + the average hinge loss, rounded to 4.
-3. `train(X, y, lam=0.1, steps=2000)`: a tuple `(w, b)` found with sub-gradient steps. `X` must already be scaled: subtract the mean and divide by the sd from `fit_scale`, learned on the training parts only, and scale new parts with the same two arrays. With raw columns the steps jump around and never settle. Start with zero weights and b = 0. In step t = 0, 1, 2, ..., steps − 1, use the step size 1 / (lam × (t + 100)). Cases with y × score **below** 1 push; divide the sum of their pushes by the number of all rows. Calculate all pushes from the old w and b, then change both. lam pulls on w only, never on b. At the end return w as a list rounded to 3, and b rounded to 3.
+3. `train(X, y, lam=0.1, steps=2000)`: a tuple `(w, b)` found with sub-gradient steps. `X` must already be scaled: subtract the mean and divide by the sd from `fit_scale`, learned on the training parts only, and scale new parts with the same two arrays. With raw columns the steps jump around and never settle. Start with zero weights and b = 0. In step t = 0, 1, 2, ..., steps − 1, use the step size 1 / (lam × (t + 100)). Cases with y × score **below** 1 push; multiply the push of each case by its class weight, n ÷ (2 × number of cases of its class), and divide the sum of the pushes by the number of all rows n. Faulty parts are usually rare. Without these weights the model can pass every faulty part and still look 95% correct. The price is some more false alarms. If both classes have the same size, all weights are 1. If a class is missing, use 1. Calculate all pushes from the old w and b, then change both. lam pulls on w only, never on b. At the end return w as a list rounded to 3, and b rounded to 3.
 4. `support(w, b, X, y)`: the list of row positions, from small to large, where y × score, rounded to 2, is 1 or less.
-5. `sort_parts(w, b, X, limit)`: a list with one text per part. The distance is score / ‖w‖ and keeps its sign. If its size is **below** `limit`, write `"check"`. Otherwise write `"reject"` for a distance above 0 and `"pass"` for all others.
+5. `sort_parts(w, b, X, limit)`: a list with one text per part. The distance is score / ‖w‖ and keeps its sign. If its size is **below** `limit`, write `"check"`. If the distance is not a finite number, for example because a sensor value is missing or all weights are 0, also write `"check"`. Otherwise write `"reject"` for a distance above 0 and `"pass"` for all others.
 6. `report(y, decisions)`: a dictionary with four keys. `"missed"`: how many faulty parts were passed. `"false_alarms"`: how many good parts were rejected. `"checked"`: the share of all parts that go to a person, rounded to 3. `"accuracy"`: among the parts that a person does **not** check, the share that was decided correctly, rounded to 3, or `None` if there are no such parts.
 
 project | qualitycontrol

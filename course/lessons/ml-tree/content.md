@@ -305,14 +305,14 @@ A lender wants to know which loans are likely to be paid late, so that a member 
 
 This is an exercise in method, not advice. Rules for real credit decisions differ between countries, and they need legal experts.
 
-```figure Training accuracy rises to 100%, test accuracy falls below the baseline
+```figure Training accuracy rises to 100%, validation accuracy falls below the baseline
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.model_selection import train_test_split
 rng = np.random.default_rng(11); n = 900; income = rng.uniform(15, 80, n).round(1); debt = rng.uniform(0, .8, n).round(2); years = rng.integers(0, 21, n)
 p = np.select([(debt > .45) & (income < 40), debt > .45, years < 3], [.8, .3, .55], .07); late = (rng.random(n) < p).astype(int)
 A, B, a, b = train_test_split(np.column_stack([income, debt, years]), late, test_size=300, random_state=0, stratify=late); D = range(1, 19); m = [DecisionTreeClassifier(max_depth=d, random_state=0).fit(A, a) for d in D]
 fig, ax = plt.subplots(figsize=(5.8, 3.2)); ax.plot(D, [x.score(A, a) * 100 for x in m], color="#8A92A6", lw=2); ax.plot(D, [x.score(B, b) * 100 for x in m], color="#2F5BD3", lw=2.4, marker="o", ms=4); ax.axhline(70, color="#16171B", lw=1, ls=":")
-ax.text(12, 94, "training data", color="#6B7180", fontsize=9.5); ax.text(9.2, 74, "test data", color="#2F5BD3", fontsize=9.5); ax.text(1, 66.6, "baseline: nobody pays late", fontsize=8.5); ax.set_ylim(64, 102); ax.set_xticks(range(2, 19, 2)); ax.set_xlabel("maximum depth"); ax.set_ylabel("accuracy (%)"); ax.set_title("After depth 3, more questions only learn noise", fontsize=10.5, loc="left")
+ax.text(12, 94, "training data", color="#6B7180", fontsize=9.5); ax.text(9.2, 74, "validation data", color="#2F5BD3", fontsize=9.5); ax.text(1, 66.6, "baseline: nobody pays late", fontsize=8.5); ax.set_ylim(64, 102); ax.set_xticks(range(2, 19, 2)); ax.set_xlabel("maximum depth"); ax.set_ylabel("accuracy (%)"); ax.set_title("After depth 3, more questions only learn noise", fontsize=10.5, loc="left")
 ```
 
 With no limit, the tree asks questions until every loan in the training data has the right answer. More than half of its leaves hold only one or two loans. This is overfitting, as in lesson 6.
@@ -334,17 +334,17 @@ years = rng.integers(0, 21, n)
 p = np.select([(debt > 0.45) & (income < 40), debt > 0.45, years < 3], [0.8, 0.3, 0.55], 0.07)
 late = (rng.random(n) < p).astype(int)
 X = np.column_stack([income, debt, years])
-X_tr, X_te, y_tr, y_te = train_test_split(X, late, test_size=300, random_state=0,
+X_tr, X_va, y_tr, y_va = train_test_split(X, late, test_size=300, random_state=0,
                                           stratify=late)
 
-print("baseline:", 1 - y_te.mean())
+print("baseline:", 1 - y_va.mean())
 for s in [{}, {"max_depth": 3}, {"min_samples_leaf": 30}, {"max_leaf_nodes": 4}]:
     m = DecisionTreeClassifier(random_state=0, **s).fit(X_tr, y_tr)
     print(f"{str(s):26} leaves {m.get_n_leaves():3}",
-          f"  train {m.score(X_tr, y_tr):.3f}   test {m.score(X_te, y_te):.3f}")
+          f"  train {m.score(X_tr, y_tr):.3f}   validation {m.score(X_va, y_va):.3f}")
 ```
 
-The tree without limits has 138 leaves for 600 loans, and on new loans it is **worse** than saying "nobody pays late". Each simple limit brings the test accuracy to about 82%.
+The tree without limits has 138 leaves for 600 loans, and on new loans it is **worse** than saying "nobody pays late". Each simple limit brings the validation accuracy to about 82%.
 
 | Setting | What it does | Where to start |
 |---|---|---|
@@ -394,16 +394,16 @@ How do we choose alpha? With cross-validation on the **training** data, as in le
 import numpy as np
 from sklearn.model_selection import cross_val_score, train_test_split
 from sklearn.tree import DecisionTreeClassifier
-rng = np.random.default_rng(11)
-n = 900
-income = rng.uniform(15, 80, n).round(1)
-debt = rng.uniform(0, 0.8, n).round(2)
-years = rng.integers(0, 21, n)
-p = np.select([(debt > 0.45) & (income < 40), debt > 0.45, years < 3], [0.8, 0.3, 0.55], 0.07)
-late = (rng.random(n) < p).astype(int)
-X = np.column_stack([income, debt, years])
-X_tr, X_te, y_tr, y_te = train_test_split(X, late, test_size=300, random_state=0,
-                                          stratify=late)
+def loans(n, seed):
+    rng = np.random.default_rng(seed)
+    income = rng.uniform(15, 80, n).round(1)
+    debt = rng.uniform(0, 0.8, n).round(2)
+    years = rng.integers(0, 21, n)
+    p = np.select([(debt > 0.45) & (income < 40), debt > 0.45, years < 3], [0.8, 0.3, 0.55], 0.07)
+    return np.column_stack([income, debt, years]), (rng.random(n) < p).astype(int)
+X, late = loans(900, 11)
+X_tr, _, y_tr, _ = train_test_split(X, late, test_size=300, random_state=0, stratify=late)
+X_te, y_te = loans(1000, 77)                          # test data: loans that came in later
 
 alphas = [0, 0.002, 0.004, 0.006, 0.01, 0.02, 0.03, 0.05, 0.1]
 mean, se = [], []
@@ -419,7 +419,7 @@ print("chosen alpha:", chosen, "  leaves:", final.get_n_leaves())
 print("test accuracy:", round(final.score(X_te, y_te), 3))
 ```
 
-Four leaves do better than 13, and far better than 138. The test data was used **once**, at the end. If you pick alpha by looking at the test data, the test score is no longer honest.
+Four leaves do better than 13, and far better than 138. The 300 loans of the last pages are left out here, because we have already looked at them many times. The test data is 1,000 later loans, used **once**, at the end. If you pick alpha by looking at the test data, the test score is no longer honest.
 
 To get the exact list of breaking prices instead of round numbers, call `cost_complexity_pruning_path(X_tr, y_tr)` and use its `ccp_alphas`.
 
@@ -563,7 +563,7 @@ while t.children_left[node] != -1:                       # -1 means: this is a l
     why.append(f"{name} {'<=' if yes else '>'} {limit:.2f}")
     node = t.children_left[node] if yes else t.children_right[node]
 print("path:", " and ".join(why))
-print("late loans in this leaf:", round(t.value[node][0][1], 2), "of", t.n_node_samples[node])
+print(f"share of late loans in this leaf: {t.value[node][0][1]:.2f}, from {t.n_node_samples[node]} loans")
 ```
 
 Each path is a rule: "Debt is above 45% of income and income is below about 39 thousand: 86 of 113 such loans were late." Always show the number of cases: a rule from 113 cases deserves more trust than a rule from 7.

@@ -30,4 +30,28 @@ All points marked MUST were fixed: how invented data is made, logarithms, study 
 4. `CarPrep` (lesson 5 project) cannot be used inside a scikit-learn pipeline.
 5. Level test, placement test, daily review and portfolio are not in the app.
 
+## Machine Learning, Level 2 (lessons 6 to 10): council passed, owner has not reviewed yet
+27 December 2026. Votes: 10 yes, 0 no. Average score 84 (Strong).
+
+| Role | Score |
+|---|---|
+| Complete beginner | 82 |
+| Career changer | 85 |
+| Second-year student | 88 |
+| Reader whose first language is not English | 87 |
+| Professor | 88 |
+| Researcher | 82 |
+| Senior engineer | 86 |
+| Hiring manager | 74 |
+| Testing specialist | 81 |
+| Advanced student | 86 |
+
+All points marked MUST were fixed: the opening example of lesson 9, the factory project with rare faults, the street in the hinge loss chart, two exam questions with two right answers, the word bias, and test data that was used more than once in lesson 10. 11 of 31 source links were opened again, among them all five papers; the other 20 were opened by the writers only.
+
+**Still open, in order:**
+1. Practice and exams use the same question templates: add templates that only the exam uses.
+2. A closing task for the level: all five models on one table, one recommendation.
+3. Linear discriminant analysis (lesson 8), the full dual formula (lesson 9), newer papers (lessons 6 and 7).
+4. Projects: constant columns inside a fold (lesson 6), distance limit for many columns (lesson 7).
+
 Next check of versions and links: 27 June 2027.
