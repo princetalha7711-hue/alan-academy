@@ -2,7 +2,7 @@
 
 Read `HANDOVER.md` (plain overview) and `CLAUDE.md` (technical notes, changelog, lessons learned) first. Update both after every batch of work.
 
-**Two AIs share this work. If Talha gave you `SECOND_AI.md`, follow that file first.** The present standard for a lesson is `course/WRITING_GUIDE.md`.
+**Read `TAKEOVER.md` first: it says what is half finished and what comes next.** The present standard for a lesson is `course/WRITING_GUIDE.md`.
 
 ## Your task
 Rebuild the courses in the lesson format in `course/`, in the owner's order:

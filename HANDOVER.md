@@ -151,7 +151,7 @@ The owner found the lessons too short and vague (all of basic Python was one 263
 
 **Data Science progress (26 December, end of session):** the course is 22 lessons in `course/courses.json` (plan in `course/plan_ds.md`). **All 22 lessons are done**: SQL, principal component analysis, feature analysis and selection, and the first seven: workflow, data quality and tidy data, EDA, honest charts, descriptive statistics and probability, distributions/sampling/confidence intervals, hypothesis testing and A/B tests. Each has about 5,000 to 6,500 words, explainers, worked charts, 17 to 19 multiple-choice and 12 to 14 coding templates, two exams and a mini project. Lessons 1 to 6 passed every check (page walk, exams at 100%, every example run). All seven passed every check: question bank on 400 seeds, project, every example, balanced quick checks, page walk on phone and computer, and both exams at 100%.
 
-**Two AIs work at the same time from 27 December** (`SECOND_AI.md`). First AI: Machine Learning, then AI, and the upgrade of Python and Data Science; it alone merges, builds and releases. Second AI: Deep Learning, ML Engineering, Spark, on its own branch. The standard for a lesson is `course/WRITING_GUIDE.md`.
+**One AI continues the whole project from 27 December: read `TAKEOVER.md` first.** The standard for a lesson is `course/WRITING_GUIDE.md`.
 
 **Remaining work, in the owner's order:** Machine Learning lessons 11 to 25 (plan in `course/plan_ml.md`), then AI (the owner moved it before Deep Learning on 27 December), then Deep Learning, then ML Engineering lessons 2 to 14, then Spark.
 
