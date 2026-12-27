@@ -86,7 +86,7 @@ def grade(ex, code): return grade_code(ex, code)
 
 def _norm(v):   # answers travel through JSON, which turns tuples into lists
     if isinstance(v, (list, tuple)): return [_norm(x) for x in v]
-    if isinstance(v, dict): return {k: _norm(x) for k, x in v.items()}
+    if isinstance(v, dict): return {str(k): _norm(x) for k, x in v.items()}   # and number keys into text
     return v
 
 def grade_code(q, code):
@@ -107,7 +107,7 @@ def grade_code(q, code):
 
 
 def selfcheck(SUBS, DRILLS=(), seeds=400):
-    bad = 0
+    import json; bad = 0
     for s in SUBS:
         assert s in MCQ and s in CODE, s
     for s, fs in MCQ.items():
@@ -119,10 +119,9 @@ def selfcheck(SUBS, DRILLS=(), seeds=400):
     for s, fs in CODE.items():
         for f in fs:
             for seed in range(seeds):
-                q = f(random.Random(seed))
+                q = json.loads(json.dumps(f(random.Random(seed))))   # questions reach the page as JSON
                 if not grade_code(q, q["solution"])[0]: bad += 1; print("SOLUTION FAILS", f.__name__, seed, grade_code(q, q["solution"])); break
                 if grade_code(q, q["starter"])[0]: bad += 1; print("STARTER PASSES", f.__name__, seed); break
-    import json
     for s in SUBS:
         for f in CODE[s] + MCQ[s]: json.dumps(f(random.Random(1)))
     t = make_test(SUBS, "both", 10, 1); assert len(t) == 10 and len({q["key"] for q in t}) >= 8

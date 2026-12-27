@@ -257,7 +257,8 @@ import numpy as np
 rng = np.random.default_rng(5)
 stays = {"A1": rng.gamma(2, 2, 80), "B2": rng.gamma(3, 2, 80), "C3": rng.gamma(1.5, 2, 80)}
 fig, ax = plt.subplots(figsize=(6, 3))
-ax.boxplot(list(stays.values()), tick_labels=list(stays.keys()))
+ax.boxplot(list(stays.values()))
+ax.set_xticklabels(stays.keys())
 ax.set_title("Length of stay by ward"); ax.set_ylabel("days")
 ```
 
