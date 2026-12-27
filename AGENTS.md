@@ -5,7 +5,7 @@ Read `HANDOVER.md` (plain overview) and `CLAUDE.md` (technical notes, changelog,
 ## Your task
 Rebuild the courses in the lesson format in `course/`, in the owner's order:
 1. Data Science & Analysis is finished (22 lessons)
-2. Machine Learning, 3. Deep Learning, 4. ML Engineering lessons 2 to 14, 5. AI, 6. Spark
+2. Machine Learning, 3. AI, 4. Deep Learning, 5. ML Engineering lessons 2 to 14, 6. Spark
 
 The owner has approved continuing lesson after lesson without asking. Ask before anything that touches other people, costs money, or changes the database.
 
