@@ -34,7 +34,7 @@ for name, model in models.items():
 
 The data is invented. In this data 39% of the new buses break down, so a model that always says "no breakdown" is right for 60.9%. One full tree reaches 75.3%, the same as a line. A small tree, limited as in lesson 10, reaches 78.1%. The average of 200 trees reaches 80.0%.
 
-The step from 78.1% to 80.0% is small, and it has a price: nobody can read 200 trees. This lesson shows where the gain comes from, how to test it at almost no extra cost, and when it is not worth the price.
+The step from 78.1% to 80.0% is small, and it has a price: nobody can read 200 trees. This lesson shows where the gain comes from, how to test it, and when it is not worth the price.
 
 !def Ensemble | A model that combines the predictions of several models into one prediction, for example by averaging numbers or chances, or by counting votes.
 
@@ -43,7 +43,7 @@ The step from 78.1% to 80.0% is small, and it has a price: nobody can read 200 t
 === bag | Many samples, one average
 Lesson 10 ended with a problem: deep trees are **unstable**. Change the data a little, and many rules change. In the words of lesson 6, a deep tree has low bias and high **variance**: it is right on average, but each single tree jumps around. (Bias here means "wrong on average over many samples". It is not the weight b of lesson 2.)
 
-Averages are steadier than single values. So we would like to have many training sets, one tree for each. But we have only one table. The trick is to draw new tables from the old one.
+Averages are steadier than single values. So we would like many training sets, one for each tree. But we have only one table, so we draw new tables from the old one.
 
 !def Bootstrap sample | A sample of n rows, drawn at random **with replacement** from a table of n rows. Some rows appear several times, and others do not appear at all.
 
@@ -58,7 +58,7 @@ F("Three samples, three different answers. In bagging a tree gives each answer; 
 F("Average the answers. One unusual draw no longer decides alone.", T("answers.mean()"), P("answers", m), O("→"), P("average", round(float(np.mean([h[d].mean() for d in D])), 2), mark=True))
 ```
 
-The full recipe has three steps. **Draw** a bootstrap sample. **Train** a full tree on it. **Repeat** B times, and average the B answers. The method is called **bagging**, short for *bootstrap aggregating*.
+The recipe: **Draw** a bootstrap sample. **Train** a full tree on it. **Repeat** B times, and average the B answers. The method is called **bagging**, short for *bootstrap aggregating*.
 
 !def Bagging | Training the same kind of model on many bootstrap samples of one table and averaging the predictions. For classes, average the chances or take the class with most votes.
 
@@ -84,16 +84,14 @@ for n in [8, 100, 1000, 100000]:
     print(f"{n:6} {(1 - 1 / n) ** n:14.3f} {left:26.3f}")
 ```
 
-So each tree sees about **63%** of the different rows and misses about **37%**. With eight rows, a single draw can be far from that. With 100,000 rows it is almost exact.
-
-The missing rows have a use: they can test the tree. That is the topic after the next one.
+So each tree sees about **63%** of the different rows and misses about **37%**. With eight rows, a single draw can be far from that.
 
 ?check | You draw a bootstrap sample from 10,000 parcels. About how many parcels does it miss? | 3,680 | 6,320 | 1 | 5,000 | 0 | The share left out is about 0.368, so about 3,680 of the 10,000.
 
 ---
 Does the average really help? It depends on one thing: do the models make **different** mistakes?
 
-Think of ten people who guess the weight of a cow. If each makes an independent mistake, high and low guesses cancel. If all ten read the same wrong number first, the average is just as wrong as each guess. The **correlation** of the errors, written ρ (rho), measures this: 0 means independent, 1 means identical.
+Ten people guess the weight of a cow. If their mistakes are independent, high and low guesses cancel. If all ten read the same wrong number first, the average is as wrong as each guess. The **correlation** of the errors, written ρ (rho), measures this: 0 means independent, 1 means identical.
 
 !formula Variance of an average | `Var(average) = ρ × σ² + (1 − ρ) × σ² / B`. Here B is the number of models, σ² is the variance of one model's prediction, and ρ is the correlation between the predictions of two models. All models have the same σ² and the same ρ.
 
@@ -165,7 +163,7 @@ for name, setting in [("full trees", {}), ("trees with one question", {"max_dept
 
 The full trees gain a lot: a single one is right for 73.0% of the new buses, and 25 of them together for 79.2%. After that the result only moves a little.
 
-The trees with one question gain much less, from 68.8% to 70.4%. They have the opposite problem: high **bias**. Each of them sees one feature only, and an average of too simple answers is still too simple.
+The trees with one question gain much less, from 68.8% to 70.4%. They have the opposite problem: high **bias**. An average of too simple answers is still too simple.
 
 **Bagging lowers variance. It does not repair bias.** That is why the trees in a forest are grown deep, although one deep tree alone is a poor model. In scikit-learn, `BaggingClassifier` and `BaggingRegressor` do this for any kind of model.
 
@@ -192,7 +190,7 @@ Darker blue means a higher estimated chance of a breakdown. Black points broke d
 drill | bag
 
 === random | Make the trees different
-Suppose that one feature is clearly the best, such as the patient's age. Then almost every bagged tree asks about age first. The trees look alike, and so do their mistakes.
+Suppose that the patient's age is clearly the best feature. Then almost every bagged tree asks about age first. The trees look alike, and so do their mistakes.
 
 A **random forest** adds one rule: at **every node**, the tree may look only at a few features, chosen at random for this node. Often the strongest feature is not among them, so other features get their turn.
 
@@ -214,9 +212,9 @@ The number of features tried at each node is called `max_features` in scikit-lea
 ?check | A table has 16 features, and `max_features="sqrt"`. How many features may a node look at? | 16 | 8 | 4 | 1 | 2 | The square root of 16 is 4. The next node draws four features again, usually different ones.
 
 ---
-The random choice has a price: each single tree gets worse, because it may miss the best question. So two effects work against each other.
+The random choice has a price: each single tree gets worse, because it may miss the best question.
 
-We predict how many days a patient stays in a hospital, from nine invented features. Four of them are useless. Because the data is invented, we know the true pattern and can measure each tree's miss from it.
+We predict how many days a patient stays in a hospital, from nine features. Four of them are useless. The data is invented, so we can measure each tree's miss from the true pattern.
 
 ```python
 import numpy as np
@@ -312,17 +310,16 @@ each = [t.predict_proba(X_new)[:, 1] for t in model.estimators_]        # one ro
 print("a scikit forest is the mean of its trees:", np.allclose(np.mean(each, axis=0), theirs))
 ```
 
-Three details in the code:
+Two details in the code:
 
-- `best_question` sorts each column once and keeps running totals, which is much faster than a new count for each limit.
 - `columns` is drawn inside `grow`, so each node gets its own m features.
 - The prediction is the **mean of the chances**. scikit-learn does the same, while Breiman's first paper on random forests counts votes. With full trees the two are nearly equal.
 
-The hand-made forest reaches 70.8% and the one from scikit-learn 71.5%. They draw different random numbers, so their chances differ a little for each patient. One full tree reaches 63.6%, and the baseline 52.7%.
+The hand-made forest reaches 70.8% and the one from scikit-learn 71.5%. They draw different random numbers, so they differ a little. One full tree reaches 63.6%, and the baseline 52.7%.
 
 In scikit-learn, `RandomForestClassifier` predicts classes and `RandomForestRegressor` predicts numbers. After `fit`, the list `estimators_` holds the single trees.
 
-The data is an exercise in method. A model for real patients needs medical experts and careful tests.
+This is an exercise in method. A model for real patients needs medical experts.
 
 !real Hospitals | A hospital can use such a forest to sort a call list: patients with the highest estimated chance of coming back get a phone call first. Staff decide what to do after the call.
 
@@ -401,16 +398,16 @@ How does OOB compare with cross-validation (lesson 6)?
 | tests with | about 37% of the trees for each row | a complete forest trained on 80% of the rows |
 | groups, time order | cannot respect them | can, with the right folds |
 
-With only a few trees, a row is judged by even fewer: with 10 trees, about 4. Then the OOB error is too high, and some rows may have no OOB prediction at all. Use at least 100 trees.
+With 10 trees, a row is judged by only about 4. Then the OOB error is too high, and some rows may have no OOB prediction at all. Use at least 100 trees.
 
-One known weakness: on **very small** tables with equal classes and many weak features, the OOB error is too pessimistic. A study by Janitza and Hornung found a clear effect with 20 rows, and almost none with 1,000.
+One known weakness: on **very small** tables with equal classes and many weak features, the OOB error is too high. A study by Janitza and Hornung found a clear effect with 20 rows, and almost none with 1,000.
 
 !warn OOB covers the forest, not your preparation | If you chose columns or filled missing values with all rows before you trained the forest, the OOB rows have already helped. Then the OOB score is too good. Cross-validate the whole pipeline instead (lesson 5).
 
 ?check | A forest has training accuracy 1.00, OOB accuracy 0.81 and a baseline of 0.62. What do you report as an estimate for new rows? | 1.00 | About 0.81 | 0.62 | The mean of 1.00 and 0.81 | 1 | The trees know their training rows. The OOB rows were new to the trees that judged them.
 
 ---
-The left-out rows are only new if they are **independent** of the others. Energy companies measure each wind turbine many times. Below, each turbine has eight similar days, and the label "worn" is pure chance. So nobody can do better than about 50% on new turbines.
+The left-out rows are only new if they are **independent** of the others. Below, each wind turbine has eight similar days, and the label "worn" is pure chance. So nobody can do better than about 50% on new turbines.
 
 ```python
 import numpy as np
@@ -429,7 +426,7 @@ print("whole turbines left out:", whole.mean().round(2))
 
 The OOB score is 0.94, and it is worthless. When a day is left out, other days of the same turbine are almost always in the sample. The trees recognise the *turbine*, not the wear. `GroupKFold` from lesson 6 leaves out whole turbines and gives 0.57 here. With only 40 turbines, that is within chance.
 
-The same happens with several visits of one patient, several photos of one machine, or rows in time order: the trees are then tested on yesterday while they already know tomorrow.
+The same happens with several visits of one patient. With rows in time order, the trees are tested on yesterday while they already know tomorrow.
 
 !real Wind farms | A wind farm can collect data for months and still have only 40 independent cases, because it has 40 turbines. The number of groups, not the number of rows, says how much you know about new turbines.
 
@@ -441,17 +438,16 @@ The same happens with several visits of one patient, several photos of one machi
 drill | oob
 
 === settings | The settings that matter
-Random forests are popular because the default settings often give a good result. Still, you should know five settings.
+The default settings often give a good result. Still, you should know four settings.
 
 | Setting | Default in scikit-learn 1.6 | When to change it |
 |---|---|---|
 | `n_estimators`, the number of trees | 100 | more trees until the score stops moving |
 | `max_features`, features per node | √ of the number for classes, all for numbers | the first one to tune |
 | `min_samples_leaf` | 1 | larger for noisy outcomes, steadier chances, smaller files |
-| `max_samples`, rows drawn per tree | as many as the table has | smaller for speed on large tables |
 | `class_weight` | none | rare classes, see below |
 
-**The number of trees** is not a setting to tune. More trees never make the forest more complex: the average only settles down. This differs from boosting (lesson 12), where too many trees do harm. We train 600 trees once and cut them into separate small forests.
+**The number of trees** needs no tuning. More trees do not make the forest more complex: the average only settles. This differs from boosting (lesson 12), where too many trees do harm. We train 600 trees once and cut them into separate small forests.
 
 ```python
 import numpy as np, pickle
@@ -481,7 +477,7 @@ for leaf in [1, 5, 20]:
           "accuracy", round(f.score(X_val, y_val), 3))
 ```
 
-Look at the lowest and highest accuracy. Forests of 5 trees run from 73.1% to 77.6%: the same data, the same settings, only other random numbers. With 100 trees the range is less than one point.
+Forests of 5 trees run from 73.1% to 77.6%: the same data, the same settings, only other random numbers. With 100 trees the range is less than one point.
 
 ```figure Both errors fall quickly with the first trees and then settle
 from sklearn.ensemble import RandomForestClassifier
@@ -495,9 +491,9 @@ for b, (t, k) in enumerate(zip(f.estimators_, f.estimators_samples_), 1):
 fig, ax = plt.subplots(figsize=(6, 3.4)); ax.plot(B, o, color="#2F5BD3", lw=2.2, label="out-of-bag error"); ax.plot(B, w, color="#16171B", lw=2, label="error on 2,000 other buses"); ax.legend(fontsize=11, frameon=False); ax.set_xlabel("number of trees", fontsize=11); ax.set_ylabel("error (%)", fontsize=11); ax.set_ylim(15, 30); ax.set_yticks([15, 20, 25, 30])
 ```
 
-In the chart, the OOB error ends about two points below the error on other buses. Both are estimates from a limited number of rows, so such a gap is normal.
+In the chart, the two errors end about two points apart. Both are estimates from a limited number of rows.
 
-**Cost.** Training time grows with trees × features per node × rows × log(rows), for each level of the trees. The trees do not depend on each other, so a computer with several processors can train them at the same time: that is the setting `n_jobs`, which the browser cannot use. Every prediction must walk through every tree.
+**Cost.** Training time grows with trees × features per node × rows × log(rows), for each level of the trees. The trees do not depend on each other, so several processors can train them at the same time (the setting `n_jobs`; not in the browser). Every prediction must walk through every tree.
 
 **Memory.** A full tree has up to 2 × rows nodes, so 500 full trees on a million rows can need many gigabytes. In the example, `min_samples_leaf=20` makes the stored model about six times smaller and costs only 0.4 points of accuracy.
 
@@ -534,9 +530,9 @@ print("RMSE on new flats:", round(rmse(forest(*best).fit(X, rent).predict(X_test
       "  always the mean rent:", round(rmse(rent.mean(), rent_test)))
 ```
 
-With one random feature per node, most questions are about useless columns, and the error is far higher: 228 against 138. Here all ten features per node are best. So "always take the square root" is a starting point, not a law. A good plan: try a few values, such as the square root, a third and all of them.
+With one random feature per node, most questions are about useless columns, and the error is far higher: 228 against 138. Here all ten features per node are best. So "always take the square root" is a starting point, not a law. Try the square root, a third and all of them.
 
-The lowest of nine OOB errors is a little too good, because we picked it. That is why the chosen forest gets one final test on 2,000 new flats. It misses by about 140 euros. The noise in this data is 120, so not much more can be learned.
+The lowest of nine OOB errors is a little too good, because we picked it. So the chosen forest gets one final test on 2,000 new flats. It misses by about 140 euros; the noise alone is 120.
 
 A study of tuning by Probst, Wright and Boulesteix says that random forests work reasonably well with default values in most cases, and that tuning can still improve them.
 
@@ -575,17 +571,15 @@ print("cost with no checks at all:", 40 * bad_new.sum())
 
 - At the usual limit of 0.5, the default forest finds only 27% of the bad orders.
 - **With full trees the weights do not help**: 14%. The leaves are nearly pure in both cases, so weights change the questions, but hardly the chances.
-- With at least 10 orders in a leaf, the weights work: 60% are found at 0.5. But the mean chance is now 0.180, although only 6.7% of the orders are bad. **These numbers are no longer honest chances.** So the limit from the costs fails: at 0.1 this forest checks far too much and costs 13,924.
+- With at least 10 orders in a leaf, the weights work: 60% are found at 0.5. But the mean chance is now 0.180, although only 6.7% of the orders are bad. **These are no longer honest chances: after weighting, 0.5 does not mean "one in two".** At the limit 0.1 this forest checks far too many orders and costs 13,924.
 - Without weights, leaves of 10 and the limit of 0.1 cost 8,616, against 16,120 without checks. That is close to the best result here, and the chances keep their meaning.
 
-So first move the limit, and use weights only if you need them. Lesson 14 goes deeper. We compared settings on these 6,000 orders, so the final cost must be measured on other orders.
-
-!warn Weights change the meaning of a chance | After weighting, 0.5 does not mean "one in two". Do not put such a number into a cost rule or show it to a customer as a probability.
+So move the limit first. Lesson 14 goes deeper. We compared settings on these 6,000 orders, so the final cost must be measured on other orders.
 
 ?check | A forest with balanced weights gives an order the chance 0.45. The share of bad orders is 5%. What is true? | 45 of 100 such orders are bad | The real chance is probably much lower | The order is certainly fine, because 0.45 is below the limit of 0.5 | The forest is broken | 1 | Balanced weights act as if both classes were equally common, so chances for the rare class are too high.
 
 ---
-**Extra trees.** `ExtraTreesClassifier` and `ExtraTreesRegressor` go one step further. For each feature at a node they do not search the best limit: they draw **one random limit** and keep the best of these random questions. The trees are even less alike, and training is faster, because nothing must be sorted. By default each tree uses the whole table, so there is no OOB score unless you set `bootstrap=True`. Try them as an alternative: sometimes they win, sometimes they lose.
+**Extra trees.** `ExtraTreesClassifier` and `ExtraTreesRegressor` go one step further. For each feature at a node they do not search the best limit: they draw **one random limit** and keep the best of these random questions. The trees are even less alike, and training is faster. By default each tree uses the whole table, so there is no OOB score unless you set `bootstrap=True`. They are worth a try: sometimes they win, sometimes they lose.
 
 !def Extremely randomised trees | An ensemble of trees in which each node compares random limits, one for each of m random features, instead of searching for the best limit.
 
@@ -628,7 +622,7 @@ fig, ax = plt.subplots(figsize=(6, 3.5)); ax.axvspan(3, 4, color="#EAF0FF"); ax.
 ax.legend(fontsize=10.5, frameon=False, loc="upper left"); ax.set_xticks(range(5)); ax.set_xlabel("years since the start", fontsize=11); ax.set_ylabel("visitors (28-day mean)", fontsize=10.5); ax.set_ylim(290, 760); ax.text(3.5, 305, "forecast", ha="center", fontsize=10.5, color="#2F5BD3")
 ```
 
-The forest misses by 46.8 visitors a day, much worse than the simple line with 24.7. Its highest forecast is 641, although the club had days with 667 before and 766 later. The cure is the one from lesson 10: let the **line** take the trend, and let the forest learn what is left over. Together they miss by 16.9.
+The forest misses by 46.8 visitors a day, much worse than the line with 24.7. Its highest forecast is 641, but the real days go up to 766. The cure is the one from lesson 10: let the **line** take the trend, and let the forest learn what is left over. Together they miss by 16.9.
 
 ?check | A forest is trained on flats that cost 100,000 to 600,000. A new flat is really worth 900,000. What will the forest say? | Close to 900,000 | Exactly 350,000, the middle | At most 600,000 | It gives no answer, because the flat lies outside of the training range | 2 | Each tree gives a mean of training prices, so neither a tree nor their average can go above the highest one.
 
@@ -640,7 +634,7 @@ drill | settings
 === read | What did the forest use?
 Nobody can read 200 trees. So we ask questions from the outside. The first one is: which features matter?
 
-**Impurity importance**, `feature_importances_`, is the average over all trees of the importance that you know from lesson 10. It is ready after training, but it has the same two faults: it is measured on the training rows, and it favours columns with many different values.
+**Impurity importance**, `feature_importances_`, is the average over all trees of the measure from lesson 10. It has the same two faults: it uses the training rows, and it favours columns with many different values.
 
 **Permutation importance** (Data Science lesson 10) is fairer: shuffle one column in data that the forest has not seen, and look how much the score falls.
 
@@ -694,10 +688,10 @@ print("R2 of a new forest without sensor_b:", round(one.score(B.drop(columns="se
 Read the table in three steps.
 
 1. **The field number.** Impurity importance puts it above clay: 0.081 against 0.041. But clay is real and the field number is noise. Permutation gets it right: −0.003 for the field number, which is zero apart from chance.
-2. **Nitrogen against moisture.** Sensor b seems to matter much less than nitrogen. But the forest splits the credit between two near copies. If you shuffle one sensor, the other still tells the forest about moisture. Shuffle **both together**, and R² falls by 0.94: moisture is by far the most important information.
+2. **Nitrogen against moisture.** Sensor b seems to matter much less than nitrogen. But the forest splits the credit between two near copies. If you shuffle one sensor, the other still tells the forest about moisture. Shuffle **both together**, and R² falls by 0.94, so it becomes negative: worse than always predicting the mean. Moisture is by far the most important information.
 3. **Can we save a sensor?** Yes. A new forest without sensor b reaches 0.691, the same as before. Being important to *this* forest is not the same as being needed.
 
-So look at the correlations first. Shuffle related columns as a group, or keep one of each group. Compute importance only for a model that beats its baseline: a bad model says nothing about the world.
+So shuffle related columns as a group, or keep one of each group. Compute importance only for a model that beats its baseline.
 
 !warn Two small numbers can hide a large one | When two columns carry the same information, each can look unimportant. Never delete both because each has a low importance. Remove one, train again, and look at the score.
 
@@ -749,9 +743,9 @@ for R, c, w, l in [(N[N[:, 2] > 160], "#2F5BD3", 2.2, "over 160 m²"), (N, "#161
 ax.legend(fontsize=11, frameon=False); ax.set_ylim(0, 55); ax.set_xlabel("outside temperature (°C)", fontsize=11); ax.set_ylabel("predicted kWh a day", fontsize=11)
 ```
 
-The curve falls until about 16 °C and is flat after that: heating stops. The slope is much steeper for large homes. The single curve for "all homes" hides this difference, so draw it for groups as well.
+The curve falls until about 16 °C and is flat after that: heating stops. It is much steeper for large homes. The curve for "all homes" hides this, so draw it for groups as well.
 
-Two limits. The curve shows what the **model** does, not what would happen if you changed the world. And if two features are related, some combinations are impossible, such as a snowy day at 30 °C. The forest still answers, but from trees that have never seen such a case. Lesson 22 has better tools for this.
+The curve shows what the **model** does, not what would happen if you changed the world. And if two features are related, some combinations are impossible, such as snow at 30 °C. The forest answers anyway. Lesson 22 has better tools for this.
 
 ?check | A partial dependence curve shows a higher predicted sale price for homes with a new kitchen. What may you say? | The model predicts more for homes with a new kitchen | A new kitchen raises the price by this amount | Every home would sell for more if its owner put in a new kitchen before the sale | The kitchen is the most important feature | 0 | The curve describes the model. Homes with new kitchens may differ in other ways that are not in the data.
 
@@ -779,7 +773,7 @@ for name, f in [("straight", straight), ("rules", rules)]:
 
 - If the pattern is **straight**, the line wins, with 80 rows and with 2,000.
 - If the pattern consists of **rules and combinations**, the tree ensembles win. With 2,000 rows they come close to the noise.
-- With only 80 rows, all models are far from the best possible result.
+- With 80 rows, no model gets near the noise on the rules. More rows help the forest much more than the line.
 
 | Choose ... | when ... |
 |---|---|
@@ -788,11 +782,9 @@ for name, f in [("straight", straight), ("rules", rules)]:
 | a random forest | you need a strong result quickly, with little tuning and a free OOB test |
 | boosting (lesson 12) | the last bit of accuracy pays for careful tuning, or the model file must be small |
 
-A benchmark by Grinsztajn, Oyallon and Varoquaux compared methods on 45 tables. On tables of about 10,000 rows, tree ensembles such as random forests and XGBoost still did better than deep learning. So a forest is a sensible second model for a table, after the baseline and the line. For images, sound and long texts, neural networks are usually the better start.
+A benchmark by Grinsztajn, Oyallon and Varoquaux compared methods on 45 tables. On tables of about 10,000 rows, tree ensembles such as random forests and XGBoost still did better than deep learning. So a forest is a sensible next model after the baseline and the line.
 
-Some practical points. Forests do not need scaled features. In scikit-learn 1.6 they accept missing values, as single trees do. Their chances are averages of many trees and are not always well calibrated: check them before you use them as probabilities (lesson 15).
-
-!real Banks | A bank can train a forest next to its logistic regression for loans. If the forest is clearly better, some combinations of features matter. The bank can add these to the simpler model, which is easier to explain to a customer.
+Forests do not need scaled features, and in scikit-learn 1.6 they accept missing values. Check their chances before you use them as probabilities (lesson 15).
 
 ?check | On new data a line has RMSE 5.1 and a forest 5.0, with a standard error of about 0.2. The result must be explained to customers. What do you choose? | The forest, since the number is smaller | The line | Neither, because the two models disagree | A forest with ten times as many trees | 1 | The difference is within the noise of the measurement, and the line is easier to explain.
 
@@ -804,13 +796,9 @@ drill | read
 === mistakes | Mistakes to watch for
 - **Showing the training accuracy.** A forest of full trees is almost perfect on its own rows. Show the OOB score or a test score.
 - **Trusting OOB for repeated patients, machines or time order.** Leave out whole groups, or test on later data.
-- **Tuning the number of trees.** Take enough until the score settles, and spend your time on `max_features` and the leaf size.
 - **Expecting growth.** A forest never predicts beyond its training outcomes.
-- **Using 0.5 for a rare class.** Take the limit from the costs or from the number of checks that people can do.
 - **Reading weighted chances as probabilities.** Class weights push them up.
 - **Ranking features with `feature_importances_` alone.** An identifier can look better than a real cause.
-- **Deleting two related columns because each looks weak.** Shuffle them together first.
-- **Skipping the line.** If a simple model is as good, use the simple model.
 
 === summary | Summary
 | Idea | Remember |
@@ -822,13 +810,11 @@ drill | read
 | m (`max_features`) | smaller: less alike, but weaker trees |
 | out-of-bag | test each row with the trees that did not see it |
 | number of trees | more is steadier, not more complex |
-| `min_samples_leaf` | larger: smaller files, steadier chances |
-| extra trees | random limits; even less alike, faster |
 | extrapolation | impossible; add a line for the trend |
 | permutation importance | score before − mean score after shuffling, on unseen data |
 | partial dependence | mean prediction with one feature set to a value |
 
-**Interview questions.** *How is a random forest different from bagged trees?* It also draws a random subset of features at each node, which makes the trees less correlated. *Why does averaging help?* Mistakes that the trees do not share cancel out, so the variance falls. *Can a forest overfit?* Not by adding trees. But its trees can follow noise, so larger leaves can help on noisy data. *What is the OOB score?* Each row is tested by the trees whose sample did not contain it. *When is it wrong?* With groups, with time order, and after preparation with all rows. *Why grow the trees deep?* Deep trees have low bias, and averaging takes care of the variance. *Why can `feature_importances_` mislead?* It uses the training rows and favours columns with many values, and related columns share the credit. *Forest or boosting?* A forest is easy to train and hard to spoil. Boosting often gets a little further, but it needs tuning.
+**Interview questions.** *How is a random forest different from bagged trees?* It also draws a random subset of features at each node, which makes the trees less correlated. *Why does averaging help?* Mistakes that the trees do not share cancel out, so the variance falls. *Can a forest overfit?* Not by adding trees. But its trees can follow noise, so larger leaves can help on noisy data. *What is the OOB score?* Each row is tested by the trees whose sample did not contain it. *Why can `feature_importances_` mislead?* It uses the training rows and favours columns with many values, and related columns share the credit. *Forest or boosting?* A forest needs little tuning. Boosting often gets a little further, but needs more care.
 
 ---
 **Exam practice.** Write your answer first, then open the model answer. Questions 1 to 4 are short. Questions 5 and 6 need a longer answer.
@@ -841,25 +827,25 @@ drill | read
 
 ?write | 4. A table holds 10 recordings from each of 60 patients. Why is the out-of-bag score too good for new patients, and what do you do instead? | When one recording is left out of a sample, other recordings of the same patient are usually still in it. The tree can recognise the patient, so the row is not really new. I use cross-validation that keeps all recordings of a patient in one fold, for example GroupKFold.
 
-?write | 5. Describe how a random forest for a yes/no outcome is trained, how it predicts, and how its out-of-bag accuracy is calculated. | For each of B trees, draw a bootstrap sample of n rows. Grow a tree on it: at every node draw m features at random, test the possible limits of these features only, and take the question with the largest fall in impurity. Usually the tree grows until its leaves are pure or reach a minimum size. To predict, send the new case down every tree, take the share of class 1 in each leaf, and average the B shares. If the average is above the limit, for example 0.5, predict class 1. (The first paper lets the trees vote instead.) For the out-of-bag accuracy, go through the training rows. For each row use only the trees whose sample did not contain it, average their chances, and compare the class with the real outcome. The share of correct rows is the out-of-bag accuracy.
+?write | 5. Describe how a random forest for a yes/no outcome is trained, how it predicts, and how its out-of-bag accuracy is calculated. | For each of B trees, draw a bootstrap sample of n rows. Grow a tree on it: at every node draw m features at random, test the possible limits of these features only, and take the question with the largest fall in impurity. Usually the tree grows until its leaves are pure or reach a minimum size. To predict, send the new case down every tree, take the share of class 1 in each leaf, and average the B shares. If the average is above the limit, for example 0.5, predict class 1. (The first paper lets the trees vote instead.) For the out-of-bag accuracy, use for each training row only the trees whose sample did not contain it, average their chances, and compare the class with the real outcome. The accuracy is the share of correct rows.
 
-?write | 6. A forest for house prices has a training R² of 0.98, an OOB R² of 0.85, and a poor result on this year's houses. The feature "house number" has the third highest impurity importance. Name possible reasons and say what you would do. | A high training score is normal for a forest and proves nothing. The OOB rows come from the same years as the training rows, so OOB does not show the effect of time. If prices have risen, the forest cannot predict above the old prices, because each leaf is a mean of old outcomes. I would test on the latest year, compare with a line, and let a line or a price index take the trend while the forest learns the rest. The house number has many different values, and impurity importance favours such columns on the training rows. I would check it with permutation importance on unseen houses, and remove it if it does not help. Then I would compare the new model with the old one and with the baseline on the same later houses.
+?write | 6. A forest for house prices has a training R² of 0.98, an OOB R² of 0.85, and a poor result on this year's houses. The feature "house number" has the third highest impurity importance. Name possible reasons and say what you would do. | A high training score is normal for a forest and proves nothing. The OOB rows come from the same years as the training rows, so OOB does not show the effect of time. If prices have risen, the forest cannot predict above the old prices, because each leaf is a mean of old outcomes. I would test on the latest year, compare with a line, and let a line or a price index take the trend while the forest learns the rest. The house number has many different values, and impurity importance favours such columns. I would check it with permutation importance on unseen houses, and remove it if it does not help. Then I would compare old model, new model and baseline on the same later houses.
 
 ---
 **Sources and further reading.** These pages were opened while this lesson was written. All data in the lesson is invented.
 
-- Leo Breiman, *Random Forests*, University of California, Berkeley, January 2001, on the author's page: the definition, strength and correlation, out-of-bag estimates, and importance by shuffling. [Open the PDF](https://www.stat.berkeley.edu/~breiman/randomforest2001.pdf)
-- scikit-learn user guide, section 1.11, *Ensembles*: averaging of chances, `max_features`, number of trees, memory, extra trees, bagging, and the two faults of impurity importance. [Open the guide](https://scikit-learn.org/1.6/modules/ensemble.html)
-- scikit-learn reference, *RandomForestClassifier*: default settings, class weights, out-of-bag attributes. [Open the page](https://scikit-learn.org/1.6/modules/generated/sklearn.ensemble.RandomForestClassifier.html)
-- scikit-learn user guide, section 4.2, *Permutation feature importance*: the calculation, unseen data, and related columns. [Open the guide](https://scikit-learn.org/1.6/modules/permutation_importance.html)
-- Philipp Probst, Marvin Wright and Anne-Laure Boulesteix, *Hyperparameters and Tuning Strategies for Random Forest*, 2018, on arXiv, free to read (we read the summary): which settings exist, and how well the default values work. [Open the page](https://arxiv.org/abs/1804.03515)
-- Léo Grinsztajn, Edouard Oyallon and Gaël Varoquaux, *Why do tree-based models still outperform deep learning on tabular data?*, 2022, arXiv preprint, free to read (we read the summary): the comparison on 45 tables. [Open the page](https://arxiv.org/abs/2207.08815)
+- Leo Breiman, *Random Forests*, University of California, Berkeley, January 2001, on the author's page: definition, correlation, out-of-bag estimates, importance. [Open the PDF](https://www.stat.berkeley.edu/~breiman/randomforest2001.pdf)
+- scikit-learn user guide, section 1.11, *Ensembles*: averaging of chances, settings, memory, extra trees, faults of impurity importance. [Open the guide](https://scikit-learn.org/1.6/modules/ensemble.html)
+- scikit-learn reference, *RandomForestClassifier*: default settings, weights, out-of-bag attributes. [Open the page](https://scikit-learn.org/1.6/modules/generated/sklearn.ensemble.RandomForestClassifier.html)
+- scikit-learn user guide, section 4.2, *Permutation feature importance*: calculation, unseen data, related columns. [Open the guide](https://scikit-learn.org/1.6/modules/permutation_importance.html)
+- Philipp Probst, Marvin Wright and Anne-Laure Boulesteix, *Hyperparameters and Tuning Strategies for Random Forest*, 2018, arXiv, free (only the summary was read): how well default values work. [Open the page](https://arxiv.org/abs/1804.03515)
+- Léo Grinsztajn, Edouard Oyallon and Gaël Varoquaux, *Why do tree-based models still outperform deep learning on tabular data?*, 2022, arXiv preprint, free (only the summary was read): the comparison on 45 tables. [Open the page](https://arxiv.org/abs/2207.08815)
 
 **A paper to read next:** Silke Janitza and Roman Hornung, *On the overestimation of random forest's out-of-bag error*, PLoS ONE, 2018. It is a published journal article and free to read. [Open the paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC6078316)
 
 - **Why it matters:** many people treat the OOB error as exact. The authors show when it is too high, find the reason, and propose a simple change: draw each class in its right share.
 - **Three words first:** *mtry* (another name for m, the features per node), *null case* (a simulation in which no feature has any effect), *stratified* (each sample keeps the shares of the classes, as in lesson 6).
-- **How to read it:** start with the summary. Then ask yourself: in a small sample with equal classes, which class is more common among the rows that are left out? Look for the answer in the part about the sources of the bias. At the end, compare the numbers of rows in the study with your own tables.
+- **How to read it:** start with the summary. Then ask yourself: if a small sample holds more of class 1, which class is more common among the left-out rows? Look for the answer in the part about the sources of the bias. At the end, compare the numbers of rows with your own tables.
 
 === exam | Random forests exam
 You have studied every part of this lesson. To finish the topic, pass both exams with **80% or more**.
@@ -872,7 +858,7 @@ You have three tries at each exam. If you do not pass in three tries, the exam l
 exam | topic
 
 === project | Mini project: a forest that plans machine visits
-A factory has a few technicians and many machines. Each month they can visit some machines before these fail. Build a small random forest that says which ones, and that proves it is worth using. Use NumPy only, without scikit-learn. The data is invented, and the model is an exercise.
+A factory has a few technicians and many machines. Each month they can visit some machines before these fail. Build a small random forest that says which ones, and that proves it is worth using. Use NumPy only, without scikit-learn. The model is an exercise.
 
 `X` is a 2-D array of numbers, with one row for each machine. Columns may have any unit, may be constant, and may contain missing values (`np.nan`). `y` is an array of 0 and 1 without missing values, where 1 means "failed". Failures may be rare.
 
@@ -883,12 +869,12 @@ A **leaf** is a number: the share of failures in it. A **node** is a tuple `(col
 3. `walk(tree, X)`: a 1-D array with the leaf value that each row reaches. A tree can be a single leaf.
 4. `train(X, y, trees=50, m=None, depth=4, min_leaf=3, seed=0)`: a list with one tuple `(tree, out)` for each tree. For tree number b (from 0), make `rng = np.random.default_rng(seed + b)` and draw `rows = rng.integers(0, n, n)`, where n is the number of rows. Grow the tree on these rows with the same `rng`. `out` is the sorted list of row numbers that were not drawn. If `m` is `None`, use the square root of the number of columns, rounded down.
 5. `chances(forest, X, oob=False)`: the mean of the trees' answers for each row. With `oob=True`, `X` must be the training table: use only the trees that have the row in `out`, and give `np.nan` to a row that no tree left out.
-6. `report(y, chance, visit, failure)`: compare the forest with the simple rules. A visit costs `visit` and always prevents the failure; a failure without a visit costs `failure`. Ignore rows whose chance is missing. Visit a machine if its chance ≥ `visit / failure`. The cost of the forest is the number of visits × `visit` + the failures without a visit × `failure`. The baseline is the cheaper of two rules, "visit nobody" and "visit everybody"; if they cost the same, take "visit nobody". Return one sentence, with costs in the format `:g`:
-   `"Use the forest: 14 visits cost 400 in all, against 900 for the rule 'visit nobody'."` if the forest is cheaper than the baseline, otherwise
+6. `report(y, chance, visit, failure)`: compare the forest with the simple rules. A visit costs `visit` and always prevents the failure; a failure without a visit costs `failure`. Ignore rows whose chance is missing. Visit a machine if its chance ≥ `visit / failure`. The cost of the forest is the number of visits × `visit` + the failures without a visit × `failure`. The baseline is the cheaper of two rules, "visit nobody" and "visit everybody"; if they cost the same, take "visit nobody". Return one sentence, with costs in the format `:g` (six digits, so give large costs in thousands):
+   `"Use the forest: 14 visits cost 1100 in all, against 2000 for the rule 'visit nobody'."` if the forest is cheaper than the baseline, otherwise
    `"Keep the rule 'visit nobody': it costs 900, and the forest 950."`
    If no row has a chance, return `"No machine has a chance yet: train more trees."`
 
-`best_question` runs many times. Testing each limit in a loop is fast enough for the tests; the version with sorting and running totals from this lesson is faster.
+Testing each limit in a loop is fast enough for the tests; the version with running totals from this lesson is faster.
 
 Judge your forest with `report(y, chances(forest, X, oob=True), visit, failure)`. This is fair only if each machine appears once in the table: rows of the same machine would know each other.
 

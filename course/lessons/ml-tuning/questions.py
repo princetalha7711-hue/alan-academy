@@ -35,7 +35,7 @@ def m_edge(rng):
     return finish(rng, "m_edge", f"CV errors for `{s}`: " + ", ".join(f"{v:g}: {x:.1f}" for v, x in zip(vals, e)) + ". What is the most sensible next step?", "", o[a], [x for j, x in enumerate(o) if j != a], f"The lowest error is at {vals[i]:g}. " + ("It lies at the edge, so better values may lie outside the range." if a != 1 else "It lies inside the range, with worse values on both sides."))
 @mcq_t("space")
 def m_scale(rng):
-    s = rng.choice(["alpha", "C", "gamma", "learning_rate"]); lo = rng.choice([-4, -3, -2]) if s != "learning_rate" else -4; n = 4 if s != "learning_rate" else 3; hi = lo + n; G = lambda v: ", ".join(f"{x:.4g}" for x in v)
+    s = rng.choice(["alpha", "C", "gamma", "learning_rate"]); lo = rng.choice([-4, -3, -2]) if s != "learning_rate" else -4; n = rng.choice([3, 4, 5]) if s != "learning_rate" else 3; hi = lo + n; G = lambda v: ", ".join(f"{x:.4g}" for x in v)
     t = 10.0 ** hi; good = G([10.0 ** (lo + i) for i in range(n + 1)]); bad = [G([t * i / (n + 1) for i in range(1, n + 2)]), G([t - t * i / 100 for i in range(n, -1, -1)]), G([10.0 ** lo * i for i in range(1, n + 2)]), G([t / 2 + t / 2 * i / n for i in range(n + 1)])]
     return finish(rng, "m_scale", f"You know only that a good `{s}` lies somewhere between {10.0 ** lo:g} and {t:g}. Which {n + 1} values make the best first search?", "", good, rng.sample(bad, 3), "Factors matter for this setting. One value for each power of ten covers the whole range.")
 FL = ["The scaler has seen the validation folds", "The test rows are used to choose the setting", "The range is on a plain scale, so small values are missed", "The search looks for a lucky seed"]
@@ -145,11 +145,12 @@ def m_se(rng):
     return finish(rng, "m_se", f"A setting has a true accuracy of {p}. You measure it on {n} validation rows. What is the standard error of this score?", "", r, w, f"√({p} × {1 - p:.2g} / {n}) = {s:.3f}. The larger it is, the stronger the winner's curse.")
 @mcq_t("nested")
 def m_report(rng):
-    k = rng.choice([3, 4, 5]); I = [round(rng.uniform(.74, .86), 2) for _ in range(k)]; O = [round(v - rng.uniform(.01, .12), 2) for v in I]; r, w = near(rng, sum(O) / k, [sum(I) / k, max(O), min(O), max(I), sum(I + O) / (2 * k)], "{:.3f}")
+    k = rng.choice([3, 4, 5]); I = [round(rng.uniform(.74, .86), 2) for _ in range(k)]; O = [round(v - rng.uniform(-.03, .11), 2) for v in I]; r, w = near(rng, sum(O) / k, [sum(I) / k, max(O), min(O), max(I), sum(I + O) / (2 * k)], "{:.3f}")
     return finish(rng, "m_report", "This is the result of a nested cross-validation. Which accuracy do you report?", "outer fold   best inner score   outer score\n" + "\n".join(f"{i + 1}            {a:.2f}               {b:.2f}" for i, (a, b) in enumerate(zip(I, O))), r, w, "Report the mean of the outer scores. The inner scores chose the settings, so they are too good.")
 @mcq_t("nested")
 def m_final(rng):
     s, v = rng.choice([("k", [3, 5, 9, 15, 25]), ("alpha", [.1, 1, 10, 100]), ("the depth", [2, 3, 4, 6, 8]), ("C", [.01, .1, 1, 10])]); k = rng.choice([4, 5]); c = [rng.choice(v) for _ in range(k)]; c[0], c[1] = rng.sample(v, 2)
+    if rng.random() < .5: return finish(rng, "m_final", f"In the {k} outer folds, the inner loop chose these values for {s}: {', '.join(f'{x:g}' for x in c)}. What does the mean outer score describe?", "", "The whole procedure of searching and fitting", [f"The final model with {s} = {c[0]:g}, the first choice", "The best single setting of the search", "The training error of the final model"], "Each outer fold tests a complete search. The score belongs to this way of working, not to one value.")
     return finish(rng, "m_final", f"In the {k} outer folds, the inner loop chose these values for {s}: {', '.join(f'{x:g}' for x in c)}. How do you get the final model?", "", "Run the inner search again on all training rows", ["Use the value from the outer fold with the best score", "Use the mean of these values, because it is the fairest", f"Keep the {k} models and choose one with the test rows"], "The outer folds only measured the way of working. The final model comes from the same search on all training rows.")
 @mcq_t("nested")
 def m_flow(rng):
@@ -158,8 +159,10 @@ def m_flow(rng):
     return finish(rng, "m_flow", f"What is the main mistake? **{q}**", "", o[a], [x for i, x in enumerate(o) if i != a], "Every choice must happen on rows that the final score does not use, and the split must copy the real use.")
 @mcq_t("nested")
 def m_shuffle(rng):
-    n, m = rng.choice([60, 80, 100, 150]), rng.choice([50, 100, 200, 400]); s = round(.5 + 2.4 * _m.sqrt(.25 / n) + rng.uniform(-.01, .01), 2)
-    return finish(rng, "m_shuffle", f"You put the yes/no labels of {n} patients (half yes) in random order, so there is nothing to learn. The best of {m} settings still has a CV accuracy of {s}. What does this show?", "", "How much the choice of the best score adds by luck", ["The model has found a hidden pattern", "Cross-validation used the training error", f"The model will be right for {s:.0%} of new patients"], "The true accuracy is 0.5. The rest comes from taking the best of many noisy scores.")
+    n, m = rng.choice([60, 80, 100, 150]), rng.choice([50, 100, 200, 400]); s = round(.5 + 2.4 * _m.sqrt(.25 / n) + rng.uniform(-.01, .01), 2); q = f"You put the yes/no labels of {n} patients (half yes) in random order, so there is nothing to learn. The best of {m} settings still has a CV accuracy of {s}. "
+    if rng.random() < .5: return finish(rng, "m_shuffle", q + "What does this show?", "", "How much luck the choice of the best score adds", ["The model has found a pattern that the doctors missed", "Cross-validation reported the training error", f"The model will be right for {s:.0%} of new patients"], "The true accuracy is 0.5. The rest comes from taking the best of many noisy scores.")
+    r, w = near(rng, .5, [s, .02, 1 - s, .25, .33, round(s + .12, 2)], "{:.2f}")
+    return finish(rng, "m_shuffle", q + "What do you expect from **nested** cross-validation, about?", "", r, w, "The outer folds take no part in the choice. With random labels the true accuracy is 0.5.")
 
 @mcq_t("compare")
 def m_corrse(rng):
@@ -193,8 +196,9 @@ def m_choose(rng):
     return finish(rng, "m_choose", f"For {who} you predict {what}. The list goes from the simplest to the most complex model. The team decided before: a difference of up to {m} from the lowest error does not matter. Which model do you take?", "model          CV error\n" + "\n".join(f"{x:<14} {y}" for x, y in zip(N, e)), N[a], [x for x in N if x != N[a]], f"The lowest error is {b}, so errors up to {b + m} are good enough. Take the simplest model among these.")
 @mcq_t("compare")
 def m_seed(rng):
-    b = rng.uniform(.7, .85); sp = round(rng.uniform(.02, .05), 3); s = [round(b + rng.uniform(-sp, sp), 3) for _ in range(4)]; g = round((max(s) - min(s)) * rng.uniform(.3, .7), 3); base = round(sum(s) / 4, 3)
-    return finish(rng, "m_seed", f"The same settings with four seeds give {', '.join(map(str, s))}. With a new setting and one seed you get {base + g:.3f}. What can you say?", "", "The gain is no larger than the effect of the seed", ["The new setting is better, because it beats the mean", "The seed of the lowest score contains a mistake", "The new setting is worse than all four"], f"The four scores differ by up to {max(s) - min(s):.3f}. Run the new setting with the same seeds too.")
+    big = rng.random() < .5; b = rng.uniform(.66, .78); sp = rng.uniform(.01, .025); s = [round(b + v * sp, 3) for v in rng.sample([-1, -.6, -.2, .3, .7, 1], 4)]; d = max(s) - min(s); g = d * rng.uniform(.1, .4); lo = min(s) + (d * rng.uniform(2, 3) if big else g); t = [round(lo + v * d, 3) for v in rng.sample([0, .2, .5, .7, 1], 4)]
+    o = ["The new setting is better by more than the seeds explain", "The seeds alone can explain the difference", "The new setting is clearly worse with every seed", "The highest single score decides the question"]
+    return finish(rng, "m_seed", "Two settings were run with the same folds and the same four seeds. What do you conclude about the accuracy?", "seed          1       2       3       4\nold       " + "   ".join(f"{v:.3f}" for v in s) + "\nnew       " + "   ".join(f"{v:.3f}" for v in t), o[0 if big else 1], [o[i] for i in ([1, 2, 3] if big else [0, 2, 3])], "Compare the two groups of scores: " + ("they do not overlap, and the gap is large." if big else "they overlap, and the means are close."))
 
 # ---------------- coding ----------------
 @code_t("space")
@@ -205,8 +209,8 @@ def k_loggrid(rng):
 @code_t("space")
 def k_logdraw(rng):
     u = [round(rng.random(), 3) for _ in range(rng.randint(5, 8))]; a = rng.randint(-4, 0); lo, hi = 10.0 ** a, 10.0 ** (a + rng.randint(2, 6)); c = 10.0 ** (a + 1); setup = NP + f"u = np.array({u})      # uniform draws between 0 and 1\nlow, high = {lo:g}, {hi:g}"
-    sol = f"v = 10 ** (np.log10(low) + u * (np.log10(high) - np.log10(low)))\ndraws = [float(f'{x:.4g}') for x in v]\nsmall = float(np.mean(v < {c:g}))"
-    return task("k_logdraw", "Turn uniform numbers into log-uniform ones", f"Each `u` says how far to go from log10(low) to log10(high): 0 is the start and 1 the end. Set `draws` to the list of values 10^exponent, each as `float(f'{{x:.4g}}')`. Set `small` to the share of draws below {c:g} (not rounded).", setup, "draws = \nsmall = ",
+    sol = f"v = 10 ** (np.log10(low) + u * (np.log10(high) - np.log10(low)))\ndraws = [float(f'{{x:.4g}}') for x in v]\nsmall = float(np.mean(v < {c:g}))"
+    return task("k_logdraw", "Turn uniform numbers into log-uniform ones", "Each `u` says how far to go from log10(low) to log10(high): 0 is the start and 1 the end. Set `draws` to the list of values 10^exponent, each as `float(f'{x:.4g}')`. Set `small` to the share of draws below " + f"{c:g} (not rounded).", setup, "draws = \nsmall = ",
                 [["[float(x) for x in draws]", after(setup, sol, "draws"), "draws is wrong."], ["round(float(small), 6)", after(setup, sol, "round(small, 6)"), "small is wrong."]], "exponent = np.log10(low) + u * (np.log10(high) - np.log10(low))", sol)
 @code_t("space")
 def k_edge(rng):
@@ -274,10 +278,6 @@ def k_next(rng):
         if h[1] - h[0] > .01: break
     setup = NP + f"alphas = {a}\nguess = np.array({m})\nsd = np.array({s})\ntried = {sorted(a[i] for i in T)}"; sol = f"hope = guess - {k:g} * sd\nleft = [i for i in range(len(alphas)) if alphas[i] not in tried]\ni = min(left, key=lambda i: hope[i])\nnext_alpha = alphas[i]\nvalue = round(float(hope[i]), 3)"
     return task("k_next", "Choose the next try", f"A surrogate gives a guess and a standard deviation for each alpha. Set `next_alpha` to the alpha with the lowest guess − {k:g} × sd among those that are **not** in `tried`, and `value` to that lowest number, rounded to 3.", setup, "next_alpha = \nvalue = ", [["float(next_alpha)", after(setup, sol, "float(next_alpha)"), "next_alpha is wrong."], ["float(value)", after(setup, sol, "value"), "value is wrong."]], "Skip the settings that were already tried", sol)
-@code_t("smart")
-def k_ei(rng):
-    b = round(rng.uniform(4, 6), 1); m = [round(b + rng.uniform(-.6, 1), 2) for _ in range(4)]; s = [round(rng.uniform(.1, 1), 2) for _ in range(4)]; setup = f"import numpy as np\nfrom scipy.stats import norm\nbest = {b}\nguess = np.array({m})\nsd = np.array({s})"; sol = "z = (best - guess) / sd\ne = (best - guess) * norm.cdf(z) + sd * norm.pdf(z)\nei = e.round(4).tolist()\npick = int(e.argmax())"
-    return task("k_ei", "Expected improvement", "For each setting calculate z = (best − guess) / sd and EI = (best − guess) × Φ(z) + sd × φ(z), with `norm.cdf` for Φ and `norm.pdf` for φ. Set `ei` to the list of values, rounded to 4, and `pick` to the position of the largest EI.", setup, "ei = \npick = ", [["[float(v) for v in ei]", after(setup, sol, "ei"), "ei is wrong."], ["int(pick)", after(setup, sol, "pick"), "pick is wrong."]], "e = (best - guess) * norm.cdf(z) + sd * norm.pdf(z)", sol)
 
 @code_t("nested")
 def k_curse(rng):

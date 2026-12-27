@@ -26,13 +26,13 @@ They are in `course/lessons/`. A lesson with `"draft": true` in `meta.json`, or 
 | 11 `ml-forest` Random forests | text, project and key written; `questions.py` and `meta.json` missing |
 | 12 `ml-boost` Gradient boosting | written; the writer's own checks pass |
 | 13 `ml-tuning` Tuning and model selection | text, project and key written; `questions.py` missing |
-| 14 `ml-imbalance` Imbalanced data | all files written; final checks not reported |
+| 14 `ml-imbalance` Imbalanced data | written; the writer's own checks pass |
 | 15 `ml-calibration` Probabilities you can trust | written; the writer's own checks pass |
 
-Writers were still busy with 11, 13 and 14 when this was written. **Look at the newest commits first:** if they finished, the files are there. If not, finish them yourself. What each lesson must contain is in `course/review/plan-ml-11-to-15.md`.
+Writers were still busy with 11 and 13 when this was written. **Look at the newest commits first:** if they finished, the files are there. If not, finish them yourself. What each lesson must contain is in `course/review/plan-ml-11-to-15.md`.
 
 ## 3. What to do next, in this order
-1. Finish lessons 11, 13 and 14.
+1. Finish lessons 11 and 13.
 2. Let a reviewer who wrote nothing check lessons 11 to 15: facts, numbers, questions, projects, sources.
 3. Council vote with ten roles (`course/review/COUNCIL.md`, change the lesson names). Fix everything marked MUST.
 4. Remove `"draft": true`, build, test, release as v48. Write the votes into `course/owner-review.md`.
@@ -87,7 +87,7 @@ The AI course comes before Deep Learning, so it must explain the few ideas about
 ## 9. The private zip
 Talha has `alan-academy-private.zip`. **Never upload it to GitHub.** Inside:
 - `answer-keys/`: put its `course` and `tests` folders over the repository. Git ignores these files.
-- `sample-home-page/`: source of the sample (`src7.html`, built with `build7.py` into `site.html`).
+- `sample-home-page/`: source of the sample (`src7.html`, built with `build7.py` into `site.html`). The original pose pictures of Alan are not included, because they are large; Talha made them and has them.
 - `expert-course-studio.skill`
 
 ## 10. How to release

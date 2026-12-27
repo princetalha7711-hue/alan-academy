@@ -400,7 +400,7 @@ scikit-learn has no SMOTE. The separate library imbalanced-learn does, and it al
 ?check | Why can SMOTE put rows in a place where only normal cases occur? | It copies normal rows by mistake | It adds large random noise to the rare rows | It does not look at the common class | Its step is always exactly one half, so each new row lands in the middle of the whole table | 2 | Plain SMOTE looks only at rare rows. The line between two of them may cross any area.
 
 ---
-**Resample only the training folds.** This is the most expensive mistake of this lesson. If you copy rows first and split afterwards, copies of the same row land on both sides. Below, the labels are pure chance, so nothing can be learned.
+**Resample only the training folds.** If you copy rows first and split afterwards, copies of the same row land on both sides. Below, the labels are pure chance, so nothing can be learned.
 
 ```python
 import numpy as np
@@ -555,7 +555,7 @@ report("p x amount above 15", p * amount_new > CHECK)
 
 The third rule finds **fewer** frauds, 32 instead of 42, and saves **more** money, 12,603 euros instead of 8,975. Report the measure that fits the goal.
 
-This works only if p is a real probability. With the scores of a weighted model, p × v is wrong for every payment. This is the main reason to keep probabilities honest.
+This works only if p is a real probability. With the scores of a weighted model, p × v is far too high.
 
 !real Banks | A bank can order its fraud checks by expected loss, and add a rule that some small payments are checked too. Otherwise thieves learn that small amounts are safe.
 
@@ -686,7 +686,7 @@ for name, folds, g in [
 
 Stratified folds are even, but almost all farms are on both sides, so the test is too easy for a model that will meet new farms. `GroupKFold` keeps farms whole and gives uneven folds, from 2 to 10 sick cows. `StratifiedGroupKFold` also keeps them whole and gets closer to even, from 3 to 7.
 
-Uneven folds make the *mean* of fold scores unstable. Repeat with other seeds. Another way is to collect the out-of-fold predictions of all rows and calculate recall once, on all positives.
+Uneven folds make the *mean* of fold scores unstable. Repeat with other seeds, or collect the out-of-fold predictions of all rows and calculate recall once.
 
 ?check | Sick cows are found on 9 of 60 farms, and the model will be used on new farms. Which folds fit? | Random folds | Random folds with exactly the same number of rows in each | Stratified folds that ignore the farm | Stratified folds that keep farms whole | 3 | New farms call for whole farms in the test. Stratifying helps to spread the few positive farms over the folds.
 

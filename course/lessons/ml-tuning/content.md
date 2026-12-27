@@ -27,23 +27,14 @@ print("best score on the 100 validation orders:", round(best[0], 2))
 print("the same tree on 5,000 new orders:      ", round(best[2].score(X_new, y_new), 2))
 ```
 
-She reports 72% to her manager. In use, the same tree is right for 59% of the orders. Nobody made a mistake in the code. No test row was used for training. Still, the number was wrong.
+She reports 72% to her manager. In use, the same tree is right for 59% of the orders. There is no mistake in the code, and still the number was wrong.
 
-The reason is the search itself. A score on 100 rows contains luck. If you look at 300 lucky and unlucky scores and take the highest one, you mostly take the luckiest one.
+The reason is the search itself. A score on 100 rows contains luck. If you take the highest of 300 scores, you mostly take the luckiest one. But without this search, called **tuning**, you may miss a much better setting. This lesson teaches you to **search well** and to **report honestly**. All its data is invented, so that we know the truth behind it.
 
-But without a search you may miss a much better setting. So this lesson has two halves:
-
-1. **Search well**: where to look, how to spend a limited number of tries, and how to use what you have already learned.
-2. **Report honestly**: how to measure the winner, how to compare two models fairly, and how to write down what you did.
-
-You already know cross-validation (lesson 6) and have met `GridSearchCV` (lesson 7). All data in this lesson is invented, so that we know the truth behind it.
-
-!def Hyperparameter tuning | The search for the settings of a learning method that give the lowest expected error on new data, estimated on rows that were not used to fit the model.
-
-?check | The tree was never trained on the 100 validation orders. Why was its score there too high? | The 5,000 new orders came from a different shop | It was chosen because it had the highest of 300 scores on exactly these rows | A decision tree memorises every row that it has to predict | The validation rows should have been scaled first | 1 | Each score is partly luck. Taking the highest of 300 selects good luck together with good settings.
+?check | The tree was never trained on the 100 validation orders. Why was its score there too high? | The 5,000 new orders came from a different shop | It had the highest of 300 scores on these rows | A decision tree memorises every row that it has to predict | The validation rows should have been scaled first | 1 | Each score is partly luck. Taking the highest of 300 selects good luck together with good settings.
 
 === space | What to search, and where
-A model has two kinds of numbers. The training finds the first kind. You choose the second kind before the training starts.
+A model has two kinds of numbers. The training finds one kind. You choose the other kind before the training starts.
 
 ```python
 import numpy as np
@@ -57,16 +48,15 @@ for alpha in [0, 100, 1000]:                          # you choose alpha
 print("settings that you can change:", len(Ridge().get_params()))
 ```
 
-Alpha is the price of large weights in ridge regression (lesson 6). You set it, and `fit` then finds the weight and the intercept. Another alpha leads to another weight.
+Alpha is the price of large weights in ridge regression (lesson 6). You set it, and `fit` then finds the weight and the intercept.
 
 | Model | Found by training | Chosen by you |
 |---|---|---|
 | ridge regression (lesson 6) | weights, intercept | alpha |
 | decision tree (lesson 10) | questions, leaf values | depth, leaf size |
-| k-nearest neighbours (lesson 7) | nothing: it stores the rows | k, the distance, the scaling |
 | gradient boosting (lesson 12) | all the trees | learning rate, number and size of trees |
 
-Why not let the training choose alpha too? Because it lowers the **training** error, and that is always lowest with no penalty at all. A setting that controls how freely a model can bend must be judged on rows that the model did not see.
+Why not let the training choose alpha too? Because the **training** error is always lowest with no penalty at all. Such a setting must be judged on rows that the model did not see.
 
 !def Parameter | A number inside a model that is estimated from the training data by the learning method, such as a weight or a split point.
 
@@ -75,7 +65,7 @@ Why not let the training choose alpha too? Because it lowers the **training** er
 ?check | Which of these is a hyperparameter? | The weight of the column "distance" in a regression | The threshold in the first question of a trained tree | The minimum number of rows in a leaf | The mean that a fitted scaler subtracts from a column | 2 | You choose the leaf size before the training. The other three numbers are calculated from the training rows.
 
 ---
-Most models have ten or more settings. You do not need to tune them all. Start with the one or two that change the capacity of the model the most, and leave the others at their default values.
+Many models have ten or more settings. Start with the one or two that change the capacity (lesson 6) the most, and leave the others at their default values.
 
 | Model | Tune first | A range to start with | Scale |
 |---|---|---|---|
@@ -86,22 +76,19 @@ Most models have ten or more settings. You do not need to tune them all. Start w
 | random forest | `max_features` | 0.1 to 1 (a share of the columns) | plain |
 | gradient boosting | `learning_rate` | 0.01 to 0.3 | log |
 
-These ranges are a rule of thumb for scaled columns and tables of ordinary size. They are not laws. The next pages show how to notice that a range is wrong.
+These ranges are a rule of thumb for scaled columns, not a law. Two kinds of settings do **not** belong in the search:
 
-Three kinds of settings do **not** belong in the search:
+- **More is not worse, only slower.** In a random forest, more trees make the result steadier. Take as many as you can pay for.
+- **The seed.** Searching for a "good seed" is searching for luck.
 
-- **More is not worse, only slower.** In a random forest, more trees make the result steadier. Choose as many as you can pay for.
-- **The seed.** A seed is not a property of the problem. Searching for a "good seed" is searching for luck.
-- **Anything that the task decides.** If the bank needs a model that it can print on one page, the tree has at most a few leaves. That is a condition, not something to optimise.
-
-Preparation steps can be part of the search as well: how to fill missing values, or how many columns to keep. Then they must sit in the pipeline (lesson 5), so that each fold learns them again.
+Preparation steps can be searched too, if they sit in the pipeline (lesson 5).
 
 !def Search space | The set of all combinations of settings that a search may try: for each hyperparameter, its allowed values or its range and the scale on which values are drawn.
 
-?check | You have time for 20 tries with a gradient boosting model. Which search space is the most sensible start? | All 15 settings of the model, two values each | Only the random seed, with 20 different values | The number of trees alone, from 1 to 20 | The learning rate and the size of the trees, over wide ranges | 3 | A few settings with a strong effect on the capacity come first. Fifteen settings with two values each would already give 32,768 combinations.
+?check | You have time for 20 tries with a gradient boosting model. Which search space is the most sensible start? | All 15 settings of the model, with two values for each of them, tried in every combination | Only the random seed, with 20 different values | The number of trees alone, from 1 to 20 | The learning rate and the size of the trees, over wide ranges | 3 | A few settings with a strong effect on the capacity come first. Fifteen settings with two values each would give 32,768 combinations.
 
 ---
-Many settings act by **multiplication**. Going from alpha 0.01 to 0.1 can change a model as much as going from 100 to 1,000. On such a scale, equal steps are equal **factors**: 0.01, 0.1, 1, 10, 100. This is a **log scale**.
+Many settings act by **multiplication**. Going from alpha 0.01 to 0.1 can change a model as much as going from 100 to 1,000. So take equal **factors** as steps: 0.01, 0.1, 1, 10, 100. This is a **log scale**.
 
 ```anim Six tries on two scales
 a = np.array([0.001, 200, 400, 600, 800, 1000]); u = np.array([-3, -2, -1, 0, 1, 2, 3]); v = np.array(["0.001", "0.01", "0.1", "1", "10", "100", "1000"], dtype=object)
@@ -127,18 +114,14 @@ for a, b in zip(edges[:-1], edges[1:]):
     print(f"{a:g} to {b:g}".ljust(15), f"{n[0]:5} {n[1]:5} {n[2]:8}")
 ```
 
-With plain drawing, 902 of the 1,000 tries land between 100 and 1,000, and only one is below 1. With the log scale, every factor of ten gets about one sixth of the tries. SciPy's `loguniform(low, high)` does this for you.
+With plain drawing, 902 of the 1,000 tries land between 100 and 1,000, and only one is below 1. With SciPy's `loguniform(low, high)`, every factor of ten gets about one sixth. This is a **log-uniform** distribution.
 
-!def Log-uniform distribution | The distribution of a positive number whose logarithm is uniformly distributed between two limits. Equal ratios have equal probability.
-
-Use a plain scale when the setting is a share (0.1 to 1). For whole numbers in a wide range, draw on the log scale and round.
+For whole numbers, draw on the log scale and round.
 
 ?check | You draw C log-uniformly between 0.01 and 100. What is the chance that C is below 1? | One half | About 1% | One quarter | About 99% | 0 | The exponent runs from −2 to 2, and C is below 1 when the exponent is below 0. That is half of the range.
 
 ---
-How do you notice that a range is wrong? **Look at the edge.** A farm adviser predicts the harvest of 80 fields from 25 measurements. She tunes the alpha of a ridge model twice.
-
-In the code, `ridge__alpha` means the setting `alpha` of the pipeline step `ridge`. The name of the step comes first, then two underscores.
+How do you notice that a range is wrong? **Look at the edge.** A farm adviser predicts the harvest of 80 fields from 25 measurements. She tunes a ridge model twice with `GridSearchCV` (lesson 7). `ridge__alpha` means the setting `alpha` of the pipeline step `ridge`.
 
 ```python
 import numpy as np
@@ -159,7 +142,7 @@ for name, alphas in [("first range", [0.01, 0.1, 1]),
           "| CV error:", round(-s.best_score_, 2))
 ```
 
-In the first search the winner is the largest value on the list. That is a signal: the best value may lie outside. The wider search finds alpha 100, with neighbours on both sides that are worse, and the error falls from 6.63 to 6.23.
+In the first search the winner is the largest value on the list. That is a signal: the best value may lie outside. The wider search finds alpha 100, inside its range, and the error falls from 6.63 to 6.23.
 
 ```figure The same errors on a plain scale and on a log scale
 rng = np.random.default_rng(2); X = 0.7 * rng.normal(size=(80, 1)) + rng.normal(size=(80, 25)); y = 60 + X @ rng.normal(0, 0.6, 25) + rng.normal(0, 6, 80); f = np.arange(80) % 5
@@ -174,11 +157,9 @@ for a, t in zip(ax, ["Plain scale: the useful\npart is squeezed", "Log scale: th
 ax[1].set_xscale("log"); ax[1].set_xticks([.01, 1, 100, 10000]); ax[0].set_xticks([0, 5000, 10000]); ax[0].set_ylabel("CV error", fontsize=11); ax[1].annotate("lowest", (al[i], e[i]), (al[i] * .08, e[i] - .02), fontsize=10, color="#1F8A4F", ha="center", va="top"); ax[1].set_ylim(e.min() - .16, None)
 ```
 
-Both charts show the same 121 errors. The green point is the lowest one.
+Both charts show the same 121 errors, and the green point is the lowest.
 
-Settings can also **depend on each other**. In boosting, a smaller learning rate needs more trees. So tune the learning rate and let early stopping choose the number of trees. For an SVM, `gamma` has no effect with a linear kernel, so search it only together with the RBF kernel.
-
-!real Farming | An adviser who runs the same kind of model for many regions can keep one page with the range and the winner of each search. If the winners are always near one edge, the range for the next region should move.
+Settings can also **depend on each other**. In boosting, a smaller learning rate needs more trees. So tune the learning rate and let early stopping choose the number of trees.
 
 ?check | A search over min_samples_leaf from 1 to 20 chooses 20. What should you do next? | Use 20, because the search has proved that it is the best value | Extend the range above 20 and search again | Search again between 1 and 20 with another seed | Set it back to the default | 1 | The winner lies on the edge, so better values may lie outside the range.
 
@@ -188,20 +169,20 @@ Settings can also **depend on each other**. In boosting, a smaller learning rate
 drill | space
 
 === search | Grid search and random search
-**Grid search** tries every combination of the values that you list. It is simple and complete, but the number of combinations is a product.
+**Grid search** tries every combination of the values that you list. The number of combinations is a product.
 
 !formula Cost of a grid search | `fits = v₁ × v₂ × ... × vₘ × k + 1`. Here vᵢ is the number of values listed for setting i, m is the number of settings, k is the number of folds, and the extra 1 is the final fit on all training rows.
 
-Take a boosting model with four settings: 3 learning rates, 4 depths, 3 leaf sizes and 3 penalties. That is 3 × 4 × 3 × 3 = 108 combinations. With 5 folds the search needs 540 fits. At 40 seconds for each fit, it takes 6 hours. One more setting with 3 values would make it 18 hours.
+Take a boosting model with 3 learning rates, 4 depths, 3 leaf sizes and 3 penalties. That is 3 × 4 × 3 × 3 = 108 combinations, or 540 fits with 5 folds. At 40 seconds for each fit, it takes 6 hours. One more setting with 3 values makes it 18.
 
-This growth is another form of the curse of dimensionality (lesson 7). A second problem is less visible. In a grid of 5 × 5, you pay for 25 tries, but you see only **5 different values** of each setting. If one of the two settings hardly matters, 20 of the 25 tries repeat what you already know.
+A second problem is less visible. In a grid of 5 × 5, you pay for 25 tries, but you see only **5 different values** of each setting. If one of the two hardly matters, 20 of the 25 tries repeat what you already know.
 
 !def Grid search | A search that evaluates every combination of a fixed list of values for each hyperparameter and keeps the combination with the best validation score.
 
 ?check | A grid has 4 values for C, 5 for gamma and 2 kernels, with 5 folds and a final fit. How many fits is that? | 56 | 40 | 201 | 200, because the final fit is one of the fold fits | 2 | 4 × 5 × 2 = 40 combinations, times 5 folds is 200, plus the final fit on all training rows.
 
 ---
-**Random search** draws each setting at random from its range. Every try then uses a new value of **every** setting. You also choose the number of tries yourself, whatever the number of settings.
+**Random search** draws each setting at random from its range. Every try then uses a new value of **every** setting, and you choose the number of tries yourself.
 
 ```figure Nine tries: the grid tests three values of the important setting, random search tests nine
 fig, ax = plt.subplots(2, 2, figsize=(6.4, 4.2), sharex=True, gridspec_kw=dict(height_ratios=[1, 2.4], hspace=.08, wspace=.12)); r = np.random.default_rng(5); q = np.linspace(0, 1, 200); f = lambda u: np.exp(-((u - .68) / .13) ** 2)
@@ -209,20 +190,18 @@ s = np.array([.17, .5, .83]); G = [(np.repeat(s, 3), np.tile(s, 3)), ((np.arange
 for j, ((u, v), t) in enumerate(zip(G, ["Grid search", "Random search"])):
     a, b = ax[0, j], ax[1, j]; a.fill_between(q, f(q), color="#EAF0FF"); a.plot(q, f(q), color="#2F5BD3", lw=1.8); a.scatter(u, f(u), s=22, color="#16171B", zorder=4); a.set_yticks([]); a.set_title(t, fontsize=11); b.scatter(u, v, s=42, color="#16171B", zorder=4)
     for z in np.unique(u): b.axvline(z, color="#B9BDC7", lw=.9)
-    b.set_ylim(0, 1); b.set_xlim(0, 1); b.set_xticks([]); b.set_yticks([]); b.set_xlabel("important setting", fontsize=11)
+    b.set_ylim(-.08, 1.08); b.set_xlim(0, 1); b.set_xticks([]); b.set_yticks([]); b.set_xlabel("important setting", fontsize=11)
 ax[0, 0].set_ylabel("score", fontsize=10.5); ax[1, 0].set_ylabel("setting without effect", fontsize=10.5)
 ```
 
-The blue curve at the top is the real score. It depends only on the important setting. The grid sees the curve at three places and misses the top. Random search sees it at nine places, and one of them is close to the top.
+The blue curve is the real score. The grid sees it at three places and misses the top. Random search sees it at nine.
 
 !def Random search | A search that draws a chosen number of combinations at random, each hyperparameter from its own distribution, evaluates them, and keeps the combination with the best validation score.
 
-James Bergstra and Yoshua Bengio studied this in 2012. In their experiments with neural networks, random search found models as good as grid search or better in a small part of the time. Their explanation: for most data sets only a few settings really matter, and you do not know in advance which ones.
-
-?check | One of two settings has almost no effect on the score. You can afford 36 tries. How many different values of the important setting do you test? | 6 with a 6 × 6 grid, 36 with random search | 36 with both | 18 with both | 36 with a 6 × 6 grid, 6 with random search | 0 | The grid repeats each value of the important setting six times. Random search draws a new value in each try.
+James Bergstra and Yoshua Bengio studied this in 2012. With neural networks, random search found models that were as good or better in a small part of the time. Their explanation: for most data sets only a few settings really matter, and these differ from one data set to the next.
 
 ---
-Is random search always better? Test it. The next program invents 4,000 tuning problems with two settings between 0 and 1. The best point is somewhere unknown, and the loss grows with the squared distance from it. Both searches get 25 tries. Only one thing changes from line to line: how much the second setting matters.
+Is it always better? The next program invents 4,000 tuning problems with two settings between 0 and 1. The best point is unknown, and the loss grows with the squared distance from it. Both searches get 25 tries. Only one thing changes from line to line: how much the second setting matters.
 
 ```python
 import numpy as np
@@ -238,15 +217,11 @@ for weight, name in [(0.0, "does nothing"), (0.05, "matters little"), (1.0, "mat
     print(f"{name:16} {g.mean():7.4f} {r.mean():8.4f} {np.mean(r < g):10.0%}")
 ```
 
-- If the second setting does nothing, random search is on average about four times closer (0.0009 against 0.0034) and wins in 80% of the problems.
+- If the second setting does nothing, the loss of random search is about four times smaller (0.0009 against 0.0034), and it wins in 80% of the problems.
 - If it matters a little, the two are about equal.
 - If both settings matter equally, the **grid is better**: its points cover the square evenly, while random points leave holes.
 
-So the rule is not "random is better". With one or two settings that you know are important, use a grid. With three or more, or when you do not know which ones matter, use random search.
-
-!real Transport | A bus company can tune one penalty for its arrival times with a grid of ten values. For a boosting model with six settings, the same ten tries are better spent on ten random combinations.
-
-?check | Two settings are known to matter equally, and you can afford 25 tries. What did the simulation show? | Random search wins almost always | A 5 × 5 grid was better on average | Both searches always find the same point | Neither of the two is better than a single try with the default values | 1 | An even grid covers a small space without holes. The advantage of random search comes from settings that hardly matter.
+So use a grid for one or two settings that you know are important. With three or more, or when you do not know which ones matter, use random search.
 
 ---
 **How many random tries are enough?** Call a combination "good" if it belongs to the best 5% of your search space. One random try is good with a chance of 0.05, and bad with a chance of 0.95.
@@ -255,7 +230,7 @@ So the rule is not "random is better". With one or two settings that you know ar
 
 With q = 0.05, 10 tries give 40%, 30 tries give 79%, and 60 tries give **95%**. This does not depend on the number of settings.
 
-!warn Best 5% of what? | The formula speaks about the best 5% of **your search space**, not about a model that is almost perfect. If the whole range is badly chosen, the best 5% is bad too. It also assumes that you can recognise the good try, and with noisy scores you often cannot.
+!warn Best 5% of what? | The formula speaks about the best 5% of **your search space**, not about a model that is almost perfect. It also assumes that you can recognise the good try, and with noisy scores you often cannot.
 
 In scikit-learn, `RandomizedSearchCV` takes a distribution for each setting and `n_iter`, the number of tries. Here a machine reports six sensor values, and an SVM (lesson 9) must recognise a fault.
 
@@ -281,19 +256,19 @@ print("test accuracy: baseline", round(max(b.mean(), 1 - b.mean()), 3),
       "| tuned", round(search.score(B, b), 3))
 ```
 
-Read the result with care. The search found almost the values that `SVC` uses by default here: C = 1, and gamma = 1 / 6, about 0.17. The CV accuracy is the same, 0.873. On the test rows both are far better than the baseline and equal to each other, apart from one patient unit of luck.
+The search found almost the values that `SVC` uses by default here: C = 1, and gamma = 1 / 6, about 0.17. The CV accuracy is the same, 0.873. On the 200 test rows both are far better than the baseline, and they differ by a single machine.
 
-This is common. **Tuning often gives a small gain, and sometimes none.** A better column or a corrected label can be worth more than another 100 tries. So always include the default settings as one candidate. If the tuned model is not clearly better, you do not need it.
+**Tuning can give a large gain, a small one, or none.** So always include the default settings as one candidate.
 
 ?check | You draw 14 random combinations. What is the chance that at least one is among the best 5% of the search space? | 5% | 70% | 95% | About 51% | 3 | 1 − 0.95 to the power 14 is 0.51. For 95% you need about 59 tries.
 
-!key Spend tries where they teach you something | A grid is good for one or two important settings. Random search is the better start for many settings. Fix the number of tries first, and keep the default settings as a candidate.
+!key Spend tries where they teach you something | A grid is good for one or two important settings. Random search is the better start for many settings. Keep the default settings as a candidate.
 
 ---
 drill | search
 
 === smart | Searching with less work
-A random search gives every candidate the same time, even a hopeless one. **Successive halving** works like a sports tournament. All candidates start with few resources. The best part goes on and gets more. The resource is usually the number of training rows, but it can also be the number of trees or training rounds.
+**Successive halving** works like a sports tournament. All candidates start with a small resource, usually few training rows or few training rounds. The best part goes on and gets more.
 
 ```anim A small tournament
 e1 = pd.DataFrame([[14, 11, 16, 12, 10, 15]], columns=list("ABCDEF"), index=["error"]); e2 = pd.DataFrame([[10, 8, 9]], columns=list("BDE"), index=["error"]); e3 = pd.DataFrame([[7]], columns=["D"], index=["error"])
@@ -306,11 +281,9 @@ F("The work: 6 × 100 + 3 × 200 + 1 × 400 = 1,600 rows. A full search needs 6 
 
 !formula Successive halving | In round i = 0, 1, 2, ...: `candidates = n // f^i` and `resource = r × f^i`. Here n is the number of candidates at the start, r is the resource for each of them in round 0, f is the factor (often 3), and // means division without a remainder.
 
-With f = 3 and 27 candidates, the rounds have 27, 9, 3 and 1 candidates. Each round costs about the same.
+!def Successive halving | A search in rounds: evaluate all candidates with a small resource, keep the best fraction 1/f, multiply the resource by f, and repeat.
 
-!def Successive halving | A search in rounds. It evaluates all candidates with a small resource, keeps only the best fraction 1/f of them, multiplies the resource by f, and repeats until the resource or the candidates run out.
-
-In scikit-learn this is `HalvingRandomSearchCV`. It is still experimental, so a special import must switch it on. A parcel company uses it to predict delivery times. For the last setting in the space, a number below 1 means a **share** of the rows.
+In scikit-learn 1.6 this is `HalvingRandomSearchCV`. It is experimental, so a special import must switch it on. A parcel company tunes a tree for delivery times. A `min_samples_leaf` below 1 means a **share** of the rows.
 
 ```python
 import numpy as np
@@ -339,14 +312,14 @@ for name, s in [("random", full), ("halving", half)]:
 print("baseline RMSE:", b.std().round(2))
 ```
 
-The third line of the output compares the work: the number of candidates times their rows. Halving needed one third of it (24,300 against 72,900) and reached the same test error.
+Halving needed one third of the work (24,300 against 72,900) and reached the same test error.
 
-This is not guaranteed. With four other seeds for the search, the result was the same three times. Once halving threw out the good candidates in the first round, and its test error was 4.80 instead of 4.31.
+This is not guaranteed. We tried four other seeds for the search. Three times the errors were equal again. Once halving removed good candidates too early, and its test error was 4.80 instead of 4.31.
 
-?check | Successive halving starts with 27 candidates and 200 rows each, and the factor is 3. What happens in the next round? | 9 candidates with 200 rows each | 9 candidates with 600 rows each | 24 candidates with 203 rows each | 13 candidates with 400 rows each, because the name of the method says that half of them stay | 1 | Divide the candidates by the factor and multiply the resource by it.
+?check | Successive halving starts with 27 candidates and 200 rows each, and the factor is 3. What happens in the next round? | 9 candidates with 200 rows each | 9 candidates with 600 rows each | 24 candidates with 203 rows each | 13 candidates with 400 rows each, because half of them stay | 1 | Divide the candidates by the factor and multiply the resource by it.
 
 ---
-Halving assumes that a candidate that is good with few rows is also good with many. That is not always true. Here we tune k for nearest neighbours on taxi trips, by hand.
+Halving assumes that a candidate that is good with few rows is also good with many. Here we test this with k-nearest neighbours on taxi trips, by hand.
 
 ```python
 import numpy as np
@@ -375,23 +348,21 @@ print(f"best of the same 27 with all rows: k = {b}, error {full[b]:.2f}")
 
 Halving chose k = 9. With all 2,430 rows, k = 18 is better: 3.02 against 3.08 minutes. It was removed in the third round, with 810 rows.
 
-The reason is simple. Among 90 rows, 18 neighbours are 20% of all trips, and many of them are quite different. Among 2,430 rows, 18 neighbours are less than 1%, and all of them are close. **The best value of k grows with the number of rows.** The early rounds therefore prefer a k that is too small.
+Among 90 rows, 18 neighbours are 20% of all trips, and many of them are quite different. Among 2,430 rows they are less than 1%, and all of them are close. **The best k usually grows with the number of rows**, so early rounds prefer a k that is too small.
 
-!warn Early leaders | Fast starters win the first rounds. With few rows, settings for simple or small models can look best. With few training rounds, large learning rates look best. Start with enough resource to tell good from bad, use shares instead of counts where you can, and keep more than one finalist.
+!warn Early leaders | With few rows, simple models can look best. With few training rounds, large learning rates look best. Start with enough resource to tell good from bad, use shares instead of counts where you can, and keep more than one finalist.
 
 !real Hospitals | A hospital that trains an image model for days can stop weak candidates after a few hours. The team should first check on old runs whether the order after a few hours agrees with the order at the end.
 
-?check | Why did halving remove the best k? | The random seed was unlucky, and another seed would always find it | k-nearest neighbours cannot be used in a tournament | The best k with few rows is smaller than the best k with all rows | The third round had more candidates than rows | 2 | The ranking of the candidates changed with the number of rows, so an early round gave a misleading answer.
-
 ---
-Random search does not learn. Try 20 ignores what tries 1 to 19 have shown. **Bayesian optimisation** uses them. It repeats four steps:
+Random search does not learn: try 20 ignores tries 1 to 19. **Bayesian optimisation** uses them. It repeats four steps:
 
-1. Fit a quick model to the finished tries. It predicts the error for settings that you have not tried yet. This helper is the **surrogate**.
+1. Fit a quick model, the **surrogate**, to the finished tries. It predicts the error for settings that you have not tried yet.
 2. For each untested setting, note the surrogate's guess **and** how unsure it is.
 3. Try the setting that is most promising.
 4. Add the real result and start again.
 
-What is "most promising"? A low guess is promising. A very unsure guess is promising too, because the truth may be much lower. A simple rule uses both: **guess − 2 × standard deviation**. It is an optimistic view of how low the error could be.
+A low guess is promising. A very unsure guess is promising too, because the truth may be much lower. A simple rule uses both: **guess − 2 × standard deviation**, an optimistic view of how low the error could be.
 
 ```anim One step of a smart search
 c = ["0.1", "1", "10", "100"]; g = np.array([6.9, 6.6, 6.7, 7.2]); s = np.array([.1, .0, .4, .2]); D = lambda v, n: pd.DataFrame([v], columns=c, index=[n])
@@ -406,14 +377,12 @@ F("The real error is 6.4: better than all before. The surrogate learns from it a
 
 !def Acquisition function | A rule that turns the surrogate's prediction and uncertainty into one number for each untested setting. The search tries the setting with the best number next.
 
-Low guesses pull the search to places that are known to be good (**exploitation**). High uncertainty pulls it to unknown places (**exploration**).
+Going where the guess is low is called **exploitation**. Going where the uncertainty is high is called **exploration**.
 
 ?check | The best error so far is 5.0. Setting A has guess 5.1 and sd 0.1. Setting B has guess 5.4 and sd 0.5. Which one does the rule "guess − 2 × sd" try next? | A, because its guess is lower | Neither, because both guesses are above 5.0 | Both have the same value, so the rule draws at random | B, because 4.4 is lower than 4.9 | 3 | A gives 5.1 − 0.2 = 4.9 and B gives 5.4 − 1.0 = 4.4. The error at B is more uncertain, so it could be much lower.
 
 ---
-Here is a real surrogate in a few lines. It is a small **Gaussian process**; lesson 23 explains it fully. The idea: settings that are close together have similar errors. So the guess is a weighted mix of the known errors, and near points count more. Far from all known points, the uncertainty is large.
-
-We tune the alpha of the farm model again, on the log scale. Three tries are finished.
+Here is a real surrogate in a few lines. It is a small **Gaussian process**; lesson 23 explains it fully. The idea: settings that are close together have similar errors. So near points count more in the guess, and far from all known points the uncertainty is large. We tune an alpha on the log scale, and three tries are finished.
 
 ```python
 import numpy as np
@@ -436,26 +405,18 @@ for q, m, s in zip(ask, mean, sd):
 print("try next:", ask[np.argmin(mean - 2 * sd)])
 ```
 
-At the three finished tries, the sd is almost 0. The lowest guess is 6.60 at 0.5, but that point is already known. The rule goes to −0.5, where the guess is 6.70 and the sd is 0.25.
+The lowest guess is 6.60 at 0.5, but that point is already known: its sd is almost 0. The rule goes to −0.5, where the guess is 6.70 and the sd is 0.25.
 
 ```figure The next try goes where the error could be lowest
 t = np.array([-2., .5, 4]); e = np.array([6.8, 6.6, 7.4]); q = np.linspace(-2, 4, 200); nr = lambda p, z: np.exp(-(p[:, None] - z[None, :]) ** 2 / 2); k = nr(q, t); w = np.linalg.solve(nr(t, t) + .0025 * np.eye(3), k.T).T; m = e.mean() + w @ (e - e.mean()); s = e.std() * np.sqrt(np.maximum(1 - (w * k).sum(1), 0)); h = m - 2 * s; j = h.argmin()
 fig, ax = plt.subplots(figsize=(6, 3.5)); ax.fill_between(q, h, m + 2 * s, color="#EAF0FF"); ax.plot(q, m, color="#2F5BD3", lw=2.2); ax.plot(q, h, color="#8A92A6", lw=1.3, ls="--"); ax.scatter(t, e, color="#16171B", s=45, zorder=4); ax.scatter([q[j]], [h[j]], color="#1F8A4F", s=70, zorder=5, marker="v")
-ax.annotate("next try", (q[j], h[j]), (q[j], h[j] - .16), fontsize=10.5, color="#1F8A4F", ha="center", va="top"); ax.text(2.9, 7.1, "guess", fontsize=10.5, color="#2F5BD3", ha="right", va="bottom"); ax.text(2.75, 6.36, "guess − 2 sd", fontsize=10.5, color="#6B7180"); ax.text(-1.85, 6.87, "finished try", fontsize=10.5); ax.set_ylim(5.75, 8); ax.set_xlabel("log10(alpha)", fontsize=11); ax.set_ylabel("CV error", fontsize=11)
+ax.annotate("next try", (q[j], h[j]), (q[j], h[j] - .16), fontsize=10.5, color="#1F8A4F", ha="center", va="top"); ax.text(2.25, 6.98, "guess", fontsize=10.5, color="#2F5BD3", ha="right", va="bottom"); ax.text(2.75, 6.36, "guess − 2 sd", fontsize=10.5, color="#6B7180"); ax.text(-1.85, 6.87, "finished try", fontsize=10.5); ax.set_ylim(5.75, 8); ax.set_xlabel("log10(alpha)", fontsize=11); ax.set_ylabel("CV error", fontsize=11)
 ```
 
-The shaded band shows guess ± 2 sd. It is narrow at the finished tries and wide between them.
-
-Many tools use another rule, the **expected improvement**.
-
-!formula Expected improvement | `EI = (b − m) × Φ(z) + s × φ(z)` with `z = (b − m) / s`. Here b is the lowest error so far, m is the surrogate's guess, s > 0 its standard deviation, Φ(z) the share of a standard normal distribution below z, and φ(z) the height of its curve at z. The search tries the setting with the largest EI.
-
-For example, if m equals b and s is 0.3, then z = 0 and EI = 0.3 × 0.399 = 0.12: on average this try would lower the best error by 0.12.
-
-?check | A surrogate is very sure that a setting has an error a little above the best one so far. What does expected improvement say about this setting? | It is nearly 0, because almost no improvement is possible there | It is large, because the search always prefers points that are well known | It is negative, because the setting is worse than the best one | It cannot be calculated before the setting is tried | 0 | With a small sd and a guess above the best error, there is almost no chance of an improvement. EI is never negative.
+The shaded band shows guess ± 2 sd. Many tools use a related rule, the **expected improvement**.
 
 ---
-Does learning from past tries pay? Compare both searches on the farm model. They share the same three random first tries.
+Does learning from past tries pay? Compare both searches on the farm model of the first topic. They share the same three random first tries.
 
 ```python
 import numpy as np
@@ -499,12 +460,7 @@ for budget in [4, 6, 8, 12]:
 
 With 6 tries, the smart search is already close to the lowest possible error of 6.066. The random search needs more than 12.
 
-This is a friendly case: one setting and a smooth curve. The advantage gets smaller with many settings, with jumps in the curve, or with very noisy scores. There are costs too:
-
-- The tries run **one after another**, because each one needs the last result. Random tries can all run at the same time.
-- The surrogate has its own assumptions. If they are wrong, the search looks in the wrong place.
-
-Libraries such as Optuna provide searches of this kind. scikit-learn has no Bayesian search of its own.
+This is a friendly case: one setting and a smooth curve. With many settings or jumps in the curve, the advantage can disappear. There is a cost too: the tries run **one after another**, because each one needs the last result. Random tries can all run at the same time. scikit-learn has no Bayesian search; separate libraries such as Optuna offer one.
 
 | Situation | A sensible first choice |
 |---|---|
@@ -513,17 +469,13 @@ Libraries such as Optuna provide searches of this kind. scikit-learn has no Baye
 | many candidates, and small samples rank them well | successive halving |
 | each fit takes hours, few settings | Bayesian optimisation |
 
-Whatever you use, compare it with a random search that has the **same budget**. That is the baseline for a search method.
-
-?check | Each training run takes 9 hours, and you can afford 12 runs, one at a time. There are two settings with a smooth effect. Which search fits best? | A grid with 10 values for each setting | Bayesian optimisation | Random search with 60 tries | No search, because 12 runs are never enough to learn anything | 1 | Expensive runs, few settings and a smooth effect are the case in which learning from each result pays.
-
 !key Do not pay full price for bad candidates | Halving stops weak candidates early, and it can stop a slow starter by mistake. A Bayesian search uses finished tries to choose the next one. Random search with the same budget is the baseline for both.
 
 ---
 drill | smart
 
 === nested | Why the best score is too good
-Back to the first page: 72% in the report, 59% in use. How large is this effect? Imagine many settings that are all **equally good**, with a true accuracy of 0.70. Each one is measured on 200 validation rows. All differences are pure luck.
+Back to the first page: 72% in the report, 59% in use. How large is this effect? Imagine many settings that are all **equally good**, with a true accuracy of 0.70. Each one is measured on 200 validation rows.
 
 ```python
 import numpy as np
@@ -535,9 +487,7 @@ for tried in [1, 5, 20, 100, 500]:
 print("standard error of one score:", round((0.7 * 0.3 / 200) ** 0.5, 3))
 ```
 
-With one setting the score is right on average. The best of 20 shows 0.759, and the best of 500 shows 0.795. No model has become better. This is the **winner's curse**: the winner of a noisy contest is, on average, worse than its winning score.
-
-The effect grows with the number of tries and with the noise of one score. The standard error of an accuracy is √(p × (1 − p) / n), here 0.032. So use more validation rows, or average over folds, and the curse gets smaller.
+With one setting the score is right on average. The best of 500 shows 0.795, although no model has become better. This is the **winner's curse**. It grows with the number of tries and with the noise of one score. The standard error of an accuracy is √(p × (1 − p) / n), here 0.032. More validation rows make it smaller.
 
 !def Winner's curse (selection bias) | The best of several noisy estimates is too good on average, because it was selected partly for its lucky error. In tuning, the validation score of the chosen setting is an optimistic estimate of its score on new data.
 
@@ -549,16 +499,16 @@ fig, ax = plt.subplots(figsize=(6, 3.4)); ax.fill_between(T, g, b, color="#EAF0F
 ax.text(8, .762, "validation score\nof the winner", fontsize=10.5, color="#2F5BD3", ha="right"); ax.text(12, .69, "its accuracy on new data", fontsize=10.5); ax.text(70, .735, "false hope", fontsize=10.5, color="#5b6272"); ax.set_ylim(.68, .81); ax.set_xlabel("number of settings tried (log scale)", fontsize=11); ax.set_ylabel("accuracy", fontsize=11)
 ```
 
-In this chart the settings differ a little: their true accuracies have mean 0.70 and standard deviation 0.01. Trying more settings does help a little, as the black line shows. But the promise grows much faster than the real gain.
+Here the true accuracies differ a little: mean 0.70, standard deviation 0.01. More tries do help a little, as the black line shows, but the promise grows much faster.
 
-?check | Team A tried 5 settings and reports a best validation score of 0.80. Team B tried 500 settings on the same rows and also reports 0.80. Whose model is probably better on new data? | Team B, because it searched more | Team A, because its score contains less selected luck | They are equal, because the scores are equal | Nobody can say anything about it without seeing the training scores of both teams | 1 | The best of 500 noisy scores is pushed up more than the best of 5. The same 0.80 is worth less after a larger search.
+?check | Team A tried 5 settings and reports a best validation score of 0.80. Team B tried 500 settings on the same rows and also reports 0.80. Whose model is probably better on new data? | Team B, because it searched more | Team A, because its score contains less selected luck | They are equal, because the scores are equal | Nobody can say without the training scores | 1 | The best of 500 noisy scores is pushed up more than the best of 5. The same 0.80 is worth less after a larger search.
 
 ---
 There are two honest ways out.
 
-**A test set.** Tune on the training part, with cross-validation. Then measure the winner **once** on rows that no search has seen. This is simple and good when you have many rows.
+**A test set.** Tune on the training part with cross-validation. Then measure the winner **once** on rows that no search has seen. This is good when you have many rows.
 
-**Nested cross-validation.** With few rows, a test set of 40 cases gives a very uncertain number. So let every row be a test row once, and repeat the whole search for each outer fold.
+**Nested cross-validation.** With few rows, a small test set gives a very uncertain number. So let every row be a test row once, and repeat the whole search for each outer fold.
 
 ```anim Two loops, one inside the other
 D = lambda r: pd.DataFrame(r, columns=["k = 3", "k = 9", "outer score"], index=["fold 1", "fold 2", "fold 3"][:len(r)])
@@ -572,7 +522,7 @@ F("Average the outer scores only: 0.70. The inner winners had 0.76 on average.",
 
 !def Nested cross-validation | Cross-validation with two loops. In each outer fold, the complete tuning is done by an inner cross-validation on the other rows only; the chosen setting is fitted on these rows and scored on the outer fold. The mean of the outer scores estimates the error of the whole tuning procedure.
 
-In scikit-learn it takes one line: put the search object into `cross_val_score`. First by hand:
+In scikit-learn, put the search object into `cross_val_score`. First by hand:
 
 ```python
 import numpy as np
@@ -599,12 +549,12 @@ print("nested, scikit-learn:", round(cross_val_score(search, X, y, cv=outer).mea
 print("the simple way:      ", round(search.fit(X, y).best_score_, 3))
 ```
 
-The nested score is 0.658, and the usual way reports 0.717. One data set proves little, because both numbers are uncertain. The next page repeats the comparison 200 times.
+The nested score is 0.658, and the usual way reports 0.717. One data set proves little, so the next page repeats the comparison 200 times.
 
 ?check | In nested cross-validation, which rows may the inner loop use for the first outer fold? | All rows, because the inner loop only chooses settings | Only the rows of the first outer fold | All rows outside the first outer fold | One half of the rows, drawn at random | 2 | The outer fold must stay unseen until the setting has been chosen. Otherwise it is no longer a fair test.
 
 ---
-The clearest test of a method is data with **nothing to learn**. Here the labels are pure chance, so the true accuracy of every model is 0.5. The "setting" is the choice of one column out of 30. A row gets the class whose mean in this column is nearer.
+The clearest test is data with **nothing to learn**. Here the labels are pure chance, so the true accuracy of every model is 0.5. The "setting" is the choice of one column out of 30. A row gets the class whose mean in this column is nearer.
 
 ```python
 import numpy as np
@@ -631,34 +581,20 @@ print("best of 30 cross-validation scores:", np.mean(simple).round(2))
 print("nested cross-validation:           ", np.mean(nested).round(2))
 ```
 
-The best cross-validation score says 0.65. A manager would be pleased with it, and it is worth nothing. The nested result of 0.49 is close to the truth of 0.5.
-
-This happens although each score came from a correct cross-validation. The leak is in the **choice**, not in the folds.
+The best cross-validation score says 0.65, and it is worth nothing. The nested result of 0.49 is close to the truth of 0.5. The leak is in the **choice**, not in the folds.
 
 !real Medicine | A research team with 90 patients and 2,000 blood values can compare hundreds of models. Without nested cross-validation or a new group of patients, a good result may be only the best of many lucky ones.
 
-!warn The choice of the model is also a search | If you compare a tree, a forest and an SVM and take the best, that choice belongs in the inner loop too. So does the choice of columns. Everything that you decide by looking at scores is part of the search.
+!warn The choice of the model is also a search | If you compare a tree, a forest and an SVM and take the best, that choice belongs in the inner loop too. So does the choice of columns.
 
-?check | A colleague tries 40 models with 10-fold cross-validation on 80 patients. She writes: "The best model has 81% accuracy, measured fairly with cross-validation." What is wrong? | The maximum of 40 scores is reported as if it were one score | Ten folds are not allowed with 80 patients | Accuracy can never be used for patients | She should have reported the training score of the best model instead | 0 | Each single score is fair, but the highest of 40 is selected for its luck. She needs nested cross-validation or new patients.
+?check | A colleague tries 40 models with 10-fold cross-validation on 80 patients. She reports the best mean accuracy, 81%, as the accuracy on new patients. What is wrong? | The maximum of 40 scores is reported as if it were one score | Ten folds are not allowed with 80 patients | Accuracy can never be used for patients | She should have reported the training score of the best model | 0 | Each single score is fair, but the highest of 40 is selected for its luck. She needs nested cross-validation or new patients.
 
 ---
-Three questions that everybody asks about nested cross-validation:
+**Which setting do I use in the end?** Not one from the outer folds. They may have chosen different values, as in the program above: 5, 9, 1 and 15. Run the inner search once more on **all** training rows, and fit the final model with its winner. The nested score is an estimate for models made by this recipe.
 
-**Which setting do I use in the end?** Not one from the outer folds. They may have chosen different values, as in the program above: 5, 9, 1 and 15. Run the inner search once more on **all** training rows, and fit the final model with its winner. The nested score then describes this *way of working*. It is an estimate for models made by this recipe.
+**What does it cost?** With 5 outer folds, 5 inner folds and 20 settings, each outer fold needs 20 × 5 + 1 = 101 fits. That is 505 fits, and 101 more for the final model.
 
-**What do different winners mean?** Either several settings are equally good, or the data is too small to see the difference. Look at the inner scores: if they are almost equal, take the simplest setting.
-
-**What does it cost?** With 5 outer folds, 5 inner folds and 20 settings, each outer fold needs 20 × 5 + 1 = 101 fits. That is 505 fits, and 101 more for the final model. If this is too much, use one test set, or fewer settings.
-
-| Rows | How to get an honest score |
-|---|---|
-| tens of thousands or more | one validation set and one test set |
-| some thousands | cross-validation for tuning, one test set |
-| a few hundred or fewer | nested cross-validation |
-
-These limits are rough. With rare events, count the events, not the rows. Groups and time order (lesson 6) apply to **both** loops.
-
-?check | You run nested cross-validation with 4 outer folds, 5 inner folds and 10 settings. How many fits does this need, without the final model? | 200 | 50 | 19 | 204 | 3 | Each outer fold needs 10 × 5 = 50 inner fits and 1 fit with the winner. 4 × 51 = 204.
+If this is too much, use one test set. Groups and time order (lesson 6) apply to **both** loops.
 
 !key The winning score is a promise, not a measurement | The best of many scores is too good. Measure the whole search on rows that it never saw: with a test set used once, or with nested cross-validation.
 
@@ -666,9 +602,7 @@ These limits are rough. With rare events, count the events, not the rows. Groups
 drill | nested
 
 === compare | A fair comparison
-Two models have CV errors of 103 and 110 euros. Is the first one better? You need the size of the difference **and** its uncertainty.
-
-First rule: **use the same folds for both models.** Some folds are hard for every model, for example because they contain a few strange flats. If both models meet the same hard fold, this effect cancels out in the difference.
+Two models have CV errors of 103 and 110 euros. Is the first one better? You need the size of the difference **and** its uncertainty. First rule: **use the same folds for both models.** Some folds are hard for every model. If both models meet the same hard fold, this effect cancels out in the difference.
 
 ```anim Subtract first, then judge
 A = np.array([12, 15, 10, 14, 11]); B = np.array([11, 12, 9, 12, 10]); d = B - A
@@ -683,18 +617,18 @@ F("The corrected interval goes from −3.27 to 0.07. It contains 0, so the evide
 
 !def Paired comparison | A comparison of two models on the same test folds, in which the difference of their scores is calculated fold by fold and only these differences are analysed.
 
-?check | Why should two models be compared on the same folds? | The program is faster with the same folds | Hard and easy folds affect both models, so this effect leaves the difference | Different folds would give the second model more training rows | It makes sure that the better model wins on every one of the folds | 1 | The difference on one fold no longer contains how hard this fold is. What remains is the difference between the models.
+?check | Why should two models be compared on the same folds? | The program is faster with the same folds | Hard folds then affect both models, and the effect cancels out | Different folds would give the second model more training rows | It makes sure that the better model wins on each single fold of the test | 1 | The difference on one fold no longer contains how hard this fold is. What remains is the difference between the models.
 
 ---
-Why the correction? A normal t interval assumes that the differences are independent. In cross-validation they are not: in 5-fold CV, any two training sets share most of their rows. With repeated CV, the test rows come back as well. The usual formula then believes that it has much more evidence than it really has.
+Why the correction? A normal t interval assumes that the differences are independent. In 5-fold CV, any two training sets share most of their rows. The usual formula then believes that it has more evidence than it really has.
 
-Claude Nadeau and Yoshua Bengio proposed a correction that is easy to calculate.
+Claude Nadeau and Yoshua Bengio proposed a correction.
 
 !formula Corrected interval | `d̄ ± t × √((1/J + n_test / n_train) × s²)`. Here d̄ is the mean of the J paired differences, J is the number of folds × repeats, s² is the variance of the differences (with J − 1), n_test and n_train are the numbers of test and training rows in one split, and t is the 97.5% point of the t distribution with J − 1 degrees of freedom.
 
-Without the part n_test / n_train you get the usual interval. With 5 folds this part is 1/4, and **it does not shrink when you repeat more often**. More repeats remove the luck of the split, but they do not create new data.
+With 5 folds, n_test / n_train is 1/4, and **it does not shrink when you repeat more often**. Repeats remove the luck of the split, but they do not create new data.
 
-Test the two intervals on models that are **equally good**: a line through one column, and a line through another column that is just as useful. A fair 95% interval should leave out 0 in about 5% of the studies.
+Test the two intervals on models that are **equally good**: lines through two columns that are equally useful. A fair 95% interval should leave out 0 in about 5% of the studies.
 
 ```python
 import numpy as np
@@ -725,12 +659,10 @@ print({k: f"{v / 200:.0%} false alarms" for k, v in wrong.items()})
 
 The usual interval claims a difference in 26% of the studies, although there is none. The corrected one does it in 4%.
 
-!def Corrected resampled t interval | A confidence interval for the mean paired difference of two models in cross-validation, in which the variance is multiplied by 1/J + n_test / n_train instead of 1/J, because the training sets overlap.
-
 ?check | You raise the number of repeats of 5-fold CV from 3 to 100. What happens to the corrected interval? | It shrinks to almost zero | It becomes wider with each new repeat | It stops shrinking at some width, because no new data arrives | It becomes equal to the usual interval | 2 | The part 1/J goes towards 0, but n_test / n_train = 1/4 stays. Only more rows can make the estimate much more exact.
 
 ---
-Now a real decision. A letting agency predicts the rent of flats. The present model is a line (ridge with alpha 1). There are two rivals: 10 nearest neighbours, and a line with a stronger penalty.
+A letting agency predicts the rent of flats. The present model is a line (ridge with alpha 1). There are two rivals: 10 nearest neighbours, and a line with a stronger penalty.
 
 ```python
 import numpy as np
@@ -756,7 +688,7 @@ for name, model in [("10 neighbours", KNeighborsRegressor(10)), ("line, alpha 5"
           f" {d.mean() - half:.1f} to {d.mean() + half:.1f}")
 ```
 
-Look at the spreads first. For each model, the 25 errors have a spread of about 23 euros. The differences have a spread of only 7.1 and 3.5. That is what the shared folds do for you.
+For each model, the 25 errors have a spread of about 23 euros. The spread of the differences is only 7.1 and 3.5, because the folds are shared.
 
 - **10 neighbours** is 6.6 euros better on average, but the interval goes from −14.4 to 1.3. A small loss is also possible.
 - **The stronger penalty** is worse: the whole interval lies above 0.
@@ -764,44 +696,32 @@ Look at the spreads first. For each model, the 25 errors have a spread of about 
 ```figure Below zero means better than the present line
 from sklearn.linear_model import Ridge; from sklearn.neighbors import KNeighborsRegressor; from sklearn.tree import DecisionTreeRegressor; from sklearn.model_selection import RepeatedKFold, cross_val_score; from scipy import stats
 rng = np.random.default_rng(12); X = rng.uniform(0, 1, (300, 3)); y = 500 + 600 * X[:, 0] - 150 * X[:, 1] + 120 * np.sin(4 * X[:, 2]) + rng.standard_t(3, 300) * 60; cv = RepeatedKFold(n_splits=5, n_repeats=5, random_state=0); E = lambda m: -cross_val_score(m, X, y, cv=cv, scoring="neg_root_mean_squared_error"); L = E(Ridge(alpha=1))
-M = [("10 neighbours", KNeighborsRegressor(10)), ("line, alpha 5", Ridge(alpha=5)), ("tree, depth 4", DecisionTreeRegressor(max_depth=4, random_state=0)), ("2 neighbours", KNeighborsRegressor(2))]; fig, ax = plt.subplots(figsize=(6, 3.1)); ax.axvspan(-5, 5, color="#EAF0FF"); ax.axvline(0, color="#16171B", lw=1)
+M = [("10 neighbours", KNeighborsRegressor(10)), ("line, alpha 5", Ridge(alpha=5)), ("tree, depth 4", DecisionTreeRegressor(max_depth=4, random_state=0)), ("2 neighbours", KNeighborsRegressor(2))]; fig, ax = plt.subplots(figsize=(6, 3.1)); ax.axvspan(-5, 5, color="#EAF0FF"); ax.plot([0, 0], [-.35, 3.5], color="#16171B", lw=1)
 for i, (n, m) in enumerate(M):
     d = E(m) - L; h = stats.t.ppf(.975, 24) * np.sqrt((1 / 25 + .25) * d.var(ddof=1)); c = "#B42318" if d.mean() - h > 0 else "#2F5BD3"; ax.plot([d.mean() - h, d.mean() + h], [i, i], color=c, lw=3); ax.scatter([d.mean()], [i], color=c, s=45, zorder=4)
-ax.set_yticks(range(4)); ax.set_yticklabels([n for n, _ in M], fontsize=10.5); ax.invert_yaxis(); ax.set_ylim(3.5, -.9); ax.text(0, -.6, "too small to matter", fontsize=9, ha="center", va="center", color="#5b6272"); ax.set_xlabel("difference in error (euros), 95% interval", fontsize=11)
+ax.set_yticks(range(4)); ax.set_yticklabels([n for n, _ in M], fontsize=10.5); ax.invert_yaxis(); ax.set_ylim(3.5, -1.15); ax.text(0, -.75, "too small\nto matter", fontsize=9, ha="center", va="center", color="#5b6272"); ax.set_xlabel("difference in error (euros), 95% interval", fontsize=11)
 ```
 
-The chart adds two more rivals. Red intervals lie completely above 0: these models are worse than the line. The shaded area is the agency's own choice: a difference of less than 5 euros does not change any decision. **Decide this limit before you look at the results.**
+The chart adds two more rivals. Only the red interval lies completely above 0. The tree is about 18 euros worse on average, but its interval is too wide to decide. The shaded area is the agency's own choice: less than 5 euros does not change any decision. **Set this limit before you look at the results.**
 
 !def Margin of practical equivalence | The largest difference between two models that has no importance for the decision. It is set from the use of the model before the comparison, not calculated from the data.
 
 ?check | The interval for "new minus old" is −0.9 to −0.2 euros, and differences below 5 euros do not matter to the shop. What is the best conclusion? | The new model is much better, because the interval does not contain 0 | The two models are proved to be exactly equal | The new model is worse | The new model is a little better, but the gain has no practical value | 3 | The interval says that a difference exists. Its size says that the shop will not notice it.
 
 ---
-When two models are about equally good, other things decide. Here is an invented decision table for the letting agency:
-
-| | Line | 10 neighbours | Large forest |
-|---|---|---|---|
-| error in euros | 110 | 103 | 101 |
-| time for 1,000 predictions | 1 ms | 40 ms | 300 ms |
-| file size | 1 kB | all training rows | 90 MB |
-| can the staff explain it? | yes | by showing similar flats | hardly |
-| tuning before each update | almost none | k | several settings |
-
-A useful order of questions:
+When two models are about equally good, other things decide: the time for one prediction, the size of the model, the work of tuning it again for each update, and whether the staff can explain it. A useful order of questions:
 
 1. Is the model clearly better than the **baseline**? If not, stop.
 2. Is the difference to a simpler model larger than your **margin**, and does the corrected interval support it?
 3. If not, take the model that is simpler, cheaper and easier to explain.
 4. Confirm the choice once, on new rows.
 
-Do not compare a carefully tuned new model with an old one that nobody has tuned. Give both the **same budget** of tries. A comparison of 200 tries against 1 try mainly measures your effort.
+Give both models the **same budget** of tries. A comparison of 200 tries against 1 mainly measures your effort.
 
-!real Banking | A bank that must explain each refusal can decide before the search that only models with readable rules are allowed. The search then has a smaller space, and no one falls in love with a model that cannot be used.
-
-?check | A report says: "Our new boosting model, best of 300 settings, beats the old logistic regression with default settings by 1%." What is the main weakness? | Boosting and logistic regression can never be compared | The two models did not get the same tuning effort, and the winning score is selected | 300 settings are too few for a boosting model | One percent is too small to be measured with any data set | 1 | Part of the 1% may come from tuning only one side, and part from the winner's curse.
+!real Banking | A bank that must explain each refusal can decide before the search that only models with readable rules are allowed. The search space is then smaller from the start.
 
 ---
-A search that nobody can repeat is worth little. **Write down every run**, also the bad ones. A table is enough at the start. The example uses a small function that adds one line to the log each time.
+A search that nobody can repeat is worth little. **Write down every run**, also the bad ones.
 
 ```python
 import numpy as np, pandas as pd
@@ -825,19 +745,16 @@ m = [r["mean"] for r in log[3:]]
 print("20 seeds, same settings: lowest", min(m), " mean", round(np.mean(m), 3), " highest", max(m))
 ```
 
-Run 3 repeats run 1 and gives exactly the same score. The same seed, data and folds give the same result, at least with the same library versions.
-
-Now look at the last line. The tree of these 20 runs chooses its questions from random columns. **Only the seed differs**, and the score runs from 0.605 to 0.730. If you change a setting once and the score rises by 0.03, this proves nothing.
+Run 3 repeats run 1 and gives exactly the same score: same data, folds and seed. Now look at the last line. These 20 trees see two random columns at each question. **Only the seed differs**, and the score runs from 0.605 to 0.730. If you change a setting once and the score rises by 0.03, this proves nothing.
 
 - **Fix the seed of the folds** with a whole number, so that all models meet the same folds.
-- **Use several seeds for a model with a random part**, and compare the means.
-- **Never choose the best seed.** Report the mean and the spread of the seeds.
+- **Use several seeds for a model with a random part.** Compare the means, and never choose the best seed.
 
-A good log contains the date, the version of the code and of the data, how the folds were made, all seeds, the full search space, the number of tries, every score with its spread, the time, and one sentence about the decision.
+A good log also holds the versions of the code, the data and the libraries, the full search space, the number of tries, and one sentence about the decision.
 
-!warn A test set wears out | Each time you look at the test score and change something, the test set becomes a validation set. Write in the log how often it was used. The honest number is one.
+!warn A test set wears out | Each time you look at the test score and change something, the test set becomes a validation set. Write in the log how often it was used.
 
-What do you tell the managers? "We tried 60 settings of two kinds of models. On flats that the search never saw, the best one misses by about 103 euros; a simple average misses by much more. It is about 7 euros better than the present line, and the data cannot rule out that there is no gain. We suggest keeping the line."
+What do you tell the letting agency? "The new model misses by about 103 euros and the present line by about 110. The data cannot rule out that there is no gain at all. We suggest keeping the line, because it is easier to explain."
 
 ?check | You change a setting of a random model. The score goes from 0.68 to 0.70 with one seed. What should you do before you believe it? | Choose the seed with the highest score for both settings | Accept it, because the same folds were used | Run both settings with the same several seeds and compare the means | Open the test set and look which setting is better there | 2 | The seed alone can move the score by more than 0.02. Several seeds and the same folds show whether the difference remains.
 
@@ -850,62 +767,54 @@ drill | compare
 - **Reporting the best validation score as the result.** It is too good. Use a test set once, or nested cross-validation.
 - **Searching C or alpha on a plain scale.** Almost all tries land among the largest values.
 - **Ignoring a winner at the edge of the range.** Extend the range and search again.
-- **Tuning on the test set.** Then no honest rows are left.
-- **Scaling or choosing columns before the search.** Put these steps into the pipeline.
 - **Using different folds for each model.** You lose the paired comparison.
 - **Using the usual t interval on fold scores.** The folds share rows, so it finds differences that are not there.
-- **Choosing the best seed.** This is choosing luck.
-- **Tuning the new model and not the old one.** Give both the same number of tries.
-- **Searching for weeks before looking at the data.** A better column often helps more than a better setting.
+- **Searching for a lucky seed.** Report the mean over several seeds.
 
 === summary | Summary
 | Idea | Remember |
 |---|---|
-| parameter, hyperparameter | found by training; chosen by you |
 | log scale | equal factors get equal chances: 10^u |
-| winner at the edge | extend the range |
-| grid search | values × values × folds + 1 fits; good for one or two settings |
-| random search | new values in every try; you choose the budget |
-| 60 random tries | 95% chance of one among the best 5% of the space |
+| grid search | one or two settings; cost is a product |
+| random search | several settings; 60 tries give a 95% chance to hit the best 5% |
 | successive halving | many candidates with few rows, few candidates with many rows |
 | Bayesian optimisation | a surrogate chooses the next try |
-| winner's curse | the best of many noisy scores is too good |
 | nested cross-validation | the inner loop chooses, the outer loop measures |
 | corrected interval | variance × (1/J + n_test / n_train) |
 | final choice | the simpler model, unless the gain is clear and large enough |
 
-**Interview questions.** *What is the difference between a parameter and a hyperparameter?* Training estimates a parameter from the data; a hyperparameter is set before the training. *When do you prefer random search to grid search?* When there are several settings and I do not know which ones matter: each try then tests a new value of every setting. *Why a log scale for the learning rate?* Its effect depends on factors, so 0.01 to 0.1 deserves as many tries as 0.1 to 1. *Your best CV score is 0.85. What do you expect on new data?* Something lower, because it is the best of many. I measure it on a test set or with nested cross-validation. *Which model do you ship after nested cross-validation?* I repeat the inner search on all training rows and fit its winner. *How does successive halving fail?* It removes settings that need many rows or rounds to show their strength. *How do you compare two models with cross-validation?* On the same folds, with paired differences and a corrected interval, and with a margin that was set before.
+**Interview questions.** *What is the difference between a parameter and a hyperparameter?* Training estimates a parameter from the data; a hyperparameter is set before the training. *When do you prefer random search to grid search?* When there are several settings and I do not know which ones matter: each try then tests a new value of every setting. *Why a log scale for the learning rate?* Its effect depends on factors. *Your best CV score is 0.85. What do you expect on new data?* Something lower, because it is the best of many. I measure it on a test set or with nested cross-validation. *Which model do you ship after nested cross-validation?* I repeat the inner search on all training rows and fit its winner. *How do you compare two models with cross-validation?* On the same folds, with paired differences and a corrected interval, and with a margin that was set before.
 
 ---
 **Exam practice.** Write first, then open the model answer.
 
 ?write | Define parameter and hyperparameter, and give two examples of each. (short) | A parameter is estimated from the training data by the learning method: a weight in a linear regression, or a split point in a tree. A hyperparameter is a setting that is fixed before the training starts: alpha in ridge regression, or the smallest leaf size of a tree.
 
-?write | A grid has 5 values of C, 6 of gamma and 3 of the class weight. How many fits does a search with 5 folds need, with the final fit? How many random tries are needed for a 95% chance to hit the best 5% of the space? (short) | 5 × 6 × 3 = 90 combinations. 90 × 5 = 450 fits, plus 1 final fit, is 451. For random search, 1 − 0.95ⁿ must be at least 0.95, so n is at least log(0.05) / log(0.95), which is 58.4: 59 tries. With 5 folds that is 295 fits, plus 1.
+?write | A grid has 5 values of C, 6 of gamma and 3 of the class weight. How many fits does a search with 5 folds need, with the final fit? How many random tries give a 95% chance to hit the best 5% of the space? (short) | 5 × 6 × 3 = 90 combinations. 90 × 5 = 450 fits, plus 1 final fit, is 451. For random search, 1 − 0.95ⁿ must be at least 0.95, so n is at least log(0.05) / log(0.95), which is 58.4: 59 tries.
 
-?write | Successive halving starts with 27 candidates and 100 rows each, with factor 3. Give all rounds until one candidate is left, and compare the work with a full search. Name one risk. (short) | Rounds: 27 with 100 rows, 9 with 300, 3 with 900, 1 with 2,700. Each round uses 2,700 rows, so the total is 10,800. A full search uses 27 × 2,700 = 72,900. The risk is that a candidate that needs many rows to be good is removed early.
+?write | Successive halving starts with 27 candidates and 100 rows each, with factor 3. Give all rounds until one candidate is left, and compare the work with a full search. Name one risk. (short) | Rounds: 27 with 100 rows, 9 with 300, 3 with 900, 1 with 2,700. Each round uses 2,700 rows, so the total is 10,800. A full search uses 27 × 2,700 = 72,900. Risk: a candidate that needs many rows to be good is removed early.
 
 ?write | On five shared folds, the differences new − old are −1, −3, −1, −2, −1. Their variance is 0.8. Each split has 80 training and 20 test rows, and t is 2.776. Give the corrected 95% interval and say what it means. (short) | The mean is −1.6. The corrected standard error is √((1/5 + 20/80) × 0.8) = √0.36 = 0.6. The interval is −1.6 ± 2.776 × 0.6, from −3.27 to 0.07. It contains 0, so the data does not clearly show that the new model is better.
 
-?write | Explain the winner's curse and describe nested cross-validation step by step. Say which model is used in the end. (long) | Each validation score is the true quality plus a random error. The highest of many scores is chosen partly because its error was lucky, so it is too high on average. The effect grows with the number of tries and with the noise. Nested cross-validation measures the whole procedure on unseen rows. 1. Divide the rows into outer folds. 2. Hide one outer fold. 3. On the other rows, run a complete cross-validation for every setting, with all preparation inside the pipeline. 4. Fit the best setting on all these rows. 5. Score it once on the hidden fold. 6. Repeat for each outer fold and average the outer scores. The outer folds may choose different settings. For the final model, run the inner search on all training rows and fit its winner on them. The nested score is the estimate for this way of working.
+?write | Explain the winner's curse and describe nested cross-validation step by step. Say which model is used in the end. (long) | Each validation score is the true quality plus a random error. The highest of many scores is chosen partly because its error was lucky, so it is too high on average. Nested cross-validation measures the whole procedure on unseen rows. 1. Divide the rows into outer folds and hide one. 2. On the other rows, run a complete cross-validation for every setting, with all preparation inside the pipeline. 3. Fit the best setting on all these rows. 4. Score it once on the hidden fold. 5. Repeat for each outer fold and average the outer scores. For the final model, run the inner search on all training rows and fit its winner on them.
 
-?write | A clinic has 300 patients and wants to replace a simple rule by a tuned model. Write a plan for the search, the comparison and the report. (long) | Before the search: choose the measure, the smallest gain that matters, and the models that staff can accept. Keep all rows of one patient in one fold. Search: put the preparation into a pipeline, choose two or three important settings with wide ranges on a log scale, include the default settings, and draw a fixed number of random combinations. If a winner lies at the edge, extend the range. Measurement: 300 patients are few, so use nested cross-validation. Comparison: score the simple rule and the tuned model on the same outer folds, take the differences, and calculate a corrected interval. If the gain is smaller than the margin or the interval contains 0, keep the simple rule. Report: the number of tries, the nested error with its interval, the error of the simple rule, the seeds and the versions. Then test the model on new patients before it is used, with the clinic's staff involved in the decision.
+?write | A clinic has 300 patients and wants to replace a simple rule by a tuned model. Write a plan for the search, the comparison and the report. (long) | Before the search: choose the measure, the smallest gain that matters, and the models that staff can accept. Search: put the preparation into a pipeline, take two or three important settings with wide ranges, and draw a fixed number of random combinations. 300 patients are few, so use nested cross-validation. Comparison: score the simple rule and the model on the same outer folds and calculate a corrected interval for the differences. If the gain is not clearly larger than the margin, keep the simple rule. Report the number of tries, the nested error, the interval and the seeds. Then test the model on new patients.
 
 ---
 **Sources and further reading.** The data and examples are our own.
 
-- scikit-learn developers, *Tuning the hyper-parameters of an estimator*, user guide: [scikit-learn.org](https://scikit-learn.org/1.6/modules/grid_search.html). Grid and random search, log-uniform ranges, successive halving, and scoring on rows that the search did not see.
+- scikit-learn developers, *Tuning the hyper-parameters of an estimator*, user guide: [scikit-learn.org](https://scikit-learn.org/1.6/modules/grid_search.html). Grid and random search, log-uniform ranges, successive halving.
 - scikit-learn developers, *Nested versus non-nested cross-validation*, example: [scikit-learn.org](https://scikit-learn.org/1.6/auto_examples/model_selection/plot_nested_cross_validation_iris.html). Why the simple score is optimistic, and the two loops.
 - scikit-learn developers, *Statistical comparison of models using grid search*, example: [scikit-learn.org](https://scikit-learn.org/1.6/auto_examples/model_selection/plot_grid_search_stats.html). The corrected t statistic of Nadeau and Bengio, and a range of practical equivalence.
-- scikit-learn developers, *Common pitfalls and recommended practices*, user guide: [scikit-learn.org](https://scikit-learn.org/1.6/common_pitfalls.html). Seeds for models and for folds.
-- Gavin C. Cawley and Nicola L. C. Talbot, *On Over-fitting in Model Selection and Subsequent Selection Bias in Performance Evaluation*, Journal of Machine Learning Research 11, 2010: [jmlr.org](https://jmlr.org/papers/v11/cawley10a.html). The bias from choosing on noisy scores can be as large as the differences between methods.
-- Apoorv Agnihotri and Nipun Batra, *Exploring Bayesian Optimization*, Distill, 2020: [distill.pub](https://distill.pub/2020/bayesian-optimization/). Surrogate, acquisition functions and expected improvement, with interactive pictures.
+- scikit-learn developers, *Common pitfalls and recommended practices*: [scikit-learn.org](https://scikit-learn.org/1.6/common_pitfalls.html). Seeds for models and for folds.
+- Gavin C. Cawley and Nicola L. C. Talbot, *On Over-fitting in Model Selection and Subsequent Selection Bias in Performance Evaluation*, Journal of Machine Learning Research 11, 2010: [jmlr.org](https://jmlr.org/papers/v11/cawley10a.html). How much choosing on noisy scores can mislead.
+- Apoorv Agnihotri and Nipun Batra, *Exploring Bayesian Optimization*, Distill, 2020: [distill.pub](https://distill.pub/2020/bayesian-optimization/). Surrogates and acquisition functions, with interactive pictures.
 
-**A paper to read now.** James Bergstra and Yoshua Bengio, *Random Search for Hyper-Parameter Optimization*, Journal of Machine Learning Research 13, 2012, pages 281 to 305: [jmlr.org](https://jmlr.org/papers/v13/bergstra12a.html). This is the published article, free to read.
+**A paper to read now.** James Bergstra and Yoshua Bengio, *Random Search for Hyper-Parameter Optimization*, Journal of Machine Learning Research 13, 2012, pages 281 to 305: [jmlr.org](https://jmlr.org/papers/v13/bergstra12a.html). Free to read.
 
-- **Why it matters:** it is a well-known reason why many teams now start with random search. It also calls random search a natural baseline for smarter methods.
-- **Three words to know first:** a *trial* is one try with one combination of settings. The *validation error* is the error that the search looks at. A *Gaussian process* is the kind of surrogate that you used in this lesson; the authors use it to find out which settings matter.
-- **How to read it:** start with the abstract and write the two main claims in your own words. Then look for the comparison of a grid with random points, and compare it with the chart in this lesson. Leave the parts about deep belief networks for later. At the end, ask: my models have three settings, not many. How much of the advantage remains?
+- **Why it matters:** it explains when a grid wastes tries, and it calls random search a natural baseline for smarter methods.
+- **Three words to know first:** a *trial* is one try with one combination of settings. The *validation error* is the error that the search looks at. A *Gaussian process* is the kind of surrogate that you used in this lesson.
+- **How to read it:** start with the abstract and write the two main claims in your own words. Then look for the picture of a grid beside random points, and compare it with our chart. At the end, ask: my model has only two settings. How much of the advantage remains?
 
 === exam | Tuning and model selection exam
 You have studied every part of this lesson. To finish the topic, pass both exams with **80% or more**.
@@ -918,23 +827,23 @@ You have three tries at each exam. If you do not pass in three tries, the exam l
 exam | topic
 
 === project | Mini project: a small, honest tuner
-An energy adviser has small tables about buildings and many kinds of models. She wants one tool that tunes any of them, reports an error that she can trust, and tells her when tuning was not worth it. Write it with NumPy and SciPy, without scikit-learn.
+An energy adviser has small tables about buildings and many kinds of models. She wants one tool that tunes any of them and reports an error that she can trust. Write it with NumPy and SciPy, without scikit-learn.
 
-**The learner.** Your tool works with any function `learn(X_train, y_train, X_new, settings)` that trains on the first two and returns one prediction for each row of `X_new`. The starter contains a finished one, `ridge`, with the setting `"alpha"`. It fills missing values with the training median, scales the columns and survives constant columns, and it learns all this from the training rows only. `X` is a 2-D array of numbers and `y` a 1-D array. Errors are RMSE, so lower is better.
+**The learner.** Your tool works with any function `learn(X_train, y_train, X_new, settings)` that trains on the first two and returns one prediction for each row of `X_new`. The starter contains a finished one, `ridge`, with the setting `"alpha"`. From the training rows only, it learns to fill missing values and to scale the columns, also constant ones. `X` is a 2-D array and `y` a 1-D array. Errors are RMSE.
 
-**The condition.** The tool is for numeric outcomes in rows that are independent of each other. A yes/no outcome needs another measure (lessons 4 and 14), and groups or time order need other folds (lesson 6).
+**The condition.** The tool is for numeric outcomes in independent rows. A yes/no outcome needs another measure (lessons 4 and 14), and groups or time order need other folds (lesson 6).
 
-1. `draw(space, n, seed)`: a list of n random dictionaries with one value for each name in `space`. The entry of a name is `("log", low, high)`, a log-uniform float between low and high; or `("int", low, high)`, a Python `int` with every whole number from low to high equally likely, **both ends included**; or `("choice", values)`, one element of the list, each equally likely. The same seed gives the same list, and another seed gives another one.
-2. `make_folds(n, k, seed)`: a NumPy array of n fold numbers from 0 to k − 1 in random order. The sizes of the folds differ by at most 1. The same seed gives the same folds.
+1. `draw(space, n, seed)`: a list of n random dictionaries with one value for each name in `space`. An entry is `("log", low, high)`, a log-uniform float between low and high; or `("int", low, high)`, a Python `int` from low to high, **both ends included**, all equally likely; or `("choice", values)`, one element of the list, each equally likely. The seed decides the draws.
+2. `make_folds(n, k, seed)`: a NumPy array of n fold numbers from 0 to k − 1 in random order. The sizes of the folds differ by at most 1. The seed decides the order.
 3. `fold_errors(learn, X, y, settings, folds)`: a list with the RMSE for fold 0, 1, 2 and so on. For each fold, call `learn` with the rows of the other folds. If `learn` stops with an error (any `Exception`), or if one of its predictions is not a finite number, the error of this fold is `float("inf")`. Do not round.
 4. `search(learn, X, y, candidates, folds)`: a list of tuples `(mean, settings)`, one for each candidate, sorted by the mean of its fold errors, lowest first. Candidates with equal means keep the order of `candidates`. Raise a `ValueError` if `y` contains a value that is not finite, if `y` has fewer than 3 different values, or if no candidate has a finite mean.
-5. `nested(learn, X, y, candidates, outer_k, inner_k, seed)`: a tuple `(tuned, base, chosen)` of three lists with one entry for each outer fold. The outer folds are `make_folds(len(y), outer_k, seed)`. For each outer fold, take the other rows, make inner folds with `make_folds(number of these rows, inner_k, seed)`, and run `search` on them. Fit the winner on all these rows. `tuned` gets its RMSE on the outer fold, `base` gets the RMSE of always predicting the mean `y` of these other rows, and `chosen` gets the winning settings.
+5. `nested(learn, X, y, candidates, outer_k, inner_k, seed)`: a tuple `(tuned, base, chosen)` of three lists with one entry for each outer fold. The outer folds are `make_folds(len(y), outer_k, seed)`. For each outer fold, take the other rows, make inner folds with `make_folds(number of these rows, inner_k, seed)`, run `search`, and fit the winner on all these rows. `tuned` gets its RMSE on the outer fold, `base` the RMSE of always predicting the mean `y` of these other rows, and `chosen` the winning settings.
 6. `verdict(tuned, base, n_train, n_test, margin=0)`: one sentence. Take the differences base − tuned, fold by fold, so that a positive number is a gain. Calculate their mean and the corrected 95% interval from this lesson. Use the first rule that is true:
    `"Do not use the model: an error of the tuned model is not a finite number."` if any value of `tuned` is not finite;
    `"Use the tuned model: ..."` if the low end of the interval is above `margin`;
    `"Do not use the tuned model: ..."` if the high end is below 0;
    otherwise `"Keep the baseline for now: ..."`.
-   In place of the three dots, write the numbers with 2 decimals, like this: `"Use the tuned model: it lowers the error by 3.10 (95% interval 2.05 to 4.15)."` The part after the colon is the same in the last three rules, also when the number is negative.
+   In place of the three dots, write the numbers with 2 decimals, like this: `"Use the tuned model: it lowers the error by 3.10 (95% interval 2.05 to 4.15)."` The part after the colon is the same in the last three rules, also for a negative number.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 
