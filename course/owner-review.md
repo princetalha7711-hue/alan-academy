@@ -56,6 +56,26 @@ All points marked MUST were fixed: the opening example of lesson 9, the factory 
 
 Next check of versions and links: 27 June 2027.
 
+## Machine Learning, Level 3 (lessons 11 to 15): council passed, owner has not reviewed yet
+28 December 2026. Votes: 9 yes, 1 "no, until one point is fixed" (testing specialist; the point is fixed). Average score 85 (Strong). Five agents took two roles each.
+
+| Role | Score |
+|---|---|
+| Beginner after lessons 1 to 10 | 83 |
+| Career changer | 81 |
+| Second-year student | 88 |
+| Reader whose first language is not English | 85 |
+| Professor | 88 |
+| Researcher | 81 |
+| Senior engineer | 87 |
+| Hiring manager | 80 |
+| Testing specialist | 86 |
+| Advanced student | 88 |
+
+All points marked MUST were fixed: rounding ties in the marking (all courses that use `qlib.py`), the boosting project that recommended itself over a better line, the fraud project that promised about three times the real gain, the letter G with two meanings, a wrong link between two formulas in lesson 11, a chart title in lesson 15, and the statement about trees against neural networks (now with its year and TabPFN, 2025).
+
+**Still open, in order:** stacking and AdaBoost are only named or missing; one closing task that joins tuning, threshold and calibration; `subsample` without an experiment; exam tasks that print their formula; one open decision in each project.
+
 ## Deep Learning, Section 1 (Modules 1 and 2): reviewed, council has not voted, owner has not reviewed yet
 27 December 2026. Two separate reviewers (agents, not people) checked all lessons, questions, pictures, projects and papers and repaired 37 problems. Details: `course/deep/section-1/module-1/review.md` and `module-2/review.md`.
 
