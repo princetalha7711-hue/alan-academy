@@ -83,7 +83,7 @@ def m_ice(rng):
     w, x = rng.choice(WHO); k = rng.randint(0, 2); d = rng.randint(6, 12); s = [rng.randint(15, 35) for _ in range(4)]
     D = [[d, d, -d, -d], [d, d, d, d], [0, 0, 0, 0]][k]; order = list(range(4)); rng.shuffle(order); D = [D[i] for i in order]
     t = f"{'':9} low {x}   high {x}\n" + "\n".join(f"{w} {i + 1:<4}   {a:6}   {a + b:6}" for i, (a, b) in enumerate(zip(s, D)))
-    o = [f"The average curve is flat, but {x} matters for each {w}", f"{x.capitalize()} moves each {w} by the same amount, so there is no sign of an interaction", f"The model does not react to {x} for these {w}s", f"The {w}s with a high level react most strongly to {x}"]
+    o = [f"The average curve is flat, but {x} matters for each {w}", f"{x.capitalize()} moves each {w} by the same amount and not by 0, so there is no sign of an interaction", f"The model does not react to {x} for these {w}s", f"The {w}s with a high level react most strongly to {x}"]
     return finish(rng, "m_ice", f"These are predictions for four {w}s at a low and a high value of “{x}”; all other columns stay the same. What do they show?", t, o[k], [v for i, v in enumerate(o) if i != k], "Look at the change in each row first, then at the mean of the changes.")
 @mcq_t("effect")
 def m_ale(rng):
@@ -148,7 +148,7 @@ def m_orders(rng):
 def m_read(rng):
     n, u = rng.choice([("debt", "chance of late payment"), ("age", "days in hospital"), ("load", "litres of fuel"), ("rain", "tonnes of harvest"), ("size", "rent in hundreds")]); s = rng.choice([.8, 1.2, 1.7, 2.3]) / (10 if "chance" in u else 1); bg = rng.choice(["all cases of last year", "1,000 random cases", "the approved cases", "the cases of the same town"]); o = rng.sample(["location", "weekday", "season", "type"], 2); up = rng.random() < .5; v = s if up else -s
     t = f"background: {bg}\n{n:10} {v:+.2f}\n{o[0]:10} {-s / 4:+.2f}\n{o[1]:10} {s / 8:+.2f}"
-    return finish(rng, "m_read", f"This is a Shapley explanation of one prediction ({u}). Which reading is correct?", t, f"Compared with the background, {n} moved this prediction {'up' if up else 'down'} most", [f"If {n} were 0, this prediction would {'fall' if up else 'rise'} by exactly {s:.2f}", f"{n.capitalize()} causes the {'rise' if up else 'fall'} in the real world", f"For every case, {n} moves the prediction {'up' if up else 'down'} by {s:.2f}" + alt(rng, .4, "", " against the background")], "A share belongs to one case, one model and one background. It is a mean over many comparisons, not the result of one change, and not a cause.")
+    return finish(rng, "m_read", f"This is a Shapley explanation of one prediction ({u}). Which reading is correct?", t, f"Compared with the background, {n} moved this prediction {'up' if up else 'down'} most", [f"If {n} were 0, this prediction would {'fall' if up else 'rise'} by exactly {s:.2f}", f"{n.capitalize()} causes the {'rise' if up else 'fall'} in the real world", f"For every case, {n} moves the prediction {'up' if up else 'down'} by {s:.2f}" + alt(rng, .2, "", " against the background, whatever its own value is")], "A share belongs to one case, one model and one background. It is a mean over many comparisons, not the result of one change, and not a cause.")
 @mcq_t("shapley")
 def m_swap(rng):
     n = rng.choice(["infection", "diabetes", "a garden", "a night shift", "a hill on the route", "a late payment"]); k = rng.randint(0, 1); d = rng.choice([3, 4, 5, 6]); b = rng.randint(3, 9)
@@ -193,7 +193,7 @@ def m_fault(rng):
 @mcq_t("local")
 def m_solve(rng):
     w = rng.choice([.03, .04, .05, .06]); n = rng.choice([("debt", "percentage points"), ("load", "tonnes"), ("pressure", "units")]); lim = rng.choice([.1, .2, .25, .3]); p = rng.choice([.4, .45, .5, .55, .6]); L = lambda v: math.log(v / (1 - v)); r = (L(p) - L(lim)) / w
-    return finish(rng, "m_solve", f"In a logistic regression, “{n[0]}” has the weight {w} for one unit. A case has the chance {p}. By how many {n[1]} must {n[0]} fall to bring the chance down to {lim}, if nothing else changes?", "import math\ndef log_odds(p): return math.log(p / (1 - p))", f1(r), near(rng, r, [(p - lim) / w, abs(L(lim)) / w, (p - lim) * 100], f1), f"The log odds must fall from {L(p):.2f} to {L(lim):.2f}. Divide the distance by the weight {w}.")
+    return finish(rng, "m_solve", f"In a logistic regression, “{n[0]}” has the weight {w} for one unit. A case has the chance {p}. By how many {n[1]} must {n[0]} fall to bring the chance down to {lim}, if nothing else changes?", "import math\ndef log_odds(p): return math.log(p / (1 - p))", f1(r), near(rng, r, [c for c in [(p - lim) / w, abs(L(lim)) / w, (p - lim) * 100] if abs(c - r) > 1], f1), f"The log odds must fall from {L(p):.2f} to {L(lim):.2f}. Divide the distance by the weight {w}.")
 
 # ---------------- multiple choice: limits ----------------
 @mcq_t("limits")
@@ -253,8 +253,8 @@ def k_reasons(rng):
 def k_need(rng):
     n = rng.randint(16, 26); y = [int(rng.random() < .4) for _ in range(n)]; y[0], y[1] = 0, 1; q = rng.choice([.05, .2]); L = [round(min(.95, max(.05, .5 + (v - .5) * .4 + rng.uniform(-.25, .25))), 2) for v in y]; B = [round(min(.97, max(.03, l + (v - .5) * q + rng.uniform(-.12, .12))), 2) for l, v in zip(L, y)]
     s = NP + f"y = np.array({y})   # real outcomes of new rows\nline = np.array({L})   # chances from a logistic regression\nbox = np.array({B})   # chances from a forest"
-    sol = "d = (line - y) ** 2 - (box - y) ** 2\ngain = round(d.mean(), 4)\nse = d.std(ddof=1) / np.sqrt(len(d))\nuse_box = bool(d.mean() > 2 * se)"
-    return ask("k_need", "Is the black box needed?", "Set `gain` to the Brier score of the line minus the Brier score of the box, rounded to 4. Set `use_box` to `True` if the unrounded gain is larger than two standard errors of the mean of the paired differences (standard deviation with `ddof=1`), otherwise to `False`.", s, "gain = \nuse_box = ", [("float(gain)", "gain is wrong."), ("bool(use_box)", "use_box is wrong.")], "Take the difference of the two squared errors for each row first.", sol)
+    sol = "d = (line - y) ** 2 - (box - y) ** 2\ngain = round(d.mean(), 4)\nraw = d.std(ddof=1) / np.sqrt(len(d))\nse = round(raw, 4)\nuse_box = bool(d.mean() > 2 * raw)"
+    return ask("k_need", "Is the black box needed?", "Set `gain` to the Brier score of the line minus the Brier score of the box, rounded to 4. Set `se` to the standard error of the mean of the paired differences (standard deviation with `ddof=1`), rounded to 4. Set `use_box` to `True` if the unrounded gain is larger than two unrounded standard errors, otherwise to `False`.", s, "gain = \nse = \nuse_box = ", [("float(gain)", "gain is wrong."), ("float(se)", "se is wrong."), ("bool(use_box)", "use_box is wrong.")], "Take the difference of the two squared errors for each row first.", sol)
 @code_t("ask")
 def k_fixparts(rng):
     while True:
@@ -268,7 +268,7 @@ def func(rng, d=2):
 def xs(rng, n, d=2): return [[rng.randint(0, 9) for _ in range(d)] for _ in range(n)]
 @code_t("effect")
 def k_pd(rng):
-    s = NP + func(rng) + f"\nX = np.array({xs(rng, rng.randint(6, 10))}, dtype=float)\ngrid = {sorted(rng.sample(range(10), 4))}"; j = rng.randint(0, 1)
+    s = NP + func(rng) + f"\nX = np.array({xs(rng, rng.randint(6, 10))}, dtype=float)\ngrid = {sorted(rng.sample(range(10), 4))}"; j = 0
     sol = f"curve = []\nfor v in grid:\n    Z = X.copy()\n    Z[:, {j}] = v\n    curve.append(round(f(Z).mean(), 3))"
     return ask("k_pd", "Partial dependence by hand", f"Set `curve` to the partial dependence of the box `f` on column {j}, one value for each value in `grid`, rounded to 3. The table `X` must not change.", s, "curve = ", [("[float(v) for v in curve]", "curve is wrong."), ("float(X.sum())", "the table X was changed.")], "Work on a copy of X for each grid value.", sol)
 @code_t("effect")
@@ -278,7 +278,7 @@ def k_ice(rng):
     return ask("k_ice", "Do single cases disagree?", f"For each row of `X`, change column {j} from `low` to `high` and keep the other column. Set `change` to the list of the changes of the prediction, rounded to 3. Set `opposite` to `True` if at least one row rises and at least one falls, otherwise `False`.", s, "change = \nopposite = ", [("[float(v) for v in change]", "change is wrong."), ("bool(opposite)", "opposite is wrong.")], "Make two copies of X, one with low and one with high.", sol)
 @code_t("effect")
 def k_ale(rng):
-    X = xs(rng, rng.randint(8, 12)); e = [0, rng.randint(2, 4), rng.randint(5, 7), 9]; X[0][0], X[1][0], X[2][0] = 1, e[1] + 1, 9; s = NP + func(rng) + f"\nX = np.array({X}, dtype=float)\nedges = {e}"
+    X = xs(rng, rng.randint(8, 12)); e = [0, rng.randint(2, 4), rng.randint(5, 7), 9]; X[0][0], X[1][0], X[2][0], X[3][0] = 1, e[1] + 1, 9, 0; s = NP + func(rng) + f"\nX = np.array({X}, dtype=float)\nedges = {e}"
     sol = "effect = [0.0]\nfor lo, hi in zip(edges, edges[1:]):\n    m = (X[:, 0] > lo) & (X[:, 0] <= hi)\n    if lo == edges[0]:\n        m |= X[:, 0] == lo\n    a, b = X[m].copy(), X[m].copy()\n    a[:, 0], b[:, 0] = lo, hi\n    effect.append(effect[-1] + (f(b) - f(a)).mean())\neffect = [round(v, 3) for v in effect]"
     return ask("k_ale", "Accumulated local effects", "Set `effect` to the accumulated local effect of column 0 at each edge in `edges`, rounded to 3. The first value is 0. A value equal to an edge belongs to the interval below it; the lowest edge belongs to the first interval. Round only at the end.", s, "effect = ", [("[float(v) for v in effect]", "effect is wrong.")], "For each interval: only its own rows, moved to both edges, mean difference. Then add up.", sol)
 @code_t("effect")
@@ -310,7 +310,7 @@ def k_fixshap(rng):
     return ask("k_fixshap", "Repair the Shapley function", "`share(j)` should return the Shapley value of column j, rounded to 3. But the three shares do not add up to the prediction for `x` minus the base value. `v` is correct. Find the fault in `share` and repair it.", s, bad, [("[float(share(j)) for j in range(3)]", "share is still wrong."), ("round(float(sum(share(j) for j in range(3))), 1)", "the shares must add up to v((0, 1, 2)) − v(()).")], "Count the orders: how large must the weights of all groups be together? Which groups are visited?", good)
 @code_t("local")
 def k_kernel(rng):
-    s = NP + f"x = np.array({[rng.randint(20, 60), rng.randint(1, 9)]}, dtype=float)\nsd = np.array({[rng.choice([5, 8, 10]), rng.choice([1, 2])]})\nZ = np.array({[[rng.randint(20, 60), rng.randint(1, 9)] for _ in range(rng.randint(5, 8))]}, dtype=float)   # neighbours"; w = rng.choice([1, 2, 3])
+    s = NP + f"x = np.array({[rng.randint(20, 60), rng.randint(1, 9)]}, dtype=float)\nsd = np.array({[rng.choice([5, 8, 10]), rng.choice([1, 2])]})\nZ = np.array({[[rng.randint(20, 60), rng.randint(1, 9)] for _ in range(rng.randint(5, 8))]}, dtype=float)   # neighbours"; w = rng.choice([2, 3])
     sol = f"d2 = (((Z - x) / sd) ** 2).sum(axis=1)\nweights = [round(v, 4) for v in np.exp(-d2 / {w} ** 2)]\nnearest = int(np.argmin(d2))"
     return ask("k_kernel", "Weights for the neighbours", f"Scale the columns with `sd`, and measure the Euclidean distance between each neighbour and `x`. Set `weights` to the LIME weights of this lesson for a width of {w}, rounded to 4, and `nearest` to the row number of the neighbour with the smallest distance (for ties, the first).", s, "weights = \nnearest = ", [("[float(v) for v in weights]", "weights is wrong."), ("int(nearest)", "nearest is wrong.")], "Divide the differences by sd before you square them. At a distance of one width, the weight is 0.37.", sol)
 @code_t("local")
@@ -333,7 +333,8 @@ def k_fixcf(rng):
         s = bank(rng) + "\npermitted = {0: [2.5, 3.0, 3.5, 4.0, 5.0, 6.0], 1: [40, 35, 30, 25, 20, 15, 10, 5, 0]}   # age is not permitted\nevery = {0: permitted[0], 1: permitted[1], 2: [45, 50, 55, 60, 70]}"
         good = "def smallest(x, options):\n    best = None\n    for j in options:\n        for v in options[j]:\n            z = x.copy()\n            z[j] = v\n            size = abs(v - x[j]) / sd[j]\n            if chance(z) <= limit and (best is None or size < best[0]):\n                best = (size, j, v)\n    return None if best is None else [best[1], best[2]]"
         bad = "def smallest(x, options):\n    best = None\n    for j in options:\n        for v in options[j]:\n            z = x\n            z[j] = v\n            size = abs(v - x[j])\n            if chance(z) <= limit and (best is None or size < best[0]):\n                best = (size, j, v)\n    return None if best is None else [best[1], best[2]]"
-        if ev(s, "bool(chance(x) > limit)") and ev(s + "\n" + good, "smallest(x, permitted)") is not None: break
+        r = ev(s + "\n" + good, "smallest(x, permitted)")
+        if ev(s, "bool(chance(x) > limit)") and r is not None and r != ev(s + "\n" + good.replace(" / sd[j]", ""), "smallest(x, permitted)"): break
     return ask("k_fixcf", "Repair the search for a counterfactual", "`smallest(x, options)` should return [column number, new value] for the one change that turns the refusal into a yes (chance not above `limit`) and is smallest in relation to the usual spread of its column, or `None`. The program changes one column at a time. Its answers are wrong. Find the faults and repair it.", s, bad, [("[float(v) for v in smallest(x.copy(), permitted)]", "smallest is still wrong."), ("(lambda t: [t.tolist(), smallest(t, permitted) and 0, t.tolist()][2])(x.copy())", "the case itself must not change."), ("smallest(x.copy(), {0: [x[0]]})", "with no change that helps, the answer is None.")], "Print x after the call. Then ask whether one unit of income and one unit of debt are equally large.", good)
 @code_t("limits")
 def k_switch(rng):

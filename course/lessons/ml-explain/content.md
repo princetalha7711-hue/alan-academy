@@ -124,16 +124,16 @@ print(f"gain of boosting over the line: {gain.mean():+.4f}, standard error "
       f"{gain.std(ddof=1) / np.sqrt(3000):.4f}")
 ```
 
-The line is better than the black box here, and its explanation is exact. (Our invented data really follows a line, so this is no surprise. Real data can go the other way.) Keep the simple model unless the black box wins by more than about two standard errors **and** the gain is worth the extra work.
+The line is better than the black box here, and its explanation is exact. (Our invented data follows a line. Real data can go the other way.) Keep the simple model unless the black box wins by more than about two standard errors **and** the gain is worth the extra work.
 
 !def Interpretable model | A model that is simple enough for a person to follow its whole calculation, such as a short rule, a linear model with few columns, or a small tree. Its explanation is the model itself.
 
-The researcher Cynthia Rudin goes further: for decisions with high stakes, use an interpretable model *instead of* explaining a black box (see the sources). Others accept a black box if it is clearly better and well tested.
+The researcher Cynthia Rudin goes further: for decisions with high stakes, use an interpretable model *instead of* explaining a black box (see the sources).
 
 ?check | A forest has a Brier score of 0.1010 and a line 0.1025. The standard error of the difference is 0.0012. The decisions go to customers with reasons. What do you choose? | The forest, because a lower score always wins | The forest, together with a letter that says that its reasons are exact | Neither, because the scores differ | The line, since the gain can be luck and its reasons are exact | 3 | The gain is 0.0015, about 1.3 standard errors. This is too little to give up an exact explanation.
 
 ---
-**The law can ask for reasons too.** In the European Union, Article 86 of the AI Act gives people a right to an explanation of the role of a high-risk AI system in certain decisions about them. The page that we opened in December 2026 names 2 August 2026 as the start. Dates and exceptions can change, so ask a lawyer.
+**The law can ask for reasons too.** In the European Union, Article 86 of the AI Act gives people a right to an explanation of the role of a high-risk AI system in certain decisions about them. The article names 2 August 2026 as its start. But Regulation (EU) 2026/1744, in force since 27 July 2026, moved the main duties for such systems to 2 December 2027. Ask a lawyer what this means for the right to an explanation.
 
 The next topics answer: how does the prediction move with a feature, how is one prediction divided, and what would turn a decision? *Which* features the score depends on is the question of permutation importance (lesson 11). "Feature" and "column" mean the same here.
 
@@ -510,7 +510,7 @@ shap.plots.waterfall(values[0])                    # one case: from the base to 
 shap.plots.beeswarm(values)                        # all cases: one dot for each case and feature
 ```
 
-For classifiers, check the unit of the shares: with many tree models it is log odds, not chances.
+For classifiers, check the unit: boosting models usually give log odds, scikit-learn forests give chances, with one set of shares for each class (choose one: `values[:, :, 1]`). For a pipeline, pass a function that returns the chance instead of `model`.
 
 ?check | The mean error of sampled Shapley values is 0.20 with 100 orders. How many orders bring it down to about 0.05? | 200 | 400 | 1,600 | 10,000 | 2 | The error must become 4 times smaller. It falls with the square root, so you need 4 × 4 = 16 times as many orders.
 
@@ -624,7 +624,7 @@ ax.set_xlabel("income in thousand euros a month", fontsize=10); ax.set_ylabel("d
 4. **More than one.** Offer two different ways if they exist.
 5. **Honest about time.** "Today's model would have approved" is not a promise. The model or the rules can change.
 
-It is also not a statement about causes. If a person hides debt, the model says yes, but the risk does not fall (Data Science lesson 17).
+It is also not a statement about causes. If a person hides debt, the model says yes, but the risk does not fall.
 
 !real Water company | A water company can tell its engineers: "This pipe is on the repair list because of its pressure. With 4 bar instead of 6 it would not be on the list." The age of the pipe would be no useful answer.
 
@@ -658,7 +658,7 @@ print(f"real risk of a lung patient at 70 without special care: {risk(70, 1, 0):
 
 The model says that lung disease *lowers* the risk. For the past this is correct, and every explanation will repeat it. But a hospital that sends lung patients home because of a "low risk" takes away the care that made the risk low.
 
-So write "the model uses", not "the risk is caused by". For causes you need an experiment or a causal analysis (Data Science lessons 14 and 17).
+So write "the model uses", not "the risk is caused by". For causes you need an experiment, in which chance decides who gets the treatment, or a causal analysis, which compares groups that are alike in everything else that matters.
 
 !real Hospital review | A hospital can show the effect curves of a new model to doctors before it is used. A curve that falls where they expect it to rise is a reason to look for a missing column, such as the treatment.
 
@@ -695,7 +695,7 @@ The five models predict nearly the same fuel use, but they tell different storie
 ---
 **An explanation can hide unfair use of a column.** Two ways to know:
 
-- **Stand-ins.** The model has no column "origin", so the report says "origin: not used". But the postcode can carry the same information (Data Science lesson 18). Test it: can you predict the sensitive column from the others? Compare decisions and errors between the groups.
+- **Stand-ins.** The model has no column "origin", so the report says "origin: not used". But the postcode can carry the same information. Test it: can you predict the origin from the other columns? Compare decisions and errors between the groups.
 - **A box that notices the test.** LIME and sampling methods ask about artificial rows. A dishonest model can recognise them and behave well only there. Slack and others showed in 2020 that this works against LIME and SHAP.
 
 ```python
@@ -793,7 +793,7 @@ ax.text(1.0, a[1] + .45, "largest shares first", color="#2F5BD3", fontsize=10, h
 | "Improve your profile." | "With a debt of 22% or less, and everything else the same, the answer of today's model would be yes." |
 | nothing about errors | "If a number is wrong, or if you want a person to check the decision, call us." |
 
-For a patient the order is the same: the result in plain words, one or two reasons, what can be done, how sure we are, and whom to ask. Use "of 100 patients like you, about 30" and not "p = 0.3017". Let a person from the target group read the text first.
+For a patient the order is the same: the result in plain words, one or two reasons, what can be done, how sure we are, and whom to ask. Use "of 100 patients like you, about 30" and not "p = 0.3017".
 
 ?check | Which sentence belongs in a letter to a patient? | “Your logit is 0.84 above the base value.” | “The model has an AUC of 0.81, so the result is right.” | “The main reason is your blood pressure. Of 100 people with similar values, about 12 become ill within ten years.” | “Your blood pressure will make you ill within ten years.” | 2 | It names a reason and an honest frequency in plain words. A chance is not a certainty, and technical units do not help a patient.
 
@@ -838,21 +838,22 @@ drill | limits
 ?write | 6. A model for hospital risk shows that patients with asthma have a lower predicted risk. The manager wants to give them less care. Explain what you answer, and which checks you would do. | The explanation describes the model, and the model describes past patients under past care. If asthma patients were treated faster or in a better ward, their results were good because of the care. Less care would remove the cause of the good results. I would ask doctors how these patients were treated, look for a missing treatment column, and compare patients with the same severity and different care. The question "what happens with less care?" is causal: it needs an experiment, if it is ethical, or a careful causal analysis.
 
 ---
-**Sources and further reading.** These pages were opened while this lesson was checked. All data in the lesson is invented.
+**Sources and further reading.** All data in the lesson is invented.
 
 - Christoph Molnar, *Interpretable Machine Learning*, third edition, chapter on Shapley values: definition, four rules, sampling, wrong readings. Free to read. [Open the chapter](https://christophm.github.io/interpretable-ml-book/shapley.html)
 - The same book, chapter on accumulated local effects: calculation, related features, limits. [Open the chapter](https://christophm.github.io/interpretable-ml-book/ale.html)
 - scikit-learn user guide, section 4.1, *Partial Dependence and Individual Conditional Expectation plots*: both curves, the independence assumption, hidden interactions. [Open the guide](https://scikit-learn.org/1.6/modules/partial_dependence.html)
-- Marco Tulio Ribeiro, Sameer Singh and Carlos Guestrin, *"Why Should I Trust You?": Explaining the Predictions of Any Classifier*, 2016: the LIME idea. Free to read on arXiv. [Open the paper](https://arxiv.org/abs/1602.04938)
+- Marco Tulio Ribeiro, Sameer Singh and Carlos Guestrin, *"Why Should I Trust You?": Explaining the Predictions of Any Classifier*, 2016: the LIME idea. [Open the paper](https://arxiv.org/abs/1602.04938)
 - Sandra Wachter, Brent Mittelstadt and Chris Russell, *Counterfactual Explanations without Opening the Black Box*, Harvard Journal of Law & Technology, 2018: smallest changes as explanations. Free to read on arXiv. [Open the paper](https://arxiv.org/abs/1711.00399)
-- Dylan Slack and others, *Fooling LIME and SHAP*, arXiv version of 2020: a biased model that hides from both methods. [Open the paper](https://arxiv.org/abs/1911.02508)
-- EU Artificial Intelligence Act, Article 86, on a website that shows the text of the law: the right to an explanation. [Open the article](https://artificialintelligenceact.eu/article/86/)
+- Dylan Slack and others, *Fooling LIME and SHAP*, 2020: a biased model that hides from both methods. [Open the paper](https://arxiv.org/abs/1911.02508)
+- EU Artificial Intelligence Act, Article 86: the right to an explanation. [Open the article](https://artificialintelligenceact.eu/article/86/)
+- CMS, *The EU's Digital Omnibus*, 2026: the new dates. [Open the page](https://cms.law/en/gbr/publication/the-eu-s-digital-omnibus-streamlined-ai-act-compliance-rules-are-now-in-force)
 
 **A paper to read next:** Cynthia Rudin, *Stop Explaining Black Box Machine Learning Models for High Stakes Decisions and Use Interpretable Models Instead*, Nature Machine Intelligence, 2019. The link goes to the author's version on arXiv, which is free to read. [Open the paper](https://arxiv.org/abs/1811.10154)
 
 - **Why it matters:** it questions the whole plan of this lesson. If a simple model is good enough, an explanation method is not needed.
 - **Three words first:** *black box* (a model that people cannot follow or may not see), *interpretable* (simple enough to follow completely), *high stakes* (a wrong decision harms a person seriously).
-- **How to read it:** read the abstract and write down your own opinion. Then look for one example from your field that supports the author, and one that does not.
+- **How to read it:** read the abstract and write down your own opinion. Then look for one example for and one against the author.
 
 === exam | Explaining models exam
 You have studied every part of this lesson. To finish the topic, pass both exams with **80% or more**.
@@ -879,13 +880,13 @@ A bank's black box predicts the chance of late payment. It refuses a loan when t
 5. `letter(names, x, parts, plan)`: a text for the customer. The reasons are the columns with a share of at least 0.01, largest share first (for equal shares, the lower column number first), at most two. Write numbers with the format `:g`. `plan` is the answer of rule 4. The text has two sentences with one space between them.
    First sentence: `"Main reasons: debt (48), income (2.1)."`, or `"No single reason stands out."` if there is none.
    Second sentence: `"Today's answer would be yes with: debt 21 instead of 48, income 3 instead of 2.1."` with the columns in rising order; `"No permitted change is enough."` for `None`; `"The loan is approved."` for `{}`. If the plan is `{}`, return only this sentence.
-6. `choose(y, p_box, p_simple)`: does the bank need the box? `y` holds the real outcomes (1 = late) of loans that no model has seen, `p_box` and `p_simple` the chances from the box and from a strong simple model, for example a logistic regression. Calculate both Brier scores and the baseline q × (1 − q), where q is the mean of `y`. The gain is the mean of the differences (squared error of the simple model − squared error of the box). Its standard error is the standard deviation of these differences (`ddof=1`) ÷ √n. If a value is missing in one of the three lists, raise a `ValueError`. Show scores with four decimals. The first rule that is true decides:
+6. `choose(y, p_box, p_simple)`: does the bank need the box? `y` holds the real outcomes (1 = late) of loans that no model has seen, `p_box` and `p_simple` the chances from the box and from a strong simple model, for example a logistic regression or a short rule. Calculate both Brier scores and the baseline q × (1 − q), where q is the mean of `y`. The gain is the mean of the differences (squared error of the simple model − squared error of the box). Its standard error is the standard deviation of these differences (`ddof=1`) ÷ √n. If a value is missing in one of the three lists, raise a `ValueError`. Show scores with four decimals. The first rule that is true decides:
    the gain is larger than two standard errors, and the box is below the baseline: `"Use the box with this kit: Brier 0.0900, simple model 0.1100, baseline 0.1300."`
-   the simple model is below the baseline: `"Keep the simple model: Brier 0.0950, box 0.0940, baseline 0.1300."`
+   the simple model is below the baseline by more than two standard errors (the same calculation, with the differences: squared error of q − squared error of the simple model): `"Keep the simple model: Brier 0.0950, box 0.0940, baseline 0.1300."`
    otherwise: `"Use neither model: box 0.1310, simple model 0.1320, baseline 0.1300."`
 
 **One decision is yours, and it is not tested.** Which rows do you use as the background for the letters: all applicants, only approved applicants, or applicants of a similar age? Choose one, and write two sentences with your reason. The box in the tests uses age: also ask whether that would be allowed in your country.
 
-Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong. A weak version: "The model is good and debt is important." A better one: "On 3,000 new loans the box is no better than a logistic regression (Brier 0.0961 and 0.0943). I recommend the simple model, with its exact reasons in each letter. If the customers change, this comparison must be repeated."
+Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong. For example: "On 3,000 new loans the box is no better than a logistic regression (Brier 0.0961 and 0.0943). I recommend the simple model, with its exact reasons in each letter. If the customers change, this comparison must be repeated."
 
 project | explainkit

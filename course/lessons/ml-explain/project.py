@@ -45,6 +45,8 @@ assert letter(_names, _x, [.2, 0, 0, 0, 0], {}) == 'The loan is approved.', 'let
 assert choose(_yn, _box(_N), _line(_X, _y, _N)) == 'Use the box with this kit: Brier 0.1052, simple model 0.1091, baseline 0.1270.', 'choose: the box wins clearly'
 assert choose(_ys, _box(_S, -4.2), _line(_R, _yr, _S)) == 'Keep the simple model: Brier 0.0506, box 0.0499, baseline 0.0535.', 'choose: late payment is rare and the gain is small'
 assert choose([0, 1, 0, 1], [.6, .4, .5, .5], [.7, .3, .5, .5]) == 'Use neither model: box 0.3050, simple model 0.3700, baseline 0.2500.', 'choose: both are worse than the baseline'
+_y0 = np.tile([0.0, 1.0], 10); _p0 = np.where(np.arange(20) < 13, .3 + .4 * _y0, .7 - .4 * _y0)
+assert choose(_y0, np.full(20, .5), _p0) == 'Use neither model: box 0.2500, simple model 0.2300, baseline 0.2500.', 'choose: 13 right answers of 20 can be luck: the simple model must beat the baseline by more than two standard errors'
 _a, _p = shares(_box, _X, _x)
 assert abs(_a + sum(_p) - _box(_x[None])[0]) < .001, "shares: base and shares must add up to the prediction"
 _G = np.array([[1, float("nan")], [2, 3]])
