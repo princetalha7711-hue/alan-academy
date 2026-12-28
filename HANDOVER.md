@@ -40,6 +40,7 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 | Version | What changed | Why |
 |---|---|---|
+| v57 (28 Dec) | **Finished courses are now shown as finished.** Home, Courses, the course page and Progress count, open and continue the full lessons of Python, Data Science, Machine Learning and Deep Learning (`whole()` in js/app.js: every lesson of the course in preview/courses.json is open). The old short lessons stay in their own tab; other tracks switch by themselves when their last lesson opens. | Talha looks at it. |
 | v56 (28 Dec) | **Machine Learning is complete: all 25 lessons are open.** New: forecasting, explaining models, Bayesian machine learning, theory and optimisation, capstone. Council passed with 84. | Apache Spark: plan in `course/plan_spark.md`; first the teaching version `minispark`, then lessons 1 to 4. |
 | v55 (28 Dec) | **Deep Learning is complete:** Module 10 projects and test, Section 5 test and papers. All 65 pages are open. | The design with Talha; then Data Science on his word. |
 | v54 (28 Dec) | **Machine Learning, lessons 16 to 20** (k-means, other clustering, maps, anomalies, recommenders): council passed with 84. 20 of 25 lessons are open. Drafts 21 to 24 are written, 25 is in work. | Lessons 21 to 25: review, council, release. Then Apache Spark. |
