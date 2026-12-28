@@ -19,11 +19,11 @@ Modules 3 to 10 use PyTorch, so their code is shown with real output and does no
 |---|---|---|
 | Python Foundations | 27 of 27 | Upgrade to the new standard (section 5) |
 | Data Science & Analysis | 22 of 22 | Upgrade to the new standard (section 5) |
-| **Machine Learning** | **20 of 25** | 21 to 25 are drafts |
+| **Machine Learning** | **25 of 25** | complete |
 | AI | new lessons not started | Next after Machine Learning (Talha's choice, 27 December) |
 | Deep Learning | new lessons not started | 24 lessons, plan in section 6 |
 | ML Engineering | 1 of 14 | Lesson 1 is thin (1,775 words, no charts): rewrite it too |
-| Apache Spark | new lessons not started | Last |
+| Apache Spark | plan written, first chat works on it now | `course/plan_spark.md` |
 
 Live version: **v47** (`alan-v47` in `sw.js`). Everything is on `main`.
 

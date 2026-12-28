@@ -101,6 +101,31 @@ All points marked MUST were fixed: rounding ties in the marking (all courses tha
 4. New topics to think about: collective anomalies and CUSUM (19), spectral clustering (17), a page on how large recommenders work now (20).
 5. The accident project assumes equal traffic unless `road` is weighted.
 
+## Machine Learning, Level 5 (lessons 21 to 25): council passed, owner has not reviewed yet
+28 December 2026. Votes: 8 yes, 2 "no, until fixed" (career changer for lesson 25, testing specialist; all their points are fixed, but the two roles did not vote again). Average score 84 (Strong). Five agents took two roles each. The council members are AI agents, not real people.
+
+| Role | Score |
+|---|---|
+| Beginner after lessons 1 to 20 | 80 |
+| Career changer | 77 |
+| Second-year student | 87 |
+| Reader whose first language is not English | 83 |
+| Professor | 87 |
+| Researcher | 84 |
+| Senior engineer | 88 |
+| Hiring manager | 83 |
+| Testing specialist | 84 |
+| Advanced student | 87 |
+
+**Fixed (all MUST items and more):** the laboratory report says what to do and what the risk is; a bootstrap that has seen few misses is too narrow; full-size forest and boosting; strange Shapley shares for related columns; GDPR and two EU judgments; eigenvalues; one meaning for "miss"; ten tasks that accepted a typical mistake.
+
+**Open, in order of value:**
+1. Missing topics for the whole course: additive models (GAM), models for counts and amounts (Poisson, Gamma), few labels, time to an event, learning to rank.
+2. Lesson 23: MCMC for many unknown numbers with R-hat. Lesson 21: quantile loss and series with many zeros. Lesson 24: Adam against SGD on a small network.
+3. Lesson 25: plan the number of samples before the test; fold away repeated loading lines; more than one right sentence in `m_weights`, `m_family`, `m_manager`.
+4. Lesson 21, project: an optional column for planned offers, so that a model can win.
+5. Summaries: add the adaptive range, the sd of a new case and the batch noise.
+
 ## Deep Learning, Section 1 (Modules 1 and 2): reviewed, council has not voted, owner has not reviewed yet
 27 December 2026. Two separate reviewers (agents, not people) checked all lessons, questions, pictures, projects and papers and repaired 37 problems. Details: `course/deep/section-1/module-1/review.md` and `module-2/review.md`.
 
