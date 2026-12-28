@@ -24,7 +24,7 @@ The strong model misses by 20.2 loaves a day, and the simple rule by 13.6. Look 
 
 There is no error in the code. The model has one weakness that matters here, and one small change removes it. You will find both in the second topic.
 
-Data Science lesson 13 taught the parts of a series, simple forecasts and backtests. This lesson turns a series into a **table** for the models of this course, and shows when the simple rule should stay. All data is invented.
+A **trend** is a slow change of the level. A **season** is a pattern that repeats, such as a week. The rule "same day last week" is called the **seasonal naive** forecast. This lesson turns a series into a **table** for the models of this course, and shows when the simple rule should stay. All data is invented.
 
 ?check | What does the result prove? | Boosting cannot be used for time series, because the order of the days is lost | The program has a leak | Last week's value is always the best forecast | A strong method can lose to a simple rule, so the rule must be in the comparison | 3 | One result does not condemn a method. But without the simple rule, nobody would have seen that 20.2 is poor.
 
@@ -232,7 +232,7 @@ print("B: only at weekends  ", *[f"{v:8.1f}" for v in compare(True)])
 
 Both models see the same columns. In shop A the line is as good. In shop B the line can only spread the offer over all days, and boosting is clearly better: 13.2 against 18.3. A new column "offer at the weekend" (lesson 5) would help the line too, but it needs your idea; boosting finds it alone.
 
-In the M5 competition of 2020, 5,507 teams forecast 42,840 sales series of Walmart. The winner averaged several LightGBM models and was 22.4% better than the best simple benchmark, a form of exponential smoothing. But only 7.5% of the teams beat this benchmark with their final entry. **Boosting can win, and most attempts did not.**
+In the M5 competition of 2020, 5,507 teams forecast 42,840 sales series of Walmart. The winner averaged several LightGBM models and was 22.4% better than the best simple benchmark, a form of exponential smoothing (an average in which recent days count more). But only 7.5% of the teams beat this benchmark with their final entry. **Boosting can win, and most attempts did not.**
 
 ?check | A line and boosting are equal on your backtest. A colleague knows that rain hurts sales only at the outdoor stands. What do you try first? | More trees | A longer test period, until boosting wins against the line | A column "rain at an outdoor stand" for the line | A higher learning rate | 2 | The effect depends on another column. A line needs this as its own column. Then compare again.
 
@@ -250,7 +250,7 @@ A chain has 60 shops, and a power company has a million meters. Must you train a
 
 A global model assumes that the **rule** is shared ("Saturday is 35% above the usual level"), not the values. It has many more rows, so it can learn with a short history. A local model can learn what is special about its shop, but it needs a long history.
 
-Here both are lines with the same five columns: four lags and the mean of the last week. We change only the length of the history. Errors are MASE values (Data Science lesson 13): below 1 is good.
+Here both are lines with the same five columns: four lags and the mean of the last week. We change only the length of the history. Errors are MASE values: the mean miss divided by the usual change from one week to the next. Lower is better; the last topic explains it.
 
 ```python
 import numpy as np
@@ -379,7 +379,7 @@ The right kind of shop gives the shape, and a few real days give the level.
 ---
 You can also use models that were **already trained** on very many other series, for example Chronos-2 (October 2025). You give them your history, and they answer without training. Such a **pretrained** model is a global model taken to the extreme.
 
-Are they better? A preprint of December 2026 by two authors from a company compared 17 methods on 1,000 weekly retail series, mostly fresh fruit and vegetables. Four weeks ahead, Chronos-2, one other pretrained model, one neural network and the classical ARIMA could not be told apart. Chronos-2 needed seconds for the 1,000 series and ARIMA almost an hour, without counting the original training. The last known value beat 6 of the 16 other methods. This is one study of one field.
+Are they better? A preprint of December 2026 by two authors from a company compared 17 methods on 1,000 weekly retail series, mostly fresh fruit and vegetables. Four weeks ahead, Chronos-2, one other pretrained model, one neural network and ARIMA, a classical model for one series, could not be told apart. Chronos-2 needed seconds for the 1,000 series and ARIMA almost an hour, without counting the original training. The last known value beat 6 of the 16 other methods. This is one study of one field.
 
 What stays true: put the new tool into **your own backtest**, next to last week's value.
 
@@ -519,7 +519,7 @@ The first line, 12.2, needs a perfect weather forecast. In use the same model mi
 drill | steps
 
 === trust | A forecast you can plan with
-Data Science lesson 13 introduced the rolling backtest. With a learning model, three points are new.
+A **rolling backtest** repeats the real situation: stand at a past date, forecast the next days, compare, move on, and repeat. With a learning model, three points matter.
 
 - **Train again at each step**, only with targets that were known at that time. For a horizon of 7 days, the last training row has its target at the origin, not after it.
 - **Split by date, not by row.** In a table with many shops, all rows of the same dates go to the same side. Otherwise shop A's Friday teaches the model about shop B's Friday.
@@ -737,13 +737,15 @@ A chain of shops orders on Sunday evening for the next seven days. Its present r
 1. `table(Y, start)`: a tuple `(X, level)`. `level` has one value for each shop: the mean of the 28 days before `start`, but at least 1. `X` has the shape (shops, 7, 4). For each shop and each forecast day, the four columns are: the number 1; the value of the same weekday last week; the mean of the last four same weekdays; the mean of the last 7 days before `start`. The last three are divided by the level of the shop.
 2. `fit(Y, starts)`: the four weights of a least-squares line, as an array. Use the tables of all weeks in `starts`, and as targets the real sales of these weeks divided by `level`. In each week, use only the active shops. The column of ones is the intercept, so add no other. Raise a `ValueError` if `starts` is empty, if a start is below 28, if a week goes past the last column of `Y`, or if there is no active shop in any week.
 3. `forecast(Y, weights, start)`: an array (shops, 7) of forecasts in units of sales. Values below 0 become 0.
-4. `backtest(raw, starts)`: a dictionary with the keys `"last week"`, `"four weeks"` (the mean of the last four same weekdays) and `"model"`, in this order. Each value is a list with one error for each test week in `starts`. Clean the data first. For a test week at `start`, train on the weeks `start - 7`, `start - 14` and so on, down to 28. The error of a shop is its mean absolute miss on the days of the test week that were **recorded** in `raw`, divided by its scale. The scale is the mean absolute change to 7 days before, over all cleaned days before `start`. The error of the week is the mean over the shops. Leave out shops with scale 0, shops that are not active, and shops without a recorded day in this week. If no shop is left, raise a `ValueError`; `fit` already raises one if there is no training week.
+4. `backtest(raw, starts)`: a dictionary with the keys `"last week"`, `"four weeks"` (the mean of the last four same weekdays), `"month"` (the mean of the 28 days before `start`, for all seven days), `"moved"` (four weeks × the mean of the last 7 days ÷ `level`) and `"model"`, in this order. Each value is a list with one error for each test week in `starts`. Clean the data first. For a test week at `start`, train on the weeks `start - 7`, `start - 14` and so on, down to 28. The error of a shop is its mean absolute miss on the days of the test week that were **recorded** in `raw`, divided by its scale. The scale is the mean absolute change to 7 days before, over all cleaned days before `start`. The error of the week is the mean over the shops. Leave out shops with scale 0, shops that are not active, and shops without a recorded day in this week. If no shop is left, raise a `ValueError`; `fit` already raises one if there is no training week.
 5. `margin(misses, promise=0.8)`: the margin of a conformal range, as a float. Ignore the signs and any `np.nan`. If there are too few misses for the promise, return `float("inf")`.
-6. `verdict(errors, min_gain=0.05)`: one sentence about the dictionary from rule 4. First choose the simple rule with the lower mean error (`"last week"` if they are equal). If its mean is 0, return `"Keep the simple rule: it makes no errors."` Otherwise calculate change = mean error of the model ÷ mean error of the rule − 1, and count the weeks in which the model is strictly better than this rule. The sentence starts with:
+6. `verdict(errors, min_gain=0.05)`: one sentence about the dictionary from rule 4. The dictionary may hold any number of simple rules besides `"model"`. First choose the simple rule with the lowest mean error (the first one in the dictionary if some are equal). If its mean is 0, return `"Keep the simple rule: it makes no errors."` Otherwise calculate change = mean error of the model ÷ mean error of the rule − 1, and count the weeks in which the model is strictly better than this rule. The sentence starts with:
    `"Use the model"` if the change is −`min_gain` or lower **and** the model is better in at least three quarters of the weeks;
    `"Do not use the model"` if the change is above 0;
    `"Keep the simple rule"` in all other cases.
    Then it goes on like this, with the change in percent, its sign and one decimal: `"Use the model: the error of the model differs by -8.8% from the rule 'four weeks', and it is better in 3 of 4 weeks."`
+
+**Why four rules?** In our invented chains, the model beats `"last week"` by about 20%. Against the best of the four rules it wins by 1% to 4%, so the honest answer is usually "Keep the simple rule". Its four columns hold nothing that the rules do not know. A model earns its place with new information, such as offers, holidays or the weather.
 
 **Your decision.** How large must `min_gain` be, and how many test weeks do you want, before a real chain should change its rule? Choose both and give your reason in two sentences: think of the work to run a model and of the cost of a wrong order. No test checks this.
 

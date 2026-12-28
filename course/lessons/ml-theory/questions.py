@@ -197,7 +197,7 @@ def m_first(rng):
     return finish(rng, "m_first", f"A weight is {w0}, and its first slope is {g:g}. Adam uses the rate {rate:g}, with the usual settings. What is the weight after the first step (tiny is ignored)?", "", r, w, f"After the correction, the first step is the rate times the sign of the slope: {w0} − ({s * rate:g}) = {v:.6g}.")
 @mcq_t("adam")
 def m_fairavg(rng):
-    g1, g2 = rng.choice([-6, -4, 2, 4, 6, 8]), rng.choice([-5, -3, 1, 3, 5, 7, 10]); a = .9 * .1 * g1 + .1 * g2; v = a / .19; r, w = near(rng, v, [a, (g1 + g2) / 2 + .05, .9 * g1 + .1 * g2, a / .1, .1 * g1 + .9 * g2, .9 * g1 + g2, -v], "{:.3g}")
+    g1, g2 = rng.choice([-6, -4, 2, 4, 6, 8]), rng.choice([-5, -3, 1, 3, 5, 7, 10]); a = .9 * .1 * g1 + .1 * g2; v = a / .19; r, w = near(rng, v, [a, a / .81, .9 * g1 + .1 * g2, a / .1, .1 * g1 + .9 * g2, .9 * g1 + g2, -v], "{:.3g}")
     return finish(rng, "m_fairavg", f"Adam's average slope starts at 0, with beta1 = 0.9. The first two slopes are {g1} and {g2}. What is the average after two steps, **after** the correction of the start?", "", r, w, f"a = 0.9 × {.1 * g1:.2g} + 0.1 × {g2} = {a:.3g}. Divided by 1 − 0.9² = 0.19 it is {v:.3g}.")
 @mcq_t("adam")
 def m_choose(rng):

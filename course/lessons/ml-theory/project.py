@@ -51,9 +51,10 @@ assert verdict(_z, 0.01).startswith("Switch to momentum"), "a narrow valley from
 
 _i = float("inf"); _k = (None, [0.5, 0.5, 0.5])
 assert verdict({"plain": (1, [0.45, 0.46, 0.44]), "momentum": (1, [0.43, 0.43, 0.43]), "adam": (1, [0.41, 0.42, 0.4]), "constant": _k}, 0.01) == "Switch to adam: loss 0.410 on new rows, against 0.450 for plain descent.", "a clear gain for each seed"
-assert verdict({"plain": (1, [0.45, 0.46, 0.44]), "adam": (1, [0.41, 0.42, 0.4]), "constant": _k}, 0.05) == "Keep plain descent: loss 0.450 on new rows, against 0.410 for adam.", "the gain must be more than the margin"
+assert verdict({"plain": (1, [0.45, 0.46, 0.44]), "adam": (1, [0.41, 0.42, 0.4]), "constant": _k}, 0.045) == "Keep plain descent: loss 0.450 on new rows, against 0.410 for adam.", "the gain must be more than the margin"
 assert verdict({"plain": (1, [0.45, 0.5, 0.4]), "adam": (1, [0.41, 0.41, 0.41]), "constant": _k}, 0.01).startswith("Keep plain descent"), "the rival must win for each of the three seeds"
 assert verdict({"plain": (1, [0.6, 0.6, 0.6]), "adam": (1, [0.55, 0.55, 0.55]), "constant": _k}, 0.01) == "Keep the constant: loss 0.500 on new rows, against 0.600 for plain descent.", "no method beats the constant"
+assert verdict({"plain": (1, [0.495, 0.495, 0.495]), "adam": (1, [0.496, 0.496, 0.496]), "constant": _k}, 0.01).startswith("Keep the constant") and verdict({"plain": (1, [0.6, 0.6, 0.6]), "adam": (1, [0.495, 0.495, 0.495]), "constant": _k}, 0.01).startswith("Keep the constant"), "beating the constant by less than the margin is not enough"
 assert verdict({"plain": (1, [0.4, 0.4, 0.4]), "adam": (1, [_i, 0.3, 0.3]), "constant": _k}, 0.01).startswith("Keep plain descent"), "a rival that explodes once is not better"
 '''
 STARTER = r'''import numpy as np

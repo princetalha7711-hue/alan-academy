@@ -28,9 +28,12 @@ assert np.shape(_w) == (4,) and np.allclose(forecast(_Y, _w, 203), _ref(_Y, rang
 assert np.allclose(forecast(_Y, np.array([-9.0, 0, 0, 0]), 203), 0), "no forecast below 0"
 
 _S = list(range(126, 210, 7)); _e = backtest(_Y, _S)
-assert list(_e) == ["last week", "four weeks", "model"] and all(len(v) == 12 for v in _e.values()), "three lists with one error for each week"
+assert list(_e) == ["last week", "four weeks", "month", "moved", "model"] and all(len(v) == 12 for v in _e.values()), "five lists with one error for each week"
 _sc = np.abs(_Y[:, 7:140] - _Y[:, :133]).mean(1)
 assert np.isclose(_e["last week"][2], np.mean(np.abs(_Y[:, 140:147] - _Y[:, 133:140]).mean(1) / _sc)), "MASE: the scale comes from the days before the test week"
+_m4 = _Y[:, 112:140].reshape(25, 4, 7).mean(1); _lv = np.maximum(_Y[:, 112:140].mean(1), 1)[:, None]
+assert np.isclose(_e["month"][2], np.mean(np.abs(_Y[:, 140:147] - _Y[:, 112:140].mean(1)[:, None]).mean(1) / _sc)), "month: the mean of the last 28 days, the same for all seven days"
+assert np.isclose(_e["moved"][2], np.mean(np.abs(_Y[:, 140:147] - _m4 * _Y[:, 133:140].mean(1)[:, None] / _lv).mean(1) / _sc)), "moved: four weeks x mean of the last 7 days / level"
 assert np.isclose(_e["model"][2], np.mean(np.abs(_Y[:, 140:147] - _ref(_Y, range(28, 134, 7), 140)).mean(1) / _sc)), "train on all full weeks before the test week, and only on these"
 _Z = _Y.copy(); _Z[:, 147:] = 1
 assert np.allclose(backtest(_Z, [140])["model"], _e["model"][2]), "days after the test week must not matter"
@@ -44,7 +47,8 @@ assert _raises(backtest, np.full((2, 70), 3.0), [49]) and _raises(backtest, _Y, 
 assert margin([3, -8, 2, 20, 5, 11, -3, 6, 9]) == 11 and margin([1, 2, 3]) == float("inf"), "conformal position (n + 1) x promise, rounded up; too few misses give inf"
 assert margin([3, -8, np.nan, 2, 20, 5, 11, -3, 6, 9], 0.5) == 6 and margin(range(1, 100), 0.9) == 90, "sign and missing values do not count"
 
-assert verdict(_e).startswith("Use the model"), "levels that move: the model must beat both rules here"
+assert not verdict(_e).startswith("Use") and "rule 'moved'" in verdict(_e), "levels that move: the model beats last week clearly, but not the strongest simple rule"
+assert verdict({k: _e[k] for k in ("last week", "four weeks", "model")}).startswith("Use the model"), "compare with every rule in the dictionary, and only with these"
 _f = backtest(_shops(25, 210, 0, 9), _S); assert not verdict(_f).startswith("Use"), "a fixed level: the simple rule is good enough"
 _q = {"last week": [1, 1, 1, 1], "four weeks": [.8, .8, .8, .8], "model": [.7, .7, .7, .82]}
 assert verdict(_q) == "Use the model: the error of the model differs by -8.8% from the rule 'four weeks', and it is better in 3 of 4 weeks.", "compare with the better rule"

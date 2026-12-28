@@ -574,14 +574,14 @@ print("mean loss if you stay and it was wrong:  ", round(np.maximum(gain, 0).mea
 
 !def Expected loss | The average loss of an action over the posterior distribution of the unknown quantities. The Bayesian choice is the action with the lowest one.
 
-A perfect answer to "does it pay?" would save only these 2,600 euros on average. So a longer test should not cost more (Data Science lesson 21).
+A perfect answer to "does it pay?" would save only these 2,600 euros on average. So a longer test should not cost more.
 
 The sentence for the manager: *"On the data so far, the new letter pays for itself with a chance of 83%. We expect to gain about 22,600 euros in the first year. There is a 5% risk of losing more than 19,500 euros."*
 
 ?check | A new checkout page is better with a chance of 70%. If it is better, the shop gains 1,000 euros. If it is worse, the shop loses 4,000 euros. Which action has the lower expected loss? | Change, because 70% is more than 50% | Stay with the old page | Both are equal | It cannot be decided below 95% | 1 | Changing loses 0.3 × 4,000 = 1,200 on average, and staying 0.7 × 1,000 = 700.
 
 ---
-What if you can act and learn at the same time? A shop has three offers for its home page. Data Science lesson 20 introduced **Thompson sampling**: draw one value from the posterior of each option, take the option with the highest draw, add the result to its posterior, and repeat.
+What if you can act and learn at the same time? A shop has three offers for its home page. **Thompson sampling** does this: draw one value from the posterior of each option, take the option with the highest draw, add the result to its posterior, and repeat.
 
 Why does it work? Each option is chosen with the probability that it is the best one. Unsure options get chances, clear losers do not. We let 300 invented shops have 1,000 visitors each. "Lost sales" compares with a shop that always shows the best offer.
 
@@ -678,7 +678,7 @@ Neighbouring draws are similar, so 9,000 draws are worth fewer independent ones:
 | a smooth curve, few rows | Gaussian process |
 | many unknown numbers, groups in groups | MCMC with a tool, minutes to hours |
 
-For real work use a tool: **PyMC** (Python) or **Stan** (its own language). Their walk, NUTS, follows the slope of the score and needs fewer steps. **ArviZ** draws the checks, and **Bambi** writes common models in one line. In December 2026 the PyMC home page shows version 6.3.2, and the Stan manual version 2.40. Use them on your own computer.
+For real work use a tool: **PyMC** (Python) or **Stan** (its own language). Their walk, NUTS, follows the slope of the score and needs fewer steps. **ArviZ** draws the checks, and **Bambi** writes common models in one line.  Use them on your own computer.
 
 **When is it not worth it?** With much data and no need for a range, the classic estimate is almost equal. Then keep it.
 
@@ -771,7 +771,9 @@ Which wards of a hospital group need a visit by a quality team? Write a helper t
    `"Keep the own share: error 0.0350 against 0.0349 for the borrowed estimates."`
    Name the rival, and give both errors with 4 decimals.
 
-**Your own decision.** `limit` and `margin` are not given by any formula. Choose both for your table **before** you open the new year, and write one sentence with the reason for each. In 300 invented tables of 25 wards with equal real rates, the helper recommended borrowing in 39% with a margin of 0, in 9% with 0.02 and in 1% with 0.05. But a large margin also overlooks useful gains.
+**Your own decision.** `limit` and `margin` are not given by any formula. Choose both for your table **before** you open the new year, and write one sentence with the reason for each. In our 300 invented tables of 25 wards with equal real rates (yours may differ), the helper recommended borrowing in 39% with a margin of 0, in 9% with 0.02 and in 1% with 0.05. But a large margin also overlooks useful gains.
+
+Read rules 4 and 6 together. If the report keeps the overall share, the wards show no useful difference, so do not choose visits by this list. In our test with equal real rates, the list still named a ward in 25% of such tables.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

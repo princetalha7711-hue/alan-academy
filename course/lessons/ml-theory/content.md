@@ -242,7 +242,7 @@ ax[0].set_xlabel("blue = yes, white = no", fontsize=9.5); fig.tight_layout()
 The triangle gives all 8 patterns, so D is at least 3. Four points always fail:
 
 - **A four-sided figure.** Give the ends of one diagonal "yes" and the other two "no". The diagonals cross, and the crossing point cannot lie on both sides of a line.
-- **One point inside the triangle of the others, or on its edge.** It cannot be "yes" alone: the side of a line that holds all three corners also holds everything between them.
+- **One point inside the triangle of the others, on its edge, or all four on one line.** A point between others cannot be "yes" alone: the side of a line that holds all three corners also holds everything between them.
 
 So lines in the plane have D = 3. With d columns, a linear rule has **D = d + 1**: one for each weight and one for the bias.
 
@@ -358,9 +358,9 @@ The first two are convex. A random test cannot prove this, but one failure dispr
 ---
 A quicker test uses the **curvature**: how fast the slope itself changes. For one weight it is the second derivative.
 
-The loss is convex if the curvature is never negative. With several weights, the curvatures form a square table, the **Hessian matrix** H. Its **eigenvalues** are the curvatures along special directions (in Data Science lesson 9 they were the spreads), and none of them may be negative anywhere.
+The loss is convex if the curvature is never negative. With several weights, the curvatures form a square table, the **Hessian matrix** H. For some special directions, H only stretches: H @ v = λ × v. Each such factor λ is an **eigenvalue**, and here it is the curvature along the direction v. NumPy's `eigvalsh` calculates them. None may be negative anywhere.
 
-For the squared loss, H = 2 × Xᵀ @ X ÷ n. It never has a negative eigenvalue. A ridge penalty alpha × w² adds 2 × alpha to every eigenvalue.
+For the squared loss, H = 2 × Xᵀ @ X ÷ n. It never has a negative eigenvalue. A penalty alpha × w² for every weight, added to this mean loss, adds 2 × alpha to every eigenvalue.
 
 Neural networks and k-means (lesson 16) are not convex. There the **starting point** decides which valley is found:
 
@@ -625,7 +625,7 @@ Why divide by √s? s holds squares, so √s has the size of a typical slope. Af
 
 Take a slope that is always 4. With AdaGrad, s is 16, 32, 48, ..., and the steps are rate × 1, rate × 0.71, rate × 0.58: step t has the length rate ÷ √t. In a long training this can become too short.
 
-RMSProp forgets old slopes. With beta2 = 0.9, s moves towards 16, and the step stays near the rate.
+RMSProp forgets old slopes. With beta2 = 0.9, s starts at 1.6 and moves towards 16. So the first step is 3.2 × rate, and later steps come close to the rate. Adam corrects this start.
 
 ---
 **Adam** (Diederik Kingma and Jimmy Ba, 2014) keeps two memories for each weight: the average slope `a`, as in momentum, and the average squared slope `s`, as in RMSProp. The paper calls them m and v.
@@ -738,7 +738,7 @@ print("B: 30 rare yes/no columns"); study(rare, rng.normal(0, 3, 30))
 ```
 
 - **The same rate for all is not a fair test.** At 0.01, Adam looks five times better than plain SGD on A. After equal tuning, plain SGD is the best of the three, and all lie within 0.002 of the lowest loss.
-- **On table B, Adam wins.** A rare column has a slope of 0 in most batches. Plain SGD hardly moves such a weight; Adam gives it longer steps. But with **scaled** columns (not shown), tuned plain SGD ended at 0.6, like Adam. So Adam had solved a scaling problem. Scaling is simpler, but it fills a large table of zeros.
+- **On table B, Adam wins.** A rare column has a slope of 0 in most batches. Plain SGD hardly moves such a weight; Adam gives it longer steps. But with **scaled** columns (not shown), tuned plain SGD ended at 0.6, like Adam. So Adam had solved a scaling problem.
 - **L-BFGS needs no tuning.** It used 21 passes; the others used 5 passes for each of ten rates.
 
 | Situation | First choice |
@@ -754,7 +754,7 @@ A sentence for the manager: "After equal tuning the new optimiser changes the lo
 
 !real Hospitals and suppliers | If a supplier praises a new training method, a hospital can ask: did the old one get the same number of tries, with how many seeds, and is the gain visible on new patients?
 
-!warn A lower training loss is not the goal | It shows only that the optimiser did its job. The decision needs the loss on new rows.
+!warn A lower training loss is not the goal | The decision needs the loss on new rows.
 
 ?check | A report says: "Our optimiser is better than SGD. We tried 60 rates for ours and used the standard rate for SGD." What is the main weakness? | 60 rates are too few for a modern optimiser | SGD should always have a larger batch | The two methods did not get the same tuning | The report should show the accuracy instead of the loss, which is easier to read | 2 | The standard rate can be far from the best one, as in our tables.
 
@@ -802,7 +802,7 @@ drill | adam
 
 - Tengyu Ma and Andrew Ng, *CS229 Lecture Notes*, Stanford University, 2026, chapter 8: double descent, finite and infinite families, shattering and VC dimension. [Open the notes](https://cs229.stanford.edu/main_notes.pdf)
 - Stephen Boyd and Lieven Vandenberghe, *Convex Optimization*, Cambridge University Press. Free to read; the textbook for the topic `convex`. [Open the book's page](https://web.stanford.edu/~boyd/cvxbook/)
-- Gabriel Goh, *Why Momentum Really Works*, Distill, 2017: the limits of the rate, the condition number and √κ, with interactive pictures. [Open the article](https://distill.pub/2017/momentum/)
+- Gabriel Goh, *Why Momentum Really Works*, Distill, 2017: the limits of the rate, the condition number and √κ. [Open the article](https://distill.pub/2017/momentum/)
 - scikit-learn developers, *Neural network models (supervised)*, user guide 1.6: when to use L-BFGS, Adam or SGD. [Open the guide](https://scikit-learn.org/1.6/modules/neural_networks_supervised.html)
 - Ilya Loshchilov and Frank Hutter, *Decoupled Weight Decay Regularization*, ICLR 2019: the reason for AdamW. Free to read. [Open the paper](https://arxiv.org/abs/1711.05101)
 - Robin M. Schmidt, Frank Schneider and Philipp Hennig, *Descending through a Crowded Valley*, 2020, revised in 2021: fifteen optimisers compared. Free to read. [Open the paper](https://arxiv.org/abs/2007.01547)
@@ -837,8 +837,8 @@ A hospital group trains many small models. Somebody proposes to switch from plai
 
 The first true rule decides:
 
-- If the mean of the rival is below the constant's, below the plain one by **more than** `margin`, and the rival is better than plain for each of the three seeds: `"Switch to adam: loss 0.412 on new rows, against 0.455 for plain descent."`
-- If the mean of plain is below the constant's: `"Keep plain descent: loss 0.455 on new rows, against 0.450 for adam."`
+- If the mean of the rival is below the constant's **and** below the plain one, each time by **more than** `margin`, and the rival is better than plain for each of the three seeds: `"Switch to adam: loss 0.412 on new rows, against 0.455 for plain descent."`
+- If the mean of plain is below the constant's by more than `margin`: `"Keep plain descent: loss 0.455 on new rows, against 0.450 for adam."`
 - Otherwise: `"Keep the constant: loss 0.500 on new rows, against 0.510 for plain descent."`
 
 Write the rival's name and the means with 3 decimals.
