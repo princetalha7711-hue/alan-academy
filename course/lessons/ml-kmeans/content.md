@@ -781,7 +781,7 @@ A chain wants to divide its shops into a few groups for planning. The manager wi
    `"Look at the smallest group first: it holds only 0.8% of the shops."` if `smallest` is below 0.05 (one decimal);
    otherwise `"Worth testing in practice: 0.60, and data without groups reaches 0.38."`
 
-Even the last sentence is not a proof: other shapes, such as a long tail that the logarithm does not repair, can also beat the clouds.
+Even the last sentence is not a proof. The clouds are bell-shaped, so other shapes beat them too. In our test, columns that are spread evenly, and columns with only a few different whole numbers, got "Worth testing" in most tables without any groups. Look at a histogram of each column first, and leave out columns with only a few different values. One comparison proves little.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

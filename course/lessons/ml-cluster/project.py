@@ -33,6 +33,13 @@ assert report(_town(40, 0, 85, 2)) == "1 place stands out with 40 of 125 acciden
 assert report(_town(0, 0, 150, 3)) == "No place stands out: the largest group has 0 accidents, and random points gave up to 5", "report: accidents without any pattern"
 assert report(_T, 150, 3) == "No place stands out: the largest group has 63 accidents, and random points gave up to 146", "report: with a radius that is too large, chance gives larger groups"
 assert report(pd.DataFrame({"lat": [1.0] * 9, "lon": [2.0] * 9})) == "No place stands out: the largest group has 9 accidents, and random points gave up to 9", "report: all accidents in one position"
+def _roads(n, hot, seed):
+    r = np.random.default_rng(seed); t, k = r.uniform(-4000, 4000, n), r.integers(0, 3, n); M = np.column_stack([np.where(k == 1, 200, t), np.where(k == 0, 0, np.where(k == 1, t, t / 2))]) + r.normal(0, 3, (n, 2))
+    return np.vstack([M, r.normal([900, 0], 12, (hot, 2))])
+def _deg(M): return pd.DataFrame({"lat": 60.17 + M[:, 1] / 111320, "lon": 24.94 + M[:, 0] / 111320 / np.cos(np.radians(60.17))})
+_R = _roads(5000, 0, 9)
+assert not report(_deg(_roads(300, 0, 1))).startswith("No place") and report(_deg(_roads(300, 0, 1)), road=_R).startswith("No place stands out"), "road: accidents spread evenly along roads are not a dangerous place"
+assert report(_deg(_roads(300, 45, 1)), road=_R).startswith("1 place stands out"), "road: a real place with 45 accidents is still found"
 assert _T.equals(_D) and _g.equals(_c), "the inputs must not change"
 '''
 STARTER = r'''import numpy as np
@@ -50,9 +57,9 @@ def dbscan(P, eps, min_samples):
 def places(df, labels):
     pass
 
-def random_sizes(P, eps, min_samples, runs=20, seed=0):
+def random_sizes(P, eps, min_samples, runs=20, seed=0, road=None):
     pass
 
-def report(df, eps=50, min_samples=5, runs=20, seed=0):
+def report(df, eps=50, min_samples=5, runs=20, seed=0, road=None):
     pass
 '''

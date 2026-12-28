@@ -64,7 +64,7 @@ def m_cut(rng):
 def m_jump(rng):
     w = rng.choice(WHO); mid = rng.randint(6, 14); hi = mid + rng.randint(5, 9); good = rng.random() < .5; v = hi + rng.randint(9, 20) if good else mid + rng.randint(-2, 2); k = rng.randint(2, 5)
     O = ["The groups are clearer than in random points", "This jump is no evidence for groups"]
-    return finish(rng, "m_jump", f"You build a Ward tree of {rng.choice([80, 120, 200])} {w}. What can you say?", f"largest jump of the tree:          {v}   (cut into {k} groups)\n200 trees of random points:\n   middle value                    {mid}\n   highest value                   {hi}", O[0] if good else O[1], [O[1] if good else O[0], f"{k} natural kinds of {w} are proven", "The tree must have a mistake"], "Compare the jump with the jumps that chance alone gives. Even a clear result is not a proof.")
+    return finish(rng, "m_jump", f"You build a Ward tree of {rng.choice([80, 120, 200])} {w}. What can you say?", f"largest jump of the tree:          {v}   (cut into {k} groups)\n200 trees of random points:\n   middle value                    {mid}\n   highest value                   {hi}", O[0] if good else O[1], [O[1] if good else O[0], f"{k} natural kinds of {w} are proven", "The tree must have a mistake, as random points give jumps too"], "Compare the jump with the jumps that chance alone gives. Even a clear result is not a proof.")
 @mcq_t("tree")
 def m_which(rng):
     k = rng.randrange(4); w = rng.choice(WHO); r = ["single", "complete", "average", "ward"]
@@ -130,7 +130,7 @@ def m_stab(rng):
     return finish(rng, "m_stab", f"A group of {n} points appears at distance {b}. All its points leave it at distance {l}. What is its stability in HDBSCAN?", "", g(r), near(rng, r, [n * (b - l), 1 / l - 1 / b, n / l, n * (1 / l + 1 / b), n / b]), f"{n} × (1/{l} − 1/{b}).")
 @mcq_t("varied")
 def m_keep(rng):
-    a, b = round(rng.uniform(.5, 5), 1), round(rng.uniform(.5, 5), 1); up = rng.random() < .5; p = round((a + b) * (rng.uniform(.55, .9) if up else rng.uniform(1.1, 1.6)), 1); O = ["The two parts, not the group", "The large group, not its parts", "Only the stronger part", "All three of them"]; r = O[0] if a + b > p else O[1]
+    a, b = round(rng.uniform(.5, 5), 1), round(rng.uniform(.5, 5), 1); up = rng.random() < .5; p = round((a + b) * (rng.uniform(.55, .9) if up else rng.uniform(1.1, 1.6)), 1); O = ["The two parts, not the group", "The large group, not its parts", "Only the stronger part; the other becomes noise", "All three of them"]; r = O[0] if a + b > p else O[1]
     return finish(rng, "m_keep", f"A group of {rng.choice(WHO)} has stability {p}. Its two parts have {a} and {b}, and they do not split further. What does HDBSCAN keep with the method \"eom\"?", "", r, [v for v in O if v != r], f"The parts together have {a + b:.1f}. Compare this with {p}.")
 @mcq_t("varied")
 def m_fall(rng):
@@ -140,7 +140,7 @@ def m_fall(rng):
 def m_chance(rng):
     s = rng.choice([5, 6, 8]) ; good = rng.random() < .5; k = rng.randint(11, 18) if not good else rng.randint(3, 6); R = [rng.randint(10, 20) for _ in range(5)] if not good else [rng.choice([0, 0, 0, 2]) if i else 0 for i in range(5)]; s = s if not good else rng.choice([30, 40, 50]); w = rng.choice(WHO)
     O = ["The groups are no better than chance", "Chance seldom gives groups with these settings"]
-    return finish(rng, "m_chance", f"HDBSCAN ran on {w} and on five tables of random points of the same size. What follows?", f"min_cluster_size:            {s}\ngroups of {w + ':':18} {k}\ngroups in random tables:     {', '.join(map(str, R))}", O[good], [O[not good], f"There are exactly {k} kinds of {w}", "HDBSCAN cannot be used on this kind of data"], "If random points give as many groups, the number says nothing. If they give none or few, go on with stability and use.")
+    return finish(rng, "m_chance", f"HDBSCAN ran on {w} and on five tables of random points of the same size. What follows?", f"min_cluster_size:            {s}\ngroups of {w + ':':18} {k}\ngroups in random tables:     {', '.join(map(str, R))}", O[good], [O[not good], f"There are exactly {k} kinds of {w}", "HDBSCAN cannot be used here, because random points have no groups"], "If random points give as many groups, the number says nothing. If they give none or few, go on with stability and use.")
 @mcq_t("varied")
 def m_setting(rng):
     k = rng.randrange(4); n = rng.choice([20, 25, 40, 50]); w = rng.choice(THINGS); O = ["min_cluster_size", "min_samples", "cluster_selection_epsilon", "cluster_selection_method"]
@@ -183,7 +183,7 @@ def m_cov(rng):
 def m_skew(rng):
     w = rng.choice(["incomes", "repair costs", "hospital stays", "order values", "rainfall amounts", "claim sizes"]); one = rng.random() < .5; base = rng.randint(3800, 5200); raw = [base, base - 140, base - rng.randint(150, 170), base - 128]; lb = rng.randint(800, 1300); lg = [lb, lb + 17, lb + 35, lb + 52] if one else [lb + 160, lb, lb + 18, lb + 36]
     O = ["One skewed group can explain the data", "Two groups remain after the change; test them further"]
-    return finish(rng, "m_skew", f"The {w} have a long right tail. BIC was calculated for k = 1 to 4, on the raw values and on their logarithm. What is the best conclusion?", f"k                1      2      3      4\nraw values    {raw[0]}   {raw[1]}   {raw[2]}   {raw[3]}\nlogarithm     {lg[0]:>4}   {lg[1]:>4}   {lg[2]:>4}   {lg[3]:>4}", O[not one], [O[one], "Three groups are proven by the raw values", "The larger the BIC, the better the number of groups"], "On raw values, extra curves may only copy the tail. The logarithm removes this reason, and smaller BIC is better.")
+    return finish(rng, "m_skew", f"The {w} have a long right tail. BIC was calculated for k = 1 to 4, on the raw values and on their logarithm. What is the best conclusion?", f"k                1      2      3      4\nraw values    {raw[0]}   {raw[1]}   {raw[2]}   {raw[3]}\nlogarithm     {lg[0]:>4}   {lg[1]:>4}   {lg[2]:>4}   {lg[3]:>4}", O[not one], [O[one], "Three groups are proven, because the raw values have their lowest BIC there", "The larger the BIC, the better the number of groups"], "On raw values, extra curves may only copy the tail. The logarithm removes this reason, and smaller BIC is better.")
 
 @mcq_t("choose")
 def m_ari(rng):

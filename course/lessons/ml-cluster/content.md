@@ -55,7 +55,7 @@ The rule for the distance between two groups is the **linkage**. It changes the 
 
 !def Linkage | The rule that defines the distance between two groups of points in agglomerative clustering.
 
-!formula Ward's cost of a join | `growth = (a × b) / (a + b) × d²`. Here a and b are the numbers of points in the two groups, and d is the distance between their two means.
+!formula Ward's cost of a join | `growth = (a × b) / (a + b) × d²`. Here a and b are the numbers of points in the two groups, and d is the distance between their two means. SciPy and scikit-learn do not show the growth itself: the height of a Ward join in the picture is √(2 × growth). For two single points this is just their distance.
 
 The method in a few lines, next to SciPy's `linkage`:
 
@@ -603,7 +603,7 @@ F("Adjusted Rand index: the part above chance, divided by the largest possible p
 
 !formula Adjusted Rand index | `ARI = (both − expected) / ((A + B) / 2 − expected)`, with `expected = A × B / all`. Here A and B are the numbers of pairs that the first and the second grouping put together, "both" is the number of pairs that both put together, and "all" is n × (n − 1) / 2 for n cases.
 
-The ARI is 1 for equal groupings and near 0 for groupings that agree only by chance. It can fall a little below 0.
+The ARI is 1 for equal groupings and near 0 for groupings that agree only by chance. It can fall below 0, but not below −0.5.
 
 !def Adjusted Rand index (ARI) | A measure of agreement between two groupings of the same cases. It is based on pairs that are together in both, corrected for chance: 1 means equal, about 0 means no more than chance.
 
@@ -782,10 +782,12 @@ A town wants to know where accidents come together, so that engineers can look a
 2. `k_distance(P, k)`: for each point, the distance to its k-th nearest point, where the point itself counts as the first. Return these distances as an array, sorted from small to large. With this curve you choose `eps`.
 3. `dbscan(P, eps, min_samples)`: an array of whole numbers with the group of each row. A core point has at least `min_samples` points, itself included, at a distance ≤ `eps`. Core points within `eps` of each other are in the same group, also through other core points. Groups are numbered 0, 1, 2 in the order of their **first core point** in the rows. A border point gets the **smallest** number among the groups of the core points within `eps`. Noise gets −1.
 4. `places(df, labels)`: a DataFrame with one row per group and the columns `label`, `n`, `lat`, `lon`, `radius`. `n` is the number of accidents, `lat` and `lon` are the means in degrees rounded to 5 decimals, and `radius` is the largest distance in metres from the unrounded centre of the group to one of its members, rounded to 1 decimal. Use the metres from `to_metres(df)` for all rows. Leave out −1. Sort by `n` from large to small, and for ties by `label` from small to large, with a new index 0, 1, 2. Without any group, return a table with these columns and no rows.
-5. `random_sizes(P, eps, min_samples, runs=20, seed=0)`: the comparison with chance. Create **one** generator `np.random.default_rng(seed)`. In each run, draw `rng.uniform(P.min(axis=0), P.max(axis=0), P.shape)`, group these points with `dbscan`, and store the size of the largest group, or 0 if there is none. Return the list of `runs` whole numbers.
-6. `report(df, eps=50, min_samples=5, runs=20, seed=0)`: one sentence. Let `limit` be the largest number in `random_sizes`. A place **stands out** if its `n` is larger than `limit`. If there is at least one, return for example `"2 places stand out with 75 of 150 accidents; the largest has 45 near 52.10010, 13.20020; random points gave at most 6: inspect these places first"`. For one place, write `"1 place stands out with ..."`. The positions have 5 decimals. Otherwise return `"No place stands out: the largest group has 5 accidents, and random points gave up to 6"`, with 0 if there is no group.
+5. `random_sizes(P, eps, min_samples, runs=20, seed=0, road=None)`: the comparison with chance. Create **one** generator `np.random.default_rng(seed)`. In each run, make `len(P)` random points. Without `road`, draw `rng.uniform(P.min(axis=0), P.max(axis=0), P.shape)`. If `road` is given, it is an array of many positions along the roads, in metres from the same centre as `P`; then take `road[rng.integers(len(road), size=len(P))]`. Group these points with `dbscan`, and store the size of the largest group, or 0 if there is none. Return the list of `runs` whole numbers.
+6. `report(df, eps=50, min_samples=5, runs=20, seed=0, road=None)`: one sentence. Pass `road` on to `random_sizes`. Let `limit` be the largest number in `random_sizes`. A place **stands out** if its `n` is larger than `limit`. If there is at least one, return for example `"2 places stand out with 75 of 150 accidents; the largest has 45 near 52.10010, 13.20020; random points gave at most 6: inspect these places first"`. For one place, write `"1 place stands out with ..."`. The positions have 5 decimals. Otherwise return `"No place stands out: the largest group has 5 accidents, and random points gave up to 6"`, with 0 if there is no group.
 
-If all accidents have the same position, the random points have it too, so no place stands out. That is correct: there is nothing to compare. A place with 6 accidents against a limit of 5 stands out by this rule, but that is weak evidence. Remember also that accidents happen on roads. Points spread evenly over the whole area are a weak comparison, and traffic counts would make it stronger.
+If all accidents have the same position, the random points have it too, so no place stands out. That is correct: there is nothing to compare. A place with 6 accidents against a limit of 5 stands out by this rule, but that is weak evidence. Look also at places with a radius of 0: many rows with exactly the same position may be a default value of the form.
+
+!warn Accidents happen on roads | Without `road`, the comparison is too easy to beat. We spread 300 accidents evenly along three roads, without any dangerous place, and the report still named several places in every test. So use `road` whenever you can. With it, the report named no false place in 12 tests, and it found a real one with 45 accidents each time. Roads with more traffic also have more accidents: compare with traffic counts before you call a place dangerous.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

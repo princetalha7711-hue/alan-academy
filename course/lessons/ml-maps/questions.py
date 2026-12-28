@@ -68,7 +68,7 @@ def m_perp(rng):
     return finish(rng, "m_perp", f"One row has these similarities to other rows: {', '.join(f'{v:.3g}' for v in S)}. All others are 0. What is its perplexity?", "", f2(r), num(rng, r, [H, len(S) + 1, 2 * r, r / 2, sum(v * v for v in S), max(S), r + 1, len(S)], f2), f"The entropy is {H:.2f} bits, and 2 to this power is {r:.2f}: the effective number of neighbours.")
 @mcq_t("tsne")
 def m_tail(rng):
-    d = rng.sample([0, 1, 2, 3, 4, 5], 1)[0] + rng.choice([0, .5]); r = 1 / (1 + d * d); F = lambda v: f"{v:.3f}"
+    d = rng.sample([0, 1, 2, 3, 4, 5], 1)[0] + rng.choice([0, .25, .5, .75]); r = 1 / (1 + d * d); F = lambda v: f"{v:.3f}"
     return finish(rng, "m_tail", f"Two points on a t-SNE map are at distance {d:g}. What is their similarity before dividing by the total?", "", F(r), num(rng, r, [_m.exp(-d * d / 2), 1 / (1 + d), 1 / (1 + 2 * d) + .001, r / 2, 1 - r, 1 / (2 + d * d)], F), f"The long tail: 1 / (1 + {d:g}²).")
 @mcq_t("tsne")
 def m_force(rng):
@@ -86,7 +86,7 @@ def m_term(rng):
 def m_width(rng):
     a, b = rng.choice([("in a crowded centre", "in a thin outer region"), ("among 200 similar rows", "among a few scattered rows"), ("in a dense group", "far from most rows"), ("among very similar customers", "among very different customers")]); p = rng.choice([5, 10, 15, 20, 25, 30, 40, 50]); f = rng.random() < .5
     q, r = (f"which one gets the **{'larger' if f else 'smaller'}** width?", ["The one that lies " + a, "The one that lies " + b][f])
-    return finish(rng, "m_width", f"The perplexity is {p}. One row lies {a}, the other {b}. When t-SNE chooses the bell curves, {q}", "", r, ["The one that lies " + (a if f else b), "Both get the same width", f"Both get the width {p}"], "Each row must look at the same number of neighbours. In a thin region, the curve must be wider to reach them.")
+    return finish(rng, "m_width", f"The perplexity is {p}. One row lies {a}, the other {b}. When t-SNE chooses the bell curves, {q}", "", r, ["The one that lies " + (a if f else b), "Both get the same width, because the perplexity is the same", f"Both get the width {p}"], "Each row must look at the same number of neighbours. In a thin region, the curve must be wider to reach them.")
 @mcq_t("tsne")
 def m_tsnebug(rng):
     s = rng.choice([1, 2, 3, 5]); L = [f"h = np.exp(-d ** 2 / (2 * {s} ** 2))", "h[i] = 0", "p = h / h.sum()", "H = -(p[p > 0] * np.log2(p[p > 0])).sum()", "perplexity = 2 ** H"]
@@ -124,7 +124,7 @@ def m_goal(rng):
 
 @mcq_t("read")
 def m_claim(rng):
-    w, o = rng.choice(ROW); a, b, c = rng.sample("ABCDEF", 3); q, r = ("Which statement is fair?", f"{w.capitalize()} whose dots touch are probably similar")
+    w, o = rng.choice(ROW); a, b, c = rng.sample("ABCDEF", 3); q, r = rng.choice(["Which statement is fair?", "Which sentence may stand under the map?"]), rng.choice([f"{w.capitalize()} whose dots touch are probably similar", f"The map alone cannot prove that there are kinds of {w}", f"Left, right, top and bottom say nothing about the {w}"])
     bad = [f"Group {a} is twice as wide as {b}, so its {w} vary more", f"Group {a} is far from {c}, so they differ most", f"The {w} on the right have higher values", f"The map shows six groups, so there are six kinds of {w}", f"Group {b} lies between {a} and {c}, so its values are between theirs"]
     return finish(rng, "m_claim", f"Under a t-SNE map of {w} from {o}. {q}", "", r, rng.sample(bad, 3), "t-SNE keeps near neighbours. Sizes, gaps, directions and the number of clumps can come from the method.")
 @mcq_t("read")

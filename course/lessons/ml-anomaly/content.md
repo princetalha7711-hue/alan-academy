@@ -516,7 +516,7 @@ for nu, gamma in [(0.01, 1), (0.05, 1), (0.2, 1), (0.05, 0.01), (0.05, 200)]:
 ```
 
 - **nu** is close to the share of training cases that stay outside, and so to the false alarm rate that you accept.
-- **gamma** sets how curved the border is. With 0.01 it is one large round area: the empty middle counts as normal, and all stuck valves pass. With 200 it hugs every single training case and rejects 76% of *new* normal readings.
+- **gamma** sets how curved the border is. With 0.01 it is one large round area: the empty middle counts as normal, and all stuck valves pass. With 200 it hugs every single training case and rejects 76% of *new* normal readings. Even 41% of the training cases are rejected, far more than nu. Most of them lie exactly on the border, and tiny rounding errors put them outside. This is one more sign that gamma is too large.
 
 So test the false alarm rate on **new normal cases**, never on the training cases. The method also needs clean training data and scaled columns, and it is slow for large tables. There, `SGDOneClassSVM` is a faster relative.
 
@@ -672,7 +672,7 @@ f = lambda z: np.convolve(z, np.ones(7) / 7, "valid"); x = np.arange(36, 180); f
 ax.text(63, 7.4, "wear starts on day 60", fontsize=10, color="#5b6272"); ax.text(37, 3.75, "limit 3.5", fontsize=10); ax.text(131, 5.3, "fixed reference:\nfirst 30 days", fontsize=10.5, color="#2F5BD3", ha="right"); ax.text(179, -.9, "moving reference: last 30 days", fontsize=10.5, color="#B42318", ha="right"); ax.set_ylim(-1.7, 8.6); ax.set_xlabel("day", fontsize=11); ax.set_ylabel("robust z (7-day mean)", fontsize=11)
 ```
 
-One pump gets hotter by 0.06 °C a day. Compared with its first 30 days, it passes the limit after some weeks. Compared with the *last* 30 days, it stays below the limit, because the reference gets hotter too. A practical rule:
+One pump gets hotter by 0.06 °C a day. Compared with its first 30 days, it passes the limit after some weeks. Compared with the *last* 30 days, its 7-day mean stays below the limit, because the reference gets hotter too. A practical rule:
 
 - Update the reference by hand, after a check that the period was healthy.
 - Keep one old reference for slow changes, and one recent reference for sudden ones.
@@ -782,7 +782,7 @@ A water company has pumps with several sensors and no list of past faults. The t
 
 1. `spread(x)`: the usual distance of the values from their median, for one column. Ignore missing values. It is MAD / 0.6745. If the MAD is 0, use 1.2533 × the mean absolute distance from the median. If this is 0 too, or if there is no value at all, return `np.inf`. Return a float, not rounded.
 2. `learn(X, pump, least)`: what is normal, from a healthy past period. Return a dictionary. For each pump with at least `least` rows, the key is the name of the pump and the value is a pair of arrays: the medians of its columns and the spreads of its columns. The extra key `"all"` holds the same pair for all rows together. A median of a column without any value is `np.nan`.
-3. `strange(X, pump, normal)`: one score for each row, as an array. Take |value − median| / spread in each column, with the pair of this pump, or the pair `"all"` for a pump that is not in the dictionary. The score is the largest of these numbers. Ignore columns without a number. If a row has none, its score is `np.nan`. A spread of `np.inf` gives 0, so a sensor that never changed cannot ring: keep a list of such sensors, because the system is blind there. Do not change `X`.
+3. `strange(X, pump, normal)`: one score for each row, as an array. Take |value − median| / spread in each column, with the pair of this pump, or the pair `"all"` for a pump that is not in the dictionary. The score is the largest of these numbers. Ignore columns without a number. If a row has none, its score is `np.nan`. A spread of `np.inf` gives 0, so a sensor that never changed cannot ring: keep a list of such sensors, because the system is blind there. Do not change `X`. This score fits sensors that are roughly bell-shaped. Take the logarithm of a column with a long tail before you use these functions. Leave out yes/no columns and rare counts: in our test, a column with 2% ones gave 235 events in ten healthy days. Give such columns a plain rule, for example "more than 5 errors". Always count the events in a new healthy period first.
 4. `events(score, pump, hour, limit, gap)`: join alarms into events. An alarm is a row with a score of at least `limit`; a missing score is not an alarm. The rows may be in any order. For each pump, sort the alarms by hour. A new event starts when more than `gap` hours have passed since the last alarm of that pump. Return a list of dictionaries with the keys `"pump"`, `"start"` and `"end"` (hours of the first and last alarm), `"peak"` (the highest score, rounded to 2) and `"alarms"` (how many). Put the highest rounded peak first; for equal peaks the earlier start, then the name in alphabetical order.
 5. `visits(event_list, k)`: the names of the pumps to visit, in the order of the event list, each pump only once, and at most `k`.
 6. `verdict(found, simple, k, sample_hits, sample_size, outside)`: one sentence for the manager. `found` and `simple` are the numbers of real faults among the `k` pumps of your list and of a simple rule, such as the highest raw readings. A random sample of `sample_size` pumps out of the `outside` pumps that are not on your list showed `sample_hits` real faults. Use the first rule that is true:
@@ -790,6 +790,8 @@ A water company has pumps with several sensors and no list of past faults. The t
    `"Keep the simple rule: it found 6 of 10, the new list 5."` if `found` is not above `simple`;
    otherwise `"Use the new list: 8 of 10 were real, the simple rule found 3."`
    Then add `" About 40 more may be missed."`, with sample_hits / sample_size × outside rounded to a whole number. If `sample_size` is 0, add `" Nobody checked the other pumps."` instead.
+
+One comparison proves little. Two equally good lists of 10 differ by luck, and in our test one of them "won" in 40% of the cases. Repeat the comparison for several weeks before you change the rule.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

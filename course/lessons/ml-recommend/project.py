@@ -14,6 +14,8 @@ assert {k: list(v) for k, v in _t.items()} == {"Ana": ["Chess", "Dogs"]}, "truth
 assert _err(split_time, _L, 0) and _err(split_time, _L, 99), "ValueError if one of the two parts is empty"
 assert list(popular(_p)) == ["Bread", "Atlas", "Chess"], "count different readers, not loans"
 assert list(popular(_df([("a", "Z", 1), ("a", "Z", 2), ("b", "M", 1), ("c", "B", 1), ("d", "B", 1)]))) == ["B", "M", "Z"], "equal numbers: alphabetical order"
+_n = _df([("a", "Old", 1), ("b", "Old", 2), ("c", "Old", 3), ("a", "New", 8), ("b", "New", 9), ("c", "Mid", 5)])
+assert list(popular(_n)) == ["Old", "New", "Mid"] and list(popular(_n, since=5)) == ["New", "Mid"] and list(popular(_n, since=8)) == ["New"], "since: only the loans from this day on count"
 _s = similar_books(_p, 0)
 assert list(_s.index) == ["Atlas", "Bread", "Chess"] == list(_s.columns), "books in alphabetical order on both sides"
 assert np.allclose(_s.to_numpy(float), [[0, 2 / 6 ** .5, 0], [2 / 6 ** .5, 0, 1 / 3 ** .5], [0, 1 / 3 ** .5, 0]]), "cosine of 0/1 columns with a diagonal of 0; repeated loans count once, and no common reader gives 0"
@@ -45,7 +47,7 @@ import pandas as pd
 def split_time(loans, day):
     pass
 
-def popular(past):
+def popular(past, since=None):
     pass
 
 def similar_books(past, shrink):

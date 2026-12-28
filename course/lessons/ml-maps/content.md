@@ -806,16 +806,16 @@ A colleague sends you a map of a table and wants to act on it. Build a checker t
 
 1. `scaled(table)`: a NumPy array of z-scores: each column minus its mean, divided by its standard deviation (with n, not n − 1). Leave out constant columns, because they say nothing about distances. If a value is missing, raise a `ValueError` whose message contains the name of the first column with a gap. If all columns are constant, raise a `ValueError` that contains the word `constant`.
 2. `nearest(points, k)`: an array of whole numbers with one row per point and k columns: the positions of its k nearest other points, nearest first. Use straight-line distances, rounded to 9 decimals before you compare. For ties, the smaller position comes first. A point is never its own neighbour, even if another point has the same place. If k is below 1 or not smaller than the number of points, raise a `ValueError`.
-3. `kept(table, xy, k=10)`: an array with one number per row: the share of its k nearest rows in `scaled(table)` that are also among its k nearest points on the map. Do not scale the map. If the numbers of rows differ, raise a `ValueError`.
+3. `kept(table, xy, k=10)`: an array with one number per row: the share of its k nearest rows in `scaled(table)` that are also among its k nearest points on the map. Do not scale the map. If the numbers of rows differ, or if a place on the map has a missing value, raise a `ValueError`.
 4. `far(table, xy)`: the Spearman correlation between the distances of all pairs of rows in `scaled(table)` and on the map, rounded to 3. Count each pair once. Round the distances to 9 decimals, give them ranks (ties get their average rank), and take the ordinary correlation of the ranks. If all distances on one side are equal, return `None`.
-5. `pca_map(table)`: the baseline: an array with the first two principal components of `scaled(table)`. Turn each component so that its weight with the largest absolute value is positive. If only one column is left after scaling, the second column of the map is 0.
+5. `pca_map(table)`: the baseline: an array with the first two principal components of `scaled(table)`. Turn each component so that its weight with the largest absolute value is positive. Round the absolute weights to 9 decimals before you compare them; for equal ones, the first column counts. If only one column is left after scaling, the second column of the map is 0.
 6. `report(table, xy, k=10)`: one sentence. `near` is the mean of `kept` for the map, `base` is the same for `pca_map(table)`, and `chance` is k ÷ (n − 1). For example: `"Of the 10 nearest rows the map keeps 56%, PCA 29%, chance 4%: use it for near neighbours only"`. Show percentages without decimals. After the colon, use the first line that fits, with unrounded shares:
    - `near` is below 2 × `chance`: `"do not use this map"`
    - `near` is not above `base`: `"use the PCA map"`
    - `far` of the map is not `None` and is at least `far` of the PCA map: `"use it for near neighbours and for the order of distances"`
    - otherwise: `"use it for near neighbours only"`
 
-If `far` of the PCA map is `None`, use the last line. The sentence never says that groups are real, because the checker cannot know this.
+If `far` of the PCA map is `None`, use the last line. The sentence never says that groups are real, because the checker cannot know this. It also does not say that the map shows a structure. In our test, t-SNE maps of pure chance kept 41% to 44% of the 10 nearest rows, and PCA about 20%, so the checker recommended them. Make a second map from the same table with every column shuffled, with the same settings, and compare the two shares before you show the first one.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

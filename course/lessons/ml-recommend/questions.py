@@ -49,8 +49,8 @@ def m_kind(rng):
 @mcq_t("table")
 def m_gap(rng):
     a, b, c = rng.choice(PAIRS); star = rng.random() < .5; n = rng.randint(2, 30)
-    if star: q = f"A table holds stars from 1 to 5 that {a} gave to {b}. One of the {a} has {n} ratings, and all other cells are empty. How should a model treat the empty cells?"; r, o = "Leave them out of the loss, as unknown", ["Fill them with 0 stars", "Fill them with 5 stars", "Delete every row with a gap"]
-    else: q = f"One of the {a} has no {c} for a certain one of the {b}, but {n} for others. What does this show?"; r, o = "Not much: this person may never have seen it", ["A clear dislike", "A mistake in the data", "A dislike as strong as a rating of one star"]
+    if star: q = f"A table holds stars from 1 to 5 that {a} gave to {b}. One of the {a} has {n} ratings, and all other cells are empty. How should a model treat the empty cells?"; r, o = "Leave them out of the loss, as unknown", ["Fill them with 0 stars, as these users did not like the items", "Fill them with 5 stars", "Delete every row with a gap"]
+    else: q = f"One of the {a} has no {c} for a certain one of the {b}, but {n} for others. What does this show?"; r, o = "Not much: this person may never have seen it", ["A clear dislike, as the person knows the item and did not take it", "A mistake in the data", "A dislike as strong as a rating of one star"]
     return finish(rng, "m_gap", q, "", r, o, "A gap means unknown. It is neither a bad mark nor a good one.")
 @mcq_t("table")
 def m_base(rng):
@@ -102,7 +102,7 @@ def m_next(rng):
 @mcq_t("similar")
 def m_side(rng):
     a, b, c = rng.choice(PAIRS); big, small = rng.choice([200, 500, 800, 3000]) * 1000, rng.choice([2, 4, 5, 8, 9]) * 1000; it = rng.random() < .5; U, I = (big, small) if it else (small, big); g = small ** 2 // 10 ** 6; o = lambda s, n: f"{s}, {n:,} million cells"
-    return finish(rng, "m_side", f"A service has {U:,} {a} and {I:,} {b}. You want to store one full table of similarities. Which one is far smaller, and how many cells does it have?", "", o("Item-item" if it else "User-user", g), [o("User-user" if it else "Item-item", g), o("Item-item" if it else "User-user", small * 2 // 1000), o("User-user" if it else "Item-item", big ** 2 // 10 ** 6)], f"{small:,} × {small:,} is {g} million cells. The other table would have {big:,} × {big:,}.")
+    return finish(rng, "m_side", f"A service has {U:,} {a} and {I:,} {b}. You want to store one full table of similarities. Which one is far smaller, and how many cells does it have?", "", o("Item-item" if it else "User-user", g), [o("User-user" if it else "Item-item", g), o("Item-item" if it else "User-user", small ** 2 // 2 // 10 ** 6), o("User-user" if it else "Item-item", big ** 2 // 10 ** 6)], f"{small:,} × {small:,} is {g} million cells. The other table would have {big:,} × {big:,}.")
 @mcq_t("similar")
 def m_bug(rng):
     k = rng.randrange(4); n = rng.choice([5, 8, 10]); O = ["Best-sellers look similar to everything", "Each item is most similar to itself", "Items that the user already has can be shown", "Nothing is wrong here"]
@@ -175,14 +175,14 @@ def m_time(rng):
 @mcq_t("rank")
 def m_gain(rng):
     p = rng.uniform(.12, .3); se = rng.choice([.002, .003, .004, .006]); t = rng.choice([-3.5, -2.8, .4, .7, 1.1, 1.4, 3, 3.6, 4.5]); d = round(se * t, 4); r = "Test the model with users" if t > 2 else "The gain is within the noise of the test" if t > 0 else "The model is worse than popularity"
-    return finish(rng, "m_gain", f"Both methods were tested on the same {rng.choice([400, 900, 2500, 6000]):,} users, after a split by time. What follows?", f"NDCG at 5, popularity:         {p:.4f}\nNDCG at 5, model:              {p + d:.4f}\nmean difference per user:      {d:+.4f}\nstandard error of difference:  {se:.4f}", r, [v for v in ["Test the model with users", "The gain is within the noise of the test", "The model is worse than popularity", "Both are useless: NDCG is low"] if v != r], f"The difference is {t:+.1f} standard errors. Beyond about 2 in the good direction, a test with real users is worth it.")
+    return finish(rng, "m_gain", f"Both methods were tested on the same {rng.choice([400, 900, 2500, 6000]):,} users, after a split by time. What follows?", f"NDCG at 5, popularity:         {p:.4f}\nNDCG at 5, model:              {p + d:.4f}\nmean difference per user:      {d:+.4f}\nstandard error of difference:  {se:.4f}", r, [v for v in ["Test the model with users", "The gain is within the noise of the test", "The model is worse than popularity", "Both are useless, because an NDCG must be near 1"] if v != r], f"The difference is {t:+.1f} standard errors. Beyond about 2 in the good direction, a test with real users is worth it.")
 @mcq_t("rank")
 def m_rmse(rng):
     N = rng.sample(rng.choice(ITEMS), 4); real = rng.sample([5, 4, 3, 2], 4); s = rng.choice([1.2, 1.4, 1.6, 1.8]); B = [round(v - s + rng.uniform(-.2, .2), 1) for v in real]; top = real.index(5); w = rng.choice([i for i in range(4) if real[i] in (2, 3)]); A = [round(3.4 + (v - 3.5) * .3 + rng.uniform(-.05, .05), 1) for v in real]; A[w] = round(max(A) + .2, 1); e = lambda M: (sum((x - y) ** 2 for x, y in zip(real, M)) / 4) ** .5
-    if rng.random() < .5: L = [("model 1", A), ("model 2", B)]; r = "Model 2, although it has the larger RMSE"
-    else: L = [("model 1", B), ("model 2", A)]; r = "Model 1, although it has the larger RMSE"
-    o = "Model 1" if "Model 2" in r else "Model 2"
-    return finish(rng, "m_rmse", "Only the **first** place of the list is shown to the user. Which model is better for this?", f"{'':9}{'real':>5}{'model 1':>9}{'model 2':>9}\n" + "\n".join(f"{n:9}{v:5}{x:9}{y:9}" for n, v, x, y in zip(N, real, L[0][1], L[1][1])) + f"\nRMSE          {e(L[0][1]):9.2f}{e(L[1][1]):9.2f}", r, [f"{o}, because its RMSE is smaller", "Both, as they show the same item first", "Neither, as no prediction is exact"], f"The better model puts {N[top]} first, the item with 5 stars. Its numbers are too low, but its order is right.")
+    if rng.random() < .5: L = [("model 1", A), ("model 2", B)]; r = "Model 2"
+    else: L = [("model 1", B), ("model 2", A)]; r = "Model 1"
+    o = "Model 1" if r == "Model 2" else "Model 2"
+    return finish(rng, "m_rmse", "Only the **first** place of the list is shown to the user. Which model is better for this?", f"{'':9}{'real':>5}{'model 1':>9}{'model 2':>9}\n" + "\n".join(f"{n:9}{v:5}{x:9}{y:9}" for n, v, x, y in zip(N, real, L[0][1], L[1][1])) + f"\nRMSE          {e(L[0][1]):9.2f}{e(L[1][1]):9.2f}", r, [o, "Both, as they show the same item first", "Neither, as no prediction is exact"], f"The better model puts {N[top]} first, the item with 5 stars. Its numbers are too low, but its order is right.")
 
 @mcq_t("real")
 def m_cold(rng):
@@ -225,7 +225,7 @@ def m_priv(rng):
 def m_loop(rng):
     n, s = rng.choice([(50, 10), (40, 8), (80, 10), (60, 6)]); d = rng.choice([200, 300, 400]); ran = rng.random() < .5; e = rng.randint(2, 3)
     r = "Almost every item gets some data, but leaders stay ahead" if ran else "The first leaders keep the screen, although all are equal"
-    O = ["Almost every item gets some data, but leaders stay ahead", "The first leaders keep the screen, although all are equal", f"All {n} items end with the same number of clicks", "The best items win, because clicks show quality"]
+    O = ["Almost every item gets some data, but leaders stay ahead", "The first leaders keep the screen, although all are equal", f"All {n} items end with about the same clicks, because all are equally good", "The best items win, because clicks show quality"]
     return finish(rng, "m_loop", f"{n} items are all equally good. Each day a site shows {s} items: " + (f"the {s - e} most clicked ones and {e} chosen by chance" if ran else f"always the {s} most clicked ones so far") + f". What do you expect after {d} days?", "", r, [v for v in O if v != r], "Only shown items can get clicks. Some places by chance give data on all items, but the leaders are still shown every day.")
 
 # ---------------- coding ----------------

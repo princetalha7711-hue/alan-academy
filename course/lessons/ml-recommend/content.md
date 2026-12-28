@@ -27,6 +27,8 @@ for name, s in scores.items():
           f"  different products shown {len(np.unique(top)):3}")
 ```
 
+You do not need the lines that invent the customers. `dirichlet` draws shares that add up to 1. Adding `gumbel` noise before sorting makes each customer choose at random, with better-liked products more often first.
+
 About 11% of the best-sellers in the lists were bought soon afterwards. With the personal lists it is 25%, and the shop shows 80 different products instead of 11.
 
 This is a test on old data. It does not prove that the message *causes* more sales (see the last topic).
@@ -781,7 +783,7 @@ drill | real
 ---
 **Sources and further reading.** The data and examples are our own.
 
-- Yehuda Koren, Robert Bell and Chris Volinsky, *Matrix Factorization Techniques for Recommender Systems*, IEEE Computer, August 2009, pages 42 to 49 (DOI 10.1109/MC.2009.263; ask your library for access). Offsets, the loss with its penalty, the gradient steps and alternating least squares.
+- Yehuda Koren, Robert Bell and Chris Volinsky, *Matrix Factorization Techniques for Recommender Systems*, IEEE Computer, volume 42, issue 8, August 2009, pages 30 to 37 (DOI 10.1109/MC.2009.263; ask your library for access). Offsets, the loss with its penalty, the gradient steps and alternating least squares.
 - *Dive into Deep Learning*, section on matrix factorisation: [d2l.ai](https://d2l.ai/chapter_recommender-systems/mf.html), free to read. The same model with user and item biases, learned from known ratings only.
 - Google, *Recommendation Systems* course: [developers.google.com](https://developers.google.com/machine-learning/recommendation/collaborative/basics), free. Explicit and implicit feedback.
 - Evangelia Christakopoulou and others, *Scalability and Distribution of Collaborative Recommenders*, book chapter: [University of Minnesota](https://www-users.cs.umn.edu/~chri2951/chapter11.pdf). User-based and item-based predictions with centred ratings.
@@ -809,7 +811,7 @@ exam | topic
 A town library wants a short list of books for each reader. Write the functions that build the lists from past loans, and that say honestly whether they beat the list of popular books. Use pandas and NumPy. `loans` is a DataFrame with the columns `reader`, `book` and `day` (a whole number). It is raw: a reader may borrow the same book several times, and values may be missing. Names of readers and books are text.
 
 1. `split_time(loans, day)`: return `past` and `truth`. First drop every row with a missing value. `past` is a DataFrame of the loans **before** `day`. `truth` is a dictionary for the loans from `day` on: from each reader to the sorted list of different books that this reader had **not** borrowed in `past`. Only readers who have at least one loan in `past` and at least one such new book are in `truth`. If there are no loans before `day`, or none from `day` on, raise a `ValueError`. Do not change `loans`.
-2. `popular(past)`: a list of all books in `past`. The book with the most **different** readers comes first; for equal numbers, use alphabetical order.
+2. `popular(past, since=None)`: a list of all books in `past`. The book with the most **different** readers comes first; for equal numbers, use alphabetical order. If `since` is given, use only the loans from this day on: this is the list of the last weeks.
 3. `similar_books(past, shrink)`: a DataFrame with the books, in alphabetical order, as rows and as columns. Each cell is the cosine similarity of the two books (did a reader borrow it, 0 or 1), multiplied by n / (n + shrink), where n is the number of readers who borrowed both. The diagonal is 0. `shrink` is 0 or more, and with n = 0 the value is 0, also when `shrink` is 0.
 4. `recommend(past, sim, reader, k)`: a list of at most `k` books that this reader has not borrowed. The score of a book is the sum of its similarities to the reader's different books. Take only scores above 0, largest first; compare scores rounded to 9 decimals, and for equal scores follow the order of `popular(past)`. If there are fewer than `k` such books, fill up with the other books in the order of `popular(past)`. A new reader gets the popular list.
 5. `evaluate(lists, truth, k)`: `lists` is a dictionary from reader to list. Look only at the first `k` books of each list and only at the readers in `truth`; a reader without a list has no hits. Return a dictionary: `"each"` is the list of the NDCG at k of the readers, in alphabetical order of the readers, not rounded; `"ndcg"` is its mean and `"recall"` the mean recall at k, both rounded to 4; `"books"` is the number of different books among all these first `k` places. The IDCG uses min(m, k) hits, where m is the number of true books of the reader. `truth` is never empty.
@@ -818,6 +820,8 @@ A town library wants a short list of books for each reader. Write the functions 
    `"Keep the popular list: the model is not better."` if `d` is 0 or below;
    `"Keep the popular list: a gain of 0.012 is within the noise."` if `d` is not above 2 standard errors;
    otherwise `"Test the model with readers: NDCG 0.312 against 0.250."`, with the two `"ndcg"` values.
+
+One comparison proves little, and the simple list must be a strong one. Compare your model with **two** lists: `popular(past)`, and the last weeks, for example `popular(past, since=day - 20)`. Leave out the books that the reader already has. Recommend the model only if `verdict` says "Test the model" against both. In the shop with new products from this lesson, a model like this beats the first list and loses clearly to the second.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 
