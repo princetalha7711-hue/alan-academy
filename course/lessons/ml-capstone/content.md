@@ -40,7 +40,7 @@ This capstone answers these questions one by one. It uses lessons 1 to 24, and i
 
 The question is now: **"Which samples should get an urgent second reading today, so that the total cost is lower than with a simple rule?"**
 
-Then ask who is affected: the patient who waits, the specialist who gets more urgent work with each false alarm, and the laboratory that pays. Talk to all of them **before** you choose a measure, because they do not see the same mistake.
+Then ask who is affected: the patient who waits, the specialist who gets more urgent work with each false alarm, and the laboratory that pays. Talk to all of them **before** you choose a measure.
 
 !real Farming | A farm can ask: "Which 10 cows should the vet see this morning?" "Can we use our milk data?" names no case, no action and no limit.
 
@@ -114,7 +114,7 @@ Test your plan: could it lead to the answer "**do not use the model**"? If not, 
 | missing values | none, according to the page |
 | **not documented there** | age, dates, units, how the samples were chosen, and whether one person appears twice |
 
-The last line is the most important one. Without dates you cannot test on later samples, and without ages you cannot compare age groups.
+Without dates you cannot test on later samples, and without ages you cannot compare age groups.
 
 !def Data card | A short document that says where a data set comes from, what one row and each column mean, how the rows were selected, under which licence it may be used, and what is not known about it.
 
@@ -329,7 +329,7 @@ for k in loss:
 - **Against one column**, the line is clearly better. The whole interval lies above the margin of 0.02.
 - **Against the forest and boosting**, the line is better on average, but the intervals contain 0.
 
-The line is the simplest model within the margin, so we choose it. In this table the complex models bring nothing that we can measure. That is a result, not a failure.
+The line is the simplest model within the margin, so we choose it. In this table the complex models bring nothing that we can measure.
 
 ```figure No rival is clearly better than the line
 L = {"one column": [.174, .167, .219, .166, .275], "neighbours": [.063, .089, .153, .155, .577], "forest": [.123, .099, .094, .111, .136], "boosting": [.133, .118, .148, .134, .170]}; b = np.array([.052, .051, .048, .062, .234]); fig, ax = plt.subplots(figsize=(6, 3.2)); ax.axvspan(-.02, .02, color="#EAF0FF"); ax.axvline(0, color="#16171B", lw=1)
@@ -419,7 +419,7 @@ for name in w:
 
 With seen rows, the top model gives most of its trust to the forest (1.85), because a forest nearly remembers its training rows. The loss (0.091) is worse than for the line alone. With out-of-fold predictions, the line gets the largest weight, and the loss is the best of the three: 0.071.
 
-Is the stack now our model? The gain against the line is 0.076 − 0.071 = 0.005, far below the margin of 0.02. For it, the laboratory would have to run and explain four models. **We keep the line.** (Its loss is 0.076 here and 0.090 above, because here C is fixed at 1 and very sure answers are cut at 0.01 and 0.99.)
+Is the stack now our model? The gain against the line is 0.076 − 0.071 = 0.005, far below the margin of 0.02. For it, the laboratory would have to run and explain four models. **We keep the line.** (Its loss was 0.090 above. Here C is fixed at 1, and chances are cut at 0.01 and 0.99.)
 
 In scikit-learn, `StackingClassifier` and `StackingRegressor` do all this for you. According to the user guide, a stack is usually about as good as the best base model, sometimes better, and expensive to train.
 
@@ -465,17 +465,17 @@ for t in [0.01, 0.02, 0.05, 0.10, 0.20, 0.50]:
 ```figure From 2% to 20%, the cost of the line hardly changes
 from sklearn.datasets import load_breast_cancer; from sklearn.model_selection import train_test_split, StratifiedKFold, cross_val_predict; from sklearn.pipeline import make_pipeline; from sklearn.preprocessing import StandardScaler; from sklearn.linear_model import LogisticRegression
 D = load_breast_cancer(); A, _, a, _ = train_test_split(D.data, 1 - D.target, test_size=.3, stratify=D.target, random_state=0); cv = StratifiedKFold(5, shuffle=True, random_state=0); M = make_pipeline(StandardScaler(), LogisticRegression()); T = np.geomspace(.005, .7, 160); fig, ax = plt.subplots(figsize=(6, 3.5)); ax.axvspan(.02, .2, color="#EAF0FF"); ax.axhline(50, color="#8A92A6", lw=1.6, ls="--"); ax.axvline(.05, color="#1F8A4F", lw=1.2)
-for Z, c, n, x, y in [(A, "#2F5BD3", "line, 30 columns", .0065, 21), (A[:, [22]], "#B42318", "one column", .21, 62)]:
+for Z, c, n, x, y in [(A, "#2F5BD3", "line, 30 columns", .0065, 21), (A[:, [22]], "#B42318", "one column", .0065, 36)]:
     p = cross_val_predict(M, Z, a, cv=cv, method="predict_proba")[:, 1]; ax.plot(T, [np.where(p >= t, 50, 1000 * a).mean() for t in T], color=c, lw=2.2); ax.text(x, y, n, color=c, fontsize=10.5)
 ax.text(.0055, 52.5, "read everybody", fontsize=10, color="#5b6272"); ax.text(.053, 73, "a ÷ m = 0.05", fontsize=10, color="#1F8A4F"); ax.set_xscale("log"); ax.set_xticks([.01, .02, .05, .1, .2, .5]); ax.set_xticklabels(["1%", "2%", "5%", "10%", "20%", "50%"], fontsize=10); ax.minorticks_off(); ax.set_ylim(15, 80); ax.set_xlabel("threshold", fontsize=11); ax.set_ylabel("euros per sample", fontsize=11)
 ```
 
-The flat part of the blue curve is good news, because nobody knows the cost of a miss exactly. An error in the threshold does little harm here.
+The flat part of the blue curve is good news, because nobody knows the cost of a miss exactly. A wrong threshold does little harm here.
 
 ?check | The staff now say that a missed sample costs 2,500 euros, and an urgent reading still costs 50. Which threshold follows? | 0.05 | 0.50 | 0.125 | 0.02 | 3 | 50 ÷ 2,500 = 0.02. A more expensive miss needs a lower threshold.
 
 ---
-**Open the test rows, once.** Everything is fixed: the line with C = 1 (the inner searches chose it in four of five folds), the threshold 0.05, and the simple rule. Fit both on the 398 working rows and judge the 171 test rows.
+**Open the test rows, once.** All is fixed: the line with C = 1 (the inner searches chose it in four of five folds), the threshold 0.05, and the simple rule. Fit both on the 398 working rows and judge the 171 test rows.
 
 ```python
 import numpy as np
@@ -517,7 +517,7 @@ The bootstrap (lesson 4) draws the test rows again 5,000 times and keeps the two
 
 The plan says: recommend the model only if the whole interval lies above 0. It does not. So the answer to the laboratory is: **keep the simple rule for now**, and compare both on more samples.
 
-In cross-validation the line was clearly better in log loss. Both results are true: better chances do not always give a saving that 171 samples can prove.
+In cross-validation the line was clearly better in log loss. But better chances do not always give a saving that 171 samples can prove.
 
 ```figure Only the saving against "read everybody" is clear
 fig, ax = plt.subplots(figsize=(6, 2.5)); ax.axvline(0, color="#16171B", lw=1)
@@ -578,7 +578,7 @@ for name, k in [("smallest", small), ("middle", ~small & ~large), ("largest", la
 
 Sample 290 of the working rows is the missed one. It is malignant, but its values lie near the **benign** medians: small nuclei, usual texture, few dents. The model is almost sure and wrong. So a low chance is no proof, and a person must still read every sample in the normal queue.
 
-**Groups.** The table has no age and no hospital, so we can only compare groups such as small and large nuclei. The only miss lies among the smallest nuclei, where 1 of 5 malignant samples was missed. This number is far too small for a rate, but it fits sample 290. Always write which groups you could **not** check.
+**Groups.** The table has no age and no hospital, so we can only compare groups such as small and large nuclei. The only miss lies among the smallest nuclei, where 1 of 5 malignant samples was missed. This number is far too small for a rate, but it fits sample 290. Always name the groups that you could **not** check.
 
 ?check | In the group "smallest nuclei", 1 of 5 malignant samples was missed. What belongs in the report? | Nothing, because 5 cases are too few to be mentioned | The model misses 20% of all malignant samples with small nuclei | The model is unfair and must be deleted | The count 1 of 5, and a plan to collect more | 3 | Give the count, not a rate. It is a warning, not a proof.
 
@@ -713,7 +713,7 @@ for s2 in [s1, 0.10, 0.03]:
 
 At a share of 3%, the old chances send 16.9% of all samples to an urgent reading, and the corrected ones 3.7%. The cost falls from 8.7 to 2.7 euros per sample.
 
-This is a calculation with weights, not a test in a second laboratory. Only new local data can show whether malignant samples really look the same there.
+This is a calculation, not a test in a second laboratory. Only new local data can show whether malignant samples really look the same there.
 
 !warn Do not carry the chances to a new place | A model that is calibrated in one hospital can promise far too much in another one. Check the local share of positives, correct the odds, and run a silent trial.
 
@@ -727,7 +727,7 @@ This is a calculation with weights, not a test in a second laboratory. Only new 
 | outputs | share of samples marked urgent |
 | outcomes | missed malignant samples, when the truth is known |
 
-An alarm needs a limit that luck rarely passes. A common choice is three standard errors.
+An alarm needs a limit that luck rarely passes, often three standard errors.
 
 !formula Limits for a weekly share | `u ± 3 × √(u × (1 − u) ÷ n)`. Here u is the usual share and n the number of cases in the week. The root is the standard error of a share, so a small week gets wide limits. For the mean of a measurement, use `mean ± 3 × sd ÷ √n`.
 
@@ -788,7 +788,7 @@ Before you publish, start the program in a new, empty folder. Does it print the 
 
 **An honest list of limits** closes the study. Ours:
 
-- The table is famous, and we knew before the start that good models exist. Our test rows were new for the models, but not for the field.
+- The table is famous, and we knew that good models exist. We also wrote this lesson after the calculations. So our plan shows the form of a plan, not a dated proof.
 - 171 test samples are few. For medical imaging, Varoquaux and Cheplygina (2022) ask for several hundred at least.
 - We do not know who the patients were. The costs are invented, and the search for the forest and boosting was small.
 
@@ -820,12 +820,12 @@ drill | deliver
 | zero misses | up to 3 ÷ n is still possible |
 | after the start | inputs, outputs, outcomes, stop rule |
 
-**Interview questions.** *Tell me about a project in which the simple solution won.* In a study on 569 cell samples, a line needed 28 fewer urgent readings than a one-column rule on the test rows, but it missed one case more. The saving was not proved, so I recommended the simple rule and a larger trial. *How do you choose the threshold?* From the costs: a ÷ m if each action costs a. I check first that the probabilities are calibrated. *What is stacking, and what goes wrong most often?* A top model combines base models. It must be trained on out-of-fold predictions, or it trusts the model that remembers best. *What do you watch after the start?* Inputs and outputs every week, outcomes when they are known, and a stop rule with a name.
+**Interview questions.** *Tell me about a project in which the simple solution won.* In a study on 569 cell samples, a line needed 28 fewer urgent readings than a one-column rule on the test rows, but it missed one case more. The saving was not proved, so I recommended the simple rule and a larger trial. *How do you choose the threshold?* From the costs: a ÷ m if each action costs a. I check first that the probabilities are calibrated. *What is stacking, and what goes wrong most often?* A top model combines base models. It must be trained on out-of-fold predictions, or it trusts the model that remembers best. *Your test shows no missed case in 60. Is the model perfect?* No, up to about 5% misses still fit the data. *A weight has the wrong sign. Is the model broken?* Not necessarily: related columns share one effect. *What do you watch after the start?* Inputs and outputs every week, outcomes when they are known, and a stop rule with a name.
 
 ---
 **Exam practice.** Write first, then open the model answer.
 
-?write | An urgent check costs 30 euros for every case that gets it, and a missed case costs 600 euros. Give the threshold and say why the formula has this form. (short) | Act when the expected loss p × m is above the cost a of the action, so t = a ÷ m = 30 ÷ 600 = 0.05. The form a ÷ (a + m) is right only if a correct alarm costs nothing.
+?write | An urgent check costs 30 euros for every case that gets it, and a missed case costs 600 euros. Give the threshold and say why the formula has this form. (short) | Act when the expected loss p × m is above the cost a of the action, so t = a ÷ m = 30 ÷ 600 = 0.05.
 
 ?write | Define out-of-fold prediction and explain why stacking needs it. (short) | An out-of-fold prediction for a training row comes from a model that was trained on the other folds only. The top model must learn how reliable each base model is for new rows. On rows that the base models were trained on, a forest looks almost perfect and gets too much weight.
 

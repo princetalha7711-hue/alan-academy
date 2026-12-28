@@ -19,7 +19,7 @@ Modules 3 to 10 use PyTorch, so their code is shown with real output and does no
 |---|---|---|
 | Python Foundations | 27 of 27 | Upgrade to the new standard (section 5) |
 | Data Science & Analysis | 22 of 22 | Upgrade to the new standard (section 5) |
-| **Machine Learning** | **10 of 25** | 11 to 15 are drafts, 16 to 25 not started |
+| **Machine Learning** | **20 of 25** | 21 to 25 are drafts |
 | AI | new lessons not started | Next after Machine Learning (Talha's choice, 27 December) |
 | Deep Learning | new lessons not started | 24 lessons, plan in section 6 |
 | ML Engineering | 1 of 14 | Lesson 1 is thin (1,775 words, no charts): rewrite it too |
@@ -45,7 +45,7 @@ Run all checks on lesson 11 before the review. What each lesson must contain is 
 2. Let a reviewer who wrote nothing check lessons 11 to 15: facts, numbers, questions, projects, sources.
 3. Council vote with ten roles (`course/review/COUNCIL.md`, change the lesson names). Fix everything marked MUST.
 4. Remove `"draft": true`, build, test, release as v48. Write the votes into `course/owner-review.md`.
-5. Machine Learning lessons 16 to 25 (plan in `course/plan_ml.md`), five at a time, with the same steps.
+5. Machine Learning lessons 21 to 25 (plan in `course/plan_ml.md`), five at a time, with the same steps.
 6. Then AI, Deep Learning, ML Engineering, Spark. The upgrade of Python and Data Science (section 5) has no fixed place yet: ask Talha. My advice was to do it before AI, because students start there.
 
 ## 4. What is new since you worked on it

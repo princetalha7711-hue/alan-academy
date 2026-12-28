@@ -529,7 +529,7 @@ Under the random split, the two personal methods win clearly: 0.394 for hidden f
 ?check | A report says: "We hid 20% of all loans at random and reached a recall of 0.35." The library wants to know what readers borrow **next month**. What is the main problem? | The test does not copy the real use | 20% is too little for a test | Recall cannot be used for books | The hidden loans should also be given to the model during training | 0 | The model learned from loans that came after the hidden ones. Train before a date and test after it.
 
 ---
-```figure The random split picks the wrong winner
+```figure Without factors: the random split picks the wrong one of three simple methods
 rng = np.random.default_rng(1); U, I = 600, 80; start = rng.integers(-60, 100, I); kind = np.arange(I) % 5; taste = np.log(rng.dirichlet(np.full(5, .4), U)[:, kind] + .02) + rng.normal(0, .6, I); days = np.sort(rng.integers(0, 100, (U, 14)), 1); when = np.full((U, I), -1)
 for d in days.T: age = d[:, None] - start; w = np.where((age < 0) | (when >= 0), -np.inf, taste - age / 25); when[np.arange(U), np.argmax(w + rng.gumbel(size=(U, I)), 1)] = d
 b = when >= 0

@@ -76,6 +76,31 @@ All points marked MUST were fixed: rounding ties in the marking (all courses tha
 
 **Still open, in order:** stacking and AdaBoost are only named or missing; one closing task that joins tuning, threshold and calibration; `subsample` without an experiment; exam tasks that print their formula; one open decision in each project.
 
+## Machine Learning, Level 4 (lessons 16 to 20): council passed, owner has not reviewed yet
+28 December 2026. Votes: 9 yes, 1 "no, until one point is fixed" (testing specialist; the point is fixed). Average score 84 (Strong). Five agents took two roles each. The council members are AI agents, not real people.
+
+| Role | Score |
+|---|---|
+| Beginner after lessons 1 to 15 | 81 |
+| Career changer | 85 |
+| Second-year student | 87 |
+| Reader whose first language is not English | 86 |
+| Professor | 88 |
+| Researcher | 81 |
+| Senior engineer | 85 |
+| Hiring manager | 80 |
+| Testing specialist | 85 |
+| Advanced student | 86 |
+
+**Fixed (all five MUST items and more):** covariance matrix and p-value are explained; metres per degree to the east; what newer t-SNE programs can do; the pump project with a day and night cycle; the k-means repair task that accepted a wrong program. Also: roads as the comparison in the accident project, hidden factors in the honest test by time, stricter marking in five tasks.
+
+**Open, in order of value:**
+1. Quick checks: one long option with a reason is nearly always wrong. Number questions: the right number is too often in the middle.
+2. Projects: leave one choice open and ask the student to defend it.
+3. Lesson 16: a small table that turns groups into names and actions. Lesson 18: one case where a map helped.
+4. New topics to think about: collective anomalies and CUSUM (19), spectral clustering (17), a page on how large recommenders work now (20).
+5. The accident project assumes equal traffic unless `road` is weighted.
+
 ## Deep Learning, Section 1 (Modules 1 and 2): reviewed, council has not voted, owner has not reviewed yet
 27 December 2026. Two separate reviewers (agents, not people) checked all lessons, questions, pictures, projects and papers and repaired 37 problems. Details: `course/deep/section-1/module-1/review.md` and `module-2/review.md`.
 

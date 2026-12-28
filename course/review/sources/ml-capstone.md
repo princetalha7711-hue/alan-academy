@@ -19,6 +19,7 @@ The two tables are real and come with scikit-learn 1.6.1. All costs, laboratorie
 - "Benchmark" and "leaderboard" are explained in our own words.
 - Advice on the files of a repository: practice, not a cited source.
 
-## Honesty of the test rows
-- The author ran one early trial on the 171 test rows (same split, C = 1, a few thresholds) before the lesson text was written. Model, C, margin and threshold were not changed afterwards.
-- The table is famous. The lesson says so in its limits.
+## Honesty of the plan and the test rows
+- Model, C, costs and threshold were fixed before the test rows were scored. The comparison ran on the test rows when the example was written; reruns give the same numbers and nothing was changed.
+- The plan table in the lesson was written after all calculations, including its rule for the recommendation. The lesson says so in its limits.
+- The table is famous, so no test on it is truly new.
