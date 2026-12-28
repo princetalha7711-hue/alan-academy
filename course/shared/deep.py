@@ -47,7 +47,7 @@ def question(q, M):
     if m: text = (text[:m.start()] + text[m.end():]).strip()
     o = q["options"]
     return dict(id=q["id"], k="code" if q["type"] == "code" else "mcq", d=q["difficulty"][0], q=text, code=code, o=o, a=o.index(q["answer"]), why=q["explanation"],
-                w=[q["why_others_are_wrong"].get(x, "") for x in o], **({"img": f"/preview/dl/m{M}/{os.path.basename(q['image'])}"} if q.get("image") else {}))
+                w=[q["why_others_are_wrong"].get(x, "") for x in o], **({"img": f"/preview/dl/m{(re.search(r'module-(\d+)', q['image']) or [0, M])[1]}/{os.path.basename(q['image'])}"} if q.get("image") else {}))
 def bank(path, M): return [question(q, M) for q in json.load(open(path, encoding="utf8"))]
 
 def checks(qs):   # the review questions of a topic become quick checks, five on a page
