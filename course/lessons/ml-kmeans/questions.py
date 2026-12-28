@@ -243,7 +243,8 @@ def k_fixloop(rng):
         X = points(rng, 8, 0, 15); C = X[:2]; setup = NP + f"X = np.array({X}, float)\nC = X[:2].copy()"; s = "for _ in range(100):\n    group = ((X[:, None] - C[None]) ** 2).sum(axis=2).argmin(axis=1)\n    new = np.array([X[group == j].mean(axis=0) for j in range(2)])\n    if np.allclose(new, C):\n        break\n    C = new"
         bad = "for _ in range(100):\n    group = (X[:, None] - C[None]).sum(axis=2).argmin(axis=1)\n    new = np.array([X[group == j].mean() for j in range(2)])\n    C = new\n    if np.allclose(new, C):\n        break"
         try:
-            if ev(setup + "\n" + s, "int(min((group == j).sum() for j in range(2)))") > 0: break
+            late = s.replace("    if np.allclose(new, C):\n        break\n    C = new", "    C = new\n    if np.allclose(new, C):\n        break"); out = "[C.round(6).tolist(), group.tolist()]"
+            if ev(setup + "\n" + s, "int(min((group == j).sum() for j in range(2)))") > 0 and ev(setup + "\n" + s, out) != ev(setup + "\n" + late, out): break
         except Exception: pass
     return task("k_fixloop", "Repair the loop", "This k-means program has three mistakes: in the distance, in the mean, and in the place of the stop test. Repair it. At the end, `C` holds the two centres and `group` the group of each row.", setup, bad, chk(setup, s, [("np.shape(C) == (2, 2)", "Each centre needs one value for each column."), ("[int(v) for v in group]", "group is wrong."), ("[[round(float(v), 4) for v in r] for r in C]", "The centres are wrong.")]), "Square the differences, use mean(axis=0), and test before you overwrite C", s)
 
@@ -271,8 +272,10 @@ def k_fixpp(rng):
 
 @code_t("count")
 def k_falls(rng):
-    e = rng.choice([3, 4, 5]); w = [rng.randint(2000, 6000)]
-    for k in range(2, 9): w.append(round(w[-1] * (rng.uniform(.45, .7) if k <= e else rng.uniform(.88, .97))))
+    while True:
+        e = rng.choice([3, 4, 5]); w = [rng.randint(2000, 6000)]
+        for k in range(2, 9): w.append(round(w[-1] * (rng.uniform(.45, .7) if k <= e else rng.uniform(.88, .97))))
+        if all(abs((1000 * (1 - b / a)) % 1 - .5) > 1e-6 for a, b in zip(w, w[1:])): break     # no rounding ties
     L = 20; setup = f"wcss = {dict(enumerate(w, 1))}      # number of groups: lowest WCSS"; s = f"falls = {{k: round(100 * (1 - wcss[k] / wcss[k - 1]), 1) for k in wcss if k > 1}}\nchoice = max(k for k in falls if falls[k] >= {L})"
     return task("k_falls", "Falls in percent", f"Set `falls` to a dictionary from each k from 2 on to the fall of the WCSS against k − 1, in percent, rounded to 1. Set `choice` to the largest k whose step still removes at least {L}%.", setup, "falls = \nchoice = ", chk(setup, s, [("{int(k): float(v) for k, v in falls.items()}", "falls is wrong."), ("int(choice)", "choice is wrong.")]), "100 * (1 - wcss[k] / wcss[k - 1])", s)
 @code_t("count")

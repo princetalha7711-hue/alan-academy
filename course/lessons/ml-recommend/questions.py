@@ -323,7 +323,7 @@ def k_ndcg(rng):
     return task("k_ndcg", "NDCG for three users", "Set `each` to the list of the NDCG at 5 of the three users, rounded to 4. The best list has min(m, 5) hits at the top, where m is the number of relevant items. Set `mean` to the mean of the three **unrounded** values, rounded to 4.", setup, "each = \nmean = ", [["[float(v) for v in each]", ev(setup + "\n" + s, "each"), "each is wrong."], ["float(mean)", ev(setup + "\n" + s, "mean"), "mean is wrong."]], "value = 1 / np.log2(np.arange(5) + 2)", s)
 @code_t("rank")
 def k_ap(rng):
-    H = [hitlist(rng, rng.choice([5, 6, 7]), rng.randint(2, 3)) for _ in range(2)]; M = [sum(h) + rng.randint(0, 6) for h in H]; s = "def average_precision(hits, m):\n    found, total = 0, 0\n    for place, h in enumerate(hits, 1):\n        if h:\n            found += 1\n            total += found / place\n    return round(total / min(m, len(hits)), 4)"
+    H = [hitlist(rng, rng.choice([5, 6, 7]), rng.randint(2, 3)) for _ in range(2)]; M = [len(H[0]) + rng.randint(1, 4), sum(H[1]) + rng.randint(0, 2)]; s = "def average_precision(hits, m):\n    found, total = 0, 0\n    for place, h in enumerate(hits, 1):\n        if h:\n            found += 1\n            total += found / place\n    return round(total / min(m, len(hits)), 4)"
     return task("k_ap", "Average precision", "Write `average_precision(hits, m)`. `hits` is a list of 0 and 1, place 1 first, and `m` is the number of relevant items. Add up the precision at every place with a hit, divide by the smaller of `m` and the length of the list, and round to 4.", "", "def average_precision(hits, m):\n    pass", [[f"[float(average_precision(h, m)) for h, m in zip({H}, {M})]", ev(s, f"[average_precision(h, m) for h, m in zip({H}, {M})]"), "average_precision is wrong."], ["float(average_precision([0, 0, 0], 2))", 0.0, "Without a hit the result is 0."]], "for place, h in enumerate(hits, 1):", s)
 @code_t("rank")
 def k_fixtime(rng):
@@ -349,16 +349,15 @@ def k_vary(rng):
         c, ok = [a[0]], True
         for x in a[1:]:
             v = sorted((sc[i] - w * max(S[i][j] for j in c) for i in range(n) if i not in c), reverse=True); ok &= v[0] - v[1] > 1e-6; c.append(x)
-        if ok and a != b: break
+        if ok and a != b and a != ev(setup + "\n" + s.replace(".max(axis=1)", ".mean(axis=1)"), f"varied(score, sim, {k}, {w})"): break
     return task("k_vary", "A list with variety", "Write `varied(score, sim, k, w)`: a list of `k` item numbers. The first is the item with the highest score. Then add, one at a time, the item with the highest value of score − w × (largest similarity to an item already in the list). No item twice.", setup, "def varied(score, sim, k, w):\n    pass", [[f"[int(v) for v in varied(score, sim, {k}, {w})]", a, "The list is wrong."], ["[int(v) for v in varied(score, sim, 4, 0)]", b, "With w = 0 this is the plain order of the scores."]], "sim[:, chosen].max(axis=1)", s)
 @code_t("real")
 def k_profile(rng):
-    A = [[int(rng.random() < .45) for _ in range(4)] for _ in range(8)]
-    for i, r in enumerate(A): r[i % 4] = 1
     while True:
+        A = [[int(rng.random() < .45) for _ in range(4)] for _ in range(8)]
+        for i, r in enumerate(A): r[i % 4] = 1
         t = rng.sample(range(5), 3); setup = NP + f"F = np.array({A})     # items x subjects\ntaken = {t}          # items 5, 6 and 7 are new"; s = "profile = F[taken].mean(axis=0)\nnew = F[5:]\nscore = new @ profile / np.sqrt((new ** 2).sum(axis=1) * (profile ** 2).sum())\nbest = 5 + int(np.argmax(score))\nprofile = [round(float(v), 4) for v in profile]"; v = sorted(ev(setup + "\n" + s, "[float(v) for v in score]"))
-        if v[-1] - v[-2] > 1e-6: break
-        A[5 + rng.randrange(3)] = [int(rng.random() < .5) for _ in range(3)] + [1]
+        if v[-1] - v[-2] > 1e-6 and ev(setup + "\n" + s, "5 + int(np.argmax(new @ F[taken].mean(axis=0))) != best"): break     # the plain product must fail
     return task("k_profile", "A new item for a known user", "Set `profile` to the mean of the subject rows of the items in `taken`, as a list rounded to 4. Set `best` to the number of the **new** item (5, 6 or 7) with the highest cosine similarity to the unrounded profile.", setup, "profile = \nbest = ", [["[float(v) for v in profile]", ev(setup + "\n" + s, "profile"), "profile is wrong."], ["int(best)", ev(setup + "\n" + s, "best"), "best is wrong: use the cosine, and the number in the full table."]], "Cosine: the product divided by the lengths of both vectors", s)
 @code_t("real")
 def k_fixviews(rng):

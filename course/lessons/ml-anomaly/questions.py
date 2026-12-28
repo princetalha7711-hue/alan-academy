@@ -189,8 +189,10 @@ def m_judge(rng):
 def two(setup, s, items): return [[e, ev(setup + "\n" + s, e), m] for e, m in items]
 @code_t("simple")
 def k_rz(rng):
-    x = values(rng, rng.randint(8, 11)); L = rng.choice([3, 3.5]); setup = NP + f"x = np.array({x})"; s = f"m = np.median(x)\nmad = np.median(np.abs(x - m))\nz = 0.6745 * (x - m) / mad\nscores = [round(float(v), 2) for v in z]\nstrange = np.flatnonzero(np.abs(z) > {L}).tolist()"
-    return task("k_rz", "A robust z-score", f"Set `scores` to the list of robust z-scores of `x`, rounded to 2. Set `strange` to the list of positions where the **unrounded** score is above {L} or below −{L}.", setup, "scores = \nstrange = ", two(setup, s, [("[float(v) for v in scores]", "scores is wrong."), ("[int(v) for v in strange]", "strange is wrong: values can be too low as well.")]), "mad = np.median(np.abs(x - np.median(x)))", s)
+    x = values(rng, rng.randint(8, 11)); L = rng.choice([3, 3.5])
+    while sorted(x)[len(x) // 2] - min(x) < L * mad(x) / .6745 + .01: x = values(rng, len(x))     # one value must be too low
+    setup = NP + f"x = np.array({x})"; s = f"m = np.median(x)\nmad = np.median(np.abs(x - m))\nz = 0.6745 * (x - m) / mad\nscores = [round(float(v), 3) for v in z]\nstrange = np.flatnonzero(np.abs(z) > {L}).tolist()"
+    return task("k_rz", "A robust z-score", f"Set `scores` to the list of robust z-scores of `x`, rounded to 3. Set `strange` to the list of positions where the **unrounded** score is above {L} or below −{L}.", setup, "scores = \nstrange = ", two(setup, s, [("[float(v) for v in scores]", "scores is wrong."), ("[int(v) for v in strange]", "strange is wrong: values can be too low as well.")]), "mad = np.median(np.abs(x - np.median(x)))", s)
 @code_t("simple")
 def k_own(rng):
     names = rng.sample(["A", "B", "C", "D", "E"], 3); rows = []; lv = rng.sample([20, 45, 70, 95], 3)

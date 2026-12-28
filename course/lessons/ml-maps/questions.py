@@ -41,7 +41,7 @@ def m_overlap(rng):
 def m_equal(rng):
     w, o = rng.choice(ROW); n = rng.randint(5, 40); q = rng.randint(0, 1)
     if q:
-        p = rng.randint(4, 60); return finish(rng, "m_equal", f"A table has {p} columns. How many {w} can all have the same distance to each other in it?", "", f"at most {p + 1}", [f"at most {v}" for v in rng.sample([3, p * 2, p, p - 1, p // 2, p * (p + 1) // 2], 3)], "p columns have room for p + 1 points with equal distances. A flat map has room for 3.")
+        p = rng.randint(4, 60); return finish(rng, "m_equal", f"A table has {p} columns. How many {w} can all have the same distance to each other in it?", "", f"at most {p + 1}", [f"at most {v}" for v in rng.sample(sorted({3, p * 2, p, p - 1, p // 2, p * (p + 1) // 2}), 3)], "p columns have room for p + 1 points with equal distances. A flat map has room for 3.")
     return finish(rng, "m_equal", f"{n} {w} are all equally different from each other. What can a flat map do?", "", rng.choice(["It must make some pairs closer than others", "It cannot keep all distances equal"]), [f"It shows {n} points with equal distances", "It leaves out the ones that do not fit", "It shows all of them on one straight line, in the right order"], "A plane has room for only three points with equal distances.")
 @mcq_t("need")
 def m_pick(rng):

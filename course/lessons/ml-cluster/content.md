@@ -584,7 +584,7 @@ for name, X in [("cost", cost), ("log(cost)", np.log(cost))]:
 
 On the raw costs BIC wants several components: it needs them to copy the long tail. On the logarithm one is enough. So look at skewed columns first, and transform them (lesson 5) before you count groups.
 
-Soft membership is useful at work. Send doubtful cases to a person. Add up the memberships to get the expected number of long visits. Look at cases with a low density p(x): this idea returns in lesson 19.
+Soft membership is useful at work. Send doubtful cases to a person. Add up the memberships to get the expected number of long visits. Look at cases with a low density p(x), because they fit none of the groups; `g.score_samples(x)` gives its logarithm. Lesson 19 is about such strange cases.
 
 !real Two kinds of machine cycle | A factory can fit a mixture to cycle times and estimate the share of slow cycles each week. If the share grows, a technician looks at the machine.
 

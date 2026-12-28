@@ -35,6 +35,7 @@ _b = np.tile([.1, .2, .3, .4], 10)
 assert verdict(_r([.5] * 12), _r([.1] * 12)) == "Too few readers to decide: 12.", "fewer than 30 readers"
 assert verdict(_r(_b), _r(_b)) == "Keep the popular list: the model is not better." == verdict(_r(_b - .1), _r(_b)), "no gain"
 assert verdict(_r(_b + np.tile([.3, -.27], 20)), _r(_b)) == "Keep the popular list: a gain of 0.015 is within the noise.", "a gain within 2 standard errors, taken per reader"
+assert verdict(_r(_b + np.tile([.372, -.228], 20)), _r(_b)) == "Keep the popular list: a gain of 0.072 is within the noise.", "a gain of 1.5 standard errors is still within the noise"
 assert verdict(_r(_b + np.tile([.1, .08], 20)), _r(_b)) == "Test the model with readers: NDCG 0.340 against 0.250.", "a clear gain"
 _g = np.random.default_rng(3); _K = np.arange(60) % 5; _W = np.log(_g.dirichlet(np.full(5, .3), 300)[:, _K] + 1e-9) + _g.normal(0, .7, 60); _O = np.argsort(-(_W + _g.gumbel(size=_W.shape)), axis=1)[:, :10]
 _A = _df([(f"r{u:03}", f"book {int(b):02}", int(j)) for u in range(300) for j, b in enumerate(_O[u])]); _p, _t = split_time(_A, 7); _s = similar_books(_p, 5); _pop = popular(_p); _have = _p.groupby("reader")["book"].agg(set)

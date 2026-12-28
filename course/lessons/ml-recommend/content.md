@@ -426,7 +426,7 @@ So measure the list: did the top k contain what the user chose later? Those late
 
 !formula Precision and recall at k | precision at k = hits / k. recall at k = hits / m. Here hits is the number of relevant items among the first k, and m is the number of all relevant items of this user. Calculate them per user, then take the mean over users.
 
-?check | A list of 10 courses holds 3 that the nurse took later. In all, she took 6 other courses later. What are precision and recall at 10? | 0.5 and 0.3 | 0.3 and 0.6 | 0.6 and 0.3 | 0.3 and 0.5 | 3 | 3 of the 10 shown are hits: 0.3. 3 of the 6 relevant ones were found: 0.5.
+?check | A list of 10 courses holds 3 that the nurse took later. In all, she took 6 new courses later, these 3 included. What are precision and recall at 10? | 0.5 and 0.3 | 0.3 and 0.6 | 0.6 and 0.3 | 0.3 and 0.5 | 3 | 3 of the 10 shown are hits: 0.3. 3 of the 6 relevant ones were found: 0.5.
 
 ---
 Precision and recall do not see *where* in the list the hits are. But people look at the top first. Two measures reward early hits:
@@ -475,7 +475,7 @@ print("AP, all 20:  by hand", ap(hits, real.sum()).round(4),
 ---
 **Split by time.** In real use, a recommender learns from the past and meets the future. A random split breaks this: it hides some purchases from every week and lets the model learn from later ones.
 
-New products arrive in a shop all the time. Compare three simple methods under both splits.
+New products arrive in a shop all the time. Compare two popular lists, similar items and hidden factors under both splits. The factors use the weighted ALS from the last topic: 1 for a purchase, 0 for an empty cell.
 
 ```python
 import numpy as np
@@ -492,6 +492,16 @@ for d in days.T:                                       # each customer buys 14 t
     when[np.arange(U), np.argmax(wish + rng.gumbel(size=(U, I)), axis=1)] = d
 bought = when >= 0
 
+def factors(train, k=5, alpha=10, lam=5, rounds=8):       # weighted ALS on 0 and 1
+    P, Q = np.zeros((U, k)), np.random.default_rng(0).normal(0, 0.1, (I, k))
+    def solve(A, R):                                       # best row for each user (or item)
+        G = A.T @ A + lam * np.eye(k) + alpha * np.einsum("ui,ia,ib->uab", R, A, A)
+        return np.linalg.solve(G, ((1 + alpha) * R @ A)[..., None])[..., 0]
+    for _ in range(rounds):
+        P = solve(Q, train * 1.0)
+        Q = solve(P, train.T * 1.0)
+    return P @ Q.T
+
 def recall(train, test, k=5):
     both = train.T.astype(float) @ train
     size = np.sqrt(np.maximum(np.diag(both), 1))
@@ -500,7 +510,7 @@ def recall(train, test, k=5):
     recent, out = train & (when >= 60) & (when < 80), {}
     for name, s in [("popular, all days", np.tile(train.sum(axis=0), (U, 1))),
                     ("popular, days 60 to 79", np.tile(recent.sum(axis=0), (U, 1))),
-                    ("similar items", train @ sim)]:
+                    ("similar items", train @ sim), ("hidden factors", factors(train))]:
         top = np.argsort(-np.where(train, -np.inf, s), axis=1, kind="stable")[:, :k]
         m, user = test.sum(axis=1), test.any(axis=1)
         out[name] = (np.take_along_axis(test, top, axis=1).sum(axis=1)[user] / m[user]).mean()
@@ -512,7 +522,7 @@ print("recall at 5              random split   split by time")
 for name in a: print(f"{name:24} {a[name]:8.3f} {b[name]:14.3f}")
 ```
 
-Under the random split, similar items win clearly: 0.354. Under the split by time, the same method reaches only 0.086, and a plain list of recent best-sellers wins with 0.185. The random test answered another question: "What else did this person buy in the same weeks?"
+Under the random split, the two personal methods win clearly: 0.394 for hidden factors and 0.354 for similar items. Under the split by time they reach only 0.138 and 0.086, and a plain list of recent best-sellers wins with 0.185. We repeated this in three more invented shops: the recent list won twice and was level with the factors once. A strong model that knows nothing about time can lose to a simple list. The random test answered another question: "What else did this person buy in the same weeks?"
 
 !warn A random split shows the future | The model can learn from purchases made after the tested ones. Choose a date, train before it and test after it. Popularity counts must stop there too.
 
