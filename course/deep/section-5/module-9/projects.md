@@ -10,7 +10,7 @@ The three projects below are examples. Take one if you have no idea of your own,
 | 2. Ten thousand addresses a second | Security and web technology | How small and how fast can a link checker become before the groups it already serves badly become worse still? |
 | 3. The model in the village | Ecology and public health | Can a mosquito listener be trained on a laptop and shrunk to a cheap phone, and which species pays for the shrinking? |
 
-**How these were chosen.** We looked for open data where the interesting question is not "can a network learn this" but "does the system keep its promise in use". Then we searched for teaching material and rejected what is everywhere. For compressing and distilling mosquito-sound models the search returned research papers, including one on compressing a feature-fused network with distillation, and no step-by-step teaching material [S985]. Phishing links, by contrast, are a standard exercise, so Example 2 is not "classify URLs": it is about speed, size, honest abstention and a shortcut that the published audit of this data set found [S986] [S991].
+**How these were chosen.** We looked for open data where the interesting question is not "can a network learn this" but "does the system keep its promise in use". Then we searched for teaching material and rejected what is everywhere. For compressing and distilling mosquito-sound models the search returned research papers, including one on compressing a feature-fused network with distillation, and no step-by-step teaching material [S985]. Phishing links, by contrast, are a standard exercise, so Example 2 is not "classify URLs": it is about speed, size, honest abstention and a shortcut that a published audit of this data set reports [S986] [S991].
 
 **What we checked.** We opened the page of every data set and confirmed its size, its fields and its licence on 28 December 2026. We did not open the data files themselves. Load each file first, print its shape and its first rows, and compare them with what is written here. If they differ, trust the file and say so in your report.
 
@@ -72,7 +72,7 @@ print(d["strat_fold"].value_counts().sort_index())
 
 **Submit**
 
-1. The plan, with the split. Use the authors' folds for the usual split, and build a **second** split by `device` or by `recording_date`, so that one machine or one year is unseen. Say what each split can and cannot answer.
+1. The plan, with the split. Use the authors' folds for the usual split: folds 1 to 7 for training, 8 for choosing settings, 9 only for calibration and 10 for the test. A record can carry several superclasses, and conformal prediction in Topic 4 expects one true class, so keep the records with exactly one superclass and report how many you lose. Then build a **second** split by `device` or by `recording_date`, so that one machine or one year is unseen. Say what each split can and cannot answer.
 2. One model of your choice on the 100 Hz signals, with its settings recorded. A small one-dimensional convolutional network is enough, and a shallow baseline on simple summary numbers gets the same number of trials.
 3. Calibration on the untouched calibration fold: reliability diagram, ECE with the number of bins and examples stated, log loss and Brier score, before and after temperature scaling.
 4. Conformal prediction over the five superclasses, with α = 0.1: coverage and average set size, then the same numbers **for each superclass, each sex, each age band and each device**, with the number of examples beside every value.
@@ -96,7 +96,7 @@ print(d["strat_fold"].value_counts().sort_index())
 
 ## Example 2: Ten thousand addresses a second
 
-**The problem.** A mail gateway must judge a link in a few milliseconds, millions of times a day, on hardware that is already paid for. Accuracy is the easy part: on this data set simple models reach a macro F1 of 0.999, and seven features about the *format* of the address alone reach 0.993 [S991]. That is a warning, not a result. This project asks how small and how fast the model can become under a stated time limit, what the shortcut costs when the format changes, and which inputs it should refuse to judge.
+**The problem.** A mail gateway must judge a link in a few milliseconds, millions of times a day, on hardware that is already paid for. High accuracy is the easy part: one published audit reports a macro F1 of 0.999 on this data set, and 0.993 with only seven features about the *format* of the address [S991]. If that is right, it is a warning and not a result, and you will test it yourself. This project asks how small and how fast the model can become under a stated time limit, what the shortcut costs when the format changes, and which inputs it should refuse to judge.
 
 **Domain:** security and web technology.
 
@@ -106,7 +106,7 @@ print(d["strat_fold"].value_counts().sort_index())
 - The label is **1 for legitimate and 0 for phishing**. Read that twice before you compute a recall [S986]
 - 54 features are listed; the variable table shows 56 columns including `URL`, `Domain`, `TLD`, `URLLength`, `URLSimilarityIndex`, `TLDLegitimateProb` and `FILENAME`, which the page says can be ignored [S986]
 - `PhiUSIIL_Phishing_URL_Dataset.csv` is 54.2 MB, 14.7 MB as a zip. No missing values. Donated on 3 March 2024 [S986]
-- An independent audit of this data set reports that **every** legitimate address in it is an HTTPS address beginning with "www." and holding no path, on average 15.2 characters long, and that "has HTTPS" and "has www." are the two strongest features of a model trained on it. Trained on another collection and tested here, the same pipeline falls to a macro F1 of about 0.29, below a dummy baseline of 0.367, while host-only features reach 0.597 to 0.671. Within this data set, isotonic calibration reaches an ECE of 0.006 or less, and none of 60 thresholds chosen on the source kept 98% accuracy on the target [S991]
+- One paper that audits this data set (we read it through a summary and have not repeated its measurements) reports that **every** legitimate address in it is an HTTPS address beginning with "www." and holding no path, on average 15.2 characters long, and that "has HTTPS" and "has www." are the two strongest features of a model trained on it. When its tree models are trained on this data set with all features and tested on a second collection, the macro F1 falls to **0.147**, while a dummy baseline scores 0.453 there [S991]. Take these as claims to check: the last two lines of the code below test the first one
 - Work from the raw `URL` column where you can, so that you control what the model may see.
 
 ```python
@@ -141,7 +141,7 @@ print(d.loc[d.label == 1, "URL"].str.startswith("https://www.").mean())
 | Shortcut and groups | 20 | The format experiment run, groups reported with counts, the audit's finding checked, not quoted |
 | Service and report | 15 | Input check and version in the service, threshold with its cost, limits named |
 
-**Why it adds to your profile.** Anybody can report 99% on this data. A report that shows the 99% comes from "https://www.", that states a p99 budget and holds it, and that names the users who pay for the smaller model, reads like the work of an engineer rather than a notebook.
+**Why it adds to your profile.** Anybody can report 99% on this data. A report that tests whether the 99% comes from "https://www.", that states a p99 budget and holds it, and that names the users who pay for the smaller model, reads like the work of an engineer rather than a notebook.
 
 ---
 
@@ -157,8 +157,8 @@ print(d.loc[d.label == 1, "URL"].str.startswith("https://www.").mean())
 - **36** species or species complexes; species metadata exist for **64,843** of the mosquito seconds [S982] [S983]
 - Four zip files of 1.0, 1.1, 1.3 and 0.59 GB, and `neurips_2021_zenodo_0_0_1.csv` of 1.5 MB. Version 0.0.1, published 7 June 2021, and the page says a newer version exists [S982]
 - The metadata hold the sample rate, the recording device, the country and the place, among many fields. Cup recordings with a field microphone are at 44.1 kHz, smartphone recordings in cages and bednets at 8 kHz [S983]
-- The classes are very uneven: *An. arabiensis* has about 18,900 seconds and *Culex quinquefasciatus* about 7,500, while many species have only a few seconds [S983]
-- The authors' own test splits are held out by **experiment**, not by row: Test A is the Tanzanian bednet set (4,118 mosquito seconds against 3,979 negative seconds) and Test B the Oxford cage set (737 against 2,307). Their models reach a ROC AUC of about 98 on Test A and at best about **77** on Test B, and they say plainly that this generalisation gap needs further research [S983]
+- The classes are very uneven: *An. arabiensis* has about 18,900 seconds [S983]. Count the seconds for the others yourself
+- The authors' own test splits are held out by **experiment**, not by row: Test A is the Tanzanian bednet set (4,118 mosquito seconds against 3,979 negative seconds) and Test B the Oxford cage set (737 against 2,307). Their models reach a ROC AUC of about 0.98 on Test A and at best about **0.77** on Test B, and they say plainly that this generalisation gap needs further research [S983]
 - For species, their best model reaches a ROC AUC of 0.927 and a PR AUC of 0.716 over the eight most populated Tanzanian cup species, with low precision and recall on the minority classes [S983]
 - You may use one or two of the four archives. Say which, and why.
 
@@ -172,7 +172,7 @@ print(m.groupby("sample_rate")["length"].sum() if "length" in m else m["sample_r
 
 **What it proves:** that you can plan a training run around the memory and time you really have, that you measure a compressed model where it matters and not on an average, and that you respect a split made by the people who collected the data.
 
-**Taught in:** Topic 1 (mixed precision, accumulation, checkpointing, measuring the bottleneck first), Topic 2 (quantisation, pruning, distillation, the hidden cost for rare classes), Topic 4 (abstention for species that the model cannot know), Topic 5 (results by group) and Module 5, Topic 1 (convolution on spectrograms).
+**Taught in:** Topic 1 (mixed precision, accumulation, checkpointing, measuring the bottleneck first), Topic 2 (quantisation, pruning, distillation, the hidden cost for rare classes), Topic 4 (abstention for species that the model cannot know), Topic 5 (results by group) Module 5, Topic 1 (convolution) and Module 7, Topic 6 (spectrograms and the mel scale).
 
 **Submit**
 
@@ -262,4 +262,4 @@ If the simple baseline wins, write that. A fair test with an unwelcome answer ea
 - [S986] PhiUSIIL Phishing URL Dataset page, UCI Machine Learning Repository, with its licence, size, label coding and columns
 - [S991] Cross-dataset audit of phishing detection, with the format shortcut, the transfer scores and the calibration numbers for this data set
 
-Links and notes are in `sources.md` and in `q/sources-s5.md`.
+Links and notes are in `sources.md`.

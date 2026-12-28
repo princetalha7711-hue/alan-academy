@@ -14,7 +14,7 @@ The three projects below are examples. Take one if you have no idea of your own,
 
 **How these were chosen.** We looked for questions where the interesting part is the *method of measurement*, not the model. Then we searched for teaching material. For self-supervised learning on Mars images the search returned research papers on semi-supervised classification and segmentation of Mars imagery, not step-by-step guides [S987]. For small-scale scaling laws it returned a few blog-style notebooks and one repository, so Example 3 is not "fit a power law": it is about the two ways a fit can lie, which the lesson and the replication paper describe [S992].
 
-**What we checked.** We opened the page of every data set and confirmed its size, its fields and its licence on 28 December 2026. We did not open the data files themselves. Load each file first, print its shape and its first rows, and compare them with what is written here. If they differ, trust the file and say so in your report.
+**What we checked.** We opened the page of every data set and read its size, its fields and its licence on 28 December 2026. One licence is incomplete: the graph data of Example 2 come from a repository under the MIT licence that states **no separate licence for the data** [S989]. We did not open the data files themselves. Load each file first, print its shape and its first rows, and compare them with what is written here. If they differ, trust the file and say so in your report.
 
 **What you may use:** everything in the course. A laptop is enough for Examples 2 and 3 if you keep the models small. Example 1 is easier in a free cloud notebook.
 
@@ -45,7 +45,7 @@ The tutor may say that an idea is weak. It then says why, and what change would 
 
 ## Example 1: Learning Mars without labels
 
-**The problem.** Orbital cameras produce far more images than anybody can label, which is the situation Topic 1 was written for. This data set also hides a trap that is more interesting than the method: most of its images are rotated, flipped and brightened **copies** of the same original landmark. A random split therefore puts copies of one landmark on both sides, and an encoder trained to recognise two views of one picture is being measured on its own training material. This project asks how large the gain from self-supervised pretraining really is once that is repaired, and which views are the right ones for a surface seen from above.
+**The problem.** Orbital cameras produce far more images than anybody can label, which is the situation Topic 1 was written for. This data set also hides a trap that is more interesting than the method: most of its images are rotated, flipped and brightened **copies** of the same original landmark. A random split by image therefore puts copies of one landmark on both sides, and an encoder trained to recognise two views of one picture is being measured on its own training material. This project asks how large the gain from self-supervised pretraining really is once that is repaired, and which views are the right ones for a surface seen from above.
 
 **Domain:** planetary science.
 
@@ -72,7 +72,7 @@ print(lab["file"].head(10).tolist())
 
 **Submit**
 
-1. The plan, and two splits: the authors' own split from `labels-map-proj-v3_2_train_val_test.txt`, and a split **by original landmark** that you build yourself. Report the number of copies that the random split would have shared, and keep both results in the report.
+1. The plan, and two splits that you build yourself: one at random **by image**, which leaks on purpose, and one **by original landmark**. Report how many test images have a copy in the training part of each. Then run the same check on the authors' own split in `labels-map-proj-v3_2_train_val_test.txt`: the page does not say whether it shares copies, and it may be clean already.
 2. A sheet of pictures: five examples of each of the rarest four classes with their class names, and a sentence on what a human uses to tell them apart.
 3. Self-supervised pretraining on the unlabelled training images, with the views recorded. Because rotations and flips are already in the data as separate images, say explicitly how you avoid using a picture and its own copy as a "negative" pair.
 4. The measurement that matters: a linear probe and a fine-tuned model, each with 1, 5, 20 and all labels for each class, against two baselines given equal effort: the same network trained from scratch, and a frozen untrained encoder. Five seeds, means and spreads, on both splits.
@@ -156,7 +156,7 @@ print({k: d[k].shape for k in d.files})
 **Data.** TinyStories, by Ronen Eldan and Yuanzhi Li, on Hugging Face: https://huggingface.co/datasets/roneneldan/TinyStories. Licence: **CDLA-Sharing 1.0**, a community data licence that allows use and sharing, with the same terms for a shared data publication. Name the source [S990].
 
 - **2.12 million** rows in the training split and **22,000** in the validation split, 2,141,709 in all, with a single column `text` [S990]
-- About 7.62 GB in total. The files named on the page are `TinyStories-train.txt` and `tinystories-valid.txt`, `tinystories_all_data.tar.gz` (a superset with metadata and the prompt for each story), `TinyStoriesV2-GPT4-train.txt` and `Evaluation_prompts.yaml` [S990]
+- About 7.62 GB in total. Two of the files are `tinystories_all_data.tar.gz` (a superset with metadata and the prompt for each story) and `TinyStoriesV2-GPT4-train.txt`. The page lists more; look at its file tab [S990]
 - The stories are **synthetic**, written by GPT-3.5 and GPT-4 with a small vocabulary. The version 2 file holds the GPT-4 stories only, which the page calls the better part, and it includes the GPT-4 stories of the original as a subset [S990]
 - The preview shows character-encoding artefacts such as "â€™" in place of an apostrophe [S990]. Count them and decide what to do, before the first run
 - Use a slice of a few hundred million characters at most. Say exactly which, and how you drew it.
@@ -262,4 +262,4 @@ If the honest verdict is "not repeated" or "the graph does not help", write that
 - [S1021] Hoffmann and others, Chinchilla, as read for Module 10, Topic 3
 - [S1022] Besiroglu and others, the Chinchilla replication attempt, as read for Module 10, Topic 3
 
-Links and notes are in `sources.md` and in `q/sources-s5.md`.
+Links and notes are in `sources.md`.

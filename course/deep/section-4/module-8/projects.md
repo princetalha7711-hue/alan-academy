@@ -248,4 +248,4 @@ If the honest answer is "the generator did not help", write that, with the numbe
 - [S787] Anuran Calls (MFCCs), UCI Machine Learning Repository
 - [S788] MOSES repository, with its data, splits and measures
 
-Links and notes are in `sources.md` and in `q/sources-s4.md`.
+Links and notes are in `sources.md`.

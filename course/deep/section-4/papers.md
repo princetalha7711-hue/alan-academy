@@ -140,4 +140,4 @@ Write half a page for each paper, as in Sections 1 and 2, with these lines:
 - [S751] Hu and others, 2021, as read for Module 7, Topic 4
 - [S851] Ho, Jain and Abbeel, 2020, as read for Module 8, Topic 4
 
-Links and notes are in `sources.md` and in `q/sources-s4.md`.
+Links and notes are in `sources.md`.

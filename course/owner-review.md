@@ -128,3 +128,6 @@ All points marked MUST were fixed: rounding ties in the marking (all courses tha
 **Not reviewed by a separate reviewer:** the three example projects of Module 9 (read once by the main agent; marking adds up to 100; the data facts were not checked again).
 **Not live yet:** Module 10 projects and test, the Section 5 test and papers.
 **Still open:** many papers were read as abstracts or summaries; no project data file was opened; the MOSES page (Module 8) gives a licence only for the code; one source of Module 9 (S966) has unconfirmed authors. Next check: 28 June 2027.
+
+### Update, 28 December 2026, evening: Deep Learning complete (v55)
+Module 10 projects and test, the Section 5 test and papers are live. A separate reviewer (an agent) checked them and the Module 9 projects; the outside facts were read a second time and one wrong number was corrected. See `course/deep/section-5/closing-review.md`. The authors of S966 are still unconfirmed. The council has not voted and the owner has not reviewed yet.

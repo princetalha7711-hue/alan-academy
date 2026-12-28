@@ -40,6 +40,7 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 | Version | What changed | Why |
 |---|---|---|
+| v55 (28 Dec) | **Deep Learning is complete:** Module 10 projects and test, Section 5 test and papers. All 65 pages are open. | The design with Talha; then Data Science on his word. |
 | v54 (28 Dec) | **Machine Learning, lessons 16 to 20** (k-means, other clustering, maps, anomalies, recommenders): council passed with 84. 20 of 25 lessons are open. Drafts 21 to 24 are written, 25 is in work. | Lessons 21 to 25: review, council, release. Then Apache Spark. |
 | v53 (28 Dec) | **Deep Learning, Modules 7 to 10, and the placement test:** all 54 lessons are open. Only "Module 10: projects and test" with the Section 5 test is still being written. | The last page of the course, then the design with Talha. |
 | v52 (28 Dec) | **New front page and new name.** Talha's page "walk with Alan" is now the real front page, and the site is called **Cormandria** (logo: a C with stairs). Alan stays the tutor. The web address and all accounts are unchanged. | Talha looks at it and says what comes next. |
