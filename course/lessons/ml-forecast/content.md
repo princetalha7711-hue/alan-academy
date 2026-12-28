@@ -234,7 +234,7 @@ Both models see the same columns. In shop A the line is as good. In shop B the l
 
 In the M5 competition of 2020, 5,507 teams forecast 42,840 sales series of Walmart. The winner averaged several LightGBM models and was 22.4% better than the best simple benchmark, a form of exponential smoothing (an average in which recent days count more). But only 7.5% of the teams beat this benchmark with their final entry. **Boosting can win, and most attempts did not.**
 
-?check | A line and boosting are equal on your backtest. A colleague knows that rain hurts sales only at the outdoor stands. What do you try first? | More trees | A longer test period, until boosting wins against the line | A column "rain at an outdoor stand" for the line | A higher learning rate | 2 | The effect depends on another column. A line needs this as its own column. Then compare again.
+?check | A line and boosting are equal on your test weeks. A colleague knows that rain hurts sales only at the outdoor stands. What do you try first? | More trees | A longer test period, until boosting wins against the line | A column "rain at an outdoor stand" for the line | A higher learning rate | 2 | The effect depends on another column. A line needs this as its own column. Then compare again.
 
 !key The simple rule stays in the race | Compare with last week's value and with a line. Give trees differences or ratios, not raw levels. Take the complex model only if it is clearly better.
 
@@ -250,7 +250,7 @@ A chain has 60 shops, and a power company has a million meters. Must you train a
 
 A global model assumes that the **rule** is shared ("Saturday is 35% above the usual level"), not the values. It has many more rows, so it can learn with a short history. A local model can learn what is special about its shop, but it needs a long history.
 
-Here both are lines with the same five columns: four lags and the mean of the last week. We change only the length of the history. Errors are MASE values: the mean miss divided by the usual change from one week to the next. Lower is better; the last topic explains it.
+Here both are lines with the same five columns: four lags and the mean of the last week. We change only the length of the history. In the program, X is a block of numbers with three directions, shops × days × columns: 60 × 7 × 5. You may skip the code at first and read only the output. Errors are MASE values: the mean miss divided by the usual change from one week to the next. Lower is better; the last topic explains it.
 
 ```python
 import numpy as np

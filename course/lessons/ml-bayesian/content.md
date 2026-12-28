@@ -5,7 +5,7 @@ A hospital group has 40 wards. For each ward it counts how many patients came ba
 import numpy as np, pandas as pd
 rng = np.random.default_rng(4)
 n = np.r_[rng.integers(8, 30, 20), rng.integers(150, 500, 20)]     # 20 small, 20 large wards
-true = rng.beta(12, 88, 40)                      # the real rates, which nobody sees
+true = rng.beta(12, 88, 40)                      # 40 random real rates around 12%, which nobody sees
 back = rng.binomial(n, true)                     # patients who came back within 30 days
 wards = pd.DataFrame({"patients": n, "back": back, "share": (back / n).round(3), "real": true.round(3)})
 order = wards.sort_values("share", kind="stable")
@@ -161,7 +161,7 @@ Sometimes you want only the **highest point** of the posterior. You have used it
 
 !def MAP estimate | The value with the highest posterior probability (maximum a posteriori). With a flat prior it equals the maximum likelihood estimate.
 
-Take a line y = w × x with normal noise of standard deviation (sd) σ. The prior for w is a normal curve around 0 with sd τ: large weights are less credible.
+Take a line y = w × x with normal noise of standard deviation (sd) σ. The sd is the typical distance from the mean: about 95% of a normal curve lies within 1.96 sd. The prior for w is a normal curve around 0 with sd τ: large weights are less credible.
 
 `log posterior = −SSE ÷ (2σ²) − w² ÷ (2τ²) + a constant`
 
@@ -292,7 +292,7 @@ The mean is the ridge weight of the last topic. New is the 0.47: **how sure the 
 ---
 With several weights, the information is a matrix, but it is still data plus prior.
 
-!formula Bayesian linear regression | `C = (XᵀX ÷ σ² + D)⁻¹` and `m = C × Xᵀy ÷ σ²`. Here X is the table with a column of ones, y the outcome, σ the sd of the noise, D a diagonal matrix with 1 ÷ τ² for each weight, C the posterior covariance of the weights (their variances stand on the diagonal), and m their posterior means. The priors have mean 0.
+!formula Bayesian linear regression | `C = (XᵀX ÷ σ² + D)⁻¹` and `m = C × Xᵀy ÷ σ²`. The ⁻¹ is the matrix version of 1 ÷, so C plays the part of 1 ÷ information. Here X is the table with a column of ones, y the outcome, σ the sd of the noise, D a diagonal matrix with 1 ÷ τ² for each weight, C the posterior covariance of the weights (their variances stand on the diagonal), and m their posterior means. The priors have mean 0.
 
 An energy adviser has only 12 flats. For 80 square metres she expects about 900 euros of heating cost, so she subtracts 900 from y. The prior of this base cost is very wide (τ = 1,000). For the effect of 20 square metres more, τ is 100.
 

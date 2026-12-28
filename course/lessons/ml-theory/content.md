@@ -159,6 +159,8 @@ To plan the data: `n = ln(2 × K ÷ fail) ÷ (2 × gap²)`, rounded up. For 500 
 drill | risk
 
 === capacity | What can a family of models fit?
+A supplier says: "Our model makes no mistakes on your 50 rows." Should you be impressed? That depends on how many different answers its family of models **could** have given. (The proofs in this topic are optional on a first reading.)
+
 The family "late if km > t" has a rule for every number t: infinitely many. The last formula would give an infinite gap. But most of these rules do the same thing.
 
 Take three parcels with 20, 45 and 70 km. The rules t = 50 and t = 51 give the same answers. Only four **patterns** are possible: none late, the last one, the last two, or all.
@@ -359,6 +361,11 @@ The first two are convex. A random test cannot prove this, but one failure dispr
 A quicker test uses the **curvature**: how fast the slope itself changes. For one weight it is the second derivative.
 
 The loss is convex if the curvature is never negative. With several weights, the curvatures form a square table, the **Hessian matrix** H. For some special directions, H only stretches: H @ v = λ × v. Each such factor λ is an **eigenvalue**, and here it is the curvature along the direction v. NumPy's `eigvalsh` calculates them. None may be negative anywhere.
+
+A case for the pencil: H = [[2, 0], [0, 50]]. It turns (1, 0) into (2, 0), which is 2 × (1, 0). It turns (0, 1) into (0, 50), which is 50 × (0, 1). So the eigenvalues are 2 and 50: the loss is flat in the first direction and steep in the second.
+
+!def Eigenvalue | The factor λ by which a square matrix H stretches a special direction v without turning it: H @ v = λ × v. For the Hessian matrix, it is the curvature of the loss along v.
+
 
 For the squared loss, H = 2 × Xᵀ @ X ÷ n. It never has a negative eigenvalue. A penalty alpha × w² for every weight, added to this mean loss, adds 2 × alpha to every eigenvalue.
 

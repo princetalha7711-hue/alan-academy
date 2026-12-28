@@ -40,6 +40,8 @@ This capstone uses lessons 1 to 24 and adds one new method, stacking.
 
 The question is now: **"Which samples should get an urgent second reading today, so that the total cost is lower than with a simple rule?"**
 
+**Today** the laboratory reads every sample urgently, because it has no rule. That is safe, but it costs 50 euros for each sample.
+
 Then ask who is affected: the patient who waits, the specialist who gets more urgent work with each false alarm, and the laboratory that pays. Talk to all of them **before** you choose a measure.
 
 !real Farming | A farm can ask: "Which 10 cows should the vet see this morning?" "Can we use our milk data?" names no case, no action and no limit.
@@ -629,20 +631,20 @@ drill | decision
 === deliver | Deliver the study, and know when to stop
 Another person must be able to **use** the study, **check** it and **stop** the model. That needs a report, a model card and a stop rule. Here is our report.
 
-> **Which samples should be read today?** Keep the simple rule for now: read samples with large nuclei first, from a chance of 5%. On 171 new samples it found all 64 malignant ones and needed 111 urgent readings instead of 171.
+> **Which samples should be read today?** From Monday, use the simple rule: read the samples with large nuclei urgently, from a chance of 5%, and the others in the normal queue. On 171 new samples it found all 64 malignant ones with 111 urgent readings. Today all 171 are read urgently. The rule saves 17.5 euros per sample (95% interval 14.0 to 21.1).
 >
-> **The larger model** needed only 83 urgent readings, but it missed 1 of 64 malignant samples. Its saving of 2.3 euros per sample is not proved (95% interval −11.4 to 10.5).
+> **The larger model** needed only 83 urgent readings, but it missed 1 of 64 malignant samples. Its extra saving of 2.3 euros per sample is not proved (95% interval −11.4 to 10.5).
 >
-> **What we recommend:** a **silent trial**. Both make predictions beside the present work, but nobody acts on them, until about 4,000 samples are checked. Then decide again.
+> **What we recommend:** a **silent trial** of the larger model. It makes predictions beside the simple rule, but nobody acts on them, until about 4,000 samples are checked. Then decide again.
 >
 > **What could go wrong:** the table was published in 1995, we do not know how the samples were chosen, and nothing is known about age. The costs are assumptions.
 
 **One sentence for a manager:** "The new model could save a quarter of the urgent readings, but it missed one serious case that the simple rule found, so we should test both on more samples first."
 
-?check | Which first sentence is best for a report? | We compared five models with nested cross-validation in five outer and three inner folds | Keep the present rule, because the new model's saving is not yet proved | The model reached an accuracy of 98.5% on the working rows | This report has four parts and an appendix with all results of the study | 1 | The reader wants the answer to the decision first.
+?check | Which first sentence is best for a report? | We compared five models with nested cross-validation in five outer and three inner folds | Use the simple rule, because the extra saving of the larger model is not yet proved | The model reached an accuracy of 98.5% on the working rows | This report has four parts and an appendix with all results of the study | 1 | The reader wants the answer to the decision first.
 
 ---
-**The model card.** It travels with the model. Margaret Mitchell and colleagues proposed this format in 2019: say what the model is for, what it is **not** for, and how it performs in different groups.
+**The model card.** It travels with the model. This one is for the larger model in the silent trial. Margaret Mitchell and colleagues proposed this format in 2019: say what the model is for, what it is **not** for, and how it performs in different groups.
 
 ```python
 import json
@@ -767,7 +769,7 @@ for week in range(1, 9):
 
 The share of urgent samples never leaves its wide limits. The input check finds the change at once, in week 5, but is silent in week 7. So watch the inputs too, over several weeks.
 
-**Write the stop rule before the start**, with a number and a name: "If 5 or more of 100 malignant samples were missed, or if the scanner changes, the head of the laboratory switches the model off, and the simple rule decides again." With our miss rate of 1 in 64, luck alone gives 5 or more in only 2% of such checks. A limit of 3 would stop a good model in 21%.
+**Write the stop rule before the start**, with a number and a name: "If 5 or more of 100 malignant samples were missed, or if the scanner changes, the head of the laboratory switches the model off, and the simple rule decides again." (If the simple rule itself fails, read everything urgently, as before.) With our miss rate of 1 in 64, luck alone gives 5 or more in only 2% of such checks. A limit of 3 would stop a good model in 21%.
 
 !def Stop rule | A condition, fixed before the start, that says at which observed result a model is switched off, who does this, and which procedure replaces it.
 
