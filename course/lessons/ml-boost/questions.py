@@ -41,7 +41,7 @@ def m_round(rng):
 @mcq_t("errors")
 def m_interact(rng):
     I = [("a discount raises sales, but only at weekends", 1), ("rain slows down bicycles, but not trains", 1), ("fertiliser helps on dry fields and harms wet ones", 1), ("a second driver saves time only on long trips", 1), ("heat is a problem only for old machines", 1),
-         ("each floor adds the same rent in every district", 0), ("rain adds five minutes to every trip, long or short", 0), ("each year of age lowers the price by the same amount for all brands", 0), ("a sunny day adds the same sales in every shop", 0), ("each stop adds three minutes at any hour", 0)]
+         ("each floor adds the same rent in every district", 0), ("rain adds five minutes to every trip, long or short", 0), ("each year of age lowers the price by the same amount for all brands", 0), ("a sunny day adds the same sales in every shop", 0), ("each stop adds three minutes at any hour", 0), ("night work tires new staff, but not experienced staff", 1), ("salt lowers the harvest only on clay soil", 1), ("each extra passenger adds the same fuel on every route", 0), ("each kilometre adds two euros at any time of day", 0)]
     s, inter = rng.choice(I); yes, no = "No: the effect of one column depends on another", rng.choice(["Yes: the effects simply add up", "Yes: each column has its own separate effect"])
     return finish(rng, "m_interact", f"In the data, **{s}**. Can a boosted model that consists only of stumps describe this?", "", yes if inter else no, [no if inter else yes, "No: stumps can only be used for yes or no outcomes", rng.choice(["Yes, but only with a learning rate of 1", "Yes, if the columns are scaled first"])],
                   "A sum of stumps adds one separate effect for each column. An effect that depends on a second column needs at least two questions on a path.")
@@ -105,7 +105,7 @@ def m_diagnose(rng):
 @mcq_t("rate")
 def m_valid(rng):
     S = [("sales of the last three years, to predict next month", "The latest months"), ("1,200 patients with several visits each, to predict for new patients", "Some patients, with all their visits"), ("80 machines with a reading every hour, to predict for new machines", "Some machines, with all their readings"), ("one row per customer, in random order, all from the same week", "A random part of the rows"),
-         ("daily energy use since 2015, to predict next winter", "The latest months"), ("60 schools with many pupils each, to predict for new schools", "Some schools, with all their pupils"), ("one row per flat, collected in the same month", "A random part of the rows"), ("hourly calls at a help desk, to predict next week", "The latest weeks")]
+         ("daily energy use since 2015, to predict next winter", "The latest months"), ("60 schools with many pupils each, to predict for new schools", "Some schools, with all their pupils"), ("one row per flat, collected in the same month", "A random part of the rows"), ("hourly calls at a help desk, to predict next week", "The latest weeks"), ("300 students with ten tests each, to predict for new students", "Some students, with all their tests"), ("hourly bike rentals of two years, to predict next month", "The latest months"), ("one row per order, mixed, all from the same day", "A random part of the rows")]
     s, a = rng.choice(S); pool = ["The latest months", "Some patients, with all their visits", "A random part of the rows", "The rows with the largest errors", "The same rows as in training", "The test rows, because they are new"]
     bad = [o for o in pool if o != a and not (a.startswith("Some") and o.startswith("Some")) and not (a.startswith("The latest") and o.startswith("The latest"))]
     if a == "A random part of the rows": bad = [o for o in bad if "latest" not in o and "patients" not in o] + ["The first rows that a user complains about"]
@@ -123,13 +123,13 @@ def m_leaf(rng):
     p = rng.choice([.2, .25, .4, .5, .6, .8]); n = rng.randint(4, 10); k = rng.randint(1, n - 1)
     if abs(k - n * p) < .05: k = k + 1 if k < n - 1 else k - 1
     r = (k - n * p) / (n * p * (1 - p))
-    return finish(rng, "m_leaf", f"A leaf holds {n} customers. The present chance is {p} for each of them, and {k} of them have y = 1. What is the leaf value for log loss, in log-odds, without a penalty?", "", f"{r:+.2f}", num(rng, r, [(k - n * p) / n, k / n, -r, k - n * p, (k - n * p) / (p * (1 - p)), _m.log(k / (n - k)), k / n - p + 1], lambda v: f"{v:+.2f}"), f"Σ(y − p) ÷ Σ p(1 − p) = {k - n * p:.2f} ÷ {n * p * (1 - p):.2f}.")
+    return finish(rng, "m_leaf", f"A leaf holds {n} customers. The present chance is {p} for each of them, and {k} of them have y = 1. What is the leaf value for log loss, in log odds, without a penalty?", "", f"{r:+.2f}", num(rng, r, [(k - n * p) / n, k / n, -r, k - n * p, (k - n * p) / (p * (1 - p)), _m.log(k / (n - k)), k / n - p + 1], lambda v: f"{v:+.2f}"), f"Σ(y − p) ÷ Σ p(1 − p) = {k - n * p:.2f} ÷ {n * p * (1 - p):.2f}.")
 @mcq_t("gradient")
 def m_loss(rng):
     S = [("A courier wants a time that is long enough in 90% of the trips", "Quantile loss"), ("A canteen loses four times as much with one meal too few as with one too many", "Quantile loss"), ("An energy company needs a reserve that is enough on 19 of 20 days", "Quantile loss"), ("A bank needs the chance that a customer leaves", "Log loss"), ("A clinic needs the chance that a patient misses the visit", "Log loss"), ("A factory needs the chance that a part is faulty", "Log loss"),
          ("Repair times have a few extreme values, and the typical time is wanted", "Absolute error"), ("House prices contain some typing errors, and the median is wanted", "Absolute error"), ("Trip times are recorded with a few absurd values, and a middle value is wanted", "Absolute error"), ("The monthly total is planned from the mean cost per home, and there are no extreme values", "Squared error"), ("The mean harvest per field is needed, and the errors are evenly spread", "Squared error"), ("The mean energy use per day is needed, and large misses are much worse than small ones", "Squared error")]
     s, a = rng.choice(S); lead = rng.choice(["Which loss fits best?", "Which loss should the trees reduce?"])
-    return finish(rng, "m_loss", f"{s}. {lead}", "", a, [o for o in ["Quantile loss", "Log loss", "Absolute error", "Squared error"] if o != a], "Squared error leads to the mean, absolute error to the median, quantile loss to a limit that is enough in a chosen share of cases, and log loss to chances.")
+    return finish(rng, "m_loss", f"{s}. {lead}", "", a, ["Quantile loss with q = 0.9" if o == "Quantile loss" and a == "Absolute error" else o for o in ["Quantile loss", "Log loss", "Absolute error", "Squared error"] if o != a], "Squared error leads to the mean, absolute error to the median, quantile loss to a limit that is enough in a chosen share of cases, and log loss to chances.")
 @mcq_t("gradient")
 def m_cost(rng):
     few, many = rng.sample([1, 2, 3, 4, 5, 6, 8, 9], 2); w = rng.choice(["meal", "seat", "nurse shift", "loaf of bread", "rental car", "litre of milk"]); r = few / (few + many)
@@ -137,7 +137,7 @@ def m_cost(rng):
 @mcq_t("gradient")
 def m_odds(rng):
     f = rng.choice([-1.5, -1, -.5, 0, .5, 1]); s = rng.choice([-3, -2, 2, 3, 4]); v = rng.choice([.1, .2, .5]); r = 1 / (1 + _m.exp(-(f + v * s))); p = 1 / (1 + _m.exp(-f)); sg = lambda z: 1 / (1 + _m.exp(-z))
-    return finish(rng, "m_odds", f"A classifier has F = {f:g} (log-odds) for a customer. The next leaf gives {s:+d}, and the learning rate is {v}. What is the new chance?", "", f2(r), num(rng, r, [p, sg(f + s), sg(-(f + v * s)), min(.99, max(.01, p + v * s)), sg(v * s), sg(f - v * s)], f2), f"F = {f:g} + {v} × {s} = {f + v * s:g}. The sigmoid turns it into a chance.")
+    return finish(rng, "m_odds", f"A classifier has F = {f:g} (log odds) for a customer. The next leaf gives {s:+d}, and the learning rate is {v}. What is the new chance?", "", f2(r), num(rng, r, [p, sg(f + s), sg(-(f + v * s)), min(.99, max(.01, p + v * s)), sg(v * s), sg(f - v * s)], f2), f"F = {f:g} + {v} × {s} = {f + v * s:g}. The sigmoid turns it into a chance.")
 @mcq_t("gradient")
 def m_cover(rng):
     q = rng.choice([80, 90, 95]); n = rng.choice([200, 400, 500, 1000]); d = rng.choice([-12, -9, 0, 0, 9] if q < 90 else [-12, -9, 0, 0]); h = round(n * (q + d) / 100); real = h / n
@@ -146,9 +146,9 @@ def m_cover(rng):
 @mcq_t("gradient")
 def m_logbug(rng):
     v = rng.choice([.05, .1, .2]); n = rng.choice([50, 100, 200]); d = rng.choice([1, 2, 3]); L = ["F = np.full(len(y), np.log(y.mean() / (1 - y.mean())))", f"for k in range({n}):", "    p = 1 / (1 + np.exp(-F))", f"    tree = DecisionTreeRegressor(max_depth={d}).fit(X, y - p)", f"    F = F + {v} * leaf_steps(tree, y, p)", "chance = 1 / (1 + np.exp(-F))"]
-    B = [(3, L[3].replace("y - p", "y - F"), "The trees compare y with log-odds, not with a chance"), (5, "chance = F", "The result is in log-odds, and the last sigmoid is missing"), (0, "F = np.full(len(y), y.mean())", "The start is a chance, but F must be in log-odds"), (3, L[3].replace("y - p", "p - y"), "The trees push every chance in the wrong direction")]
+    B = [(3, L[3].replace("y - p", "y - F"), "The trees compare y with log odds, not with a chance"), (5, "chance = F", "The result is in log odds, and the last sigmoid is missing"), (0, "F = np.full(len(y), y.mean())", "The start is a chance, but F must be in log odds"), (3, L[3].replace("y - p", "p - y"), "The trees push every chance in the wrong direction")]
     i, line, a = rng.choice(B); L[i] = line
-    return finish(rng, "m_logbug", "This program should boost trees with log loss. `leaf_steps` is correct. What is wrong?", "\n".join(L), a, [b[2] for b in B if b[2] != a], "F is in log-odds from start to end, p is the sigmoid of F, and each tree learns y − p.")
+    return finish(rng, "m_logbug", "This program should boost trees with log loss. `leaf_steps` is correct. What is wrong?", "\n".join(L), a, [b[2] for b in B if b[2] != a], "F is in log odds from start to end, p is the sigmoid of F, and each tree learns y − p.")
 
 @mcq_t("modern")
 def m_bins(rng):
@@ -164,8 +164,8 @@ def m_border(rng):
     while True:
         G = [rng.randint(-20, 20) for _ in range(5)]; n = [rng.randint(2, 9) for _ in range(5)]; T, N = sum(G), sum(n); s = sorted(((sum(G[:i]) ** 2 / sum(n[:i]) + (T - sum(G[:i])) ** 2 / (N - sum(n[:i])), ed[i - 1]) for i in range(1, 5)), reverse=True)
         if s[0][0] > s[1][0] * 1.1 + 1: break
-    t = "bin (km)     0-5  5-10 10-15 15-20 20-25\nG         " + "".join(f"{v:6d}" for v in G) + "\nn         " + "".join(f"{v:6d}" for v in n)
-    return finish(rng, "m_border", "G is the sum of the residuals and n is the number of rows in each bin. Which border has the largest G² ÷ n on the left plus G² ÷ n on the right?", t, f"km ≤ {s[0][1]}", [f"km ≤ {v}" for v in ed if v != s[0][1]], f"The value is {s[0][0]:.1f} at {s[0][1]} km. The next best is {s[1][0]:.1f} at {s[1][1]} km.")
+    t = "bin (km)     0-5  5-10 10-15 15-20 20-25\nR         " + "".join(f"{v:6d}" for v in G) + "\nn         " + "".join(f"{v:6d}" for v in n)
+    return finish(rng, "m_border", "R is the sum of the residuals and n is the number of rows in each bin. Which border has the largest R² ÷ n on the left plus R² ÷ n on the right?", t, f"km ≤ {s[0][1]}", [f"km ≤ {v}" for v in ed if v != s[0][1]], f"The value is {s[0][0]:.1f} at {s[0][1]} km. The next best is {s[1][0]:.1f} at {s[1][1]} km.")
 @mcq_t("modern")
 def m_treat(rng):
     c, k = rng.choice([("district", 40), ("shop", 120), ("supplier", 60), ("product group", 25), ("hospital ward", 18)]); S = [(f"the column “{c}” with {k} codes (1 to {k}) and no natural order", "Declare it as a category"), (f"a column in which {k // 3 + 5}% of the values are missing", "Leave the gaps; the model chooses a side for them"), (f"income in euros next to age in years, for {k * 100:,} people", "Nothing; only the order of the values matters"), (f"a customer number that is different in each of the {k * 100:,} rows", "Remove it before training")]
@@ -199,7 +199,7 @@ def m_model(rng):
     s, a = rng.choice(S); return finish(rng, "m_model", f"Which model would you try first? **{s[0].upper() + s[1:]}.**", "", a, [o for o in ["A linear model", "Gradient boosting", "A neural network", "A random forest"] if o != a], "Few rows and steady effects suit a line. A forest works well without tuning. Boosting is worth the care with many rows and interactions. Images suit neural networks.")
 @mcq_t("work")
 def m_mono(rng):
-    T = ["The price of a home may only rise with its size", "Delivery time may only rise with the distance", "The price of a car may only fall with its kilometres", "The insurance price may only fall with a higher excess", "Heating use may only fall with thicker insulation", "The chance of a repaid loan may only fall with more debt"]
+    T = ["The price of a home may only rise with its size", "Delivery time may only rise with the distance", "The price of a car may only fall with its kilometres", "The insurance price may only fall with a higher excess", "Heating use may only fall with thicker insulation", "The chance of a repaid loan may only fall with more debt", "The fuel used on a trip may only rise with the load", "The delivery price may only rise with the weight of the parcel"]
     W = ["Health risk may only rise with body temperature", "Harvest may only rise with the amount of water", "Comfort may only rise with the room temperature", "Sales may only rise with the month number", "Traffic may only rise with the hour of the day", "The effect of a medicine may only rise with its dose", "Rent may only rise with the district number", "Exam results may only rise with the hours of study per day, up to 24"]
     return finish(rng, "m_mono", "For which rule is a monotonic constraint sensible, if all other columns stay the same?", "", rng.choice(T), rng.sample(W, 3), "The rule must be true over the whole range. Many effects go up and then down, and codes or calendar numbers have no direction.")
 @mcq_t("work")
@@ -286,13 +286,13 @@ def k_fix2(rng):
 
 @code_t("gradient")
 def k_push(rng):
-    q = rng.choice([.7, .8, .9, .95]); n = 6; y = [rng.randint(10, 60) for _ in range(n)]; f = [v + rng.choice([-1, 1]) * rng.randint(1, 15) for v in y]; b = [rng.randint(0, 1) for _ in range(n)]; F = [round(rng.uniform(-2, 2), 1) for _ in range(n)]; setup = NP + f"y = np.array({y})\npred = np.array({f})\nclosed = np.array({b})       # yes or no\nF = np.array({F})   # log-odds"
+    q = rng.choice([.7, .8, .9, .95]); n = 6; y = [rng.randint(10, 60) for _ in range(n)]; f = [v + rng.choice([-1, 1]) * rng.randint(1, 15) for v in y]; b = [rng.randint(0, 1) for _ in range(n)]; F = [round(rng.uniform(-2, 2), 1) for _ in range(n)]; setup = NP + f"y = np.array({y})\npred = np.array({f})\nclosed = np.array({b})       # yes or no\nF = np.array({F})   # log odds"
     sol = f"squared = y - pred\nquantile = np.where(y > pred, {q}, {q} - 1).round(3)\nlog = (closed - 1 / (1 + np.exp(-F))).round(3)"
-    return task("k_push", "Three kinds of push", f"Work out what the next tree should learn (minus the slope of the loss). Set `squared` for the loss ½(y − pred)², `quantile` for the {q} quantile loss of `y` and `pred` ({q} if y is above the prediction, otherwise {q} − 1), and `log` for the log loss of `closed` with log-odds `F`. Round the last two to 3.", setup, "squared = \nquantile = \nlog = ",
+    return task("k_push", "Three kinds of push", f"Work out what the next tree should learn (minus the slope of the loss). Set `squared` for the loss ½(y − pred)², `quantile` for the {q} quantile loss of `y` and `pred` ({q} if y is above the prediction, otherwise {q} − 1), and `log` for the log loss of `closed` with log odds `F`. Round the last two to 3.", setup, "squared = \nquantile = \nlog = ",
                 [[f"[float(v) for v in {k}]", after(setup, sol, f"[float(v) for v in {k}]"), f"{k} is wrong."] for k in ("squared", "quantile", "log")], "The chance is 1 / (1 + np.exp(-F))", sol)
 @code_t("gradient")
 def k_leaf(rng):
-    n = rng.randint(7, 11); x = rng.sample(range(0, 20), n); t = sorted(x)[n // 2] + .5; b = [int(rng.random() < (.7 if v > t else .3)) for v in x]; F = [round(rng.uniform(-1.5, 1.5), 1) for _ in range(n)]; v = rng.choice([.1, .3, .5]); setup = NP + f"x = np.array({x})\ny = np.array({b})\nF = np.array({F})   # present log-odds"
+    n = rng.randint(7, 11); x = rng.sample(range(0, 20), n); t = sorted(x)[n // 2] + .5; b = [int(rng.random() < (.7 if v > t else .3)) for v in x]; F = [round(rng.uniform(-1.5, 1.5), 1) for _ in range(n)]; v = rng.choice([.1, .3, .5]); setup = NP + f"x = np.array({x})\ny = np.array({b})\nF = np.array({F})   # present log odds"
     sol = f"p = 1 / (1 + np.exp(-F))\nyes = x <= {t}\nst = [(y - p)[m].sum() / (p * (1 - p))[m].sum() for m in (yes, ~yes)]\nsteps = [round(s, 3) for s in st]\nchance = (1 / (1 + np.exp(-(F + {v} * np.where(yes, st[0], st[1]))))).round(3)"
     return task("k_leaf", "One round for yes or no", f"A stump asks `x <= {t}`. The value of a side is Σ(y − p) ÷ Σ p(1 − p) over its rows, where p is the sigmoid of `F`. Set `steps` to the values of the yes side and the no side, rounded to 3. Then add {v} × value to `F` (unrounded) and set `chance` to the new chances, rounded to 3.", setup, "steps = \nchance = ",
                 [["[float(v) for v in steps]", after(setup, sol, "[float(v) for v in steps]"), "steps is wrong."], ["[float(v) for v in chance]", after(setup, sol, "[float(v) for v in chance]"), "chance is wrong."]], "(y - p)[yes].sum() / (p * (1 - p))[yes].sum()", sol)
@@ -310,16 +310,16 @@ def k_fix3(rng):
     setup = NP + f"x = np.array({x})\ny = np.array({b})\n" + STUMP + "\ndef sigmoid(f): return 1 / (1 + np.exp(-f))"
     sol = f"share = y.mean()\nF = np.full(len(y), np.log(share / (1 - share)))\nfor _ in range({k}):\n    p = sigmoid(F)\n    limit = stump(x, y - p)[0]\n    for side in (x <= limit, x > limit):\n        F[side] += 0.2 * (y - p)[side].sum() / (p * (1 - p))[side].sum()\nchance = sigmoid(F).round(3)"
     bad = rng.choice([sol.replace("np.log(share / (1 - share))", "share"), sol.replace("(y - p)[side].sum()", "(y - F)[side].sum()"), sol.replace("chance = sigmoid(F).round(3)", "chance = F.round(3)"), sol.replace("(y - p)[side].sum()", "(p - y)[side].sum()")])
-    return task("k_fix3", "Repair the classifier", f"This program should boost {k} stumps with log loss and a rate of 0.2. `F` is in log-odds, and `chance` should hold the final chances. One line is wrong. Repair it. `stump` and `sigmoid` are correct.", setup, bad, [["[float(v) for v in chance]", after(setup, sol, "[float(v) for v in chance]"), "chance is still wrong."]], "Which values are in log-odds, and which are chances?", sol)
+    return task("k_fix3", "Repair the classifier", f"This program should boost {k} stumps with log loss and a rate of 0.2. `F` is in log odds, and `chance` should hold the final chances. One line is wrong. Repair it. `stump` and `sigmoid` are correct.", setup, bad, [["[float(v) for v in chance]", after(setup, sol, "[float(v) for v in chance]"), "chance is still wrong."]], "Which values are in log odds, and which are chances?", sol)
 
 @code_t("modern")
 def k_hist(rng):
     n = rng.randint(14, 20); x = [rng.randint(1, 40) for _ in range(n)]; r = [rng.randint(-9, 2) + v // 4 for v in x]; setup = NP + f"x = np.array({x})\nr = np.array({r})   # residuals\nedges = np.array([10, 20, 30])   # bins: x <= 10, 10 < x <= 20, 20 < x <= 30, x > 30"
     e = [sum(a <= v < b for v in x) for a, b in ((1, 11), (11, 21), (21, 31), (31, 41))]
     if 0 in e: return k_hist(rng)
-    sol = "b = np.searchsorted(edges, x)\nG = [int(r[b == i].sum()) for i in range(4)]\nn = [int((b == i).sum()) for i in range(4)]\nT, N = sum(G), sum(n)\nvalue = [round(sum(G[:i]) ** 2 / sum(n[:i]) + (T - sum(G[:i])) ** 2 / (N - sum(n[:i])), 6) for i in (1, 2, 3)]\nborder = int(edges[int(np.argmax(value))])"
-    return task("k_hist", "The best border from a histogram", "Set `G` to the list of the sums of `r` in the four bins and `n` to the list of the numbers of rows. Then set `border` to the edge with the largest G² ÷ n of the left side plus G² ÷ n of the right side (round to 6 before you compare; ties: the smallest edge).", setup, "G = \nn = \nborder = ",
-                [["[[int(v) for v in G], [int(v) for v in n]]", after(setup, sol, "[G, n]"), "G or n is wrong: a value equal to an edge belongs to the lower bin."], ["int(border)", after(setup, sol, "border"), "border is wrong."]], "np.searchsorted(edges, x) gives the bin number", sol)
+    sol = "b = np.searchsorted(edges, x)\nR = [int(r[b == i].sum()) for i in range(4)]\nn = [int((b == i).sum()) for i in range(4)]\nT, N = sum(R), sum(n)\nvalue = [round(sum(R[:i]) ** 2 / sum(n[:i]) + (T - sum(R[:i])) ** 2 / (N - sum(n[:i])), 6) for i in (1, 2, 3)]\nborder = int(edges[int(np.argmax(value))])"
+    return task("k_hist", "The best border from a histogram", "Set `R` to the list of the sums of `r` in the four bins and `n` to the list of the numbers of rows. Then set `border` to the edge with the largest R² ÷ n of the left side plus R² ÷ n of the right side (round to 6 before you compare; ties: the smallest edge).", setup, "R = \nn = \nborder = ",
+                [["[[int(v) for v in R], [int(v) for v in n]]", after(setup, sol, "[R, n]"), "R or n is wrong: a value equal to an edge belongs to the lower bin."], ["int(border)", after(setup, sol, "border"), "border is wrong."]], "np.searchsorted(edges, x) gives the bin number", sol)
 @code_t("modern")
 def k_gain(rng):
     a = [rng.randint(-20, -2) for _ in range(rng.randint(1, 5))]; b = [rng.randint(-2, 12) for _ in range(rng.randint(4, 8))]; l, g = rng.choice([1, 2, 5]), rng.choice([5, 10, 20]); setup = NP + f"left = np.array({a})    # residuals\nright = np.array({b})\nlam, gamma = {l}, {g}"

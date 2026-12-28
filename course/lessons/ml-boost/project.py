@@ -4,7 +4,7 @@ import numpy as np, pandas as pd
 def _trips(n, seed):
     r = np.random.default_rng(seed)
     d = pd.DataFrame({"km": r.uniform(1, 20, n).round(1), "stops": r.integers(0, 9, n), "rain": (r.random(n) < .3).astype(int), "depot": np.ones(n)})
-    return d, (10 + 2 * d.km + 3 * d.stops + 6 * d.rain + r.normal(0, 4, n)).round()
+    return d, (10 + d.km + 18 * (d.km > 12) + d.stops + 14 * (d.stops > 5) + 6 * d.rain + r.normal(0, 3, n)).round()
 def _r(v, k=3): return [round(float(x), k) + 0.0 for x in v]
 def _s(s): return None if s is None else (s["column"], round(float(s["limit"]), 4), round(float(s["yes"]), 3), round(float(s["no"]), 3))
 def _refuses(f, name):
@@ -35,12 +35,19 @@ _v = pd.DataFrame({"km": [1, 6]}); _p = {"start": 0.0, "rate": 1, "stumps": [{"c
 assert [best_rounds(_p, _v, [4.4, 4.4], p) for p in (1, 2, 9)] == [2, 4, 4], "best_rounds: patience decides how long you wait"
 assert best_rounds(_p, _v, [0, 0]) == 0 and best_rounds(_p, _v, [2.5, 2.5]) == 1, "best_rounds: 0 is possible, and ties keep the smaller number"
 _e = fit_early(_T, _t, 0.3, 150, 8)
-assert len(_e["stumps"]) == 102 and abs(_e["start"] - _t.mean()) < 1e-9, "fit_early: every fifth row chooses the rounds, then all rows train the model"
-assert _r(predict(_e, _N)[:3]) == [25.854, 49.022, 65.006], "fit_early: predictions for new deliveries"
-assert report(_e, _N, _n) == "Average miss 3.7 minutes against 12.4 for the mean (70% less): use the model", "report: the model helps"
+assert len(_e["stumps"]) == 51 and abs(_e["start"] - _t.mean()) < 1e-9, "fit_early: every fifth row chooses the rounds, then all rows train the model"
+assert _r(predict(_e, _N)[:3]) == [17.061, 39.974, 64.825], "fit_early: predictions for new deliveries"
+_l = line(_T, _t, _N[["rain", "km", "depot", "stops"]])
+assert np.allclose(_l[:3], [18.684, 38.189, 60.189], atol=0.002), "line: least squares with a column of ones, and columns found by name"
+assert report(_e, _N, _n, _l) == "Average miss 2.7 minutes, a line 5.5, the mean 14.8: use the model", "report: jumps in the data, so the model beats the line"
+def _straight(n, seed):
+    r = np.random.default_rng(seed); d = pd.DataFrame({"km": r.uniform(1, 20, n).round(1), "stops": r.integers(0, 9, n)})
+    return d, 10 + 2 * d.km + 3 * d.stops + r.normal(0, 4, n)
+_A, _a = _straight(100, 1); _B, _b = _straight(200, 2)
+assert report(fit_early(_A, _a, 0.3, 150, 8), _B, _b, line(_A, _a, _B)) == "Average miss 4.2 minutes, a line 3.4, the mean 12.7: keep the line", "report: straight effects, so the simple line is better"
 _z = np.random.default_rng(0); _Z = pd.DataFrame({"income": _z.uniform(2e4, 9e4, 200).round(), "id": _z.permutation(200)}); _q = _z.normal(100, 20, 200)
-assert report(fit_early(_Z[:100], _q[:100], max_rounds=30), _Z[100:], _q[100:]).endswith("for the mean: keep the mean"), "report: columns without any information"
-assert report({"start": 10.0, "rate": 1, "stumps": [{"column": "km", "limit": 3, "yes": 1.0, "no": 1.0}]}, _v, [20, 20]) == "Average miss 9.0 minutes against 10.0 for the mean: keep the mean", "report: exactly 90% is not below 90%"
+assert report(fit_early(_Z[:100], _q[:100], max_rounds=30), _Z[100:], _q[100:], line(_Z[:100], _q[:100], _Z[100:])).endswith("keep the mean"), "report: columns without any information"
+assert report({"start": 10.0, "rate": 1, "stumps": [{"column": "km", "limit": 3, "yes": 1.0, "no": 1.0}]}, _v, [20, 20], [10, 10]) == "Average miss 9.0 minutes, a line 10.0, the mean 10.0: keep the mean", "report: exactly 90% is not below 90%"
 '''
 STARTER = r'''import numpy as np
 import pandas as pd
@@ -60,6 +67,9 @@ def best_rounds(model, X_val, y_val, patience=10):
 def fit_early(X, y, rate=0.1, max_rounds=200, patience=10, min_leaf=5):
     pass
 
-def report(model, X_new, y_new):
+def line(X, y, X_new):
+    pass
+
+def report(model, X_new, y_new, line_pred):
     pass
 '''

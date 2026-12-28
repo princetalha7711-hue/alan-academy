@@ -314,7 +314,7 @@ print("baseline RMSE:", b.std().round(2))
 
 Halving needed one third of the work (24,300 against 72,900) and reached the same test error.
 
-This is not guaranteed. We tried four other seeds for the search. Three times the errors were equal again. Once halving removed good candidates too early, and its test error was 4.80 instead of 4.31.
+This is not guaranteed. We tried seven other seeds for the search. Four times the errors were equal again. Three times halving removed good candidates too early, and its test error was higher: 4.80 instead of 4.31, 5.00 instead of 4.64, and 4.55 instead of 4.32. scikit-learn stops when a round compares no more than `factor` candidates, and takes the best of them. It also rounds the number of candidates up, not down.
 
 ?check | Successive halving starts with 27 candidates and 200 rows each, and the factor is 3. What happens in the next round? | 9 candidates with 200 rows each | 9 candidates with 600 rows each | 24 candidates with 203 rows each | 13 candidates with 400 rows each, because half of them stay | 1 | Divide the candidates by the factor and multiply the resource by it.
 
@@ -382,7 +382,7 @@ Going where the guess is low is called **exploitation**. Going where the uncerta
 ?check | The best error so far is 5.0. Setting A has guess 5.1 and sd 0.1. Setting B has guess 5.4 and sd 0.5. Which one does the rule "guess − 2 × sd" try next? | A, because its guess is lower | Neither, because both guesses are above 5.0 | Both have the same value, so the rule draws at random | B, because 4.4 is lower than 4.9 | 3 | A gives 5.1 − 0.2 = 4.9 and B gives 5.4 − 1.0 = 4.4. The error at B is more uncertain, so it could be much lower.
 
 ---
-Here is a real surrogate in a few lines. It is a small **Gaussian process**; lesson 23 explains it fully. The idea: settings that are close together have similar errors. So near points count more in the guess, and far from all known points the uncertainty is large. We tune an alpha on the log scale, and three tries are finished.
+Here is a real surrogate in a few lines. It is a small **Gaussian process**; lesson 23 explains it fully. You need only the printed table here, not the code. The idea: settings that are close together have similar errors. So near points count more in the guess, and far from all known points the uncertainty is large. We tune an alpha on the log scale, and three tries are finished.
 
 ```python
 import numpy as np
@@ -624,7 +624,7 @@ Why the correction? A normal t interval assumes that the differences are indepen
 
 Claude Nadeau and Yoshua Bengio proposed a correction.
 
-!formula Corrected interval | `d̄ ± t × √((1/J + n_test / n_train) × s²)`. Here d̄ is the mean of the J paired differences, J is the number of folds × repeats, s² is the variance of the differences (with J − 1), n_test and n_train are the numbers of test and training rows in one split, and t is the 97.5% point of the t distribution with J − 1 degrees of freedom.
+!formula Corrected interval | `d̄ ± t × √((1/J + n_test / n_train) × s²)`. Here d̄ is the mean of the J paired differences, J is the number of folds × repeats, s² is the variance of the differences (with J − 1), n_test and n_train are the numbers of test and training rows in one split, and t is a number from a table: 2.776 for J = 5 and 2.064 for J = 25. With few differences, s² is itself uncertain, so t is larger than the 1.96 of lesson 4. `scipy.stats.t.ppf(0.975, J − 1)` gives it. (Its full name is the 97.5% point of the t distribution with J − 1 degrees of freedom; Data Science lesson 7 teaches it.)
 
 With 5 folds, n_test / n_train is 1/4, and **it does not shrink when you repeat more often**. Repeats remove the luck of the split, but they do not create new data.
 
@@ -837,7 +837,7 @@ An energy adviser has small tables about buildings and many kinds of models. She
 2. `make_folds(n, k, seed)`: a NumPy array of n fold numbers from 0 to k − 1 in random order. The sizes of the folds differ by at most 1. The seed decides the order.
 3. `fold_errors(learn, X, y, settings, folds)`: a list with the RMSE for fold 0, 1, 2 and so on. For each fold, call `learn` with the rows of the other folds. If `learn` stops with an error (any `Exception`), or if one of its predictions is not a finite number, the error of this fold is `float("inf")`. Do not round.
 4. `search(learn, X, y, candidates, folds)`: a list of tuples `(mean, settings)`, one for each candidate, sorted by the mean of its fold errors, lowest first. Candidates with equal means keep the order of `candidates`. Raise a `ValueError` if `y` contains a value that is not finite, if `y` has fewer than 3 different values, or if no candidate has a finite mean.
-5. `nested(learn, X, y, candidates, outer_k, inner_k, seed)`: a tuple `(tuned, base, chosen)` of three lists with one entry for each outer fold. The outer folds are `make_folds(len(y), outer_k, seed)`. For each outer fold, take the other rows, make inner folds with `make_folds(number of these rows, inner_k, seed)`, run `search`, and fit the winner on all these rows. `tuned` gets its RMSE on the outer fold, `base` the RMSE of always predicting the mean `y` of these other rows, and `chosen` the winning settings.
+5. `nested(learn, X, y, candidates, outer_k, inner_k, seed)`: a tuple `(tuned, base, chosen)` of three lists with one entry for each outer fold. The outer folds are `make_folds(len(y), outer_k, seed)`. For each outer fold, take the other rows, make inner folds with `make_folds(number of these rows, inner_k, seed)`, run `search`, and fit the winner on all these rows. `tuned` gets its RMSE on the outer fold, `base` the RMSE of always predicting the mean `y` of these other rows, and `chosen` the winning settings. If the winner fails on the outer fold, its error is `float("inf")`, as in rule 3.
 6. `verdict(tuned, base, n_train, n_test, margin=0)`: one sentence. Take the differences base − tuned, fold by fold, so that a positive number is a gain. Calculate their mean and the corrected 95% interval from this lesson. Use the first rule that is true:
    `"Do not use the model: an error of the tuned model is not a finite number."` if any value of `tuned` is not finite;
    `"Use the tuned model: ..."` if the low end of the interval is above `margin`;

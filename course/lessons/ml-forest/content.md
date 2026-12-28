@@ -1,5 +1,5 @@
 === why | One bus, two answers
-A bus company wants to know which buses are likely to break down in the next month, so that the workshop can check them first. It has last year's records of 600 buses: age, kilometres per day, engine temperature, oil quality, stops per day and brake condition.
+A bus company wants to know which buses are likely to break down in the next month, so that the workshop can check them first. It has last year's records of 600 buses: age, kilometres per day, engine temperature, oil wear, stops per day and brake condition.
 
 A data scientist trains a full decision tree on a random draw from these records, as in lesson 10. For bus 17 it says "breakdown". She draws again, trains the same kind of tree, and bus 17 is now "fine". Which tree is right?
 
@@ -177,10 +177,10 @@ cm = LinearSegmentedColormap.from_list("b", ["#FFFFFF", "#EAF0FF", "#2F5BD3"]); 
 for a, z, t in [(ax[0], one, "one full tree"), (ax[1], many, "average of 200 trees")]:
     a.pcolormesh(gx, gy, z.reshape(150, 150), cmap=cm, vmin=0, vmax=1, rasterized=True); a.scatter(*P[y == 0].T, s=6, color="#8A92A6"); a.scatter(*P[y == 1].T, s=8, color="#16171B"); a.set_title(t, fontsize=11); a.set_xlabel("age (years)", fontsize=10.5)
     a.plot([9, 9, 15], [12, 5, 5], color="#B42318", lw=1.6, ls="--")
-ax[0].set_ylabel("oil quality index", fontsize=10.5)
+ax[0].set_ylabel("oil wear index", fontsize=10.5)
 ```
 
-Darker blue means a higher estimated chance of a breakdown. Black points broke down. The dashed line is the true border in this invented data: only old buses with a high oil index are at high risk.
+Darker blue means a higher estimated chance of a breakdown. Black points broke down. The dashed line is the true border in this invented data: only old buses with a high oil wear index are at high risk.
 
 ?check | You bag 500 straight-line models for a pattern that is strongly curved. What do you expect? | A curve that follows the pattern | A much lower error, because 500 models always know more than one | An error message | Still a poor fit, close to that of one line | 3 | The average of straight lines is a straight line. The problem is bias, and averaging does not remove it.
 
@@ -190,7 +190,7 @@ Darker blue means a higher estimated chance of a breakdown. Black points broke d
 drill | bag
 
 === random | Make the trees different
-Suppose that the patient's age is clearly the best feature. Then almost every bagged tree asks about age first. The trees look alike, and so do their mistakes.
+A hospital predicts which patients will come back. Suppose that the patient's age is clearly the best feature. Then almost every bagged tree asks about age first. The trees look alike, and so do their mistakes.
 
 A **random forest** adds one rule: at **every node**, the tree may look only at a few features, chosen at random for this node. Often the strongest feature is not among them, so other features get their turn.
 
@@ -230,16 +230,16 @@ def patients(n, seed):
 X, days = patients(400, 0)
 X_new, _ = patients(1000, 1)
 truth = true_days(X_new)
-print("features per question  error of one tree  correlation  error of the forest")
+print("features per question  error of one tree  corr. of misses  error of the forest")
 for m in [9, 3, 1]:
     forest = RandomForestRegressor(100, max_features=m, random_state=0).fit(X, days)
     misses = np.array([t.predict(X_new) for t in forest.estimators_]) - truth
     corr = np.corrcoef(misses)[np.triu_indices(100, 1)].mean()
-    print(f"{m:12} {(misses ** 2).mean():20.2f} {corr:15.2f} "
+    print(f"{m:12} {(misses ** 2).mean():20.2f} {corr:16.2f} "
           f"{(misses.mean(axis=0) ** 2).mean():16.2f}")
 ```
 
-Multiply the correlation by the error of one tree, and you get about the error of the forest: 0.27 × 7.94 ≈ 2.1. This is the formula of the last topic, at a large B.
+Multiply this correlation by the error of one tree, and you get about the error of the forest: 0.27 × 7.94 ≈ 2.1. This is a related result by Breiman, for errors instead of variances. It is not the same ρ as in the last topic: the misses of the trees also share their bias, so this correlation rises again at 1 feature.
 
 - **9 features (bagging):** good trees, but they are more alike.
 - **3 features:** each tree is worse, 9.52 against 7.94. But the correlation falls from 0.27 to 0.19, and the forest is better: 1.87 against 2.18.
@@ -310,10 +310,11 @@ each = [t.predict_proba(X_new)[:, 1] for t in model.estimators_]        # one ro
 print("a scikit forest is the mean of its trees:", np.allclose(np.mean(each, axis=0), theirs))
 ```
 
-Two details in the code:
+Three details in the code:
 
 - `columns` is drawn inside `grow`, so each node gets its own m features.
 - The prediction is the **mean of the chances**. scikit-learn does the same, while Breiman's first paper on random forests counts votes. With full trees the two are nearly equal.
+- If the drawn features offer no useful question, our node becomes a leaf. scikit-learn then looks at more features until it finds a possible split.
 
 The hand-made forest reaches 70.8% and the one from scikit-learn 71.5%. They draw different random numbers, so they differ a little. One full tree reaches 63.6%, and the baseline 52.7%.
 
@@ -348,7 +349,7 @@ F("Four of five are right: the out-of-bag accuracy is 0.8. No row was kept back 
 
 In scikit-learn, set `oob_score=True`. The result is in `oob_score_`: accuracy for classes and R² for numbers. `oob_decision_function_` holds the chances for each training row, and for numbers `oob_prediction_` holds the predictions. So you can calculate any other measure from them.
 
-?check | Row 12 was in the samples of trees 1, 2 and 5 of a five-tree forest. Which trees give its out-of-bag prediction? | Trees 1, 2 and 5 | All five trees | Trees 3 and 4 | The best of the five trees | 2 | Only trees 3 and 4 did not see row 12 in training, so only for them it is a new case.
+?check | Row 12 was in the samples of trees 1, 2 and 5 of a five-tree forest. Which trees give its out-of-bag prediction? | Trees 1, 2 and 5 | All five trees | Trees 3 and 4, which did not see row 12 in training | The best of the five trees | 2 | Only trees 3 and 4 did not see row 12 in training, so only for them it is a new case.
 
 ---
 Let us check the result by hand. `estimators_samples_` gives the rows that trained each tree.
@@ -404,7 +405,7 @@ One known weakness: on **very small** tables with equal classes and many weak fe
 
 !warn OOB covers the forest, not your preparation | If you chose columns or filled missing values with all rows before you trained the forest, the OOB rows have already helped. Then the OOB score is too good. Cross-validate the whole pipeline instead (lesson 5).
 
-?check | A forest has training accuracy 1.00, OOB accuracy 0.81 and a baseline of 0.62. What do you report as an estimate for new rows? | 1.00 | About 0.81 | 0.62 | The mean of 1.00 and 0.81 | 1 | The trees know their training rows. The OOB rows were new to the trees that judged them.
+?check | A forest has training accuracy 1.00, OOB accuracy 0.81 and a baseline of 0.62. What do you report as an estimate for new rows? | 1.00 | About 0.81, since those rows were new to the trees that judged them | 0.62 | The mean of 1.00 and 0.81 | 1 | The trees know their training rows. The OOB rows were new to the trees that judged them.
 
 ---
 The left-out rows are only new if they are **independent** of the others. Below, each wind turbine has eight similar days, and the label "worn" is pure chance. So nobody can do better than about 50% on new turbines.
@@ -624,7 +625,7 @@ ax.legend(fontsize=10.5, frameon=False, loc="upper left"); ax.set_xticks(range(5
 
 The forest misses by 46.8 visitors a day, much worse than the line with 24.7. Its highest forecast is 641, but the real days go up to 766. The cure is the one from lesson 10: let the **line** take the trend, and let the forest learn what is left over. Together they miss by 16.9.
 
-?check | A forest is trained on flats that cost 100,000 to 600,000. A new flat is really worth 900,000. What will the forest say? | Close to 900,000 | Exactly 350,000, the middle | At most 600,000 | It gives no answer, because the flat lies outside of the training range | 2 | Each tree gives a mean of training prices, so neither a tree nor their average can go above the highest one.
+?check | A forest is trained on flats that cost 100,000 to 600,000. A new flat is really worth 900,000. What will the forest say? | Close to 900,000 | Exactly 350,000, the middle | At most 600,000, since each tree gives a mean of the prices it was trained on | It gives no answer | 2 | Each tree gives a mean of training prices, so neither a tree nor their average can go above the highest one.
 
 !key Which settings to touch | Take enough trees until the score settles. Then try max_features and the leaf size with the OOB error. For rare classes move the limit first. For trends beyond the old range, add a line.
 
@@ -782,11 +783,11 @@ for name, f in [("straight", straight), ("rules", rules)]:
 | a random forest | you need a strong result quickly, with little tuning and a free OOB test |
 | boosting (lesson 12) | the last bit of accuracy pays for careful tuning, or the model file must be small |
 
-A benchmark by Grinsztajn, Oyallon and Varoquaux compared methods on 45 tables. On tables of about 10,000 rows, tree ensembles such as random forests and XGBoost still did better than deep learning. So a forest is a sensible next model after the baseline and the line.
+A 2022 benchmark by Grinsztajn, Oyallon and Varoquaux compared methods on 45 tables. On tables of about 10,000 rows, tree ensembles such as random forests and XGBoost still did better than deep learning. Newer models that were trained beforehand on many tables have since caught up on small tables (lesson 12). So a forest is a sensible next model after the baseline and the line.
 
 Forests do not need scaled features, and in scikit-learn 1.6 they accept missing values. Check their chances before you use them as probabilities (lesson 15).
 
-?check | On new data a line has RMSE 5.1 and a forest 5.0, with a standard error of about 0.2. The result must be explained to customers. What do you choose? | The forest, since the number is smaller | The line | Neither, because the two models disagree | A forest with ten times as many trees | 1 | The difference is within the noise of the measurement, and the line is easier to explain.
+?check | On new data a line has RMSE 5.1 and a forest 5.0, with a standard error of about 0.2. The result must be explained to customers. What do you choose? | The forest, since the number is smaller | The line, because the gain is within the noise and it is easier to explain | Neither, because the two models disagree | A forest with ten times as many trees | 1 | The difference is within the noise of the measurement, and the line is easier to explain.
 
 !key Ask the forest from outside | Use permutation importance on unseen data, shuffle related columns together, and draw partial dependence for groups. All of this describes the model, not causes.
 
@@ -876,7 +877,7 @@ A **leaf** is a number: the share of failures in it. A **node** is a tuple `(col
 
 Testing each limit in a loop is fast enough for the tests; the version with running totals from this lesson is faster.
 
-Judge your forest with `report(y, chances(forest, X, oob=True), visit, failure)`. This is fair only if each machine appears once in the table: rows of the same machine would know each other.
+Judge your forest with `report(y, chances(forest, X, oob=True), visit, failure)`. This is fair only if each machine appears once in the table: rows of the same machine would know each other. A small gain can be luck. Even with columns that say nothing, a table of 200 machines can end with `Use the forest`. Trust a gain only if it is clear, and check it on new machines.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

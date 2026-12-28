@@ -92,6 +92,15 @@ def _norm(v):   # answers travel through JSON, which turns tuples into lists
     if isinstance(v, dict): return {str(k): _norm(x) for k, x in v.items()}   # and number keys into text
     return v
 
+def _same(a, b):
+    """Equal, or one unit apart in the last digit: 0.80225 may be rounded to 0.8022 or 0.8023, and both are right."""
+    if isinstance(a, list) and isinstance(b, list): return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict): return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if a == b: return True
+    if not isinstance(b, float) or not isinstance(a, float): return False
+    d = max(len(repr(float(v)).partition(".")[2]) for v in (a, b)) if "e" not in repr(float(a)) + repr(float(b)) else 0
+    return 3 <= d <= 8 and abs(a - b) < 1.01 * 10 ** -d
+
 def grade_code(q, code):
     import io, contextlib
     ns = {}; out = io.StringIO()
@@ -105,7 +114,7 @@ def grade_code(q, code):
         try: got = eval(expr, ns)
         except NameError as e: return False, f"I can't find {e.name!r}. Did you create it with that exact name?", out.getvalue()
         except Exception as e: return False, f"Checking `{expr}` stopped with {type(e).__name__}: {e}", out.getvalue()
-        if _norm(got) != _norm(want): return False, msg + f" Yours is {got!r}.", out.getvalue()
+        if not _same(_norm(got), _norm(want)): return False, msg + f" Yours is {got!r}.", out.getvalue()
     return True, "Correct!", out.getvalue()
 
 

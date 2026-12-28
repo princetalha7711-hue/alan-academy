@@ -328,13 +328,13 @@ The model was made too extreme by a factor of 2.5, so the ideal b is 1 ÷ 2.5 = 
 ?check | Platt scaling on the log odds finds a = 0 and b = 0.5. What does it do to the chance 0.9? | It leaves it unchanged | It raises it, because every chance is multiplied | It lowers it, to about 0.75 | It turns it into 0.45, half of the old chance | 2 | The log odds of 0.9 are 2.2. Half of this is 1.1, and the sigmoid of 1.1 is 0.75.
 
 ---
-**Method 2: isotonic regression.** Assume only one thing: a higher score must never mean a lower chance. Then find the rising staircase with the smallest squared error. Sort the cases by score. Whenever a step goes down, melt the two neighbours into one block with their average. The method is called **pool adjacent violators**.
+**Method 2: isotonic regression.** Assume only one thing: a higher score must never mean a lower chance. Then find the rising staircase with the smallest squared error. Sort the cases by score. Whenever a step goes down, merge the two neighbours into one block with their average. The method is called **pool adjacent violators**.
 
 ```anim Building the staircase
 F("Eight bank customers, sorted by the score of a fraud model. A 1 is a real fraud.", T("sort by score"), P("score", np.array([.1, .2, .3, .4])), P("fraud", np.array([0, 1, 0, 0])), P("score", np.array([.5, .6, .7, .9])), P("fraud", np.array([1, 0, 1, 1])))
 F("Start with one block for each customer. At first the values are 0, 1, 0, 0. After the 1 the staircase goes down: not allowed.", T("0, 1, 0, 0, 1, 0, 1, 1"), P("blocks", np.array([0, 1, 0, 0]), hl=np.array([0, 1, 1, 0], bool)))
-F("Melt the 1 and the 0: average 0.5. The next 0 is lower again, so melt it too: 1 fraud in 3.", T("(1 + 0 + 0) / 3"), P("blocks", np.array([0, .333, .333, .333]), mark=np.array([0, 1, 1, 1], bool)))
-F("Next come 1 and 0. Melt them: 0.5. This is above 0.333, so it may stay.", T("(1 + 0) / 2"), P("blocks", np.array([0, .333, .333, .333, .5, .5]), mark=np.array([0, 0, 0, 0, 1, 1], bool)))
+F("Merge the 1 and the 0: average 0.5. The next 0 is lower again, so merge it too: 1 fraud in 3.", T("(1 + 0 + 0) / 3"), P("blocks", np.array([0, .333, .333, .333]), mark=np.array([0, 1, 1, 1], bool)))
+F("Next come 1 and 0. Merge them: 0.5. This is above 0.333, so it may stay.", T("(1 + 0) / 2"), P("blocks", np.array([0, .333, .333, .333, .5, .5]), mark=np.array([0, 0, 0, 0, 1, 1], bool)))
 F("The last two are both frauds: value 1. The staircase is finished.", T("0 → 0.333 → 0.5 → 1"), P("first four", np.array([0, .333, .333, .333])), P("last four", np.array([.5, .5, 1, 1])))
 F("A new customer with score 0.55 lies between two cases of the 0.5 block, so the corrected chance is 0.5.", T("score 0.55"), P("corrected", .5, mark=True))
 ```
@@ -436,12 +436,14 @@ def cu(n, k):
     r = np.random.default_rng(k); u, v = r.normal(size=n), r.normal(size=n); X = np.column_stack([u + r.normal(0, .3, n) for _ in range(4)] + [v, r.normal(size=n)]); return X, (r.random(n) < 1 / (1 + np.exp(-(-.8 + u + .8 * v)))).astype(int)
 X, y = cu(1500, 1); C, c = cu(1000, 3); T, t = cu(6000, 9); f = RandomForestClassifier(60, random_state=0).fit(X, y); g = CalibratedClassifierCV(FrozenEstimator(f), method="sigmoid").fit(C, c)
 fig, ax = plt.subplots(2, 2, figsize=(6.4, 4.2), sharex=True, gridspec_kw=dict(height_ratios=[3, 1]))
-for j, (m, n, k) in enumerate([(f, "Before: too extreme", "#B42318"), (g, "After: close to the line", "#1F8A4F")]):
+for j, (m, n, k) in enumerate([(f, "Before: too extreme", "#B42318"), (g, "After: the extreme ends are repaired", "#1F8A4F")]):
     p = m.predict_proba(T)[:, 1]; r, s = calibration_curve(t, p, n_bins=10, strategy="quantile"); ax[0, j].plot([0, 1], [0, 1], color="#8A92A6", ls="--", lw=1.2); ax[0, j].plot(s, r, "o-", color=k, lw=2.2, ms=5); ax[0, j].set_title(n, fontsize=11); ax[0, j].set_ylim(-.02, 1.02); ax[1, j].hist(p, bins=25, range=(0, 1), color="#B9BDC7"); ax[1, j].set_xlabel("predicted chance", fontsize=10); ax[1, j].set_ylim(0, 1000)
 ax[0, 0].set_ylabel("real share", fontsize=10); ax[1, 0].set_ylabel("customers", fontsize=10); ax[0, 1].set_yticklabels([]); ax[1, 1].set_yticklabels([]); fig.tight_layout()
 ```
 
-The histograms show the price: after the correction the numbers are less sharp, and no chance above about 80% is left. Recalibration cannot add knowledge. If the ranking is bad, you need better features or a better model.
+The largest gap falls from 0.11 to 0.08. In the upper half the model now promises a little too little: Platt scaling is not perfect here. The histograms show the price: after the correction the numbers are less sharp, and no chance above about 80% is left. Recalibration cannot add knowledge. If the ranking is bad, you need better features or a better model.
+
+This lesson treats yes/no outcomes. With several classes, calibrate each class against all the others in the same way, and then divide the chances by their sum, so that they add up to 1.
 
 !key Repair on rows kept apart | Learn the translation on rows that the model has not seen. Platt scaling for few rows and sigmoid-shaped errors, isotonic regression for a thousand rows or more. Measure on a third set of rows.
 
@@ -458,7 +460,7 @@ A removal company tells a customer: "Your move takes 5 hours." To plan its vans 
 Data Science lesson 11 assumes normal errors that are equally wide everywhere. The methods here need neither assumption.
 
 ---
-**Idea 1: predict the edges.** For an 80% range you want a lower edge with 10% of the cases below it, and an upper edge with 90% below it. These are **quantiles**. The **quantile loss** (lesson 12) teaches a model to find them, because it makes one direction of error more expensive:
+**Idea 1: predict the edges.** For an 80% range you want a lower edge with 10% of the cases below it, and an upper edge with 90% below it. These are **quantiles**. The **quantile loss** (repeated from lesson 12) teaches a model to find them, because it makes one direction of error more expensive:
 
 !formula Quantile loss | `loss = q × (y − f)` if the real value y is above the prediction f, and `(1 − q) × (f − y)` if it is below. Here q is the quantile, between 0 and 1. The smallest average loss belongs to the value with a share q of the cases below it. Another name is pinball loss.
 
@@ -562,7 +564,7 @@ m = margin(np.maximum(low.predict(X_cal) - y_cal, y_cal - high.predict(X_cal)), 
 report("learned edges, corrected:", low.predict(X_new) - m, high.predict(X_new) + m)
 ```
 
-Both methods keep the promise of about 80% **in total**. But the fixed margin gives everybody the same width: far too wide with a lift, and only 63% coverage without one. The learned edges are narrow for easy moves and wide for difficult ones.
+Both methods keep the promise of about 80% **in total**. But the fixed margin gives everybody the same width: far too wide with a lift, and only 63% coverage without one. The learned edges are narrow for easy moves and wide for difficult ones. Their coverage is 0.85 with a lift and 0.75 without: much closer than 0.99 and 0.63, but still not 0.80 in each group.
 
 ```figure Both ranges cover 80%, but only one of them adapts
 from sklearn.ensemble import HistGradientBoostingRegressor as H

@@ -45,7 +45,7 @@ def m_diag(rng):
     c, e, o = rng.choice(EVENTS); s = rng.choice([.8, 1.2, 1.5, 2.0]); good = rng.random() < .52; top = s * rng.uniform(9, 16) if good else s * rng.uniform(.8, 1.15); mx = rng.randint(24, 43) if good else round(s * 1.4 + .3, 1)
     r = "The order is good: choose a lower threshold" if good else "The columns do not separate the classes"
     return finish(rng, "m_diag", f"A model for rare {e} gives this result on new data. What is the best conclusion?", f"share of positives:          {s:.1f}%\nmean probability:            {s + .1:.1f}%\nhighest probability:         {mx}%\nalarms at threshold 0.5:     0\npositives in the top 1%:     {top:.1f}%", r,
-                  pick(rng, r, ["The order is good: choose a lower threshold", "The columns do not separate the classes", "The probabilities are far too high", "Zero alarms means that there is no risk"]), "Compare the top of the list with the share of positives. Many more positives there means that the order is useful.")
+                  pick(rng, r, ["The order is good: choose a lower threshold", "The columns do not separate the classes", "The probabilities are far too high", "Zero alarms means that there is no risk in any of these new cases"]), "Compare the top of the list with the share of positives. Many more positives there means that the order is useful.")
 @mcq_t("rare")
 def m_bal(rng):
     P, N = rng.choice([20, 40, 50]), rng.choice([400, 1000, 2000]); tp, fp = round(P * rng.choice([.3, .5, .6, .8])), round(N * rng.choice([.05, .1, .2])); r = (tp / P + 1 - fp / N) / 2
@@ -81,7 +81,7 @@ def m_sum(rng):
 def m_effect(rng):
     m, r = rng.choice([("mean predicted probability", 1), ("number of alarms at 0.5", 1), ("recall at the threshold 0.5", 1), ("AUC on new data", 0), ("precision among the 100 highest scores", 0), ("order of the cases", 0)]); w = rng.choice([5, 10, 20, 40]); c = rng.choice(EVENTS)[1]
     a = "It rises" if r else "It stays nearly the same"
-    return finish(rng, "m_effect", f"A logistic regression for {c} fits the data well. You give the rare class weight {w} instead of 1. What happens to the **{m}**?", "", a, [v for v in ["It rises", "It stays nearly the same", "It falls", "It becomes random"] if v != a], "The weight mainly raises the intercept. All scores go up, and the order hardly moves.")
+    return finish(rng, "m_effect", f"A logistic regression for {c} fits the data well. You give the rare class weight {w} instead of 1. What happens to the **{m}**?", "", a, [v for v in ["It rises", "It stays nearly the same", "It falls", "It becomes random, whatever the data"] if v != a], "The weight mainly raises the intercept. All scores go up, and the order hardly moves.")
 
 @mcq_t("sample")
 def m_smote(rng):
@@ -106,7 +106,7 @@ def m_rows(rng):
     return finish(rng, "m_rows", f"A table has {k} rare rows and {n:,} common rows. {s}", "", F(r), near(rng, r, c, F), f"{n:,} − {k}." if over else f"{k} + {q} × {k}.")
 @mcq_t("sample")
 def m_cols(rng):
-    good = rng.choice(["temperature and pressure", "weight and blood pressure", "voltage and current", "distance and speed", "rainfall and soil moisture", "income and age in years", "noise level and vibration"])
+    good = rng.choice(["temperature and pressure", "weight and blood pressure", "voltage and current", "distance and speed", "rainfall and soil moisture", "income and age in years", "noise level and vibration", "heart rate and temperature", "fuel use and engine load", "tree height and trunk width"])
     bad = rng.sample(["payment type and country", "customer number and shop number", "colour and brand", "blood group and hospital ward", "day of the week and city", "number of children and marital status", "product code and warehouse", "job title and postcode"], 3)
     return finish(rng, "m_cols", "You want to try plain SMOTE. For which two columns do its new values make sense, after scaling?", "", good, bad, "SMOTE takes a point between two rows. This needs measured numbers, not codes, names or categories.")
 @mcq_t("sample")
@@ -114,7 +114,7 @@ def m_table(rng):
     b = rng.randrange(30, 60) * 1000; w = rng.random() < .55; A = ["class weights", "undersampling", "oversampling", "SMOTE"]; m = rng.sample(A, 2); rows = [("plain", round(b * rng.uniform(1.4, 1.6), -2), b)]
     rows += [(v, round(b * rng.uniform(1.25, 1.38), -2), round(b * (rng.uniform(.995, 1.02) if w or i else .7), -2)) for i, v in enumerate(m)]; t = "method           cost at 0.5   cost at own threshold\n" + "\n".join(f"{x:15} {y:12,.0f} {z:20,.0f}" for x, y, z in rows)
     r = "Plain training is as good once it has its own threshold" if w else f"Here {m[0]} improved the model, not only the threshold"
-    return finish(rng, "m_table", "The thresholds were chosen on validation data. The table shows costs on a large test set, where repeated tests differ by about 3%. What follows?", t, r, ["Plain training is as good once it has its own threshold" if not w else f"Here {m[0]} improved the model, not only the threshold", "Plain training failed: its cost at 0.5 is highest", "The threshold does not matter for the cost of a method"], "Compare the last column. At 0.5 the methods differ mainly because their scores have different levels.")
+    return finish(rng, "m_table", "The thresholds were chosen on validation data. The table shows costs on a large test set, where repeated tests differ by about 3%. What follows?", t, r, ["Plain training is as good once it has its own threshold" if not w else f"Here {m[0]} improved the model, not only the threshold", "Plain training failed: its cost at 0.5 is highest", "The threshold does not matter for the cost, because every method keeps its place in the table"], "Compare the last column. At 0.5 the methods differ mainly because their scores have different levels.")
 @mcq_t("sample")
 def m_copies(rng):
     c = rng.randint(2, 24); e = rng.choice(EVENTS)[1]
@@ -171,7 +171,7 @@ def m_folds(rng):
     u, e = rng.choice([("patient", "scans"), ("farm", "samples"), ("machine", "photos"), ("shop", "receipts"), ("bus", "trips")]); s = rng.choice(["1%", "2%", "3%"]); k = rng.randrange(3)
     q = [f"There are 5,000 independent {e}, one from each {u}, in random order.", f"There are 40 {e} from each {u}, and the model will be used for new {u}s.", f"The {e} come from three years, one from each {u}, and the model will be used next year."][k]
     O = ["StratifiedKFold with shuffling", "StratifiedGroupKFold", "Training on early data, testing on later data", "KFold without shuffling"]
-    return finish(rng, "m_folds", f"{s} of the rows are positive. {q} Which test fits best?", "", O[k], [v for i, v in enumerate(O) if i != k], "Copy the real use: keep groups whole for new groups, keep the order of time, and spread rare positives evenly.")
+    return finish(rng, "m_folds", f"{s} of the rows are positive. {q} Which test fits best?", "", O[k], [v for i, v in enumerate(O) if i != k and not (k == 0 and i == 1)] + (["LeaveOneOut, with one row in each fold"] if k == 0 else []), "Copy the real use: keep groups whole for new groups, keep the order of time, and spread rare positives evenly.")
 @mcq_t("honest")
 def m_wide(rng):
     n = rng.choice([10, 20, 25, 40, 50]); h = round(n * rng.choice([.6, .7, .8, .9])); F = lambda v: f"{v[0]:.2f} to {v[1]:.2f}"; r = F(wil(h, n)); p = h / n; o = []
@@ -182,7 +182,7 @@ def m_wide(rng):
 def m_method(rng):
     w = rng.choice(["payments", "network traffic", "engine sounds", "insurance claims", "water pressure data"]); k = rng.randrange(2); n = rng.choice([400, 700, 1500])
     q = [rng.choice([f"There are {n} labelled bad cases, and the same kinds come back every month", f"Experts have labelled {n} bad cases, and new ones look like the old ones"]), rng.choice(["There are 4 labelled bad cases, and each new one looks different", "There are no labelled bad cases, and nobody knows what the next one looks like", "There are 6 labelled bad cases, and the kinds change every few weeks"])][k]
-    O = ["A classifier trained on the labels", "Anomaly scores that people then check", "SMOTE until classes are equal", "The plain rule that nothing is bad"]
+    O = ["A classifier trained on the labels", "Anomaly scores that people then check", "SMOTE until classes are equal", "The plain rule that nothing is bad, because bad cases are so rare"]
     return finish(rng, "m_method", f"You look for bad cases in {w}. {q}. What should you try first?", "", O[k], [v for i, v in enumerate(O) if i != k], "A classifier needs enough labelled cases that resemble the future. Otherwise look for unusual cases.")
 @mcq_t("honest")
 def m_flaw(rng):

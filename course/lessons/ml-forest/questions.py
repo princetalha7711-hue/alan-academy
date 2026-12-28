@@ -45,7 +45,7 @@ def m_floor(rng):
 def m_bias(rng):
     base = rng.randint(30, 60); hv = rng.random() < .5; t, v = (rng.randint(0, 3), base - rng.randint(5, 14)) if hv else (base - rng.randint(6, 9), base - rng.randint(4, 5)); m = "A deep tree" if hv else "A tree with one question"
     A, B = rng.choice([("Bag it: its main problem is variance", "Use a more flexible model: its main problem is bias"), ("Average many such trees, because its main problem is variance", "Allow more questions: its main problem is bias")])
-    return finish(rng, "m_bias", f"{m} has a training error of {t} and an error of {v} on new rows. The baseline error is {base}. Which step fits best?", "", A if hv else B, [B if hv else A, "Collect fewer rows", "Stop here: no model can beat this baseline"], "Averaging many trees lowers variance. It cannot repair a model that is too simple on average.")
+    return finish(rng, "m_bias", f"{m} has a training error of {t} and an error of {v} on new rows. The baseline error is {base}. Which step fits best?", "", A if hv else B, [B if hv else A, "Collect fewer rows", rng.choice(["Stop here: no model can beat this baseline", "Stop here, because no model of any kind can beat this baseline on new rows"])], "Averaging many trees lowers variance. It cannot repair a model that is too simple on average.")
 @mcq_t("bag")
 def m_vote(rng):
     while True:
@@ -84,7 +84,7 @@ def m_bestm(rng):
     while True:
         e = sorted(rng.randint(60, 150) / 10 for _ in range(4)); c = sorted((rng.randint(12, 60) / 100 for _ in range(4)), reverse=True); v = [a * b for a, b in zip(e, c)]; i = v.index(min(v))
         if i == want and sorted(v)[1] > 1.12 * min(v) and len(set(e)) == 4 and len(set(c)) == 4: break
-    ms = [12, 6, 3, 1]; t = "max_features  error of one tree  correlation\n" + "\n".join(f"{m:12} {a:18.1f} {b:12.2f}" for m, a, b in zip(ms, e, c))
+    ms = [12, 6, 3, 1]; t = "max_features  error of one tree  correlation of the misses\n" + "\n".join(f"{m:12} {a:18.1f} {b:26.2f}" for m, a, b in zip(ms, e, c))
     return finish(rng, "m_bestm", "Each row describes a forest with very many trees. Which `max_features` gives the forest with the smallest error?", t, str(ms[i]), [str(m) for m in ms if m != ms[i]], f"With many trees the error of the forest is about correlation × error of one tree: {', '.join(f2(x) for x in v)}.")
 @mcq_t("random")
 def m_effect(rng):
@@ -96,7 +96,7 @@ def m_bugrf(rng):
     p, m, B = rng.choice([(9, 3), (16, 4), (20, 5), (30, 6)]) + (rng.choice([50, 100, 200]),); k = rng.randrange(3)
     v = [(f"columns = rng.permutation({p})[:{m}]            # once, at the start\nfor b in range({B}):\n    rows = rng.integers(0, n, n)\n    trees.append(grow(X[rows][:, columns], y[rows]))", f"Most of the {p} features are never used by any tree"),
          (f"for b in range({B}):\n    rows = rng.integers(0, n, n)\n    trees.append(grow(X[rows], y[rows], m={p}))   # {p} features in all", rng.choice(["This is only bagging: each node can use every feature", "This is only bagging, because every node may choose from all of the features"])),
-         (f"def grow(X, y):\n    gains = [best_gain(X[:, j], y) for j in range({p})]\n    columns = np.argsort(gains)[-{m}:]       # the {m} best features\n    j = best_feature(X, y, columns)\n    ...", "The features are not random, so the trees stay alike")]
+         (f"def grow(X, y):\n    gains = [best_gain(X[:, j], y) for j in range({p})]\n    columns = np.argsort(gains)[-{m}:]       # the {m} best features\n    j = best_feature(X, y, columns)\n    ...", "Only the features with the best gains are offered, so the trees stay alike")]
     return finish(rng, "m_bugrf", f"A student writes a random forest for {p} features, with {m} features at each node. What is wrong with this part?", v[k][0], v[k][1], [x[1] for i, x in enumerate(v) if i != k] + ["The sample must be drawn without replacement"], "At every node of every tree, a new random set of features must be drawn.")
 @mcq_t("random")
 def m_mean(rng):
@@ -137,7 +137,7 @@ def m_trust(rng):
 @mcq_t("oob")
 def m_leak(rng):
     o, g, b = rng.randint(90, 98) / 100, rng.randint(50, 58) / 100, rng.randint(50, 55) / 100; w, n = rng.choice([("turbine", 40), ("patient", 60), ("engine", 25), ("cow", 50)]), rng.choice([5, 8, 12]); w, G = w
-    return finish(rng, "m_leak", f"A forest is trained on {n} rows from each of {G} different {w}s. Look at the results. What is the best explanation?", f"baseline                    {b:.2f}\nout-of-bag accuracy         {o:.2f}\nwhole {w + 's':9} left out    {g:.2f}", f"The forest recognises each {w}, not the outcome", rng.choice([[f"The {G} {w}s had wrong labels", "The forest has too few trees", "The baseline is too high"], [f"The {G} {w}s that were left out had wrong labels", "The forest has too few trees for a good out-of-bag score", "Leaving out whole groups always gives a score near the baseline"]]), f"Rows of one {w} look alike. An out-of-bag row still has sister rows in the sample.")
+    return finish(rng, "m_leak", f"A forest is trained on {n} rows from each of {G} different {w}s. Look at the results. What is the best explanation?", f"baseline                    {b:.2f}\nout-of-bag accuracy         {o:.2f}\nwhole {w + 's':9} left out    {g:.2f}", f"The forest recognises each {w}, not the outcome", rng.choice([[f"The {G} {w}s had wrong labels", "The forest has too few trees for a score that can be trusted", "The baseline is too high"], [f"The {G} {w}s that were left out had wrong labels", "The forest has too few trees for a good out-of-bag score", "Leaving out whole groups always gives a score near the baseline"]]), f"Rows of one {w} look alike. An out-of-bag row still has sister rows in the sample.")
 @mcq_t("oob")
 def m_cost(rng):
     s, k, B = rng.choice([3, 4, 6, 8]), rng.choice([5, 10]), rng.choice([100, 200, 300]); oob = rng.random() < .5; r = s * B * (1 if oob else k)
@@ -145,7 +145,7 @@ def m_cost(rng):
 @mcq_t("oob")
 def m_report(rng):
     b, o = rng.randint(55, 70) / 100, rng.randint(76, 88) / 100; w, e = rng.choice(THINGS); B = rng.choice([200, 300, 500])
-    return finish(rng, "m_report", f"A forest with {B} trees predicts which {w} {e}. The rows are independent, and only one setting was tried. What accuracy do you expect on new {w}?", f"baseline: {b:.2f}\ntraining rows: 1.00\nout-of-bag: {o:.2f}", f"About {o:.2f}", ["About 1.00", f"About {(1 + o) / 2 + .001:.2f}", f"About {b:.2f}"], "Trees know their training rows. The out-of-bag rows were new to the trees that judged them.")
+    return finish(rng, "m_report", f"A forest with {B} trees predicts which {w} {e}. The rows are independent, and only one setting was tried. What accuracy do you expect on new {w}?", f"baseline: {b:.2f}\ntraining rows: 1.00\nout-of-bag: {o:.2f}", f"About {o:.2f}", ["About 1.00", f"About {((1 if rng.random() < .5 else b) + o) / 2 + .001:.2f}", f"About {b:.2f}"], "Trees know their training rows. The out-of-bag rows were new to the trees that judged them.")
 @mcq_t("settings")
 def m_trees(rng):
     e = rng.randint(78, 88) / 100; B = rng.choice([[10, 50, 200, 1000], [10, 40, 150, 800], [20, 60, 250, 1000]]); j = rng.choice([1, 2]); s = [e - .06, e - .03, e, e]
@@ -187,7 +187,7 @@ def m_perm(rng):
 @mcq_t("read")
 def m_id(rng):
     i = rng.choice(["customer_id", "parcel_no", "row_number", "ticket_no"]); a, b = rng.sample(["age", "weekend", "distance", "member", "rain"], 2); x = rng.randint(20, 34) / 100; y = rng.randint(4, 12) / 100; t = pd_table([(i, x, -.002), (a, 1 - x - y, rng.randint(12, 30) / 100), (b, y, rng.randint(3, 8) / 100)])
-    return finish(rng, "m_id", "The table shows two measures of importance; the permutation was done on new data. What do you conclude?", t, rng.choice([f"{i} fits noise in the training rows", f"{i} only fits noise in the training rows and does not help with new cases"]), [f"{b} is the weakest column and should go", f"{i} is the most useful column for new cases", "The two measures must agree, so the code has a bug"], f"Impurity importance favours columns with many values. Shuffling {i} in new data changes nothing.")
+    return finish(rng, "m_id", "The table shows two measures of importance; the permutation was done on new data. What do you conclude?", t, rng.choice([f"{i} fits noise in the training rows", f"{i} only fits noise in the training rows and does not help with new cases"]), [f"{b} is the weakest column and should go", f"{i} is the most useful column for new cases, because its impurity importance is so high", "The two measures must agree, so the code has a bug"], f"Impurity importance favours columns with many values. Shuffling {i} in new data changes nothing.")
 def pd_table(rows): return "column        impurity  permutation\n" + "\n".join(f"{n:12} {a:9.3f} {b:12.3f}" for n, a, b in rows)
 @mcq_t("read")
 def m_twins(rng):
@@ -208,7 +208,7 @@ def m_model(rng):
 @mcq_t("read")
 def m_claim(rng):
     f, o, a, b = rng.choice([("a new kitchen", "sale price of homes", 210, 235), ("a second driver", "delivery time in minutes", 48, 39), ("drip watering", "harvest in tonnes", 31, 36), ("a coach", "running time in minutes", 52, 47), ("night heating", "energy use in kWh", 18, 24)]); a, b = a + rng.randint(-5, 5), b + rng.randint(-1, 1) + (0 if b > a else -5)
-    return finish(rng, "m_claim", f"Partial dependence of the {o}: {a} without {f}, {b} with {f}. Which sentence is fair?", "", rng.choice([f"The model's mean prediction changes from {a} to {b}", f"On average over these cases, the model predicts {b} and not {a} with {f}"]), [f"With {f}, every single case changes from {a} to {b}", f"If you add {f}, the outcome will change by {abs(b - a)}", f"The feature “{f}” is the most important one in the data"], "The curve describes the model on average. It proves no cause and says nothing about a single case.")
+    return finish(rng, "m_claim", f"Partial dependence of the {o}: {a} without {f}, {b} with {f}. Which sentence is fair?", "", rng.choice([f"The model's mean prediction changes from {a} to {b}", f"On average over these cases, the model predicts {b} and not {a} with {f}"]), [f"With {f}, every single case changes from {a} to {b}", f"If you add {f} to any of these cases, the outcome will change by {abs(b - a)}", f"The feature “{f}” is the most important one in the data"], "The curve describes the model on average. It proves no cause and says nothing about a single case.")
 @mcq_t("read")
 def m_bugperm(rng):
     c, n = rng.choice(["age", "price", "load", "speed"]), rng.choice([5, 10, 20]); k = rng.randrange(4); L = ["before = forest.score(X_test, y_test)", "falls = []", f"for i in range({n}):", "    mixed = X_test.copy()", f"    mixed['{c}'] = rng.permutation(mixed['{c}'])", "    falls.append(before - forest.score(mixed, y_test))", "print(np.mean(falls))"]

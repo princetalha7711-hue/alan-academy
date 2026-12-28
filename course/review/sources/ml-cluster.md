@@ -1,0 +1,15 @@
+# Evidence for ml-cluster
+Web calls: 10 (2 WebSearch, 8 WebFetch). WebFetch returns a small model's reading of a page (often a stored copy), so sections below are as it reported them.
+
+| Source | What it supports in the lesson | Where |
+|---|---|---|
+| scikit-learn 1.6 user guide, Clustering. https://scikit-learn.org/1.6/modules/clustering.html | the four linkages; single linkage is sensitive to noise but follows non-round shapes; Ward gives the most regular sizes and needs Euclidean distances; core, border and noise; order dependence of border points; memory of DBSCAN; HDBSCAN, mutual reachability, link to DBSCAN*; adjusted Rand index, its range and correction for chance; overview table of uses | 2.3.1, 2.3.6, 2.3.7, 2.3.8, 2.3.11.1 (first 100,000 of 123,960 characters read) |
+| scikit-learn 1.6, HDBSCAN. https://scikit-learn.org/1.6/modules/generated/sklearn.cluster.HDBSCAN.html | default settings, min_samples counts the point itself, epsilon, "eom" and "leaf", label -1, probabilities_, no predict | parameters, attributes, notes |
+| scikit-learn 1.6 user guide, Gaussian mixture models. https://scikit-learn.org/1.6/modules/mixture.html | covariance types, EM and local optimum, starting methods, problem of too few points, BIC | 2.1.1 |
+| Schubert, Sander, Ester, Kriegel, Xu, ACM TODS 42(3), article 19, 2017. https://www.ccs.neu.edu/home/vip/teach/DMcourse/2_cluster_EM_mixt/notes_slides/revisitofrevisitDBSCAN.pdf | definitions, border points and order, min_samples 4 for two columns and 2 × columns, k-distance curve, warning signs, many neighbours make it slow | 2.1, 2.2, 3, 4.1, 4.2. The copy is on a course page of Northeastern University, not the publisher's page |
+| hdbscan documentation (latest), How HDBSCAN Works. https://hdbscan.readthedocs.io/en/latest/how_hdbscan_works.html | five steps, lambda = 1 / distance, stability, choice from the bottom to the top | whole page |
+| Manning, Raghavan, Schütze, Introduction to Information Retrieval, CUP 2008, chapter 17. https://nlp.stanford.edu/IR-book/html/htmledition/hierarchical-agglomerative-clustering-1.html | dendrogram, height of a join, cutting | first page of the chapter; authors and year from https://nlp.stanford.edu/IR-book/ |
+| Hennig, What are the true clusters?, arXiv 1502.02555v1, 2015. https://arxiv.org/abs/1502.02555v1 | "true" clusters depend on context and aim | abstract only |
+
+Checked by running code, not by a source: every number in the examples, explainers and charts. The hand-made joins agree with SciPy, the hand-made DBSCAN and the project's reference agree with scikit-learn (project: 300 random tables, no difference), the hand-made EM agrees with GaussianMixture, the hand-made ARI agrees with adjusted_rand_score.
+Not backed by a page: Ward's formula a × b / (a + b) × d², the count of free values and the BIC formula (standard textbook results); that HDBSCAN came with scikit-learn 1.3; that four of the paper's authors wrote the 1996 DBSCAN paper; the preference of the silhouette for round groups; the advice to build a tree on k-means centres; the `!real` boxes are possible uses, written as "can".

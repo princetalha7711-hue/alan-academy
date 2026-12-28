@@ -57,7 +57,7 @@ for share in [0.5, 0.1, 0.01, 0.001]:
           f" {accuracy:9.1%} {1 - share:12.1%}")
 ```
 
-With 1 case in 1,000, 98 of 100 alarms are false. In the last two columns, the rule "always no" beats this useful alarm on accuracy. Lesson 4 explained why; from here on, we do not use accuracy.
+With 1 case in 1,000, 98 of 100 alarms are false. In the last two rows, the rule "always no" beats this useful alarm on accuracy. Lesson 4 explained why; from here on, we do not use accuracy.
 
 !def Base rate | The share of positive cases in a population. It is also called the prevalence or the prior. Precision depends on it; recall and the false positive rate do not, as long as the cases inside each class stay the same.
 
@@ -99,7 +99,7 @@ for t in [0.5, 0.014]:
 
 The model gives nobody more than 27%. That is correct: even among the worst 1% of the meters, only 13% are bad. The mean probability, 0.016, is close to the real share, 0.0154. The model is **not broken**. It says "13 in 100", and 0.5 asks for something that these columns cannot show.
 
-?check | The highest probability that a sound model gives is 0.27. What is the best first step? | Copy the rare rows until some scores pass 0.5 | Drop the model, since it is never sure | Multiply all probabilities by two | Choose a threshold that fits the costs | 3 | The scores can be fine although none is above one half. The decision needs a threshold for this problem.
+?check | The highest probability that a sound model gives is 0.27. What is the best first step? | Copy the rare rows until some scores pass 0.5 | Drop the model, since it is never sure | Multiply all probabilities by two | Choose a threshold that fits the costs of a check and of a miss | 3 | The scores can be fine although none is above one half. The decision needs a threshold for this problem.
 
 ---
 The last lines of that program use a measure that ignores the share:
@@ -301,7 +301,7 @@ Weights can also be different for **each row**. If a missed fraud of 2,000 euros
 
 ?check | You need a **ranked list** of customers, and the logistic regression fits well. Will balanced weights help much? | Probably not, the order stays nearly the same | Yes, the AUC always rises with the weight of the rare class | Yes, because the scores become probabilities | No, because weights remove rows | 0 | Weights mostly move the level of the scores. A list needs only the order.
 
-!key A weight is a hidden threshold | A class weight multiplies the odds. It rarely improves the order, and it breaks the probabilities. Use it to tell a limited model what matters, and correct the scores if anyone reads them as chances.
+!key A weight is a hidden threshold | A class weight multiplies the odds. It rarely improves the order of a model that fits the data well, and it breaks the probabilities. Use it to tell a limited model what matters, and correct the scores if anyone reads them as chances.
 
 ---
 drill | weights
@@ -474,7 +474,7 @@ for name, (A, a, w) in data.items():
 
 This is one data set, not a law. The paper at the end of this lesson found the same pattern for logistic regression in many simulations. Other models can react differently, so test it.
 
-?check | After a fair comparison, SMOTE and the plain model cost the same at their best thresholds. Which do you use? | SMOTE, since more data is always better | The plain model | Both, and add up their two alarms | Neither, because equal costs prove that neither of the two models has learned anything | 1 | It is simpler, it trains faster and its probabilities can be used directly.
+?check | After a fair comparison, SMOTE and the plain model cost the same at their best thresholds. Which do you use? | SMOTE, since more data is always better | The plain model: it is simpler, it trains faster, and its probabilities need no correction | Both, and add up their two alarms | Neither, because equal costs prove that both failed | 1 | It is simpler, it trains faster and its probabilities can be used directly.
 
 !key Resampling changes the data, not the knowledge | Undersample to save time. Test oversampling and SMOTE against "do nothing and choose a threshold". Resample only inside the training folds.
 
@@ -628,7 +628,7 @@ People who get mostly false alarms stop reading them (**alarm fatigue**). So agr
 
 !real Emergency care | A hospital can test a warning score silently for some weeks: it counts alarms per ward and per shift, and shows them to nobody. Then the staff decide which number they can answer.
 
-?check | A team handles 30 alerts a day, and the threshold gives 30 on average. What will happen? | On many days there will be more than 30 | Each day brings exactly 30 | The queue stays empty, because the average number of alerts is equal to the capacity | The precision will be 30% | 0 | An average hides the ups and downs. Busy days leave cases behind, so plan a reserve.
+?check | A team handles 30 alerts a day, and the threshold gives 30 on average. What will happen? | On many days there will be more than 30 alerts, and some cases will have to wait | Each day brings exactly 30 | The queue stays empty, because the average equals the capacity | The precision will be 30% | 0 | An average hides the ups and downs. Busy days leave cases behind, so plan a reserve.
 
 !key The list must fit the team | Take the threshold from costs, the length of the list from capacity, and the order from p × v when sizes differ. Count alerts per day before you start.
 
@@ -661,7 +661,7 @@ for i in x: ax.text(i, (m - h)[i] * 100 - 5.5, f"±{h[i] * 100:.0f}", ha="center
 ax.set_xticks(x, [f"{v:,}" for v in n]); ax.set_ylim(38, 100); ax.set_xlabel("number of positives in the test data", fontsize=11); ax.set_ylabel("recall (%)", fontsize=11)
 ```
 
-?check | A test set has 100,000 rows and 25 positives. The model finds 20. How exact is the recall of 0.80? | Very exact, because of the 100,000 rows | Rough, as only 25 cases count | Exact to three decimals | It cannot be calculated, because the two classes have such different sizes | 1 | Recall uses only the positives. For 20 of 25 the Wilson interval is about 0.61 to 0.91.
+?check | A test set has 100,000 rows and 25 positives. The model finds 20. How exact is the recall of 0.80? | Very exact, because of the 100,000 rows | Rough: recall looks only at the 25 positives, not at the 100,000 rows | Exact to three decimals | It cannot be calculated for such different classes | 1 | Recall uses only the positives. For 20 of 25 the Wilson interval is about 0.61 to 0.91.
 
 ---
 **Split with care.** With few positives a random fold can have none, so use stratified folds (lesson 6). If rows belong together, keep the groups whole. `StratifiedGroupKFold` tries to do both. A vet service has 60 farms with 20 cows each.
@@ -769,7 +769,7 @@ The classifier finds the known fault almost perfectly and is **blind** to the ne
 
 The limits in this table are rules of thumb. One more trap: **you see only what you checked**. If the team checks only alarms, missed cases never get a label, and the next model learns that they are normal. Check a small random sample of the other cases too, for example 1 in 200, and count each one 200 times when you estimate recall.
 
-?check | A bank has 9 known cases of a new kind of theft, and the method changes every month. What fits best? | SMOTE, until there are 9,000 cases | A deep tree with balanced weights and no other limits | Anomaly scores, checked by people | Nothing, because rare events cannot be studied at all | 2 | Nine old cases say little about next month. Looking for unusual behaviour does not need labels.
+?check | A bank has 9 known cases of a new kind of theft, and the method changes every month. What fits best? | SMOTE, until there are 9,000 cases | A deep tree with balanced weights and no other limits | Anomaly scores, checked by people, because next month's cases will look different | Nothing, because rare events cannot be studied at all | 2 | Nine old cases say little about next month. Looking for unusual behaviour does not need labels.
 
 !key Small numbers need plain words | Give the number of positives and an interval with every recall. Keep groups whole. Correct probabilities when the share has changed. Look for new kinds of cases separately.
 
@@ -846,14 +846,16 @@ A small payment company has three people who check payments by hand. Write the f
 
 1. `keep_rows(y, ratio, seed)`: the rows for training. Keep every fraud and `ratio` honest rows for each fraud, or all honest rows if there are fewer. Draw them without repeats with `np.random.default_rng(seed)`. Return a list of row numbers in rising order. If `y` has no fraud or no honest row, raise a `ValueError`.
 2. `correct(q, kept)`: the probabilities `q` come from a model that saw all frauds and only a share `kept` of the honest rows. Multiply the odds by `kept` and return probabilities as an array, not rounded. A `q` of 0 stays 0, and a `q` of 1 stays 1.
-3. `chances(X, y, X_new, ratio, seed)`: the corrected probability of fraud for each row of `X_new`, as an array. In this order: replace missing values with the median of that column in `X`, also in `X_new`; choose the rows with `keep_rows`; scale with the mean and standard deviation of the chosen rows, where a standard deviation of 0 is replaced by 1; fit `LogisticRegression()`; use `correct` with the share of honest rows that you kept. No column is missing completely in `X`.
+3. `chances(X, y, X_new, ratio, seed, logs=())`: the corrected probability of fraud for each row of `X_new`, as an array. `logs` holds the numbers of the columns with a few very large values, such as amounts; they are always above 0. In this order: replace the values in these columns by `np.log` of them, in `X` and in `X_new`, without changing the inputs; replace missing values with the median of that column in `X`, also in `X_new`; choose the rows with `keep_rows`; scale with the mean and the standard deviation of the chosen rows (`np.std`, which divides by n), where a standard deviation of 0 is replaced by 1; fit `LogisticRegression()`; use `correct` with the share of honest rows that you kept. No column is missing completely in `X`.
 4. `queue(p, amount, k, cost)`: the list of row numbers to check today. The expected gain of a check is p × amount − cost. Keep only rows with a gain above 0, put the largest gain first (for equal gains, the smaller row number first), and return at most `k` rows as whole numbers. If any `p` or `amount` is missing, raise a `ValueError`: a payment must not disappear silently.
-5. `report(y, amount, rows, cost)`: a dictionary for a list of checked rows. `"checks"` is the number of rows and `"frauds"` the number of frauds among them. `"net"` is the total amount of these frauds minus cost × checks, rounded to 2. `"low"` and `"high"` are the 95% Wilson interval for the precision, with z = 1.96, rounded to 3. For an empty list, `low` is 0.0 and `high` is 1.0.
+5. `report(y, amount, p, rows, cost)`: a dictionary for a list of checked rows. `"promised"` is the gain that the probabilities `p` promise: the sum of p × amount over these rows, minus cost × checks, rounded to 2. Compare it with the real `"net"`. `"checks"` is the number of rows and `"frauds"` the number of frauds among them. `"net"` is the total amount of these frauds minus cost × checks, rounded to 2. `"low"` and `"high"` are the 95% Wilson interval for the precision, with z = 1.96, rounded to 3. For an empty list, `low` is 0.0 and `high` is 1.0.
 6. `verdict(model, simple)`: one sentence from two such reports. The simple rule is, for example, to check the `k` largest amounts. Use the first rule that is true, and write euros with no decimals and a comma for thousands:
    `"Stop: the queue loses 1,200 euros."` if the model's net is below 0;
    `"Keep the simple rule: the model adds nothing."` if the model's net is not above that of the simple rule;
    otherwise `"Use the model: 5,300 euros net, 2,100 more than the simple rule."`, where the difference is taken before rounding.
-   If the model's list has fewer than 10 frauds, add `" Few frauds: treat this as a first sign."` at the end, whatever the rule.
+   If the model's list has fewer than 10 frauds, add `" Few frauds: treat this as a first sign."` at the end, whatever the rule. One day proves little: compare the two lists on many days before you decide.
+
+Try the whole chain once without `logs`. The promise for the largest payments is then far too high, because a straight line in the raw amount gives them a much too large probability.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

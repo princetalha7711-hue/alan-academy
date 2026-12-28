@@ -358,7 +358,7 @@ Take one row with y = 30 and the prediction F = 22. The **loss** says how bad th
 import numpy as np
 def squared(y, f):  return (y - f) ** 2 / 2
 def absolute(y, f): return abs(y - f)
-def logloss(y, f):  return np.log(1 + np.exp(f)) - y * f      # y is 0 or 1, f is the log-odds
+def logloss(y, f):  return np.log(1 + np.exp(f)) - y * f      # y is 0 or 1, f is the log odds
 
 def push(loss, y, f, h=1e-5):                                # minus the slope, measured
     return -(loss(y, f + h) - loss(y, f - h)) / (2 * h)
@@ -394,16 +394,16 @@ In lesson 2, gradient descent moved a few **weights** against the slope. Gradien
 ?check | With absolute error, one delivery is 2 minutes later than predicted and another 200 minutes later. What push do they get? | 2 and 200 | 1 and 100, because the values are divided by the smaller one | Both get +1 | Both get 0 | 2 | The slope of the absolute error is the same for small and large errors. So one extreme row cannot dominate the next tree.
 
 ---
-Now yes or no. A bank wants to know which customers will close their account, so that someone can call them. The model must give a chance between 0 and 1, but a sum of trees can be any number. The solution is the one from lesson 3: the trees add up **log-odds** F, and the sigmoid turns F into a chance p.
+Now yes or no. A bank wants to know which customers will close their account, so that someone can call them. The model must give a chance between 0 and 1, but a sum of trees can be any number. The solution is the one from lesson 3: the trees add up **log odds** F, and the sigmoid turns F into a chance p.
 
-The next tree learns y − p. Its leaves need one more step, because a push in chances is not a step in log-odds.
+The next tree learns y − p. Its leaves need one more step, because a push in chances is not a step in log odds.
 
-!formula Leaf value for log loss | `step = Σ(y − p) ÷ Σ(p × (1 − p))`. Both sums run over the training rows in the leaf, y is 0 or 1, and p is the present chance of each row. The step is in log-odds.
+!formula Leaf value for log loss | `step = Σ(y − p) ÷ Σ(p × (1 − p))`. Both sums run over the training rows in the leaf, y is 0 or 1, and p is the present chance of each row. The step is in log odds. Why divide? p × (1 − p) says how much the chance moves for a small step in log odds: 0.25 at p = 0.5, but only 0.09 at p = 0.9.
 
 ```anim One round for eight bank customers
 c = np.array([0, 0, 1, 1, 3, 4, 5, 6]); y = np.array([0, 1, 0, 0, 1, 1, 1, 0])
 F("Eight customers: complaints this year, and whether they closed the account (1). The first four:", T("complaints, closed"), P("complaints", c[:4]), P("closed", y[:4]))
-F("The other four. In total 4 of 8 closed, so the start is p = 0.5. As log-odds this is F = 0.", T("F = log(0.5 / 0.5) = 0"), P("complaints", c[4:]), P("closed", y[4:]))
+F("The other four. In total 4 of 8 closed, so the start is p = 0.5. As log odds this is F = 0.", T("F = log(0.5 / 0.5) = 0"), P("complaints", c[4:]), P("closed", y[4:]))
 F("The pushes y − p for all eight customers.", T("y - 0.5"), P("few complaints", y[:4] - .5, hl=np.ones(4, bool)), P("many complaints", y[4:] - .5, hl=np.ones(4, bool)))
 F("The best question is complaints ≤ 2. The pushes on the yes side add up to −1. Each p × (1 − p) is 0.25, together 1.", T("step = -1 / 1"), P("sum of y − p", -1), O("÷"), P("sum of p(1 − p)", 1), O("="), P("step", -1, hl=True))
 F("On the other side the pushes add up to +1, so the step is +1.", T("step = 1 / 1"), P("step, few", -1), P("step, many", 1, hl=True))
@@ -523,13 +523,13 @@ drill | gradient
 === modern | The fast versions
 The exact method tests every limit between neighbouring values. With a million rows that can be a million limits for each column. The fast versions put the values of each column into at most 255 **bins** before training starts. Then only the borders between bins are tested.
 
-For every bin we need just two totals: the sum G of the residuals and the number of rows n. The best border has the largest value of G² ÷ n on the left plus G² ÷ n on the right.
+A shop with 5 million orders must train its model again every night, and the exact search is too slow. With bins, we need just two totals for each bin: the sum R of the residuals and the number of rows n. The best border has the largest value of R² ÷ n on the left plus R² ÷ n on the right. This is the same choice as the smallest SSE, but it needs only the totals.
 
 ```anim Finding a limit from four bins
 F("Eight deliveries and their residuals. The residuals add up to 0.", T("km, residual"), P("km", np.array([1, 2, 6, 7, 11, 13, 16, 19]).reshape(2, 4)), P("residual", np.array([-9, -7, -6, -2, 1, 4, 8, 11]).reshape(2, 4)))
-F("Put the distances into four bins. Keep only two totals for each bin. The rows are not needed any more.", T("G = sum of residuals, n = rows"), P("bins", pd.DataFrame([[-16, -8, 5, 19], [2, 2, 2, 2]], columns=["1-5", "6-10", "11-15", "16-20"], index=["G", "n"]), hl=[(0, 0), (0, 1), (0, 2), (0, 3)]))
-F("Border at 5: left G = −16 with 2 rows, right G = +16 with 6 rows.", T("16² / 2 + 16² / 6"), P("value", 170.7, hl=True))
-F("Border at 10: add one bin to the left. G = −24 with 4 rows, and +24 with 4 rows.", T("24² / 4 + 24² / 4"), P("value", 288.0, hl=True))
+F("Put the distances into four bins. Keep only two totals for each bin. The rows are not needed any more.", T("R = sum of residuals, n = rows"), P("bins", pd.DataFrame([[-16, -8, 5, 19], [2, 2, 2, 2]], columns=["1-5", "6-10", "11-15", "16-20"], index=["R", "n"]), hl=[(0, 0), (0, 1), (0, 2), (0, 3)]))
+F("Border at 5: left R = −16 with 2 rows, right R = +16 with 6 rows.", T("16² / 2 + 16² / 6"), P("value", 170.7, hl=True))
+F("Border at 10: add one bin to the left. R = −24 with 4 rows, and +24 with 4 rows.", T("24² / 4 + 24² / 4"), P("value", 288.0, hl=True))
 F("Border at 15: left −19 with 6 rows, right +19 with 2 rows.", T("19² / 6 + 19² / 2"), P("value", 240.7, hl=True))
 F("The border at 10 wins. Three tests were enough, and with a million rows it would still be three.", T("km <= 10"), P("at 5", 170.7), P("at 10", 288.0, mark=True), P("at 15", 240.7))
 ```
@@ -554,8 +554,8 @@ def deliveries(n, seed):
 X, y = deliveries(1200, 1)
 km, r = X[:, 0], y - y.mean()
 
-def gain(G, n):                                        # for running totals G and running counts n
-    return G[:-1] ** 2 / n[:-1] + (G[-1] - G[:-1]) ** 2 / (n[-1] - n[:-1])
+def gain(R, n):                                        # for running totals R and running counts n
+    return R[:-1] ** 2 / n[:-1] + (R[-1] - R[:-1]) ** 2 / (n[-1] - n[:-1])
 
 v, b = np.unique(km, return_inverse=True)              # exact: every different value
 g = gain(np.bincount(b, weights=r).cumsum(), np.bincount(b).cumsum())
@@ -585,7 +585,7 @@ With tens of thousands of rows, `HistGradientBoosting` is many times faster than
 ---
 A leaf with one late parcel and a residual of 24 minutes predicts +24. A leaf with 50 rows and a mean of 4 predicts +4. Which one do you trust more? A **penalty** called lambda makes small leaves careful, as ridge regression did for weights (lesson 6).
 
-!formula Leaf value with a penalty | `value = −G ÷ (H + λ)`. Here G is the sum of the slopes of the loss in the leaf, H is the sum of the second derivatives (how fast the slope changes), and λ (lambda) is the penalty, 0 or more. For squared error, −G is the sum of the residuals and H is the number of rows.
+!formula Leaf value with a penalty | `value = −G ÷ (H + λ)`. Here G is the sum of the slopes of the loss in the leaf, H is the sum of the second derivatives (how fast the slope changes), and λ (lambda) is the penalty, 0 or more. For squared error, G = −R, where R is the sum of the residuals from the page about bins, and H is the number of rows.
 
 For log loss, H is the sum of p × (1 − p). With λ = 0 you get back the leaf value of the last topic. XGBoost adds a second price, gamma, for each new leaf:
 
@@ -735,7 +735,7 @@ For the deliveries, both kinds of trees beat the line clearly, and boosting is a
 | gradient boosting | thousands of rows, interactions, and time to tune with honest validation |
 | a neural network | images, sound, text, or very large data |
 
-For tables of about 10,000 rows, a study of 45 data sets found that trees, boosting among them, were still ahead of deep networks. It is the paper at the end of this lesson.
+For tables of about 10,000 rows, a 2022 study of 45 data sets found that trees, boosting among them, were still ahead of deep networks. It is the paper at the end of this lesson. Since then, models that were trained beforehand on many artificial tables have caught up: the authors of [TabPFN](https://pmc.ncbi.nlm.nih.gov/articles/PMC11711098/) (Nature, 2025) report better results than tuned boosting on tables up to 10,000 rows. Boosting is still a strong and cheap standard.
 
 ?check | A clinic has 90 patients, five columns and a steady relation. Which model should be tried first after the mean? | Boosting with 2,000 trees | A deep neural network | A forest of 1,000 trees, because more trees always give a better result | A simple linear model | 3 | With few rows and a steady relation, a model with few numbers to learn has less room for noise.
 
@@ -815,7 +815,7 @@ for loss in ["squared_error", "absolute_error"]:
 
 More limits to remember:
 
-- **It is hard to read.** Use permutation importance on new data (lesson 10) and the methods of lesson 22.
+- **It is hard to read.** Use permutation importance on new data (lesson 11) and the methods of lesson 22.
 - **It gets old.** If the city closes a bridge, the model still knows last year's traffic. Compare real and promised times every week.
 
 !real Watching the promises | A courier company can plot the share of parcels that arrive before the promised time, for each week and district. When the line falls below 85%, someone checks the data and trains the model again.
@@ -856,7 +856,7 @@ drill | work
 
 ?write | 2. Define early stopping and patience. | Early stopping ends the training when the error on validation data no longer improves, and keeps the model from the best round. Patience is the number of rounds in a row without a new lowest validation error that are allowed before the training stops.
 
-?write | 3. A leaf for log loss holds three customers with p = 0.5, 0.5 and 0.2 and outcomes 1, 1 and 0. Calculate the leaf value without a penalty. | The pushes y − p are 0.5, 0.5 and −0.2, together 0.8. The values p × (1 − p) are 0.25, 0.25 and 0.16, together 0.66. The leaf value is 0.8 ÷ 0.66 = 1.21, in log-odds.
+?write | 3. A leaf for log loss holds three customers with p = 0.5, 0.5 and 0.2 and outcomes 1, 1 and 0. Calculate the leaf value without a penalty. | The pushes y − p are 0.5, 0.5 and −0.2, together 0.8. The values p × (1 − p) are 0.25, 0.25 and 0.16, together 0.66. The leaf value is 0.8 ÷ 0.66 = 1.21, in log odds.
 
 ?write | 4. Why can a sum of stumps not describe an interaction? | Each stump asks about one column. All stumps about the same column add up to one curve. So the effect of a column is the same for all values of the others. In an interaction the effect depends on another column, and this needs at least two questions on one path.
 
@@ -876,7 +876,7 @@ drill | work
 
 **A paper to read next:** Léo Grinsztajn, Edouard Oyallon and Gaël Varoquaux, *Why do tree-based models still outperform deep learning on tabular data?*, 2022. The version linked here is a preprint on arXiv, marked "under review", and free to read. [Open the paper](https://arxiv.org/pdf/2207.08815)
 
-- **Why it matters:** it compares forests and boosting with neural networks on 45 data sets, gives every method the same chance to be tuned, and asks *why* the trees win.
+- **Why it matters:** it compares (in 2022) forests and boosting with neural networks on 45 data sets, gives every method the same chance to be tuned, and asks *why* the trees win.
 - **Three words first:** *inductive bias* (what kind of pattern a method finds easily; not the bias of lesson 6), *uninformative feature* (a column that says nothing about the outcome), *random search* (trying random settings, lesson 13).
 - **How to read it:** find the boosting models in Figures 1 and 2 first. Then read section 5, where the authors change the data in small ways and watch which models suffer. Very small and very large tables were not the subject.
 
@@ -902,7 +902,10 @@ A courier company wants to predict the minutes of each delivery. Build a boostin
 3. `predict(model, X, rounds=None)`: an array of unrounded predictions that uses only the first `rounds` stumps, or all of them for `None`. Find the columns by name: `X` may have another column order and extra columns.
 4. `best_rounds(model, X_val, y_val, patience=10)`: the number of stumps with the smallest mean squared error on the validation rows. Test 0, 1, 2 and so on, and round each error to 6 decimals before you compare. For ties, keep the smaller number. Stop looking when `patience` numbers in a row have brought no new smallest error.
 5. `fit_early(X, y, rate=0.1, max_rounds=200, patience=10, min_leaf=5)`: the rows at positions 4, 9, 14 and so on (every fifth row) are the validation rows. Train with `boost` on the other rows, find the best number with `best_rounds`, and return a model trained on **all** rows with exactly this number of rounds. This split is fair only if the rows are in random order, so mix them first if they are sorted.
-6. `report(model, X_new, y_new)`: one sentence about new rows. The miss is the mean absolute error. The baseline is the miss when you always predict `model["start"]`. If the model's miss is **below 90%** of the baseline (unrounded), return for example `"Average miss 4.9 minutes against 14.1 for the mean (65% less): use the model"`. Otherwise return `"Average miss 5.1 minutes against 5.2 for the mean: keep the mean"`. Show one decimal, and the percentage without decimals.
+6. `line(X, y, X_new)`: the predictions of a straight line for `X_new`, as an unrounded array. Put a column of ones in front of the columns of `X`, find the weights with `np.linalg.lstsq(A, y, rcond=None)`, and use the columns of `X_new` by name.
+7. `report(model, X_new, y_new, line_pred)`: one sentence about new rows. A miss is a mean absolute error. Compare three misses, all unrounded: the model, the line (its predictions are `line_pred`), and always predicting `model["start"]`. Use the first rule that is true. If neither the model nor the line is **below 90%** of the miss of the mean, the advice is `keep the mean`. If the model is below 90% of the miss of the line, the advice is `use the model`. Otherwise it is `keep the line`: it is simpler and about as good. Return for example `"Average miss 4.9 minutes, a line 7.2, the mean 14.1: use the model"`, with one decimal for each number.
+
+One limit of this machine: a stump asks about one column, so the effects of the columns are only added. It cannot learn that a kilometre costs more in the rush hour. For that, each tree needs at least two questions on a path.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

@@ -1,0 +1,15 @@
+# Evidence for ml-anomaly
+Web calls: 10 (1 WebSearch, 9 WebFetch). WebFetch returns a small model's reading of a page (often a stored copy), so sections below are as it reported them. One fetch failed: the original LOF paper on the LMU site redirected to a general page, so it was not opened and is not listed in the lesson.
+
+| Source | What it supports in the lesson | Where |
+|---|---|---|
+| scikit-learn 1.6 user guide, Novelty and Outlier Detection. https://scikit-learn.org/1.6/modules/outlier_detection.html | outlier against novelty detection; plain LOF has only `fit_predict`, with `novelty=True` do not score training rows; k = 20 as a usual choice, larger than the smallest cluster; nu; `SGDOneClassSVM` scales linearly; elliptic envelope assumes Gaussian data | 2.7 to 2.7.4 |
+| scikit-learn 1.6, IsolationForest. https://scikit-learn.org/1.6/modules/generated/sklearn.ensemble.IsolationForest.html | 100 trees, samples of at most 256, `contamination="auto"` puts the limit at 0.5, `score_samples` is the opposite of the paper's score, depth ceil(log2(n)) | parameters, attributes, notes |
+| scikit-learn 1.6, LocalOutlierFactor. https://scikit-learn.org/1.6/modules/generated/sklearn.neighbors.LocalOutlierFactor.html | default k of 20, normal cases have a LOF near 1, minus sign. Opened, but not listed in the lesson | parameters, attributes |
+| Liu, Ting, Zhou, Isolation Forest. https://cs.nju.edu.cn/zhouzh/zhouzh.files/publication/icdm08b.pdf | path length, c(n), score 2^(-E(h)/c(n)) and how to read it, 256 cases and 100 trees, height limit, small samples against masking. The page text shows no year; 2008 comes from the scikit-learn reference | sections 2, 3, 4.1, 4.2 |
+| NIST e-Handbook, Detection of Outliers. https://www.itl.nist.gov/div898/handbook/eda/section3/eda35h.htm | 0.6745 × (x - median) / MAD, limit 3.5, largest z is (n - 1) / √n. NIST uses "masking" for tests with too few outliers specified; the lesson uses the wider meaning | whole page |
+| AHRQ PSNet, Alert Fatigue. https://psnet.ahrq.gov/primer/alert-fatigue | meaning of alert fatigue; 2014 study, 66 beds, over 2 million alerts a month, about 187 per patient per day; fewer, tiered alerts | whole page |
+| Han, Hu, Huang, Jiang, Zhao, ADBench, NeurIPS 2022 Datasets and Benchmarks. https://arxiv.org/abs/2206.09426 (and /pdf/) | 30 methods, 57 data sets; none of 14 unsupervised methods statistically better; about 1% labelled anomalies enough for most semi-supervised methods to pass the best one; default settings | abstract, introduction, 4.1 to 4.3; PDF read in part (first 100,000 of 276,415 characters) |
+
+Checked by running code, not by a source: every number in the examples, explainers and charts; the hand-made LOF equals scikit-learn; the hand-made isolation forest differs by at most 0.035.
+Not backed by an opened page: the LOF formula (checked against scikit-learn's results); the `!real` boxes are possible uses, written as "can"; 20 to 30 readings per group is a rule of thumb (the lesson says so); the factor 1.2533 in the project (√(π/2), the ratio for bell-shaped data) and the sentence on autoencoders come from general knowledge.
