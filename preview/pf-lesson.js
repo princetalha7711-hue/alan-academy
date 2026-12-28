@@ -99,6 +99,10 @@ function testRec(id){return ST.tests[id]||(ST.tests[id]={attempts:[],fails:0,loc
 function mountTest(el,cfg){ // cfg: {id,title,subs,wait,fixed:{kind,n}|null,counts:[...],intro}
  const R=testRec(cfg.id);
  function home(){const now=Date.now();if(R.lockUntil&&now>=R.lockUntil){R.lockUntil=0;R.fails=0;save()}
+  if(cfg.place){ // placement test: one try for each part, and a part opens when the one before it is passed
+   const k=cfg.place,ok=k===1||testRec('p'+(k-1)).passed,done=R.attempts[0];
+   el.innerHTML=`<div class="card"><h3>${esc(cfg.title)}</h3><p class="sub">${cfg.intro}</p>${done?`<div class="fb ${R.passed?'good':''}" style="display:block"><b>${done.score}%.</b> ${R.passed?(k<4?`You know Module ${k}. Go on to the next part.`:'You know Modules 1 to 4. Start with Module 5.'):`Your place to start is Module ${k}.`}</div>`:ok?`<p class="sub">20 questions, theory and code. You have one try.</p><div class="row"><button class="btn go">Start this part</button></div>`:`<p class="sub">This part opens when you pass the part before it.</p>`}</div>`;
+   const go=$('.go',el);if(go)go.onclick=()=>start('any',20);return}
   const best=R.attempts.length?Math.max(...R.attempts.map(a=>a.score)):null;
   const hist=R.attempts.length?`<div class="hist">Your attempts: ${R.attempts.slice(-6).map(a=>`<b>${a.score}%</b> (${a.kind==='both'||a.kind==='any'?'mixed':cfg.bank?(a.kind==='mcq'?'theory':'code'):a.kind==='mcq'?'multiple choice':'coding'}, ${a.n} q)`).join(' · ')}${best!==null?` · best <b>${best}%</b>`:''}</div>`:'';
   const status=R.passed?`<div class="fb good" style="display:block"><b>Passed.</b> You can take it again any time for practice; each test has new questions.</div>`:'';
@@ -110,6 +114,7 @@ function mountTest(el,cfg){ // cfg: {id,title,subs,wait,fixed:{kind,n}|null,coun
    ${locked?`<div class="lock"><b>This test is locked for ${fmtT(R.lockUntil-now)}.</b> You did not reach ${PASS}% in three tries. Go back through the material above, run the examples and do the practice. The test opens again at ${new Date(R.lockUntil).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}.</div>`
    :`${chooser}<div class="row"><button class="btn go">Start the test</button></div>`}${hist}</div>`;
   const go=$('.go',el);if(go)go.onclick=()=>{const kind=cfg.fixed?cfg.fixed.kind:$(`input[name="k-${cfg.id}"]:checked`,el).value,n=cfg.fixed?cfg.fixed.n:+$(`input[name="n-${cfg.id}"]:checked`,el).value;start(kind,n)}}
+ el.rehome=home;
  async function start(kind,n){el.innerHTML=`<div class="card"><h3>${esc(cfg.title)}</h3><p class="sub">Building a new test…</p></div>`;
   let qs;try{qs=cfg.bank?bankTest(cfg.id,kind,n):await pyJSON('json.dumps(make_test(json.loads(_subs),_k,_n,_seed,json.loads(_seen)))',{_subs:JSON.stringify(cfg.subs),_k:kind,_n:n,_seed:Math.floor(Math.random()*1e9),_seen:JSON.stringify(Object.keys(ST.seen))})}
   catch(e){el.innerHTML=`<div class="card"><h3>${esc(cfg.title)}</h3><div class="fb bad" style="display:block">${esc(e.message)}</div><div class="row"><button class="btn back">Back</button></div></div>`;$('.back',el).onclick=home;return}
@@ -131,8 +136,9 @@ function mountTest(el,cfg){ // cfg: {id,title,subs,wait,fixed:{kind,n}|null,coun
    for(let k=0;k<qs.length;k++){const q=qs[k];if(q.kind==='mcq')res.push({ok:ans[k]===q.a});else{try{const[ok,m]=await pyJSON('json.dumps(grade_code(json.loads(_q),_c))',{_q:JSON.stringify(q),_c:ans[k]||''});res.push({ok,m})}catch(e){res.push({ok:false,m:e.message})}}}
    const right=res.filter(r=>r.ok).length,score=Math.round(100*right/qs.length),pass=score>=PASS;
    R.attempts.push({t:Date.now(),score,kind,n:qs.length});if(pass){R.passed=true;R.fails=0}else{R.fails++;if(R.fails>=TRIES)R.lockUntil=Date.now()+cfg.wait}save();
-   const left=TRIES-R.fails;
-   el.innerHTML=`<div class="card"><div class="score ${pass?'pass':'fail'}">${score}%</div><p class="sub" style="margin-top:6px">${right} of ${qs.length} correct · ${pass?'<b>Passed.</b> Well done.':`<b>Not passed.</b> You need ${PASS}%.`} ${!pass&&left>0?`${left} ${left===1?'try':'tries'} left. The next test has new questions.`:''}${!pass&&left<=0?`The test is now locked for ${fmtT(cfg.wait)}. Go back over this material first.`:''}</p>
+   if(cfg.place)$$('.subtest').forEach(e=>e!==el&&e.rehome&&e.rehome());
+   const left=cfg.place?0:TRIES-R.fails;
+   el.innerHTML=`<div class="card"><div class="score ${pass?'pass':'fail'}">${score}%</div><p class="sub" style="margin-top:6px">${right} of ${qs.length} correct · ${pass?'<b>Passed.</b> Well done.':cfg.place?`Your place to start is Module ${cfg.place}. Have a look at the answers below.`:`<b>Not passed.</b> You need ${PASS}%.`} ${!pass&&left>0?`${left} ${left===1?'try':'tries'} left. The next test has new questions.`:''}${!pass&&left<=0&&!cfg.place?`The test is now locked for ${fmtT(cfg.wait)}. Go back over this material first.`:''}</p>
     <div class="row">${!pass&&left>0?'<button class="btn again">Try again</button>':''}<button class="btn done">${pass?'Continue':'Back to the test page'}</button></div>
     <h3 style="margin-top:18px;font-size:17px">Review your answers</h3>${qs.map((q,k)=>`<div class="rev"><span class="${res[k].ok?'ok':'no'}">${res[k].ok?'Correct':'Wrong'}</span> · <span class="rq">${mdl(q.kind==='mcq'?q.q:q.title)}</span>
      ${q.kind==='mcq'?`<div>Right answer: <code>${esc(q.o[q.a])}</code>${!res[k].ok&&ans[k]!=null?` · yours: <code>${esc(q.o[ans[k]])}</code>`:''}</div><div style="color:var(--muted)">${q.w?mdl((!res[k].ok&&ans[k]!=null&&q.w[ans[k]]?q.w[ans[k]]+' ':'')+q.why):esc(q.why)}</div>`

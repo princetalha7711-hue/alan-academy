@@ -222,52 +222,17 @@ const projCache = new Map();
 const loadProject = (cid) => { if (!projCache.has(cid)) projCache.set(cid, import(`/content/projects/${cid}.js`).then((x) => x.default).catch(() => { projCache.delete(cid); return null; })); return projCache.get(cid); };
 
 // ---------- public landing + auth ----------
-function brand(dark) { return `<a class="brand" href="#/"><span class="mark">A</span>Alan Academy</a>`; }
-function viewLanding(root) {
-  document.body.classList.remove('authed');
-  const counts = COURSES.map((c) => ALL_MODULES.filter((m) => m.course === c.id).length);
-  const full = ALL_MODULES.filter(isDeep).length;
-  // The hero is a working piece of lesson ml-1-3, with the same visual and quiz code students get.
-  const taste = [{ q: 'A tree scores 100% on training data and 71% on test data. Which change is most likely to help?', options: ['Increase max_depth', 'Set min_samples_leaf to 20 or tune ccp_alpha', 'Switch from Gini to entropy', 'Standardise the features'], answer: 1, why: 'The gap says the tree memorised its training data. Larger leaves or pruning make it simpler.' }];
-  root.innerHTML = `<header class="lp"><div class="wrap lp-top">${brand()}<nav aria-label="Page"><a href="#catalogue">Courses</a><a href="#how">How it works</a><a href="#alan">Alan</a><a href="#faq">Questions</a></nav><button class="btn line sm" data-auth="in">Sign in</button></div>
-    <div class="wrap lp-grid"><div class="lp-pitch"><h1 class="display">Learn data science and AI by working through it.</h1>
-      <p class="lede">Read a section, move the numbers, answer a question, then write the Python yourself. When you are stuck, Alan, the AI tutor, explains it another way.</p>
-      <div class="row"><button class="btn" data-auth="up">Create a free account</button><a class="btn line" href="#how">How a lesson works</a></div>
-      <p class="muted small">${COURSES.length} tracks, ${full} full lessons and ${PROJECTS.length} graded projects. No email and nothing to install.</p></div>
-      <article class="lp-lesson" aria-labelledby="lpt"><p class="muted small">Try it now. From Machine Learning, lesson 3</p><h2 class="h2" id="lpt">When does a decision tree learn too much?</h2>
-        <p>A tree asks a chain of yes or no questions. Allow more questions and it fits the training points better, until it starts memorising noise. Drag the slider and watch the borders.</p>
-        <div class="visual" id="lpvis"></div><div id="lpq">${quizHTML(taste, 'lp')}</div></article></div></header>
-  <section class="section" id="catalogue"><div class="wrap">
-    <div class="split" style="margin-bottom:var(--s6)"><div><div class="eyebrow">The catalogue</div><h2 class="h1" style="margin-top:12px">Six tracks, one map from first data to production AI.</h2></div>
-    <p class="lede" style="align-self:end">Each track has five levels. A lesson runs 25 to 45 minutes: intuition, a worked example by hand, the maths, real code, the mistakes practitioners make and a case study from medicine or business.</p></div>
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${COURSES.map((c, i) => `<a class="cover-card" href="#/" data-auth="up" style="--tc:var(--t-${c.id})"><div class="cover" style="background-image:url(${COVER(c.id)})"><span class="pill dark">5 levels · ${counts[i]} modules</span></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem">${esc(c.title)}</h3><p class="muted small" style="margin:0">${esc(c.blurb)}</p><div class="meta"><span>${I('book', 15)} ${ALL_MODULES.filter((m) => m.course === c.id && isDeep(m)).length} deep lessons</span><span>${I('award', 15)} Project</span></div></div></a>`).join('')}
-      <a class="cover-card" href="#/" data-auth="up" style="background:var(--night);color:var(--night-text);border-color:var(--night-line)"><div class="cover" style="background-image:url(/img/projects.svg)"></div><div class="body"><h3 class="h2" style="margin:0;font-size:1.55rem;color:var(--night-text)">Guided projects</h3><p class="small" style="margin:0;color:var(--night-muted)">${PROJECTS.length} builds that mirror real jobs: semantic search, LLM evaluation, fraud, forecasting, recommenders, A/B tests, feature stores and more.</p><span class="link" style="color:var(--amber);margin-top:auto">See the projects ${I('arrow', 16)}</span></div></a></div></div></section>
-  <section class="section" id="how" style="background:var(--surface);border-block:1px solid var(--line)"><div class="wrap">
-    <div class="eyebrow">How a lesson works</div><h2 class="h1" style="margin:12px 0 var(--s6);max-width:28ch">Each lesson has reading, checks, code and a project.</h2>
-    <div class="steps4">
-      <div><span class="n">1</span>${I('book')}<h3 class="h3">Read deeply</h3><p class="muted small">Six to nine sections, figures drawn for the idea, a worked case from medicine or business, and the mistakes practitioners make.</p></div>
-      <div><span class="n">2</span>${I('list')}<h3 class="h3">Check as you go</h3><p class="muted small">Short questions inside the text catch a misunderstanding before it compounds.</p></div>
-      <div><span class="n">3</span>${I('code')}<h3 class="h3">Run real code</h3><p class="muted small">Python with NumPy, pandas and scikit-learn runs in the browser, graded by hidden tests.</p></div>
-      <div><span class="n">4</span>${I('trophy')}<h3 class="h3">Build the project</h3><p class="muted small">Each track has a multi-step project you can put in a portfolio.</p></div></div></div></section>
-  <section class="section" id="alan"><div class="wrap"><div class="panel-dark" id="alanband" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:420px">
-    <div style="padding:var(--s7) var(--s6);display:flex;flex-direction:column;gap:16px;justify-content:center"><div class="eyebrow">Your tutor</div><h2 class="h1" style="color:var(--night-text)">Alan explains, then makes you think.</h2><p style="color:var(--night-muted);max-width:46ch">Ask about the paragraph you are reading, the error in your code or the paper open in the reader. Alan answers in steps, asks you a question back, and on exercises gives hints first, showing a full solution only when you ask for one.</p><div class="row"><span class="pill dark">Explains papers</span><span class="pill dark">Hints, not answers</span><span class="pill dark">Grades written work</span></div></div>
-    <div style="padding:var(--s6);display:flex;flex-direction:column;justify-content:center;gap:14px;border-left:1px solid var(--night-line)" id="demo-chat"></div></div></div></section>
-  <section class="section" id="faq" style="padding-top:0"><div class="wrap split"><div><div class="eyebrow">Questions</div><h2 class="h1" style="margin-top:12px">Before you start</h2></div><div class="faq">
-    ${[['Do I need to install anything?', 'No. Lessons, the code lab and the PDF reader all run in the browser, and the app installs to a phone home screen.'], ['What level should I start at?', 'Foundations assumes school maths and no programming. If you already train models, start at Practitioner; each lesson lists its prerequisites.'], ['Where do the books and papers come from?', 'Openly licensed books and arXiv papers, stored with the app so they open in the reader. You can upload your own PDFs as well.'], ['Is my progress saved?', 'Yes. Lessons, quiz scores, reading position and study time are saved to your account and follow you between phone and laptop.'], ['How deep do the lessons go?', 'Levels 1 and 2 of every track are full chapters of 2,000 to 3,000 words, with figures, worked examples, code and a case study. They were written with AI assistance, and every code exercise is tested. Levels 3 to 5 are drafted by Alan when first opened. Nobody has reviewed those drafts, and each one says so.']].map(([q, a], i) => `<details ${i ? '' : 'open'}><summary>${q} ${I('plus')}</summary><p>${a}</p></details>`).join('')}
-  </div></div></section>
-  <footer class="site"><div class="wrap row between"><span>Alan Academy</span><span>Data Science, AI, Machine Learning, Deep Learning, ML Engineering and Apache Spark</span></div></footer>`;
-  mountVisual($('#lpvis', root), 'tree'); bindQuiz($('#lpq', root), taste, 'lp');
-  $$('.lp-top nav a, .lp-pitch a.btn', root).forEach((x) => x.onclick = (e) => { e.preventDefault(); document.getElementById(x.hash.slice(1))?.scrollIntoView(); });
-  $$('[data-auth]', root).forEach((b) => b.onclick = (e) => { e.preventDefault(); authSheet(b.dataset.auth); });
-  // A short scripted exchange plays when the Alan band scrolls into view.
-  const chat = [['user', 'Why does a random forest overfit less than one deep tree?'], ['assistant', 'Start with what one deep tree gets wrong: it memorises noise, so its predictions swing when the data changes slightly. That swing is variance.'], ['assistant', 'A forest averages many trees, each trained on a bootstrap sample and a random subset of features, so their errors are only weakly correlated and partly cancel.'], ['assistant', '<span style="color:var(--amber)">Your turn: what happens to that benefit if every tree sees all the features?</span>']];
-  const box = $('#demo-chat', root); let played = false;
-  new IntersectionObserver(([e], o) => { if (!e.isIntersecting || played) return; played = true; o.disconnect(); chat.forEach(([r, t], i) => setTimeout(() => box.insertAdjacentHTML('beforeend', `<div class="msg ${r}" style="${r === 'user' ? 'align-self:flex-end' : 'color:var(--night-text)'}">${t}</div>`), 400 + i * 1100)); }, { threshold: 0.4 }).observe(box);
-  if (location.hash === '#/login') authSheet('in'); else if (location.hash === '#/signup') authSheet('up');
+const MARK = '<svg class="mark" viewBox="4 5 86 88" aria-hidden="true"><path d="M83.5 24.6A42 42 0 0 0 8 48H22A28 28 0 0 1 72.3 33Z"/><path class="st" d="M8 52H32V62H48V72H66V82H78A42 42 0 0 1 8 52Z"/></svg>';
+function brand() { return `<a class="brand" href="#/home">${MARK}Cormandria</a>`; }
+// The front page is welcome.html. Here a visitor signs in or creates an account; closing the form goes back to the front page.
+function viewSignIn(root, mode) {
+  document.body.classList.remove('authed'); document.title = 'Sign in · Cormandria';
+  root.innerHTML = '<div class="gate"></div>';
+  authSheet(mode);
 }
 function authSheet(start = 'in') {
   let mode = start; const picked = new Set(['data-science', 'machine-learning']);
-  const m = modal(`<div class="row between"><a class="brand" href="#/" style="pointer-events:none"><span class="mark">A</span>Alan Academy</a><button class="btn ghost sm" data-x aria-label="Close">${I('close')}</button></div>
+  const m = modal(`<div class="row between"><a class="brand" href="/welcome.html">${MARK}Cormandria</a><button class="btn ghost sm" data-x aria-label="Close">${I('close')}</button></div>
     <h2 class="h2" style="margin:22px 0 4px" id="ah">${mode === 'in' ? 'Welcome back' : 'Create your account'}</h2><p class="muted small" style="margin:0 0 14px">Username and password. No email needed.</p>
     <div class="seg" role="tablist"><button class="${mode === 'in' ? 'on' : ''}" data-m="in" role="tab">Sign in</button><button class="${mode === 'up' ? 'on' : ''}" data-m="up" role="tab">Create account</button></div>
     <form id="f" novalidate>
@@ -275,10 +240,11 @@ function authSheet(start = 'in') {
       <div class="up" ${mode === 'up' ? '' : 'hidden'}><label for="n">Your name</label><input id="n" autocomplete="name" placeholder="What Alan should call you"></div>
       <label for="p">Password</label><input id="p" type="password" autocomplete="${mode === 'in' ? 'current-password' : 'new-password'}" required minlength="8" placeholder="At least 8 characters">
       <div class="up" ${mode === 'up' ? '' : 'hidden'}><label>What interests you? <span class="muted small">(personalises your articles)</span></label><div class="chips">${Object.entries(DOMAINS).map(([k, v]) => `<button type="button" data-d="${k}" class="${picked.has(k) ? 'on' : ''}">${v}</button>`).join('')}</div>
-        <p class="small muted" style="margin-top:14px">Alan Academy records your study time, pages read and quiz results to show your progress. Your teacher sees a progress summary, never your chats with Alan. When you ask Alan something, the text you're looking at is sent to our AI provider (Groq) to write the answer. Nothing is sold.</p></div>
+        <p class="small muted" style="margin-top:14px">Cormandria records your study time, pages read and quiz results to show your progress. Your teacher sees a progress summary, never your chats with Alan. When you ask Alan something, the text you're looking at is sent to our AI provider (Groq) to write the answer. Nothing is sold.</p></div>
       <button class="btn" style="width:100%;margin-top:20px" id="go">${mode === 'in' ? 'Sign in' : 'Create account'}</button>
       <div class="err" id="err" role="alert"></div></form>`);
-  $('[data-x]', m).onclick = () => m.close();
+  let done = false; const leave = () => { if (!done) location.href = '/welcome.html'; };
+  $('[data-x]', m).onclick = leave; m.addEventListener('cancel', leave); m.addEventListener('click', (e) => { if (e.target === m) leave(); });
   $$('[data-m]', m).forEach((b) => b.onclick = () => { mode = b.dataset.m; $$('[data-m]', m).forEach((x) => x.classList.toggle('on', x === b)); $$('.up', m).forEach((x) => (x.hidden = mode === 'in')); $('#go', m).textContent = mode === 'in' ? 'Sign in' : 'Create account'; $('#ah', m).textContent = mode === 'in' ? 'Welcome back' : 'Create your account'; $('#p', m).autocomplete = mode === 'in' ? 'current-password' : 'new-password'; });
   $$('[data-d]', m).forEach((b) => b.onclick = () => { picked.has(b.dataset.d) ? picked.delete(b.dataset.d) : picked.add(b.dataset.d); b.classList.toggle('on'); });
   setTimeout(() => $('#u', m).focus(), 50);
@@ -292,8 +258,8 @@ function authSheet(start = 'in') {
       if (mode === 'up') { const { error } = await sb.rpc('app_signup', { p_username: u, p_password: p, p_name: $('#n', m).value, p_interests: [...picked] }); if (error) throw error; }
       const { data, error } = await sb.auth.signInWithPassword({ email: EMAIL(u), password: p });
       if (error) throw new Error(error.message.includes('Invalid') ? 'Wrong username or password.' : error.message);
-      S.user = data.user; await loadProfile(); m.close();
-      $('#app').innerHTML = ''; if (location.hash === '#/home') route(); else location.hash = '#/home';
+      S.user = data.user; await loadProfile(); done = true; m.close();
+      $('#app').innerHTML = ''; if (/^#\/(login|signup)?$|^$/.test(location.hash)) location.hash = '#/home'; else route();
     } catch (ex) { err.textContent = ex.message; busy(go, false); }
   };
 }
@@ -578,7 +544,7 @@ async function viewStudy(main, slug) {
   const secs = $$('section[data-title]', page), N = secs.length, T = secs.map((s) => s.dataset.title), id = `study:${slug}`;
   const meta = JSON.parse(code.match(/ LMETA=(\{.*\});/)[1]), [, time = '2 hours', lede] = meta.learn.match(/^About (.*?)(?: with practice)?\. (.*)$/s) || [, , meta.learn];
   const count = (sel) => $$(sel, page).length;
-  document.title = `${title} · Alan Academy`; track('lesson_open', id); if (!S.progress.has(id)) setProgress(id, 'started');
+  document.title = `${title} · Cormandria`; track('lesson_open', id); if (!S.progress.has(id)) setProgress(id, 'started');
   main.innerHTML = `<div class="lesson-shell" style="--tc:var(--t-${cid}, var(--accent))">
     <aside class="outline"><a class="link small" href="#/course/${cid}" style="margin-bottom:16px">${I('arrowLeft', 16)}${esc(F.name)} · Level ${level}</a><div class="eyebrow" style="margin:18px 0 8px">In this lesson</div>${secs.map((s, i) => `<a href="#/study/${slug}" data-to="${i}" data-sec="${s.id}"><span class="d"></span>${esc(T[i])}</a>`).join('')}</aside>
     <article class="article study" id="study">
@@ -1320,12 +1286,12 @@ function viewNotFound(main) { main.innerHTML = `<div class="empty"><h1 class="h1
 // ---------- router ----------
 async function route() {
   const root = $('#app'); const [, name = 'home', arg] = location.hash.match(/^#\/([\w-]+)\/?(.*)$/) || [];
-  if (!S.user) { if (!$('.lp', root)) viewLanding(root); else if (name === 'login') authSheet('in'); else if (name === 'signup') authSheet('up'); return; }
+  if (!S.user) { if (!arg && name === 'home') location.replace('/welcome.html'); else if (!$('dialog.sheet')) viewSignIn(root, name === 'signup' ? 'up' : 'in'); return; }
   const main = shell(root); const my = ++S.seq; S.lastRun = null;
   const tab = { course: 'courses', lesson: 'courses', study: 'courses', major: 'courses', read: 'library', project: 'projects' }[name] || name;
   $$('[data-r]').forEach((a) => { a.classList.toggle('on', a.dataset.r === tab); if (a.dataset.r === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   document.onkeydown = null; window.onpopstate = null; $('#panel')?.classList.remove('open'); $$('dialog.sheet').forEach((d) => d.close());
-  document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', study: 'Lesson', major: 'Project', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School', access: 'Book access' }[name] || 'Not found'} · Alan Academy`; $('#readprog').style.width = '0';
+  document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', study: 'Lesson', major: 'Project', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School', access: 'Book access' }[name] || 'Not found'} · Cormandria`; $('#readprog').style.width = '0';
   track('page_view', `#/${name}${arg ? '/' + arg : ''}`);
   const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, study: viewStudy, major: (m, a) => viewMajor(m, a, MA), projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin, access: viewAccess };
   let a; try { a = decodeURIComponent(arg || ''); } catch { a = null; }
@@ -1350,7 +1316,7 @@ document.addEventListener('click', (e) => { if (e.target.closest('[data-reload]'
     if (!S.profile) {
       const { error } = await sb.auth.getUser();
       if (error?.status === 401 || error?.status === 403) { await sb.auth.signOut(); S.user = null; }
-      else { $('#app').innerHTML = '<div class="empty"><h2>Can\'t reach Alan Academy</h2><p>Check your connection and try again. You are still signed in.</p><button class="btn" data-reload>Try again</button></div>'; return; }
+      else { $('#app').innerHTML = '<div class="empty"><h2>Can\'t reach Cormandria</h2><p>Check your connection and try again. You are still signed in.</p><button class="btn" data-reload>Try again</button></div>'; return; }
     }
   }
   sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT' && S.user) { S.user = null; location.hash = '#/'; location.reload(); } });

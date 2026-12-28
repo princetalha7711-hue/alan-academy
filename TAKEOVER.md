@@ -11,6 +11,8 @@ Deep Learning follows `course/deep/plan.md` (10 modules, 54 lessons), not the 24
 Build only this course: `cd course && python3 shared/deep.py ../preview` (needs `pip install markdown`). Test it: `python3 tests/deep_test.py`, `course/shared/walk.py` and `node course/shared/pyodide_deep.mjs <slug>`.
 Modules 3 to 10 use PyTorch, so their code is shown with real output and does not run in the browser.
 
+**28 December, afternoon (Talha's decisions):** the name is **Cormandria**, and the front page "walk with Alan" is live (`welcome.html`, `welcome.css`, `js/welcome.js`, `js/gate.js`). This replaces section 7. After Deep Learning, the other AI works on the look of the site with Talha; Data Science waits for his word. Please write "Cormandria" and not "Alan Academy" in new texts for students.
+
 ## 1. Where everything stands
 
 | Course | Live | What is left |

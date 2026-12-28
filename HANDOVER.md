@@ -40,6 +40,7 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 | Version | What changed | Why |
 |---|---|---|
+| v52 (28 Dec) | **New front page and new name.** Talha's page "walk with Alan" is now the real front page, and the site is called **Cormandria** (logo: a C with stairs). Alan stays the tutor. The web address and all accounts are unchanged. | Talha looks at it and says what comes next. |
 | v51 (28 Dec) | **Machine Learning lessons 11 to 15**, reviewed and passed by the council. Marking of coding answers accepts both results of a rounding tie (`_same` in `qlib.py`); all lesson data files were rebuilt for it. | ML lessons 16 to 20 are drafts under review. |
 | v50 (28 Dec) | **Deep Learning, Section 3 (Modules 5 and 6):** 11 lessons on images and sequences, 6 example projects, tests and papers, checked by separate reviewers (agents). | Next section of the course. |
 | v49 (27 Dec) | **Deep Learning, Section 2 (Modules 3 and 4):** 12 PyTorch lessons, 6 projects, tests and papers, checked by separate reviewers (agents). | Next section of the course. |

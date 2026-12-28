@@ -95,7 +95,7 @@ export async function viewMajor(main, arg, A) {
     if (j.length > 99000) return A.toast('This project is too long to save. Shorten the code or the report.', 6000);
     A.putCode(ref(n), j);
   };
-  document.title = `${M.title} · Alan Academy`; A.track('lesson_open', ref(n)); if (!S.progress.has(ref(n))) A.setProgress(ref(n), 'started');
+  document.title = `${M.title} · Cormandria`; A.track('lesson_open', ref(n)); if (!S.progress.has(ref(n))) A.setProgress(ref(n), 'started');
   const D = () => DATA[M.data === 'own' ? st.data : M.data];
   const own = async () => { const r = await files().then((c) => c.match(`/f/${S.user.id}`)).catch(() => null); return r ? { name: decodeURIComponent(r.headers.get('X-Name')), text: await r.text() } : null; };
   const fileMap = async () => { if (M.data === 'own' && st.data === 'mine') { const f = await own(); if (!f) throw new Error('Your CSV file is not on this device. Choose it again under "Your problem and data".'); return { [f.name]: f.text }; } const d = D(); return d ? { [d.file]: await getData(d.file) } : {}; };
