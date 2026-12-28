@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Knowing when a model is unsure · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m9-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>test whether a confidence of 90% really means 90%, and repair it with one number</li>
+<li>say what the usual calibration measure hides, and which measures cannot be tricked</li>
+<li>build an ensemble and Monte Carlo dropout, and split their uncertainty into two parts</li>
+<li>turn any trained network into one that gives a set of answers with a proven hit rate</li>
+<li>name the assumption behind each method, and predict what happens when it breaks</li>
+</ul>
+<p><strong>What you need first:</strong> softmax and cross-entropy (Module 2, Topic 1), dropout (Module 4, Topic 2), decisions from costs (Module 3, Topic 6), and drift (Topic 3 of this module).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A classifier always gives an answer. Show a digit network a picture of a shoe, and it will name a digit, often with high confidence. The largest softmax value looks like a probability, but nothing in training forces it to be one.</p>
+<p>There are three separate questions, and each has its own tool:</p>
+<ul>
+<li><strong>Are the numbers honest?</strong> When the network says 80%, is it right in 80% of such cases? This is <strong>calibration</strong>.</li>
+<li><strong>Would another network agree?</strong> If five equally good networks give five answers, the data did not settle the question. This is what <strong>ensembles</strong> measure.</li>
+<li><strong>Can we promise something?</strong> In place of one answer, give a set of answers that holds the truth in at least 90% of cases. This is <strong>conformal prediction</strong>.</li>
+</ul>
+<p><strong>An everyday comparison.</strong> A good weather service says "70% chance of rain". On the days with that forecast, it rains on about 70 of 100. No single day can prove the forecast right or wrong. Only many days together can.</p>
+<p><strong>Where the comparison stops being true.</strong> Weather services check themselves every day, in the same climate. A network is often checked once, on data from the past, and then used on data that change.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Confidence</b><p>The <strong>confidence</strong> of a classifier for one example is the probability that it gives to its own answer, usually the largest softmax value.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Perfect calibration</b><p>A classifier is <strong>perfectly calibrated</strong> if, for every value <em>p</em> between 0 and 1, exactly a share <em>p</em> of all examples with confidence <em>p</em> is answered correctly <span class="src">[S951]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Expected calibration error (ECE)</b><p><strong>ECE = Σₘ (|Bₘ| / n) · |acc(Bₘ) − conf(Bₘ)|</strong></p>
+<ul>
+<li><em>Bₘ</em>: the examples whose confidence lies in bin <em>m</em>, for example between 0.8 and 0.9</li>
+<li>|<em>Bₘ</em>|: how many they are; <em>n</em>: the number of all examples</li>
+<li>acc(<em>Bₘ</em>): the share of right answers in the bin; conf(<em>Bₘ</em>): the average confidence in the bin</li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Aleatoric and epistemic uncertainty</b><p><strong>Aleatoric</strong> uncertainty is noise in the data themselves, such as a blurred picture. More training data do not remove it. <strong>Epistemic</strong> uncertainty comes from not knowing the right model. More data reduce it <span class="src">[S957]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Prediction set with coverage</b><p>A method that returns a set <em>C</em>(<strong>x</strong>) of possible answers has <strong>coverage</strong> 1 − α if the true answer lies in the set with probability at least 1 − α, over new calibration data and a new example <span class="src">[S954]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Exchangeable</b><p>Data are <strong>exchangeable</strong> if every order of them is equally likely. Independent examples from one fixed source are exchangeable.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Calibration</h3>
+<p>A <strong>reliability diagram</strong> groups the test examples by confidence and draws the share of right answers in each group <span class="src">[S951]</span>. Our network has 64, 32, 32 and 10 units and learned from 400 digits with added noise.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-4-reliability.svg" alt="Two reliability diagrams for the same network. As trained, almost all bars lie far below the diagonal: at confidence 0.75 only 45 per cent are right, and the ECE is 0.141. After dividing the scores by 2.53, the bars lie close to the diagonal and the ECE is 0.041." loading="lazy"><figcaption>What to notice: on the left, almost every bar is too low, so the network is <strong>overconfident</strong>. On the right, one number has repaired most of it.</figcaption></figure>
+<p><strong>Why does this happen?</strong> Cross-entropy rewards confidence. Once all training examples are right, the loss can still fall if the scores simply grow. On training data that is an improvement. On new data the errors become very confident errors. In a well-known study, larger networks, batch normalisation and less weight decay went together with worse calibration, while the accuracy often improved. The authors do not claim to have proved the cause <span class="src">[S951]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Temperature scaling</b><p><strong>p = softmax(z / T)</strong></p>
+<ul>
+<li><strong>z</strong>: the scores of the trained network (logits)</li>
+<li><em>T</em>: the <strong>temperature</strong>, one positive number for all classes and all examples</li>
+<li><em>T</em> &gt; 1 makes the probabilities more even, <em>T</em> &lt; 1 sharper, <em>T</em> = 1 changes nothing</li>
+</ul></div>
+<p><em>T</em> is chosen on separate <strong>calibration data</strong> so that the cross-entropy is smallest. The weights stay fixed. Dividing by <em>T</em> keeps the order of the scores, so the accuracy cannot change. For ResNet-110 on CIFAR-100, the ECE fell from <strong>16.53%</strong> to <strong>1.26%</strong> <span class="src">[S951]</span>.</p>
+<p><strong>What ECE hides.</strong> Three limits matter in practice:</p>
+<ol>
+<li>It is easy to trick. A network that ignores the picture and always says "digit 3, 10%" has an ECE near 0 if 10% of the digits are 3. It is calibrated and useless.</li>
+<li>It depends on the bins. With few examples in each bin, chance alone gives an ECE above 0. The code below shows this for a perfect model.</li>
+<li>It is an average. Overconfidence for one group can hide behind good results for another.</li>
+</ol>
+<p>So report a second kind of measure. A <strong>proper scoring rule</strong> is a measure whose expected value is best when you state the true probability. Cross-entropy is one. The <strong>Brier score</strong> is another <span class="src">[S955]</span>:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Brier score for one example</b><p><strong>BS = Σ_c (p_c − y_c)²</strong></p>
+<ul>
+<li><em>p_c</em>: the predicted probability of class <em>c</em></li>
+<li><em>y_c</em>: 1 for the true class and 0 for the others</li>
+<li>some texts also divide by the number of classes</li>
+</ul></div>
+<p><strong>Why it cannot be tricked.</strong> Take one event with true probability <em>π</em> and a stated probability <em>q</em>. The expected value of (<em>q</em> − <em>y</em>)² is <em>π</em>(1 − <em>q</em>)² + (1 − <em>π</em>)<em>q</em>² = <em>π</em>(1 − <em>π</em>) + (<em>q</em> − <em>π</em>)². The first part is noise that nobody can remove. The second is smallest when <em>q</em> = <em>π</em>. Honesty is the best strategy.</p></div><div class="page" hidden><h3>Ensembles and Monte Carlo dropout</h3>
+<p>A <strong>deep ensemble</strong> trains several networks on all the data, each from other random starting weights and with another order of examples, and averages their probabilities. Five networks are a common choice. On ImageNet, ten networks cut the error from <strong>22.2%</strong> to <strong>18.7%</strong> <span class="src">[S952]</span>.</p>
+<p>Why does averaging help? If each of <em>M</em> networks has an error with variance <em>σ</em>², and two networks have correlation <em>ρ</em>, the average has variance</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Variance of an average of M networks</b><p><strong>ρσ² + (1 − ρ)σ² / M</strong></p>
+<ul>
+<li><em>σ</em>²: variance of one network; <em>ρ</em>: correlation between two networks</li>
+<li><em>M</em>: the number of networks; the first part does not shrink with <em>M</em></li>
+</ul></div>
+<p>So <strong>different</strong> networks matter more than many networks. With <em>ρ</em> = 0.5, five networks reach 0.6<em>σ</em>² and a thousand reach 0.5<em>σ</em>².</p>
+<p><strong>Monte Carlo dropout</strong> is cheaper to train. Train one network with dropout, keep dropout <strong>on</strong> at test time, and run the same picture several times. Each pass uses another random mask, so each pass is a slightly different network. Under certain assumptions this approximates Bayesian inference, that is, averaging over all weights that fit the data, weighted by how likely they are <span class="src">[S953]</span>. The approximation can be poor, and the result depends on the dropout rate that you chose.</p>
+<p><strong>Splitting the uncertainty.</strong> Let <em>H</em> be the entropy, <em>H</em>(<strong>p</strong>) = −Σ <em>p_c</em> ln <em>p_c</em>. It is 0 for a certain answer and largest when all classes are equally likely.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Total uncertainty = within + between</b><p><strong>H(p̄) = (1/M) Σₘ H(pₘ) + I</strong></p>
+<ul>
+<li><strong>p̄</strong>: the average of the <em>M</em> predictions <strong>pₘ</strong></li>
+<li>the middle part: the average uncertainty of each network, a guide to aleatoric uncertainty</li>
+<li><em>I</em>: the rest, never below 0. It is the <strong>disagreement</strong> between the networks, a guide to epistemic uncertainty</li>
+</ul></div>
+<figure class="figure"><img src="/preview/dl/m9/topic-4-unknown.svg" alt="Grouped bars for an ensemble of 10 networks that never saw the digits 8 and 9. For known digits, 73 per cent of the pictures have a disagreement below 0.05. For the unknown digits only 40 per cent do, and many lie between 0.1 and 0.3." loading="lazy"><figcaption>What to notice: disagreement is higher for new digits, but 40% of them still slip through with almost no disagreement.</figcaption></figure>
+<p>This last point is important. Networks with ReLU are almost always very confident far from their training data <span class="src">[S956]</span>. Networks trained in the same way can also be wrong in the same way. An ensemble lowers the risk. It does not detect everything.</p>
+<p><strong>When the data change.</strong> Temperature is fitted to one kind of data. A large comparison found that good calibration on the usual test set did not carry over to changed data, and that ensembles stayed best in most of its tests <span class="src">[S955]</span>. Our small experiment tells a similar story, with another winner.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-4-shift.svg" alt="Line graph of the ECE against extra noise from 0 to 0.6, average of three repeats. One network rises from 0.14 to 0.44. With temperature it starts at 0.04 and rises to 0.28. The ensemble of five rises from 0.08 to 0.32. Dropout with 50 passes starts at 0.06 and rises to 0.17." loading="lazy"><figcaption>What to notice: temperature is best on unchanged pictures and loses its advantage as they change. Every line rises in the end.</figcaption></figure>
+<p>Here dropout did best, and temperature stayed ahead of the ensemble. The networks are tiny and the change is only noise, so do not turn this order into a rule. The common lesson is firm: <strong>measure calibration again after every change of the data</strong>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Training cost</th>
+<th>Cost for each answer</th>
+<th>Main weakness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Temperature</td>
+<td>None, plus a small calibration set</td>
+<td>None</td>
+<td>Fitted to one kind of data</td>
+</tr>
+<tr>
+<td>Ensemble of <em>M</em></td>
+<td><em>M</em> times</td>
+<td><em>M</em> times</td>
+<td>Memory and cost</td>
+</tr>
+<tr>
+<td>Monte Carlo dropout</td>
+<td>One network</td>
+<td>As many passes as you use</td>
+<td>Depends on the dropout rate</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Conformal prediction</h3>
+<p>The methods above improve the numbers but prove nothing. <strong>Conformal prediction</strong> gives a proof that needs no assumption about the network. It works for a bad network too, which then gives large sets. The recipe has four steps <span class="src">[S954]</span>:</p>
+<ol>
+<li>Take a trained network and <em>n</em> calibration examples that it has not seen.</li>
+<li>Give each a <strong>score</strong> that is large when the network fits the truth badly. The simplest is <em>s</em> = 1 − (probability of the true class).</li>
+<li>Sort the scores and take the one at position ⌈(<em>n</em> + 1)(1 − α)⌉. Call it <em>q</em>.</li>
+<li>For a new example, return every class with 1 − <em>p_c</em> ≤ <em>q</em>.</li>
+</ol>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The guarantee</b><p><strong>1 − α ≤ P(true answer in C(x)) ≤ 1 − α + 1/(n + 1)</strong></p>
+<ul>
+<li><em>α</em>: the share of misses that you allow, for example 0.1</li>
+<li><em>n</em>: the number of calibration examples; ⌈ ⌉ means rounding up</li>
+<li>the left side needs exchangeable data; the right side also needs scores without ties</li>
+</ul></div>
+<p><strong>The proof fits in four lines.</strong> Add the score of the new example to the <em>n</em> calibration scores. If all <em>n</em> + 1 are exchangeable, the new score is equally likely to have any rank from 1 to <em>n</em> + 1. The set holds the truth exactly when its rank is at most <em>k</em> = ⌈(<em>n</em> + 1)(1 − α)⌉. The probability is <em>k</em>/(<em>n</em> + 1), which is at least 1 − α.</p>
+<p><strong>What is not promised.</strong> The word "probability" covers many calibration sets and many examples.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-4-coverage.svg" alt="Two histograms of the coverage in 3,000 random repeats with a promise of 0.90. With 50 calibration examples the coverage spreads from about 0.75 to 0.99. With 500 it stays mostly between 0.86 and 0.94." loading="lazy"><figcaption>What to notice: both average 0.90, but with 50 examples you may be unlucky and get 0.82.</figcaption></figure>
+<ul>
+<li><strong>One calibration set can be unlucky.</strong> Its coverage follows a Beta distribution. About 1,000 examples make it stable <span class="src">[S954]</span>.</li>
+<li><strong>Groups can miss out.</strong> Coverage is <strong>marginal</strong>, an average over all examples. If 90% of the people are always covered and 10% never, the average is still 90%. Coverage for every single <strong>x</strong> cannot be guaranteed in general without further assumptions. You can calibrate each known group or class separately <span class="src">[S954]</span>.</li>
+<li><strong>Changed data break it.</strong> Then the ranks are no longer equally likely. If only the inputs change, and the ratio between the new and the old density is known or can be estimated well, a weighted version repairs the guarantee <span class="src">[S959]</span>.</li>
+</ul>
+<p><strong>The score decides how useful the sets are.</strong> The simple score gives small sets but covers hard examples less often. <strong>Adaptive</strong> sets add up the sorted probabilities until the true class is reached, and use this sum as the score. They give larger sets to hard examples <span class="src">[S954]</span>.</p>
+<p><strong>Numbers in place of classes.</strong> For a predicted number, use the score |<em>y</em> − ŷ|. The answer is then ŷ ± <em>q</em>, with the same width everywhere. For widths that follow the difficulty, train a network to predict a low and a high quantile, <em>l</em>(<strong>x</strong>) and <em>h</em>(<strong>x</strong>). Use the score max(<em>l</em> − <em>y</em>, <em>y</em> − <em>h</em>) and return [<em>l</em> − <em>q</em>, <em>h</em> + <em>q</em>] <span class="src">[S954]</span>.</p>
+<p><strong>Open problems.</strong> Coverage for each person, guarantees under unknown change, and honest uncertainty for long generated texts are all unsolved. There is also no agreed test for epistemic uncertainty, because nobody can observe its true value.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. By hand: ECE with ten answers</b><p>Six answers have an average confidence of 0.9, and 3 of them are right, so 0.5. Four answers have an average confidence of 0.6, and 3 are right, so 0.75. ECE = 0.6 × |0.5 − 0.9| + 0.4 × |0.75 − 0.6| = 0.24 + 0.06 = <strong>0.30</strong>. The first group is overconfident, the second underconfident.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: temperature</b><p>Two classes have the scores 3 and 1. Softmax gives e³/(e³ + e¹) = <strong>0.88</strong>. With <em>T</em> = 2 the scores are 1.5 and 0.5, and the first class gets <strong>0.73</strong>. With <em>T</em> = 0.5 they are 6 and 2, and it gets <strong>0.98</strong>. The answer is the first class each time.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. By hand: a conformal threshold</b><p>Nine calibration scores, sorted: 0.05, 0.10, 0.15, 0.20, 0.30, 0.40, 0.55, 0.70, 0.90. With α = 0.2, <em>k</em> = ⌈10 × 0.8⌉ = 8, so <em>q</em> = <strong>0.70</strong>. A new picture has the probabilities cat 0.55, dog 0.35 and fox 0.10. The values 1 − <em>p</em> are 0.45, 0.65 and 0.90. The set is {cat, dog}.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: doubtful cases go to a person</b><p>Our ensemble reads digits with 79.5% accuracy. If the 20% with the lowest confidence go to a person, the accuracy on the rest is 87.5%. At 50% it is 96%. The team chooses the point from the cost of a person and the cost of an error.</p></div>
+<figure class="figure"><img src="/preview/dl/m9/topic-4-referral.svg" alt="Line graph of the accuracy on the remaining pictures against the share passed to a person. Passing on the least confident first raises it from 79.5 per cent to 87.5 at 20 per cent and 96.0 at 50 per cent. Passing on at random leaves it at 79.5." loading="lazy"><figcaption>What to notice: this curve tests the order of the confidences, not their size. Temperature scaling hardly changes it.</figcaption></figure></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: asking for a second look</b><p>Researchers used Monte Carlo dropout on photographs of the eye to find a disease caused by diabetes. When they passed on up to <strong>20%</strong> of the most uncertain decisions for a further look, the rest met the British requirements of 85% sensitivity and 80% specificity in several of their tests <span class="src">[S958]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: a probability becomes money</b><p>Imagine a bank with 1,000 loans of 10,000 each. The model says that 2% will fail, so the bank puts aside 200,000. If 4% fail and nothing is paid back, the loss is 400,000. The ranking of the customers can be perfect while the amount is wrong. Here calibration matters more than AUC.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: predicting clicks</b><p>In a comparison on advertising data, temperature scaling gave a worse Brier score than the untouched network once the data had changed <span class="src">[S955]</span>. A repair fitted to last month can do harm this month.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: how much stock to order</b><p>A shop that receives "120 sales, give or take 15, right in at least 90% of weeks" can plan its stock. A shop that receives only "120" cannot. But a holiday week is not exchangeable with normal weeks, so the promise does not hold for it.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: which data to label next</b><p>Epistemic uncertainty shows where more data help. In one study of depth in pictures, it fell from <strong>7.73</strong> with a quarter of the data to <strong>2.78</strong> with all of them, while the aleatoric part stayed near 0.5 <span class="src">[S957]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 and scikit-learn 1.9.1. We add noise to the digits to make the task harder.</p></div><div class="page" hidden><h3>The data and the network</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math
+import numpy as np, torch
+from torch import nn
+import torch.nn.functional as F
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+
+torch.set_num_threads(1)
+digits = load_digits(); rng = np.random.default_rng(0)
+X = torch.tensor(digits.data / 16 + rng.normal(0, 0.3, digits.data.shape), dtype=torch.float32)
+Y = torch.tensor(digits.target)
+X_train, X_rest, Y_train, Y_rest = train_test_split(X, Y, train_size=400, random_state=0, stratify=Y)
+X_cal, X_test, Y_cal, Y_test = train_test_split(X_rest, Y_rest, train_size=600, random_state=0, stratify=Y_rest)
+
+def fit(seed, p=0.0, X=X_train, Y=Y_train):
+    torch.manual_seed(seed)
+    model = nn.Sequential(nn.Linear(64, 32), nn.ReLU(), nn.Dropout(p),
+                          nn.Linear(32, 32), nn.ReLU(), nn.Dropout(p), nn.Linear(32, 10))
+    opt = torch.optim.AdamW(model.parameters(), 3e-3)
+    for _ in range(600):
+        j = torch.randint(0, len(X), (64,))
+        loss = F.cross_entropy(model(X[j]), Y[j]); opt.zero_grad(); loss.backward(); opt.step()
+    return model.eval()
+
+@torch.no_grad()
+def predict(model, x, T=1.0): return (model(x) / T).softmax(1)
+
+def measure(p, y, bins=10):
+    conf, guess = p.max(1); right = (guess == y).float()
+    b = (conf * bins).ceil().long().clamp(1, bins)
+    ece = sum((b == k).float().mean() * (right[b == k].mean() - conf[b == k].mean()).abs() for k in b.unique())
+    nll = -p[range(len(y)), y].clamp_min(1e-12).log().mean()
+    brier = ((p - F.one_hot(y, p.shape[1])) ** 2).sum(1).mean()
+    return f&quot;accuracy {right.mean():.3f}  confidence {conf.mean():.3f}  ECE {ece:.3f}  log loss {nll:.3f}  Brier {brier:.3f}&quot;
+
+net = fit(0)
+print(&quot;training:&quot;, measure(predict(net, X_train), Y_train))
+print(&quot;test:    &quot;, measure(predict(net, X_test), Y_test))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>training: accuracy 1.000  confidence 0.992  ECE 0.008  log loss 0.009  Brier 0.000
+test:     accuracy 0.765  confidence 0.905  ECE 0.141  log loss 1.007  Brier 0.362</pre>
+<p>There are three separate parts: 400 examples to train, 600 to calibrate and 797 to test. "Log loss" is another name for cross-entropy. On new digits the network is on average 90.5% confident and 76.5% right.</p></div><div class="page" hidden><h3>Temperature scaling</h3>
+<p><em>T</em> is one number, so we can simply try 551 values.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>@torch.no_grad()
+def best_temperature(model):
+    z = model(X_cal); grid = torch.linspace(0.5, 6, 551)
+    return min(grid.tolist(), key=lambda T: F.cross_entropy(z / T, Y_cal).item())
+
+T = best_temperature(net)
+for t in (0.5, 1.0, T, 6.0): print(f&quot;T = {t:.2f}:&quot;, measure(predict(net, X_test, t), Y_test))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>T = 0.50: accuracy 0.765  confidence 0.951  ECE 0.185  log loss 1.829  Brier 0.404
+T = 1.00: accuracy 0.765  confidence 0.905  ECE 0.141  log loss 1.007  Brier 0.362
+T = 2.53: accuracy 0.765  confidence 0.748  ECE 0.041  log loss 0.685  Brier 0.324
+T = 6.00: accuracy 0.765  confidence 0.450  ECE 0.317  log loss 1.002  Brier 0.458</pre>
+<p>The accuracy is the same in all four rows. Too small a <em>T</em> makes the network more overconfident. Too large a <em>T</em> makes it <strong>underconfident</strong>, which also counts as an error.</p></div><div class="page" hidden><h3>How the number of bins changes the ECE</h3>
+<p>Here we make up a model that is <strong>perfectly</strong> calibrated, so the true ECE is 0.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>g = torch.Generator().manual_seed(0)
+for n in (100, 1000, 100000):
+    conf = torch.rand(n, generator=g) * 0.5 + 0.5
+    right = torch.rand(n, generator=g) &lt; conf
+    p = torch.stack([conf, 1 - conf], 1); y = (~right).long()
+    print(n, &quot;examples:&quot;, {bins: measure(p, y, bins).split()[5] for bins in (5, 10, 50)})</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>100 examples: {5: &#x27;0.096&#x27;, 10: &#x27;0.122&#x27;, 50: &#x27;0.157&#x27;}
+1000 examples: {5: &#x27;0.017&#x27;, 10: &#x27;0.023&#x27;, 50: &#x27;0.055&#x27;}
+100000 examples: {5: &#x27;0.002&#x27;, 10: &#x27;0.002&#x27;, 50: &#x27;0.004&#x27;}</pre>
+<p>With 100 examples and 50 bins, a perfect model seems to have an ECE of 0.157. Never compare two ECE values that use other bins or another number of examples.</p>
+<p>scikit-learn draws the points of a reliability diagram for us. It expects a yes-or-no question, so we ask "was the answer right?"</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.calibration import calibration_curve
+
+p1 = predict(net, X_test).max(1)[0].numpy(); right = (predict(net, X_test).argmax(1) == Y_test).numpy()
+for strategy in (&quot;uniform&quot;, &quot;quantile&quot;):
+    share, conf = calibration_curve(right, p1, n_bins=5, strategy=strategy)
+    print(strategy, &quot;| confidence&quot;, conf.round(3), &quot;| right&quot;, share.round(3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>uniform | confidence [0.387 0.528 0.71  0.974] | right [0.5   0.328 0.419 0.859]
+quantile | confidence [0.627 0.912 0.988 0.999 1.   ] | right [0.381 0.667 0.855 0.931 0.994]</pre>
+<p><strong>The settings of <code>calibration_curve</code></strong> <span class="src">[S960]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>y_true</code>, <code>y_prob</code></td>
+<td>True yes/no answers, and predicted probabilities</td>
+<td>Must be given</td>
+<td></td>
+</tr>
+<tr>
+<td><code>n_bins</code></td>
+<td>Number of bins</td>
+<td><code>5</code></td>
+<td>More bins show more detail and more noise</td>
+</tr>
+<tr>
+<td><code>strategy</code></td>
+<td>How the bins are cut</td>
+<td><code>'uniform'</code>: equal widths</td>
+<td><code>'quantile'</code>: equal numbers of examples, better when most confidences are near 1</td>
+</tr>
+<tr>
+<td><code>pos_label</code></td>
+<td>Which label means "yes"</td>
+<td><code>None</code></td>
+<td>Needed if the labels are not 0/1</td>
+</tr>
+</tbody>
+</table></div>
+<p>With equal widths, only four of the five bins contain examples, and most examples share the last one. Empty bins are left out of the result.</p></div><div class="page" hidden><h3>An ensemble and Monte Carlo dropout</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nets = [fit(s) for s in range(5)]
+members = torch.stack([predict(m, X_test) for m in nets])
+for m in (1, 2, 5): print(f&quot;{m} networks:   &quot;, measure(members[:m].mean(0), Y_test))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1 networks:    accuracy 0.765  confidence 0.905  ECE 0.141  log loss 1.007  Brier 0.362
+2 networks:    accuracy 0.778  confidence 0.885  ECE 0.107  log loss 0.857  Brier 0.334
+5 networks:    accuracy 0.795  confidence 0.873  ECE 0.077  log loss 0.797  Brier 0.317</pre>
+<p><code>members</code> has the shape (networks, pictures, classes), and <code>mean(0)</code> averages over the networks. Every measure improves with the first few networks.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>drop = fit(0, p=0.3)
+drop.train()
+torch.manual_seed(0)
+passes = torch.stack([predict(drop, X_test) for _ in range(100)])
+for n in (1, 3, 10, 100): print(f&quot;{n:3} passes: &quot;, measure(passes[:n].mean(0), Y_test))
+drop.eval(); print(&quot;dropout off:&quot;, measure(predict(drop, X_test), Y_test))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>  1 passes:  accuracy 0.705  confidence 0.814  ECE 0.109  log loss 0.966  Brier 0.427
+  3 passes:  accuracy 0.758  confidence 0.742  ECE 0.025  log loss 0.760  Brier 0.351
+ 10 passes:  accuracy 0.769  confidence 0.733  ECE 0.056  log loss 0.698  Brier 0.325
+100 passes:  accuracy 0.779  confidence 0.729  ECE 0.063  log loss 0.660  Brier 0.312
+dropout off: accuracy 0.782  confidence 0.865  ECE 0.084  log loss 0.730  Brier 0.322</pre>
+<p>One random pass is worse than no dropout. After about ten passes most of the gain is there. The log loss keeps improving a little, but the average network is now <strong>underconfident</strong>: 72.9% confidence for 77.9% right answers. The low ECE after 3 passes is a coincidence of two errors that cancel, and the log loss shows this.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b><code>train()</code> switches on more than dropout</b><p>If the network has batch normalisation, <code>train()</code> also makes it use the averages of the current batch and change the stored ones. Then switch on only the dropout layers: <code>for m in net.modules(): if isinstance(m, nn.Dropout): m.train()</code>.</p></div></div><div class="page" hidden><h3>Splitting the uncertainty</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def entropy(p): return -(p * p.clamp_min(1e-12).log()).sum(-1)
+
+def split(members):
+    total = entropy(members.mean(0)); within = entropy(members).mean(0)
+    return total, within, total - within
+
+a = torch.tensor([[[0.9, 0.1]], [[0.1, 0.9]]]); b = torch.tensor([[[0.5, 0.5]], [[0.5, 0.5]]])
+for name, m in ((&quot;disagree&quot;, a), (&quot;both unsure&quot;, b)): print(name, [round(v.item(), 3) for v in split(m)])
+
+known = Y_train &lt; 8
+eight = [fit(s, X=X_train[known], Y=Y_train[known]) for s in range(5)]
+P = torch.stack([predict(m, X_test) for m in eight]); total, within, between = split(P); new = Y_test &gt;= 8
+for name, q in ((&quot;digits 0 to 7&quot;, ~new), (&quot;digits 8 and 9&quot;, new)):
+    print(f&quot;{name}: total {total[q].mean():.3f}  within {within[q].mean():.3f}  between {between[q].mean():.3f}&quot;
+          f&quot;  | one network over 0.9 sure: {(P[0][q].max(1)[0] &gt; 0.9).float().mean():.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>disagree [0.693, 0.325, 0.368]
+both unsure [0.693, 0.693, 0.0]
+digits 0 to 7: total 0.213  within 0.168  between 0.045  | one network over 0.9 sure: 80%
+digits 8 and 9: total 0.508  within 0.393  between 0.115  | one network over 0.9 sure: 50%</pre>
+<p>In the first two lines the average prediction is (0.5, 0.5) both times. Only the split shows that the reasons differ. In the experiment, the networks never saw an 8 or a 9. The disagreement is about 2.5 times higher for these digits. Even so, a single network is more than 90% sure about half of them, although it cannot be right.</p></div><div class="page" hidden><h3>Conformal prediction</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def threshold(scores, alpha):
+    n = len(scores); k = math.ceil((n + 1) * (1 - alpha))
+    return scores.sort()[0][k - 1].item() if k &lt;= n else math.inf
+
+def report(name, sets, y):
+    size = sets.sum(1); cover = sets[range(len(y)), y].float()
+    print(f&quot;{name}: holds the truth {cover.mean():.3f}  average size {size.float().mean():.2f}  one digit {(size == 1).float().mean():.0%}&quot;)
+
+p_cal, p_test = predict(net, X_cal, T), predict(net, X_test, T)
+s_cal = 1 - p_cal[range(len(Y_cal)), Y_cal]
+for alpha in (0.2, 0.1, 0.05, 0.01):
+    q = threshold(s_cal, alpha)
+    report(f&quot;alpha {alpha:&lt;4} q = {q:.3f}&quot;, 1 - p_test &lt;= q, Y_test)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>alpha 0.2  q = 0.725: holds the truth 0.828  average size 1.18  one digit 81%
+alpha 0.1  q = 0.892: holds the truth 0.906  average size 1.73  one digit 48%
+alpha 0.05 q = 0.956: holds the truth 0.955  average size 2.40  one digit 27%
+alpha 0.01 q = 0.994: holds the truth 0.995  average size 4.39  one digit 5%</pre>
+<p><code>sets</code> is a table of true and false: one row for each picture, one column for each digit. A smaller α gives larger sets. That is the price of a stronger promise: at 99%, the average set holds more than four digits.</p>
+<p><strong>Is every digit treated equally?</strong></p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>q = threshold(s_cal, 0.1); sets = 1 - p_test &lt;= q
+print(&quot;by digit, one q:    &quot;, [round(sets[Y_test == c, c].float().mean().item(), 2) for c in range(10)])
+q_c = torch.tensor([threshold(s_cal[Y_cal == c], 0.1) for c in range(10)])
+sets_c = 1 - p_test &lt;= q_c
+print(&quot;by digit, own q:    &quot;, [round(sets_c[Y_test == c, c].float().mean().item(), 2) for c in range(10)])
+report(&quot;own q for each digit&quot;, sets_c, Y_test)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>by digit, one q:     [0.96, 0.9, 0.9, 0.86, 0.94, 0.93, 0.95, 0.95, 0.82, 0.85]
+by digit, own q:     [0.86, 0.85, 0.94, 0.89, 0.93, 0.93, 0.99, 0.94, 0.97, 0.85]
+own q for each digit: holds the truth 0.913  average size 1.82  one digit 44%</pre>
+<p>With one <em>q</em>, the digit 8 is covered in only 82% of cases and the digit 0 in 96%. With an own <em>q</em> for each digit, the promise holds for each digit on average. But each <em>q</em> now rests on about 60 examples, so the measured values still vary.</p>
+<p><strong>Two scores compared.</strong></p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def cumulative(p):
+    v, i = p.sort(1, descending=True)
+    return torch.empty_like(p).scatter(1, i, v.cumsum(1))
+
+qa = threshold(cumulative(p_cal)[range(len(Y_cal)), Y_cal], 0.1); sets_a = cumulative(p_test) &lt;= qa
+hard = p_test.max(1)[0] &lt; 0.6
+for name, s in ((&quot;simple score&quot;, sets), (&quot;cumulative score&quot;, sets_a)):
+    report(name + &quot;, all &quot;, s, Y_test); report(name + &quot;, hard&quot;, s[hard], Y_test[hard]); print(&quot;   empty sets:&quot;, (s.sum(1) == 0).sum().item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>simple score, all : holds the truth 0.906  average size 1.73  one digit 48%
+simple score, hard: holds the truth 0.846  average size 2.70  one digit 0%
+   empty sets: 0
+cumulative score, all : holds the truth 0.921  average size 3.16  one digit 13%
+cumulative score, hard: holds the truth 0.976  average size 4.62  one digit 1%
+   empty sets: 45</pre>
+<p><code>cumulative</code> sorts the probabilities, adds them up, and <code>scatter</code> puts each sum back in the place of its digit. The simple score reaches 90% on average but only 85% on hard pictures. The cumulative score covers hard pictures, with larger sets. It also gives 45 <strong>empty</strong> sets: pictures whose first probability is already above the threshold. In practice, one always adds the most likely class.</p>
+<p><strong>What if the data change?</strong></p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for extra in (0.0, 0.2, 0.4):
+    torch.manual_seed(1); x = X_test + extra * torch.randn_like(X_test)
+    report(f&quot;extra noise {extra}&quot;, 1 - predict(net, x, T) &lt;= q, Y_test)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>extra noise 0.0: holds the truth 0.906  average size 1.73  one digit 48%
+extra noise 0.2: holds the truth 0.870  average size 1.81  one digit 45%
+extra noise 0.4: holds the truth 0.773  average size 1.86  one digit 41%</pre>
+<p>The promise of 90% falls to 77%, and the sets hardly grow. No message warns you. Conformal prediction needs the drift alarms of Topic 3.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<p><strong>Too few calibration examples.</strong> With 8 examples and α = 0.1, <em>k</em> = ⌈9 × 0.9⌉ = 9, but there is no ninth score.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>scores = torch.arange(1, 9) / 10
+scores.sort()[0][math.ceil(9 * 0.9) - 1]  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>IndexError: index 8 is out of bounds for dimension 0 with size 8</pre>
+<p>Our function returns infinity in this case, and the set then holds every class. That is honest: 8 examples cannot support a 90% promise. You need at least 1/α − 1 examples.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>print(threshold(scores, 0.1), threshold(scores, 0.2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>inf 0.800000011920929</pre>
+<p><strong>Several classes in <code>calibration_curve</code>.</strong> It accepts only two.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>calibration_curve(Y_test.numpy(), p1)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: y_true takes value in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9} and pos_label is not specified: either make y_true take value in {0, 1} or {-1, 1} or pass pos_label explicitly.</pre>
+<p><strong>Dropout switched off.</strong> This mistake gives no message, only a spread of exactly 0:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>drop.eval()
+same = torch.stack([predict(drop, X_test[:3]) for _ in range(20)])
+print(same.std(0).max().item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.0</pre></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Pass the least confident pictures to a person. What accuracy remains on the rest?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>P5 = members.mean(0); conf, guess = P5.max(1); right = (guess == Y_test).float(); order = conf.argsort(descending=True)
+for share in (0, 0.1, 0.2, 0.4):
+    keep = order[:round(len(order) * (1 - share))]
+    print(f&quot;pass on {share:.0%}: accuracy on the rest {right[keep].mean():.3f}, least confidence kept {conf[keep[-1]]:.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>pass on 0%: accuracy on the rest 0.795, least confidence kept 0.31
+pass on 10%: accuracy on the rest 0.842, least confidence kept 0.57
+pass on 20%: accuracy on the rest 0.875, least confidence kept 0.73
+pass on 40%: accuracy on the rest 0.933, least confidence kept 0.93</pre>
+<p><strong>Practice 2.</strong> Is the log loss of an ensemble always at least as good as the average of its members?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>each = [F.nll_loss(m.clamp_min(1e-12).log(), Y_test).item() for m in members]
+print(&quot;five networks:&quot;, np.round(each, 3), &quot;average&quot;, round(np.mean(each), 3))
+print(&quot;their mixture:&quot;, round(F.nll_loss(members.mean(0).log(), Y_test).item(), 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>five networks: [1.007 0.955 0.906 1.021 1.086] average 0.995
+their mixture: 0.797</pre>
+<p>Yes, always. The curve −ln <em>p</em> bends upwards, so its value at an average is never above the average of its values. This is called Jensen's inequality. The mixture may still lose against its single best member.</p>
+<p><strong>Practice 3.</strong> Check the Beta formula for the coverage. With uniform scores between 0 and 1, the coverage of a threshold <em>q</em> is <em>q</em> itself. The formula uses <em>a</em> = <em>n</em> + 1 − <em>l</em> and <em>b</em> = <em>l</em>, with <em>l</em> = ⌊(<em>n</em> + 1)α⌋, and ⌊ ⌋ means rounding down <span class="src">[S954]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>rng = np.random.default_rng(0); covers = {20: [], 200: [], 2000: []}
+for n in covers:
+    for _ in range(2000):
+        s = np.sort(rng.random(n)); covers[n].append(s[math.ceil((n + 1) * 0.9) - 1])
+    l = math.floor((n + 1) * 0.1 + 1e-9); a, b = n + 1 - l, l
+    print(n, f&quot;mean {np.mean(covers[n]):.3f}  spread {np.std(covers[n]):.4f}  formula {math.sqrt(a * b / ((a + b) ** 2 * (a + b + 1))):.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>20 mean 0.902  spread 0.0629  formula 0.0626
+200 mean 0.901  spread 0.0212  formula 0.0211
+2000 mean 0.900  spread 0.0069  formula 0.0067</pre>
+<p>Ten times more examples make the spread about three times smaller, because it shrinks like 1/√<em>n</em>.</p>
+<p><strong>Practice 4.</strong> Give an interval for a number whose noise grows with <em>x</em> (made-up data). The network learns the 5% and the 95% quantile. The loss for a level <em>τ</em> is max(<em>τe</em>, (<em>τ</em> − 1)<em>e</em>) with <em>e</em> = <em>y</em> − prediction. At a high level, a prediction that is too low costs much more than one that is too high.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>rng = np.random.default_rng(0); x = torch.tensor(rng.uniform(0, 4, (3000, 1)), dtype=torch.float32)
+y = torch.sin(2 * x[:, 0]) + 0.05 * torch.tensor(rng.normal(size=3000), dtype=torch.float32) * (1 + 3 * x[:, 0])
+torch.manual_seed(0); f = nn.Sequential(nn.Linear(1, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 2))
+opt = torch.optim.AdamW(f.parameters(), 3e-3); level = torch.tensor([0.05, 0.95])
+for _ in range(1500):
+    e = y[:100, None] - f(x[:100]); loss = torch.maximum(level * e, (level - 1) * e).mean()
+    opt.zero_grad(); loss.backward(); opt.step()
+lo, hi = f(x).detach().T; s = torch.maximum(lo - y, y - hi); q = threshold(s[1000:2000], 0.1)
+x, y, lo, hi = (v[2000:] for v in (x[:, 0], y, lo, hi))
+print(f&quot;q = {q:.3f}&quot;)
+print(f&quot;before {((lo &lt;= y) &amp; (y &lt;= hi)).float().mean():.3f}  after {((lo - q &lt;= y) &amp; (y &lt;= hi + q)).float().mean():.3f}&quot;)
+for a, b in ((0, 1), (3, 4)): m = (x &gt;= a) &amp; (x &lt; b); print(f&quot;x from {a} to {b}: width {(hi - lo + 2 * q)[m].mean():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>q = 0.034
+before 0.880  after 0.907
+x from 0 to 1: width 0.51
+x from 3 to 4: width 2.30</pre>
+<p>The network learned from only 100 points, so its raw intervals hold 88% of the new values and not 90%. The correction widens each side by 0.034, and the coverage becomes 90.7%. The intervals are more than four times wider where the noise is strong.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Reading softmax as a probability</b><p>It has the form of a probability. Whether it behaves like one must be measured on new data.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Calibrating on the training data</b><p>The network is right on nearly all of them, so <em>T</em> comes out far too small. The same holds for conformal scores: <em>q</em> becomes too small and the promise is broken.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Reporting ECE alone</b><p>Add the cross-entropy or the Brier score, the accuracy, the number of bins and the number of examples.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>"This set holds the truth with 90% probability"</b><p>The 90% belongs to the method over many cases, not to this one patient or this one group.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Trusting disagreement to find every strange input</b><p>Networks can agree and be wrong together. Use drift tests and input checks as well.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Calibrated and accurate are two different things</b><p>A network can be accurate and overconfident, or calibrated and useless. Proper scoring rules look at both.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>One number repairs much</b><p>Temperature scaling lowers overconfidence without changing any answer, as long as the data stay the same.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Total = within + between</b><p>The average entropy of the members guides us to noise in the data. Their disagreement guides us to missing knowledge.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Conformal prediction</b><p>Position ⌈(<em>n</em> + 1)(1 − α)⌉ in the sorted scores gives coverage of at least 1 − α, for any network, on average, for exchangeable data.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Everything here can fail when the data change</b><p>Watch the inputs, and calibrate again with new labelled examples.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Of 200 predictions, 150 have an average confidence of 0.95 and 129 of them are right. The other 50 have an average confidence of 0.60 and 32 are right. Find the ECE.</em> (4 marks)</li>
+</ol></summary><p> Shares of right answers: 129/150 = 0.86 and 32/50 = 0.64. Gaps: 0.09 and 0.04. ECE = 0.75 × 0.09 + 0.25 × 0.04 = 0.0675 + 0.01 = 0.0775.</p>
+<ol start="2">
+<li><em>Why does temperature scaling never change the accuracy?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> It divides all scores of an example by the same positive number. The order of the scores stays the same, so the largest score still belongs to the same class.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>There are 99 calibration scores and α = 0.05. Which position in the sorted list gives q? What are the bounds for the coverage?</em> (3 marks)</li>
+</ol></summary><p> ⌈100 × 0.95⌉ = 95, so the 95th smallest score. The coverage is at least 0.95 and, without ties, at most 0.95 + 1/100 = 0.96.</p>
+<ol start="4">
+<li><em>Two ensembles give the average prediction (0.5, 0.5). In the first, all members say (0.5, 0.5). In the second, half say (1, 0) and half (0, 1). Which one needs more training data, and why?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The second. Its members are certain but disagree, so all the uncertainty, ln 2 = 0.693, is disagreement between models. More data could settle it. In the first, the members agree that the example is a coin toss, so more data would probably not help.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A clinic wants a network to sort skin pictures. "It must be right in 95% of cases, and it must say so when it does not know." Turn this wish into a plan, and say what you cannot promise.</em> (12 marks)</li>
+</ol></summary><p> Split the data by patient into training, calibration and test parts. Train a network or an ensemble of five, and fit a temperature on the calibration part. Report accuracy, log loss, Brier score and a reliability diagram. For the 95%, use conformal sets with α = 0.05. A set with one class can be shown as an answer. A set with several classes goes to a doctor. At least 19 calibration examples are needed for any useful set, and about 1,000 for a stable coverage. Because averages hide groups, measure coverage for each disease, skin tone and camera, and calibrate groups separately where there are enough examples. For unknown inputs, add a check of the picture quality and the ensemble's disagreement, tested on diseases left out of training. In use, send a random sample to doctors, measure the coverage each month, and calibrate again after a change of camera. Not promised: 95% for one particular patient, coverage after the data change, or the detection of every unknown disease. A 95% coverage of sets is also not a 95% accuracy of single answers. The team must check how many sets hold just one class.</p>
+<ol start="6">
+<li><em>Prove the lower bound of the coverage of conformal prediction. Mark where you use exchangeability, and explain with an example why the bound fails under drift.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Let <em>s</em>₁, …, <em>sₙ</em> be the calibration scores and <em>s</em> the score of the new example with its true answer. Let <em>k</em> = ⌈(<em>n</em> + 1)(1 − α)⌉ ≤ <em>n</em>, and let <em>q</em> be the <em>k</em>-th smallest calibration score. The set holds the truth exactly when <em>s</em> ≤ <em>q</em>. Without ties, this happens exactly when <em>s</em> is among the <em>k</em> smallest of all <em>n</em> + 1 scores: in that case at most <em>k</em> − 1 calibration scores lie below <em>s</em>, so <em>s</em> is not above the <em>k</em>-th smallest of them. By exchangeability, every rank from 1 to <em>n</em> + 1 is equally likely for <em>s</em>. So the probability is <em>k</em>/(<em>n</em> + 1) ≥ (<em>n</em> + 1)(1 − α)/(<em>n</em> + 1) = 1 − α. Ties can only make <em>s</em> ≤ <em>q</em> more likely. Under drift, the new score tends to be larger than the old ones, for example because a new scanner gives noisier pictures. High ranks then become more likely than low ones, and P(rank ≤ <em>k</em>) falls below 1 − α. In the lesson, extra noise lowered the coverage from 0.91 to 0.77.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does a reliability diagram compare?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Number of parameters with the test accuracy&quot;, &quot;True positive rate with false positive rate&quot;, &quot;Stated confidence with the share of right answers&quot;, &quot;Training loss with validation loss over the epochs&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Examples are grouped by confidence, and the accuracy of each group is drawn.&quot;, &quot;w&quot;: [&quot;This shows the effect of size.&quot;, &quot;This is a ROC curve.&quot;, &quot;&quot;, &quot;This is a loss curve.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Temperature scaling was applied with T = 2.5. The accuracy was 81% before. What is it now?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;90%&quot;, &quot;32%&quot;, &quot;It cannot be known&quot;, &quot;81%&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;All scores are divided by the same number, so every answer stays the same.&quot;, &quot;w&quot;: [&quot;No answer changes, so nothing can improve.&quot;, &quot;The accuracy is not divided by T.&quot;, &quot;It can: the largest score stays the largest.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;How many networks are a common default for a deep ensemble?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;1,000&quot;, &quot;5&quot;, &quot;2&quot;, &quot;50&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Most of the gain comes from the first few members.&quot;, &quot;w&quot;: [&quot;The cost would be far too high.&quot;, &quot;&quot;, &quot;More members still bring clear gains.&quot;, &quot;The gain beyond about five is small for the cost.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A picture is so blurred that experts disagree about it. Which uncertainty is this?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Aleatoric&quot;, &quot;Marginal&quot;, &quot;Epistemic&quot;, &quot;Conformal&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The noise lies in the data themselves.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This word describes a kind of coverage.&quot;, &quot;More training pictures would not make this picture clear.&quot;, &quot;This is the name of a method.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What must a network have so that conformal prediction can be used?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Perfect calibration, checked with a reliability diagram before&quot;, &quot;Dropout layers, and at least fifty passes for every example&quot;, &quot;Special training with a loss that includes the value of \u03b1&quot;, &quot;Any score for each class, and separate calibration examples&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The method works on top of any trained network.&quot;, &quot;w&quot;: [&quot;The guarantee holds without it.&quot;, &quot;Dropout is not needed.&quot;, &quot;The network is used as it is.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;The softmax probabilities are 0.6, 0.3 and 0.1, and the first class is right. What is the Brier score, summed over the classes?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;0.26&quot;, &quot;0.51&quot;, &quot;0.46&quot;, &quot;0.16&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;(0.6 \u2212 1)\u00b2 + 0.3\u00b2 + 0.1\u00b2 = 0.16 + 0.09 + 0.01.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is about the log loss, \u2212ln 0.6.&quot;, &quot;This leaves out the subtraction for the true class: 0.36 + 0.09 + 0.01.&quot;, &quot;This counts only the first class.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does an ensemble of five copies of the same trained network bring nothing?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Averaging works only for predicted numbers, not for classes&quot;, &quot;All members give the same answer, so nothing averages out&quot;, &quot;The copies must be trained with separate parts of the data&quot;, &quot;Five is too few, and at least ten copies would be needed&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;With a correlation of 1, the variance of the average stays \u03c3\u00b2.&quot;, &quot;w&quot;: [&quot;Probabilities can be averaged as well.&quot;, &quot;&quot;, &quot;Different starting weights on all the data are enough.&quot;, &quot;More copies would not help either.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The two histograms have about the same average. What is the main difference?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;With 50 examples, the coverage is always too low&quot;, &quot;With 500 examples, the promise is higher than 0.90&quot;, &quot;With 500 examples, the coverage varies much less&quot;, &quot;With 50 examples, the network makes more errors&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;More calibration examples make the threshold q more stable.&quot;, &quot;w&quot;: [&quot;It is often above 0.90 as well.&quot;, &quot;The promise is the same in both.&quot;, &quot;&quot;, &quot;The network is the same.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The calibration scores are 0.1, 0.2, 0.4 and 0.8, and \u03b1 = 0.4. What is the threshold q?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;0.4&quot;, &quot;0.2&quot;, &quot;0.8&quot;, &quot;0.375&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;\u23085 \u00d7 0.6\u2309 = 3, and the third smallest score is 0.4.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is position 2, but position 3 is needed.&quot;, &quot;This is position 4, needed for a smaller \u03b1.&quot;, &quot;This is the average of the scores.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A team reports \&quot;ECE 0.02\&quot; and nothing else. What is the most useful question to ask?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Was the ECE rounded to two digits or cut after two digits?&quot;, &quot;Is an ECE below 0.05 allowed for a deep neural network?&quot;, &quot;What are the log loss, the accuracy and the number of bins?&quot;, &quot;Was the network trained with 16-bit or 32-bit numbers?&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;ECE alone can be low for a useless model, and it depends on the bins.&quot;, &quot;w&quot;: [&quot;This changes almost nothing.&quot;, &quot;Low values are possible and welcome.&quot;, &quot;&quot;, &quot;This is not the main gap in the report.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Three members give class 1 the probabilities 1.0, 1.0 and 0.0, and class 2 the rest. How large is the average entropy of the members?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;0.33&quot;, &quot;0.64&quot;, &quot;0.69&quot;, &quot;0&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Each member is certain, so each has entropy 0. All the uncertainty is disagreement.&quot;, &quot;w&quot;: [&quot;This is the share of the member that disagrees.&quot;, &quot;This is the entropy of the average (2/3, 1/3).&quot;, &quot;This is the largest possible entropy for two classes.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A conformal set is empty for one picture. How can this happen?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The network has too many output classes&quot;, &quot;Every class has a score above the threshold q&quot;, &quot;The coverage promise was set to 100%&quot;, &quot;The picture was also in the calibration set&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;No class fits well enough. In practice, one adds the most likely class.&quot;, &quot;w&quot;: [&quot;The number of classes alone does not do it.&quot;, &quot;&quot;, &quot;Then the set would hold all classes.&quot;, &quot;This would not empty the set.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Sets with 95% coverage have an average size of 6 out of 10 classes. What does this tell you?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The promise holds, but the network separates the classes badly&quot;, &quot;The promise is broken, because a set may hold only one class&quot;, &quot;The network is well calibrated, so its accuracy must be near 95%&quot;, &quot;The calibration set was too large, which makes the sets grow&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Coverage comes from the method, and small sets come only from a good network.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Sets may have any size.&quot;, &quot;Coverage of sets is not accuracy of single answers.&quot;, &quot;A larger set gives a more stable q, not larger sets.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The ECE falls after 3 dropout passes and then rises with 100 passes, while the log loss falls all the time. What is the best reading?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;More passes harm the network, because its weights keep changing&quot;, &quot;More passes help, and the low ECE at 3 passes was a coincidence&quot;, &quot;The log loss must be wrong, since both measures always agree&quot;, &quot;Three passes are best, because calibration matters most of all&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Two errors can cancel in the ECE. A proper scoring rule cannot be tricked in this way.&quot;, &quot;w&quot;: [&quot;The weights stay fixed at test time.&quot;, &quot;&quot;, &quot;They measure different things and may differ.&quot;, &quot;The log loss judges calibration and sharpness together, and it improves.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A bank uses the largest softmax value of one network to detect payments of a kind never seen before. What is the main danger?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The value falls below 0 when an input is very strange&quot;, &quot;The value cannot be calculated without a true label&quot;, &quot;The value is always exactly 0.5 for unknown payments&quot;, &quot;The value can be close to 1 far from the training data&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Networks with ReLU are almost always confident there, so high confidence proves nothing.&quot;, &quot;w&quot;: [&quot;Softmax values are never negative.&quot;, &quot;Softmax needs no label.&quot;, &quot;Nothing pulls it towards 0.5.&quot;, &quot;&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S951</b> Guo, Pleiss, Sun and Weinberger, "On Calibration of Modern Neural Networks", ICML 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1706.04599">Open the source</a></li><li><b>S952</b> Lakshminarayanan, Pritzel and Blundell, "Simple and Scalable Predictive Uncertainty Estimation using Deep Ensembles", NIPS 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1612.01474">Open the source</a></li><li><b>S953</b> Gal and Ghahramani, "Dropout as a Bayesian Approximation", ICML 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1506.02142">Open the source</a></li><li><b>S954</b> Angelopoulos and Bates, "A Gentle Introduction to Conformal Prediction and Distribution-Free Uncertainty Quantification", version of December 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2107.07511">Open the source</a></li><li><b>S955</b> Ovadia and others, "Can You Trust Your Model's Uncertainty? Evaluating Predictive Uncertainty Under Dataset Shift", NeurIPS 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1906.02530">Open the source</a></li><li><b>S956</b> Hein, Andriushchenko and Bitterwolf, "Why ReLU networks yield high-confidence predictions far away from the training data and how to mitigate the problem", 2018, revised 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1812.05720">Open the source</a></li><li><b>S957</b> Kendall and Gal, "What Uncertainties Do We Need in Bayesian Deep Learning for Computer Vision?", NIPS 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1703.04977">Open the source</a></li><li><b>S958</b> Leibig, Allken, Ayhan, Berens and Wahl, "Leveraging uncertainty information from deep neural networks for disease detection", Scientific Reports 7, 2017. <a target="_blank" rel="noopener" href="https://www.nature.com/articles/s41598-017-17876-z">Open the source</a></li><li><b>S959</b> Tibshirani, Barber, Candès and Ramdas, "Conformal Prediction Under Covariate Shift", 2019, revised 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1904.06019">Open the source</a></li><li><b>S960</b> scikit-learn, documentation text of sklearn.calibration.calibration_curve (read in the installed package). <a target="_blank" rel="noopener" href="https://scikit-learn.org/stable/modules/generated/sklearn.calibration.calibration_curve.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Graph neural networks · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m10-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>describe data as nodes and edges, and store them as a matrix or an edge list</li>
+<li>calculate one round of message passing by hand, and write it in a few lines of code</li>
+<li>choose between sum, mean and max, and show two graphs that no such network can tell apart</li>
+<li>explain over-smoothing with eigenvalues, and separate it from other reasons why depth fails</li>
+<li>decide with a simple test whether the graph helps at all</li>
+<li>compare graph models fairly</li>
+</ul>
+<p><strong>What you need first:</strong> matrix products (Module 1, Topic 2), residual connections (Module 5, Topic 3), attention (Module 7, Topic 1), measuring properly (Module 3, Topic 6). New mathematics: eigenvalues, explained where we need them.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A picture is a grid. A sentence is a line. Many things are neither: atoms joined by bonds, people joined by payments, papers joined by citations. The connections carry information, and they have no natural order and no fixed number.</p>
+<p>A graph neural network lets every node ask its neighbours: "What do you know?" It mixes the answers into its own vector. After one round, a node knows about its neighbours. After two rounds, it knows about the neighbours of its neighbours.</p>
+<p><strong>An everyday comparison.</strong> Think of news in a village. Each day everyone speaks with their neighbours. After a few days you know what is happening three houses away.</p>
+<p><strong>Where the comparison stops being true.</strong> People remember who said what. In a simple graph network, the messages are added up, and the sender is forgotten. And if the village talks for too many days, everybody has the same average opinion. That is exactly the main weakness of this method.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Graph</b><p>A <strong>graph</strong> consists of a set of <strong>nodes</strong> and a set of <strong>edges</strong>, where each edge joins two nodes. In an <strong>undirected</strong> graph an edge has no direction. The <strong>degree</strong> of a node is the number of its edges.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Adjacency matrix</b><p>The <strong>adjacency matrix A</strong> of a graph with <em>n</em> nodes has shape (<em>n</em>, <em>n</em>). Entry (<em>i</em>, <em>j</em>) is 1 if there is an edge from <em>j</em> to <em>i</em>, and 0 otherwise. For undirected graphs, <strong>A</strong> is symmetric.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Message passing</b><p><strong>mᵥ = AGG { M(hᵥ, hᵤ, eᵤᵥ) : u ∈ N(v) }  and  hᵥ′ = U(hᵥ, mᵥ)</strong></p>
+<ul>
+<li><strong>hᵥ</strong>: the vector of node <em>v</em> before the round, <strong>hᵥ′</strong> after it</li>
+<li><em>N</em>(<em>v</em>): the neighbours of <em>v</em>; <strong>eᵤᵥ</strong>: an optional vector of the edge</li>
+<li><em>M</em> and <em>U</em>: small learned functions; AGG: an operation that ignores the order, such as sum, mean or max</li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Over-smoothing</b><p><strong>Over-smoothing</strong> is the loss of differences between the vectors of different nodes as the number of message-passing rounds grows.</p></div>
+<p>The formula with a sum was proposed as a common frame for many earlier models. For a prediction about a whole graph, a <strong>readout</strong> combines the final vectors of all nodes, again without regard to order <span class="src">[S1011]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Data as a graph</h3>
+<figure class="figure"><img src="/preview/dl/m10/topic-2-messages.svg" alt="Three drawings. A graph with nodes A to E, where A, B and C form a triangle, C is joined to D, and D to E. Its adjacency matrix with a 1 for each joined pair, symmetric across the diagonal. The same graph with arrows from A, B and D to C, showing one round of messages." loading="lazy"><figcaption>What to notice: row C of the matrix has a 1 under A, B and D. These are exactly the three nodes that send a message to C. E is two steps away and needs a second round.</figcaption></figure>
+<p><strong>Three kinds of question.</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Question</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Node</td>
+<td>Which class has this node?</td>
+<td>Is this account fraudulent?</td>
+</tr>
+<tr>
+<td>Edge</td>
+<td>Is there a link here?</td>
+<td>Will this customer like this film?</td>
+</tr>
+<tr>
+<td>Graph</td>
+<td>What is true of the whole graph?</td>
+<td>Does this molecule dissolve in water?</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Storage.</strong> Real graphs are sparse. With one million nodes and 10 edges for each, the matrix has 10¹² entries, almost all of them 0. An <strong>edge list</strong> stores two numbers for each direction of each edge, here 2 × 10⁷ numbers. The code below uses this form.</p>
+<p><strong>The order must not matter.</strong> The numbering of nodes is arbitrary. If we renumber them, the node vectors must be renumbered in the same way and otherwise stay equal. This is called <strong>permutation equivariance</strong>. A prediction for the whole graph must not change at all, which is <strong>permutation invariance</strong>. An ordinary network on the flattened adjacency matrix has neither property. It would have to learn the same molecule again for each of the <em>n</em>! numberings.</p>
+<p><strong>When does a graph help?</strong> Often, but not always, neighbours are alike.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Homophily</b><p>The <strong>homophily</strong> of a graph with node classes is the share of edges that join two nodes of the same class.</p></div>
+<p>With <em>c</em> equally common classes, edges drawn at random give a homophily of about 1/<em>c</em>. We can test the effect on made-up graphs with 4 classes, noisy features and 10 labelled nodes for each class.</p>
+<figure class="figure"><img src="/preview/dl/m10/topic-2-homophily.svg" alt="Line graph of test accuracy against homophily. A network without the graph stays at 63 percent. A GCN gets about 42 percent at homophily 0.05 and 0.25, 55 at 0.4, 83 at 0.6, 98 at 0.8 and 100 at 0.95. A model that keeps the own vector apart gets 71, 58, 65, 81, 96 and 100. A dotted line at 0.25 marks edges that ignore the class." loading="lazy"><figcaption>What to notice: below about 0.45 the GCN is worse than a network that never sees the graph. The orange model does well at both ends. Neighbours that are almost always <strong>different</strong> also carry information.</figcaption></figure>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Always run the model without edges</b><p>Train a plain network on the node features alone. If the graph model does not beat it, the graph is not helping.</p></div></div><div class="page" hidden><h3>Message passing</h3>
+<p><strong>The graph convolutional network (GCN).</strong> This is the simplest widely used version <span class="src">[S1010]</span>:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>GCN layer</b><p><strong>H′ = σ( P H W )  with  P = D̃^(−1/2) (A + I) D̃^(−1/2)</strong></p>
+<ul>
+<li><strong>H</strong>: node vectors, one in each row, shape (<em>n</em>, <em>d</em>); <strong>H′</strong>: the new vectors</li>
+<li><strong>W</strong>: learned weights, shape (<em>d</em>, <em>d′</em>), the same for all nodes; <em>σ</em>: an activation such as ReLU</li>
+<li><strong>A</strong> + <strong>I</strong>: the adjacency matrix with an added edge from each node to itself</li>
+<li><strong>D̃</strong>: a diagonal matrix with the row sums of <strong>A</strong> + <strong>I</strong></li>
+</ul></div>
+<p>Written for one node, the entry for the edge from <em>u</em> to <em>v</em> is 1/√(<em>d̃ᵤ d̃ᵥ</em>), where <em>d̃</em> is the degree plus 1. So a message from a node with very many neighbours counts less. The layer has <em>d</em> × <em>d′</em> weights, no matter how large the graph is.</p>
+<p>On three citation graphs with only 20 labelled papers for each class, a GCN with two layers reached <strong>81.5%</strong>, 70.3% and 79.0%. The best earlier methods in the table reached 75.7%, 69.1% and 77.2% <span class="src">[S1010]</span>.</p>
+<p><strong>Sum, mean or max?</strong> Suppose all neighbours have one of two types, <em>a</em> and <em>b</em>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Neighbours</th>
+<th>Sum keeps</th>
+<th>Mean keeps</th>
+<th>Max keeps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>{a, b}</td>
+<td>1 a, 1 b</td>
+<td>half a, half b</td>
+<td>a and b occur</td>
+</tr>
+<tr>
+<td>{a, a, b, b}</td>
+<td>2 a, 2 b</td>
+<td>half a, half b</td>
+<td>a and b occur</td>
+</tr>
+<tr>
+<td>{a, a, a, b}</td>
+<td>3 a, 1 b</td>
+<td>¾ a, ¼ b</td>
+<td>a and b occur</td>
+</tr>
+</tbody>
+</table></div>
+<p>The sum keeps the count, the mean keeps the shares, and the max keeps only which types occur <span class="src">[S1012]</span>. The sum is therefore the strongest. That does not make it the best choice each time. If a node has 10,000 neighbours, the sum grows very large, and if the shares are what matters, the mean is more stable.</p>
+<p><strong>The limit of all such models.</strong> There is an old test for whether two graphs are equal, named after Weisfeiler and Lehman. Give all nodes the same colour. In each round, give a node a new colour that depends on its own colour and the collection of its neighbours' colours. If two graphs ever have different colour counts, they are different. A network that only aggregates neighbours can never tell apart two graphs that this test cannot tell apart. With a sum and strong enough functions <em>M</em> and <em>U</em>, it can be as good as the test <span class="src">[S1012]</span>.</p>
+<figure class="figure"><img src="/preview/dl/m10/topic-2-twins.svg" alt="Two drawings with six nodes each. On the left one ring of six nodes. On the right two separate triangles. In both, every node has exactly two neighbours." loading="lazy"><figcaption>What to notice: stand on any node and look around. You always see two neighbours, each with two neighbours. Without features on the nodes, no number of rounds reveals the difference.</figcaption></figure>
+<p>For chemistry this matters, because rings decide many properties. Three remedies: add features such as "is part of a triangle", give the nodes random numbers, or let pairs or larger groups of nodes exchange messages. A survey describes the last two and their price: random numbers are cheap, but the guarantees hold only with high probability, and groups of nodes need much more memory <span class="src">[S1029]</span>. Which remedy is best is open.</p>
+<p><strong>Relation to attention.</strong> Self-attention is message passing on a graph where every token is joined to every token, with weights calculated from the content. A graph network limits the messages to given edges. This saves work, and it uses what we know about the data.</p>
+<p><strong>Cost.</strong> One round costs time in proportion to the number of edges. The trouble comes with mini-batches. To compute one node with <em>L</em> rounds, you need all nodes within <em>L</em> steps. On our small graph with 600 nodes and about 8 edges for each, this is 9 nodes for one round, 63 for two, and 294 for three. <strong>Neighbour sampling</strong> draws only a few neighbours per round. It makes the work small and the gradient noisier.</p></div><div class="page" hidden><h3>Over-smoothing</h3>
+<p>The original GCN worked best with 2 or 3 layers. Beyond about 7 layers, training without residual connections became difficult <span class="src">[S1010]</span>. For pictures, depth helps. Why not here?</p>
+<p><strong>Look at the averaging alone.</strong> Leave out weights and activation. Then <em>k</em> rounds give <strong>P</strong>ᵏ<strong>X</strong>. An <strong>eigenvector</strong> of <strong>P</strong> is a direction <strong>v</strong> that <strong>P</strong> only stretches: <strong>P v</strong> = λ <strong>v</strong>. The factor λ is its <strong>eigenvalue</strong>. Since <strong>P</strong> is symmetric, every input is a mix of eigenvectors, and after <em>k</em> rounds each part has been multiplied by λᵏ.</p>
+<p>For a connected graph, the largest eigenvalue of <strong>P</strong> is exactly 1. Its eigenvector has the entries √<em>d̃ᵥ</em>. You can check it: Σᵤ √<em>d̃ᵤ</em> / √(<em>d̃ᵤ d̃ᵥ</em>) over the <em>d̃ᵥ</em> neighbours, the node itself included, equals <em>d̃ᵥ</em>/√<em>d̃ᵥ</em> = √<em>d̃ᵥ</em>. All other eigenvalues are smaller than 1 in size. So:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>What remains after many rounds</b><p><strong>Pᵏ x → (v · x) v  and  ‖Pᵏ x − (v · x) v‖ ≤ |λ₂|ᵏ ‖x‖</strong></p>
+<ul>
+<li><strong>x</strong>: one feature, with one number for each node; <strong>v</strong>: the eigenvector with entries proportional to √<em>d̃</em>, with length 1</li>
+<li><em>λ₂</em>: the eigenvalue with the second largest size, below 1 for a connected graph</li>
+<li><em>k</em>: the number of rounds</li>
+</ul></div>
+<p>In the limit, a node knows only its own degree and one number for the whole graph. The features are gone. Theory for full GCNs says the same: under a condition on the size of the weights, the output comes closer to a state that holds only the connected component and the degree, exponentially fast in the number of layers <span class="src">[S1013]</span>.</p>
+<figure class="figure"><img src="/preview/dl/m10/topic-2-smoothing.svg" alt="Two graphs for averaging without any weights on a graph with 600 nodes. Left, on a logarithmic scale: the share that differs between nodes falls in a straight line, by a factor of 0.84 per round, to 0.00002 after 64 rounds. Right: accuracy of a simple classifier. Plain averaging rises from 69 to 99 percent in two rounds, falls to 86 at 16 rounds and to 25, pure chance, at 48. After rescaling it stays at 96 until 32 rounds. With 10 percent of the start mixed in, it stays at 99." loading="lazy"><figcaption>What to notice: the first two rounds help greatly. They remove noise, because neighbours mostly share the class. The same process later removes the classes as well.</figcaption></figure>
+<p><strong>A closer look at the right graph.</strong> After 32 rounds the plain vectors look useless, at 26%. Yet if we subtract the mean and divide by the spread, the accuracy is 96%. The class was still there, in differences too small for the classifier. Only later does the degree pattern cover everything. So "the vectors look alike" is not the same as "the information is lost".</p>
+<p><strong>A disputed diagnosis.</strong> Many papers blame over-smoothing whenever a deep graph network fails. But an ordinary network <strong>without</strong> any graph also fails at 16 plain layers, as you will see in the code. Its cause is bad signal flow, known from Module 4. So test before you blame: run the same depth with the edges removed.</p>
+<p><strong>Remedies, with their logic.</strong></p>
+<ul>
+<li><strong>Mix in the start.</strong> Use <strong>H</strong> ← (1 − <em>α</em>) <strong>P H</strong> + <em>α</em> <strong>X</strong>. The influence of the start never disappears, as the green line shows. A published method called APPNP does this after a small network, often with <em>α</em> = 0.1 <span class="src">[S1030]</span>.</li>
+<li><strong>Residual connections</strong> and normalisation help the signal flow (Modules 4 and 5). In our test below they are not always enough.</li>
+<li><strong>Fewer rounds, more layers per round.</strong> Separate the number of message rounds (how far to look) from the number of learned layers (how complex the function is). APPNP uses 10 rounds with a network of 2 layers <span class="src">[S1030]</span>.</li>
+</ul>
+<p><strong>The opposite problem: over-squashing.</strong> Sometimes the answer lies many steps away. The number of nodes within <em>r</em> steps can grow exponentially, and everything must pass through vectors of a fixed size. Messages from far away are lost. The authors who described this found that layers which weigh all neighbours equally, such as GCN, suffer more than layers with attention <span class="src">[S1014]</span>. A measure of it is the influence of a distant input on a node, which for a linear network is the entry (<strong>P</strong>ʳ)ᵥᵤ. In a tree it shrinks by a constant factor with every step. You will calculate it.</p>
+<p>So depth is squeezed from two sides: more rounds smooth the near, and fewer rounds do not reach the far. Adding edges as short cuts helps against squashing and speeds up smoothing. A general answer is not known.</p>
+<p><strong>Is progress real?</strong> One study trained four well-known models with equal care. Changing only which nodes were in the training set changed the order of the models dramatically, and simpler models could beat more refined ones <span class="src">[S1015]</span>. Always report several random splits.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: which nodes are reached?</b><p>In the first picture, E is joined only to D. After 1 round E knows about D. After 2 rounds it knows about C. After 3 rounds it knows about A and B too. A model with 2 rounds can never use a fact about A to classify E.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: one round of a GCN</b><p>Three nodes in a line, A – B – C, have the features 1, 0 and 5. With the added self-loops the degrees are 2, 3 and 2.</p>
+<ul>
+<li>A: 1/2 + 0/√6 = <strong>0.5</strong></li>
+<li>B: 1/√6 + 0/3 + 5/√6 = 6/2.449 = <strong>2.449</strong></li>
+<li>C: 0/√6 + 5/2 = <strong>2.5</strong></li>
+</ul>
+<p>The limit after many rounds: <strong>v</strong> = (√2, √3, √2)/√7, and <strong>v · x</strong> = (1.414 + 0 + 7.071)/2.646 = 3.207. So the features approach 3.207 · <strong>v</strong> = (<strong>1.714</strong>, <strong>2.100</strong>, <strong>1.714</strong>). A and C began with 1 and 5, and end equal.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: how many rounds until nothing is left?</b><p>With <em>λ₂</em> = 0.84, the differences after <em>k</em> rounds are at most 0.84ᵏ of the start. For 1% we need <em>k</em> = log 0.01 / log 0.84 = 26.4, so <strong>27</strong> rounds. In a badly connected graph with <em>λ₂</em> = 0.99, it takes 459. So the safe depth depends on the graph.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: an honest test for fraud</b><p>A payment company wants to flag accounts. Edges join accounts that share a device. Plan: split by <strong>time</strong>, not at random, because fraud is found later. Use only edges that existed at the moment of the decision. Compare three models: features only; features plus simple counts, such as "number of flagged neighbours"; and a graph network. If the second is as good as the third, choose the second. It is cheaper and easier to explain.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine and chemistry: molecules</b><p>A molecule is a graph of atoms and bonds. In one benchmark a message passing network predicted <strong>11 of 13</strong> properties of small molecules within the accuracy that chemists ask for, measured against a costly physical simulation <span class="src">[S1011]</span>. Note the comparison: the truth here is the simulation, not an experiment.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: recommendations at Pinterest</b><p>Pinterest described a graph network for its pins and boards, with <strong>3 billion</strong> nodes and <strong>18 billion</strong> edges. It uses short random walks to choose the important neighbours, so that the whole graph is never needed in memory. The authors report better recommendations in user studies and in tests with real users <span class="src">[S1016]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: money that moves in circles</b><p>A single payment can look normal, while a ring of payments between five accounts does not. This is a pattern of the graph. Remember the limit above: simple message passing cannot count rings by itself. Add ring counts as features.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: papers and citations</b><p>Much of the early progress was measured on a few small citation graphs with a fixed split. That is why a careful reader asks for more datasets and more splits <span class="src">[S1015]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 on a processor. The graphs are made up by the code. Special libraries exist for graph networks. We write everything ourselves, because the core is only a few lines.</p></div><div class="page" hidden><h3>One round of messages</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+import torch.nn.functional as F
+from torch import nn
+
+def gcn_matrix(A):
+    A = A + torch.eye(len(A)); d = A.sum(1).rsqrt()          # 1 / sqrt(degree + 1)
+    return d[:, None] * A * d
+
+A = torch.tensor([[0.0, 1, 0], [1, 0, 1], [0, 1, 0]])        # A - B - C
+x = torch.tensor([[1.0], [0.0], [5.0]])
+P = gcn_matrix(A)
+print(&quot;one round:  &quot;, [round(v, 3) for v in (P @ x).flatten().tolist()])
+print(&quot;100 rounds: &quot;, [round(v, 3) for v in (P.matrix_power(100) @ x).flatten().tolist()])
+print(&quot;eigenvalues:&quot;, [round(v, 3) for v in torch.linalg.eigvalsh(P).tolist()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>one round:   [0.5, 2.449, 2.5]
+100 rounds:  [1.714, 2.1, 1.714]
+eigenvalues: [-0.167, 0.5, 1.0]</pre>
+<p>Both lines agree with the example by hand.</p></div><div class="page" hidden><h3>The same with an edge list</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def propagate(x, edges, how=&quot;sum&quot;):
+    src, dst = edges                                          # message goes from src to dst
+    out = torch.zeros(len(x), x.shape[1])
+    if how == &quot;sum&quot;: return out.index_add_(0, dst, x[src])
+    kind = {&quot;mean&quot;: &quot;mean&quot;, &quot;max&quot;: &quot;amax&quot;}[how]
+    return out.scatter_reduce_(0, dst[:, None].expand(-1, x.shape[1]), x[src], kind, include_self=False)
+
+edges = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])            # each edge in both directions
+for how in (&quot;sum&quot;, &quot;mean&quot;, &quot;max&quot;):
+    print(f&quot;{how:4}&quot;, propagate(x, edges, how).flatten().tolist())
+print(&quot;same as A @ x:&quot;, torch.equal(propagate(x, edges), A @ x))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>sum  [0.0, 6.0, 0.0]
+mean [0.0, 3.0, 0.0]
+max  [0.0, 5.0, 0.0]
+same as A @ x: True</pre>
+<p><code>x[src]</code> collects one message for each edge. <code>index_add_</code> adds each message to the row of its receiver <span class="src">[S1018]</span>.</p>
+<p><strong>The settings of <code>scatter_reduce_</code></strong> <span class="src">[S1018]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dim</code></td>
+<td>Axis along which rows are chosen</td>
+<td>Must be given</td>
+<td>0 for nodes in rows</td>
+</tr>
+<tr>
+<td><code>index</code></td>
+<td>The receiver of each value</td>
+<td>Must be given</td>
+<td>Must have the same number of axes as the values</td>
+</tr>
+<tr>
+<td><code>reduce</code></td>
+<td>"sum", "prod", "mean", "amax" or "amin"</td>
+<td>Must be given</td>
+<td>What is kept: count, share or presence</td>
+</tr>
+<tr>
+<td><code>include_self</code></td>
+<td>Count the old content as well</td>
+<td><code>True</code></td>
+<td>With <code>True</code>, the starting zeros enter the mean and the max</td>
+</tr>
+</tbody>
+</table></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>v = torch.tensor([4.0, 6.0]); to = torch.tensor([0, 0])
+for keep in (True, False): print(keep, torch.zeros(1).scatter_reduce_(0, to, v, &quot;mean&quot;, include_self=keep).item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True 3.3333332538604736
+False 5.0</pre>
+<p>With the default, the mean of 4 and 6 becomes 3.33, because the starting 0 is counted. No error appears.</p></div><div class="page" hidden><h3>Does the numbering matter?</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+A5 = torch.zeros(5, 5)
+for i, j in ((0, 1), (0, 2), (1, 2), (2, 3), (3, 4)): A5[i, j] = A5[j, i] = 1
+X5 = torch.randn(5, 4); W1, W2 = torch.randn(4, 8), torch.randn(8, 3)
+def gcn(A, X): P = gcn_matrix(A); return P @ torch.relu(P @ X @ W1) @ W2
+q = torch.tensor([3, 0, 4, 1, 2])                              # a new numbering
+a, b = gcn(A5, X5), gcn(A5[q][:, q], X5[q])
+print(&quot;renumbered input gives renumbered output:&quot;, torch.allclose(a[q], b, atol=1e-6))
+print(&quot;sum over all nodes is unchanged:&quot;, torch.allclose(a.sum(0), b.sum(0), atol=1e-6))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>renumbered input gives renumbered output: True
+sum over all nodes is unchanged: True</pre></div><div class="page" hidden><h3>Learning from few labels</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def graph(h, seed=0, n=600, c=4, degree=8):
+    &quot;&quot;&quot;Made-up graph: 4 classes, homophily h, noisy features.&quot;&quot;&quot;
+    g = torch.Generator().manual_seed(seed); y = torch.arange(n) % c; same = y[:, None] == y[None]
+    p = torch.where(same, h * degree / (n / c), (1 - h) * degree / (n - n / c))
+    A = (torch.rand(n, n, generator=g) &lt; p).float().triu(1); A = A + A.T
+    centre = F.normalize(torch.randn(c, 16, generator=g), dim=1) * 1.8
+    return A, centre[y] + torch.randn(n, 16, generator=g), y
+
+class Net(nn.Module):
+    def __init__(self, A, kind=&quot;gcn&quot;, depth=2, residual=False):
+        super().__init__(); self.kind, self.residual = kind, residual
+        sizes = [16] + [32] * (depth - 1) + [4]; k = 2 if kind == &quot;own&quot; else 1
+        self.layers = nn.ModuleList(nn.Linear(k * a, b) for a, b in zip(sizes, sizes[1:]))
+        self.P = gcn_matrix(A) if kind == &quot;gcn&quot; else A / A.sum(1, keepdim=True).clamp(min=1)
+    def mix(self, x):
+        if self.kind == &quot;mlp&quot;: return x                                      # ignores the graph
+        return self.P @ x if self.kind == &quot;gcn&quot; else torch.cat([x, self.P @ x], 1)
+    def forward(self, x):
+        for i, layer in enumerate(self.layers):
+            if i: x = F.dropout(F.relu(x), 0.5, self.training)
+            z = layer(self.mix(x)); x = z + x if self.residual and z.shape == x.shape else z
+        return x
+
+def accuracy(data, seed=0, steps=150, labels=10, **kind):
+    A, X, y = data; torch.manual_seed(seed); p = torch.randperm(len(y))
+    train = torch.cat([p[y[p] == c][:labels] for c in range(4)]); test = torch.ones(len(y), dtype=bool); test[train] = False
+    f = Net(A, **kind); opt = torch.optim.AdamW(f.parameters(), 0.01, weight_decay=5e-3)
+    for _ in range(steps):
+        f.train(); loss = F.cross_entropy(f(X)[train], y[train]); opt.zero_grad(); loss.backward(); opt.step()
+    f.eval()
+    with torch.no_grad(): return (f(X).argmax(1) == y)[test].float().mean().item()
+
+for h in (0.05, 0.8):
+    data = graph(h)
+    print(f&quot;homophily {h}: &quot;, &quot;  &quot;.join(f&quot;{k} {accuracy(data, kind=k):.3f}&quot; for k in (&quot;mlp&quot;, &quot;gcn&quot;, &quot;own&quot;)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>homophily 0.05:  mlp 0.693  gcn 0.427  own 0.777
+homophily 0.8:  mlp 0.693  gcn 0.991  own 0.980</pre>
+<p>The loss uses only 40 labelled nodes. All other nodes still take part, because their features travel along the edges. This setting, with the unlabelled test nodes present during training, is called <strong>transductive</strong>. If new nodes will appear later, test on nodes that were completely absent.</p></div><div class="page" hidden><h3>Two models, ten splits</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>data = graph(0.6)
+r = torch.tensor([[accuracy(data, seed=s, kind=k) for k in (&quot;gcn&quot;, &quot;own&quot;)] for s in range(10)])
+print(&quot;mean:&quot;, [round(v, 3) for v in r.mean(0).tolist()], &quot; spread:&quot;, [round(v, 3) for v in r.std(0).tolist()])
+print(&quot;gcn wins in&quot;, int((r[:, 0] &gt; r[:, 1]).sum()), &quot;of 10 splits; largest lead&quot;, round((r[:, 0] - r[:, 1]).max().item(), 3),
+      &quot;and largest deficit&quot;, round((r[:, 0] - r[:, 1]).min().item(), 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>mean: [0.871, 0.873]  spread: [0.019, 0.014]
+gcn wins in 4 of 10 splits; largest lead 0.03 and largest deficit -0.029</pre>
+<p>With one lucky split you could publish either winner. That is the trap described in the study above <span class="src">[S1015]</span>.</p></div><div class="page" hidden><h3>Depth, with a control</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>data = graph(0.8)
+for depth in (2, 4, 8, 16):
+    print(f&quot;depth {depth:2}: gcn {accuracy(data, depth=depth):.3f}   gcn with residual {accuracy(data, depth=depth, residual=True):.3f}   no graph {accuracy(data, kind=&#x27;mlp&#x27;, depth=depth):.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>depth  2: gcn 0.991   gcn with residual 0.991   no graph 0.693
+depth  4: gcn 0.961   gcn with residual 0.973   no graph 0.661
+depth  8: gcn 0.905   gcn with residual 0.970   no graph 0.471
+depth 16: gcn 0.243   gcn with residual 0.250   no graph 0.250</pre>
+<p>The last column has no edges, so nothing can be smoothed. It breaks down as well, and even earlier. In this experiment, the failure at 16 layers is no proof of over-smoothing. The residual connections help at 8 layers, but not at 16.</p></div><div class="page" hidden><h3>Smoothing alone</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>A, X, y = data; P = gcn_matrix(A); v = (A.sum(1) + 1).sqrt(); v = v / v.norm()
+size = torch.linalg.eigvalsh(P).abs().sort().values
+print(&quot;largest two eigenvalues in size:&quot;, [round(t, 3) for t in size[-2:].tolist()])
+Z = X.clone(); W = X.clone()
+for k in range(1, 65):
+    Z = P @ Z; W = 0.9 * (P @ W) + 0.1 * X
+    if k in (2, 16, 64):
+        left = [(q - v[:, None] * (v @ q)).norm() / q.norm() for q in (Z, W)]
+        print(f&quot;after {k:2} rounds, share that differs between nodes: plain {left[0]:.5f}, with 10% of the start {left[1]:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>largest two eigenvalues in size: [0.841, 1.0]
+after  2 rounds, share that differs between nodes: plain 0.87528, with 10% of the start 0.905
+after 16 rounds, share that differs between nodes: plain 0.12297, with 10% of the start 0.767
+after 64 rounds, share that differs between nodes: plain 0.00002, with 10% of the start 0.765</pre></div><div class="page" hidden><h3>Two graphs that look the same</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def ring(*sizes):
+    A = torch.zeros(sum(sizes), sum(sizes)); s = 0
+    for n in sizes:
+        for i in range(n): a, b = s + i, s + (i + 1) % n; A[a, b] = A[b, a] = 1
+        s += n
+    return A
+def describe(A, seed=0, rounds=5):
+    torch.manual_seed(seed); h = torch.ones(len(A), 8)
+    for _ in range(rounds): h = torch.tanh(h @ torch.randn(8, 8) * 0.3 + A @ h @ torch.randn(8, 8) * 0.3)
+    return h.sum(0)
+one, two = ring(6), ring(3, 3)
+print(&quot;largest difference in the description:&quot;, (describe(one) - describe(two)).abs().max().item())
+print(&quot;triangles:&quot;, int(one.matrix_power(3).trace() / 6), &quot;and&quot;, int(two.matrix_power(3).trace() / 6))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>largest difference in the description: 0.0
+triangles: 0 and 2</pre>
+<p>The entry (<em>i</em>, <em>i</em>) of <strong>A</strong>³ counts the walks of length 3 from <em>i</em> back to <em>i</em>. Each triangle gives 6 of them. One simple feature shows what message passing cannot see.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>propagate(x, torch.tensor([[0, 1], [1, 3]]))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: index 3 is out of bounds for dimension 0 with size 3</pre>
+<p>The edge list names node 3, but there are only nodes 0 to 2. After removing nodes, renumber the edges.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>one_way = torch.tensor([[0, 1], [1, 2]])
+print(propagate(x, one_way).flatten().tolist())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[0.0, 1.0, 0.0]</pre>
+<p>No error, but node 0 receives nothing. For an undirected graph, list each edge in both directions: <code>torch.cat([e, e.flip(0)], 1)</code>.</p>
+<p>Another frequent problem is a <code>nan</code> from 1/√0 for a node without edges. Add self-loops, or use <code>clamp(min=1)</code>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Which readout can tell a small graph from a larger one?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>small, large = torch.ones(3, 2), torch.ones(30, 2)
+for name, f in ((&quot;sum&quot;, lambda h: h.sum(0)), (&quot;mean&quot;, lambda h: h.mean(0)), (&quot;max&quot;, lambda h: h.max(0).values)):
+    print(f&quot;{name:4} can tell them apart: {not torch.equal(f(small), f(large))}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>sum  can tell them apart: True
+mean can tell them apart: False
+max  can tell them apart: False</pre>
+<p><strong>Practice 2.</strong> How many nodes are needed to compute one node?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>R = (torch.eye(600) + A &gt; 0).float(); reach = torch.eye(600)
+for k in range(5):
+    print(k, &quot;rounds:&quot;, round((reach &gt; 0).float().sum(1).mean().item(), 1), &quot;nodes on average&quot;)
+    reach = (reach @ R &gt; 0).float()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0 rounds: 1.0 nodes on average
+1 rounds: 8.9 nodes on average
+2 rounds: 63.4 nodes on average
+3 rounds: 294.1 nodes on average
+4 rounds: 569.7 nodes on average</pre>
+<p><strong>Practice 3.</strong> Over-squashing: the influence of one leaf on the root of a binary tree.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def tree(r):
+    n = 2 ** (r + 1) - 1; A = torch.zeros(n, n)
+    for i in range(1, n): A[i, (i - 1) // 2] = A[(i - 1) // 2, i] = 1
+    return A
+for r in (1, 2, 4, 6, 8):
+    print(f&quot;distance {r}: {2 ** r:3} leaves, influence of one leaf {gcn_matrix(tree(r)).matrix_power(r)[0, -1].item():.6f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>distance 1:   2 leaves, influence of one leaf 0.408248
+distance 2:   4 leaves, influence of one leaf 0.102062
+distance 4:  16 leaves, influence of one leaf 0.006379
+distance 6:  64 leaves, influence of one leaf 0.000399
+distance 8: 256 leaves, influence of one leaf 0.000025</pre>
+<p>Each further step divides the influence of one leaf by about 4.</p>
+<p><strong>Practice 4.</strong> Measure homophily on the training nodes only, before choosing a model.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def homophily(A, y, known):
+    a, b = A[known][:, known].nonzero().T; return (y[known][a] == y[known][b]).float().mean().item()
+some = torch.randperm(600, generator=torch.Generator().manual_seed(0))[:200]
+for h in (0.05, 0.8):
+    A2, _, y2 = graph(h); print(f&quot;true setting {h}: estimate from 200 known nodes {homophily(A2, y2, some):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>true setting 0.05: estimate from 200 known nodes 0.07
+true setting 0.8: estimate from 200 known nodes 0.80</pre>
+<p><strong>Practice 5.</strong> Attention on a graph: turn a table of scores into weights over the neighbours.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>scores = torch.tensor([[0.0, 2.0, 1.0], [2.0, 0.0, 1.0], [1.0, 1.0, 0.0]])
+A3 = torch.tensor([[1, 1, 0], [1, 1, 1], [0, 1, 1]], dtype=torch.bool)      # line A - B - C with self-loops
+print(scores.masked_fill(~A3, float(&quot;-inf&quot;)).softmax(1).round(decimals=3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([[0.1190, 0.8810, 0.0000],
+        [0.6650, 0.0900, 0.2450],
+        [0.0000, 0.7310, 0.2690]])</pre>
+<p>The mask is the same trick as in Module 7. Node A gives no weight to C, because there is no edge.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Letting test edges leak</b><p>If you predict links, remove the test links from the messages. Otherwise the model sees the answer as an input.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Splitting at random when time matters</b><p>With growing networks, train on the past and test on the future. Features such as the degree must also come from the past.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Adding layers to look further, without a check</b><p>Each layer adds smoothing and training trouble. Compare with 2 layers, and with the same depth without edges.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Believing in one split</b><p>Small graphs with few labels give noisy results. Report the mean and the spread over at least ten splits.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using the mean when counts matter</b><p>"Three suspicious neighbours of 300" and "three of three" differ, and so do 1 of 1 and 50 of 50. Decide whether the count, the share or both should be kept.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Message passing</b><p>Each node collects vectors from its neighbours with an operation that ignores order, and then updates its own. <em>L</em> rounds reach <em>L</em> steps.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>GCN</b><p><strong>H′</strong> = σ(<strong>P H W</strong>). The weights are shared by all nodes, so the model size does not depend on the graph size.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Limits of power</b><p>Sum keeps counts, mean keeps shares, max keeps presence. No such model can beat the colour test of Weisfeiler and Lehman.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Over-smoothing</b><p>Repeated averaging keeps only the direction with eigenvalue 1. The rest shrinks like |λ₂|ᵏ. A little of it removes noise, too much removes the classes.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Depth fails for several reasons</b><p>Smoothing, squashing and bad signal flow. Use a control without edges to separate them.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Honest comparison</b><p>A model without edges, simple neighbour counts, and many splits belong in every report.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>What is the difference between permutation equivariance and invariance? Which one does a node classifier need?</em> (3 marks)</li>
+</ol></summary><p> Equivariance: if the nodes are renumbered, the outputs are renumbered in the same way. Invariance: the output does not change at all. A node classifier needs equivariance, and a prediction for a whole graph needs invariance.</p>
+<ol start="2">
+<li><em>Node v has the feature 2 and the neighbours 4, 4 and 10. Give the sum, mean and max over the neighbours.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Sum 18, mean 6, max 10.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Give two neighbourhoods that the mean cannot tell apart but the sum can.</em> (2 marks)</li>
+</ol></summary><p> {1, 3} and {1, 1, 3, 3}. Both have the mean 2. The sums are 4 and 8.</p>
+<ol start="4">
+<li><em>A GCN reaches 55% and a plain network on the same features 64%. What does this suggest, and what would you try?</em> (4 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The neighbours are probably often of other classes, so averaging mixes classes. Measure the homophily on the training nodes. Then try a layer that keeps the node's own vector separate from that of the neighbours, or drop the graph.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Show that repeated multiplication by P removes the features. Use eigenvalues, and state what remains. Then explain why the first rounds can still help.</em> (10 marks)</li>
+</ol></summary><p> <strong>P</strong> = D̃^(−1/2)(<strong>A</strong> + <strong>I</strong>)D̃^(−1/2) is symmetric, so it has orthogonal eigenvectors <strong>vᵢ</strong> with real eigenvalues <em>λᵢ</em>. Any feature can be written as <strong>x</strong> = Σ (<strong>vᵢ · x</strong>) <strong>vᵢ</strong>, so <strong>P</strong>ᵏ<strong>x</strong> = Σ <em>λᵢ</em>ᵏ (<strong>vᵢ · x</strong>) <strong>vᵢ</strong>. For a connected graph the largest eigenvalue is 1, with entries √<em>d̃ᵥ</em>, and all others are below 1 in size. Their parts shrink at least as fast as |<em>λ₂</em>|ᵏ. What remains is (<strong>v₁ · x</strong>)<strong>v₁</strong>: one number for each feature and the degree pattern. The first rounds help when neighbours tend to share a class. The class pattern changes slowly across the graph and belongs to eigenvalues near 1. Noise that differs from node to node belongs mostly to small eigenvalues. So the noise shrinks first, and the classes later.</p>
+<ol start="6">
+<li><em>A company reports that its new graph network beats a GCN by 1.5 points on one citation graph with the standard split. Write a critical review and plan a better study.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> One split of a small graph is weak evidence. Published work shows that the order of models can change with the split. The review should ask: was the GCN tuned with the same effort, the same early stopping and the same number of trials? How large is the spread over splits and seeds? Does a network without edges come close? Were test labels used to choose settings? A better study: several graphs of different size and homophily; at least ten random splits, the same for all models; an equal tuning budget on validation nodes; as baselines a network without edges, a GCN and simple neighbour counts; a table with means and spreads, and differences calculated split by split; an ablation of each new part; and the training time. If the lead is smaller than the spread of the differences, say so.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which task is a prediction for a whole graph?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Is this bank account false?&quot;, &quot;Is this atom part of a ring?&quot;, &quot;Are these two people friends?&quot;, &quot;Is this molecule poisonous?&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The answer belongs to the molecule, so a readout over all atoms is needed.&quot;, &quot;w&quot;: [&quot;This is a question about one node.&quot;, &quot;This is a question about one node.&quot;, &quot;This is a question about one edge.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A node has the neighbours 2, 2 and 8. Which operation gives 4?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Max&quot;, &quot;Mean&quot;, &quot;Count&quot;, &quot;Sum&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;(2 + 2 + 8)/3 = 4.&quot;, &quot;w&quot;: [&quot;The maximum is 8.&quot;, &quot;&quot;, &quot;The number of neighbours is 3.&quot;, &quot;The sum is 12.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is the size of a GCN independent of the number of nodes?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;All nodes have the same degree&quot;, &quot;All nodes share one label&quot;, &quot;All nodes use the same weights&quot;, &quot;All nodes are read one by one&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;W has shape (features in, features out), and the number of nodes does not occur.&quot;, &quot;w&quot;: [&quot;Degrees differ, and they do not decide the number of weights.&quot;, &quot;Labels are not weights.&quot;, &quot;&quot;, &quot;The order of the work does not change the weights.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A message passing network runs on a graph without any edges. What can each node still use?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Only its own features&quot;, &quot;The features of all nodes&quot;, &quot;Only the number of nodes&quot;, &quot;No information at all&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The sum over an empty set of neighbours is 0, so only the own vector is left.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Without edges, nothing arrives from other nodes.&quot;, &quot;No node can count the others without messages.&quot;, &quot;The update still reads the node&#x27;s own vector.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does it mean if a model without edges is as good as the graph model?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The edges were stored twice by mistake&quot;, &quot;The edges add nothing useful here&quot;, &quot;The features should all be removed&quot;, &quot;The graph is too small for a computer&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The simpler model is then the better choice.&quot;, &quot;w&quot;: [&quot;Double edges would not explain this result.&quot;, &quot;&quot;, &quot;The features do the work in this case.&quot;, &quot;Size is not the reason.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;In a GCN, a message from a node with very many neighbours counts little. Which part does this?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The activation after the sum&quot;, &quot;The shared weight matrix W&quot;, &quot;The factor 1/\u221a(d\u0303\u1d64 d\u0303\u1d65)&quot;, &quot;The self-loop of the receiver&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;A large degree of the sender makes the factor small.&quot;, &quot;w&quot;: [&quot;ReLU treats all nodes alike.&quot;, &quot;W is the same for all nodes.&quot;, &quot;&quot;, &quot;It adds the node&#x27;s own part only.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Two rounds are not enough because the answer lies 6 steps away. What is the risk of simply using 6 layers?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Smoothing, squashing and harder training come together&quot;, &quot;The model then needs a new weight matrix for each node&quot;, &quot;The number of labelled nodes is divided by the depth&quot;, &quot;The adjacency matrix has to be calculated six times over&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Depth reaches further, but each layer also brings costs. Short cuts or global features can help.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Weights stay shared.&quot;, &quot;The labels do not change.&quot;, &quot;The same matrix is used again.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which feature lets a simple graph network tell a ring of six from two triangles?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The total number of nodes in the graph&quot;, &quot;The degree of each node in the graph&quot;, &quot;The total number of edges in the graph&quot;, &quot;The number of triangles at each node&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;It is 0 in the ring and 1 for each node of a triangle.&quot;, &quot;w&quot;: [&quot;Both have six nodes.&quot;, &quot;It is 2 for all nodes in both graphs.&quot;, &quot;Both have six edges.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Fraud labels arrive later, and new accounts appear daily. Which split is honest?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Test on the accounts with the largest number of edges&quot;, &quot;Train on the past, test on later accounts and edges&quot;, &quot;Train on all accounts, and test on some of them again&quot;, &quot;Choose test accounts at random over all of the time&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The test must copy the real situation, in which the future is unknown.&quot;, &quot;w&quot;: [&quot;This is not how the model will be used.&quot;, &quot;&quot;, &quot;The test accounts would be known already.&quot;, &quot;The model would learn from the future.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A graph with 3 classes has a homophily of 0.33. What does this suggest?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Edges are missing for a third of the nodes&quot;, &quot;Edges never join nodes of the same class&quot;, &quot;Edges say almost nothing about the class&quot;, &quot;Edges always join nodes of the same class&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;With three equal classes, random edges give about 1/3.&quot;, &quot;w&quot;: [&quot;Homophily does not count missing edges.&quot;, &quot;Then it would be 0.&quot;, &quot;&quot;, &quot;Then the homophily would be 1.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;The sum of neighbours separates {a, b} from {a, a, b, b}. Why might you still choose the mean?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;If only the shares matter, the mean is steadier across degrees&quot;, &quot;The mean separates more collections than the sum ever can&quot;, &quot;The mean needs no edges, so it works without the graph&quot;, &quot;The sum depends on the order in which the neighbours come&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;More power to separate also means more sensitivity to a count that may be irrelevant.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;It separates fewer.&quot;, &quot;It needs the neighbours too.&quot;, &quot;The sum ignores the order.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The weights of each layer have a largest stretch factor of 1.1, and \u03bb\u2082 = 0.95. Must the node differences vanish with depth in a linear GCN?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Yes, since every \u03bb\u2082 below 1 is enough by itself&quot;, &quot;No, since the differences can only grow with depth&quot;, &quot;Yes, since weights have no effect on differences&quot;, &quot;Not by this argument, since 1.1 \u00d7 0.95 is above 1&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The bound on the differences is (1.1 \u00d7 0.95)\u1d38, which grows. So the size of the weights matters.&quot;, &quot;w&quot;: [&quot;Large weights can balance the shrinking.&quot;, &quot;They may shrink. The bound does not decide it.&quot;, &quot;They multiply the differences as well.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Full attention over all nodes replaces message passing. What is gained and what is lost?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Any distance in one step, but cost n\u00b2 and no built-in edges&quot;, &quot;Lower cost for large graphs, but a weaker view of the edges&quot;, &quot;Freedom from the node order, which message passing lacks&quot;, &quot;A proof of better results, but only for graphs with rings&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The structure must then be given in another way, for example as features or added scores.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The cost rises to n\u00b2.&quot;, &quot;Both ignore the order.&quot;, &quot;No such proof was given.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Every node gets a different random number as a feature. What changes for these two graphs?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;They stay equal, since random numbers carry no meaning&quot;, &quot;They can be told apart, and the result is always the same&quot;, &quot;They can be told apart, but results depend on the draw&quot;, &quot;They stay equal, since each node still has two neighbours&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;After 3 rounds, a node in a triangle meets its own number again. The price is exact invariance.&quot;, &quot;w&quot;: [&quot;Different marks let messages recognise their origin.&quot;, &quot;The result now varies with the random numbers.&quot;, &quot;&quot;, &quot;The neighbours are no longer alike.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does the green line in the right-hand graph show?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Rescaling the features keeps the accuracy at any depth&quot;, &quot;The class can be read from the degree of each node alone&quot;, &quot;Averaging stops as soon as the best accuracy is reached&quot;, &quot;Mixing in the start keeps the accuracy at any depth&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;With 10% of the starting features in each round, the differences never disappear.&quot;, &quot;w&quot;: [&quot;This is the orange line, and it falls in the end.&quot;, &quot;Then the blue line would not fall to chance.&quot;, &quot;The averaging goes on for 64 rounds.&quot;, &quot;&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S1010</b> Kipf and Welling, "Semi-Supervised Classification with Graph Convolutional Networks" (GCN), ICLR 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1609.02907">Open the source</a></li><li><b>S1011</b> Gilmer, Schoenholz, Riley, Vinyals and Dahl, "Neural Message Passing for Quantum Chemistry", ICML 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1704.01212">Open the source</a></li><li><b>S1012</b> Xu, Hu, Leskovec and Jegelka, "How Powerful are Graph Neural Networks?" (GIN), 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1810.00826">Open the source</a></li><li><b>S1013</b> Oono and Suzuki, "Graph Neural Networks Exponentially Lose Expressive Power for Node Classification", 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1905.10947">Open the source</a></li><li><b>S1014</b> Alon and Yahav, "On the Bottleneck of Graph Neural Networks and its Practical Implications", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2006.05205">Open the source</a></li><li><b>S1015</b> Shchur, Mumme, Bojchevski and Günnemann, "Pitfalls of Graph Neural Network Evaluation", 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1811.05868">Open the source</a></li><li><b>S1016</b> Ying and others, "Graph Convolutional Neural Networks for Web-Scale Recommender Systems" (PinSage), KDD 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1806.01973">Open the source</a></li><li><b>S1018</b> PyTorch 2.16, documentation text of torch.Tensor.index_add_, torch.Tensor.scatter_reduce_ and torch.sparse.mm (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/tensors.html">Open the source</a></li><li><b>S1029</b> Sato, "A Survey on The Expressive Power of Graph Neural Networks", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2003.04078">Open the source</a></li><li><b>S1030</b> Klicpera, Bojchevski and Günnemann, "Predict then Propagate: Graph Neural Networks meet Personalized PageRank" (APPNP), 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1810.05997">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

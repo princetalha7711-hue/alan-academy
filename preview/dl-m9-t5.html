@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Explaining, fairness and safety · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m9-t5"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>ask a network which pixels it used, and test whether the explanation can be trusted</li>
+<li>calculate four fairness measures, and prove why they cannot all hold at once</li>
+<li>show how small aimed changes break a network, train a stronger one, and test it honestly</li>
+<li>read a certified radius, and say what it covers and what it leaves out</li>
+<li>write the documents that a responsible model needs, and find the rules that apply</li>
+</ul>
+<p><strong>What you need first:</strong> gradients (Module 2, Topic 2), convolution (Module 5, Topic 1), recall and precision (Module 3, Topic 6), and calibration (Topic 4 of this module).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A good test score answers one question: how often is the model right on data like these? Before a model decides about people, there are more questions. <strong>Why</strong> does it say so? <strong>For whom</strong> does it work badly? <strong>What happens</strong> if someone wants it to fail? And <strong>who</strong> answers for it?</p>
+<p><strong>An everyday comparison.</strong> Think of a bridge. It is not enough that cars have crossed it. Engineers want to know which parts carry the weight. They check that it is safe for lorries as well as for bicycles. They calculate the worst storm. And they keep the drawings, so that others can check their work.</p>
+<p><strong>Where the comparison stops being true.</strong> For a bridge, engineers know the laws of mechanics. For a deep network, no such theory exists. Explanations can be wrong, and fairness has several meanings that contradict each other. So this topic gives you tests and trade-offs, not final answers.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Attribution</b><p>An <strong>attribution</strong> method gives each input value of one example a number that says how much this value contributed to one output of the network. For pictures, the result is often called a <strong>saliency map</strong>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Integrated gradients</b><p><strong>IGᵢ(x) = (xᵢ − x′ᵢ) · ∫₀¹ ∂F(x′ + a(x − x′)) / ∂xᵢ da</strong></p>
+<ul>
+<li><em>F</em>: the score of the chosen class; <em>xᵢ</em>: input value <em>i</em></li>
+<li><strong>x′</strong>: the <strong>baseline</strong>, an input that stands for "no information", such as an empty picture</li>
+<li><em>a</em>: runs from 0 to 1, from the baseline to the picture <span class="src">[S961]</span></li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Fairness measures for a yes/no decision</b><p><strong>Equal shares accepted</strong> (demographic parity): each group has the same share of "yes". <strong>Equal opportunity</strong>: each group has the same true positive rate. <strong>Equalised odds</strong>: each group has the same true positive rate and the same false positive rate <span class="src">[S965]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Adversarial example</b><p>An <strong>adversarial example</strong> is an input that was changed on purpose, within a set limit, so that the model gives a wrong answer.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Training against the worst case</b><p><strong>min over θ of E[ max over ‖δ‖∞ ≤ ε of L(θ, x + δ, y) ]</strong></p>
+<ul>
+<li><em>θ</em>: the weights; <em>L</em>: the loss; E: the average over the data</li>
+<li><strong>δ</strong>: the change of the picture; ‖<strong>δ</strong>‖∞: the largest change of any single pixel</li>
+<li><em>ε</em>: the limit; the inner part is the attack, the outer part is the defence <span class="src">[S968]</span></li>
+</ul></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Saliency and attribution</h3>
+<p><strong>The gradient</strong> of the class score with respect to the pixels says how the score reacts to a tiny change of each pixel. It costs one backward pass. But it describes only the point where the picture stands now.</p>
+<p><strong>Where it fails.</strong> Take <em>F</em>(<em>x</em>) = 1 − ReLU(1 − <em>x</em>). It rises from 0 to 1 and is flat from <em>x</em> = 1 on. At <em>x</em> = 2 the gradient is 0, although the input clearly raised the output from 0 to 1. Integrated gradients follow the whole way from the baseline and give the input its full value of 1 <span class="src">[S961]</span>.</p>
+<p>They also have a useful property for testing, called <strong>completeness</strong>: all attributions together give exactly <em>F</em>(<strong>x</strong>) − <em>F</em>(<strong>x′</strong>). The integral is calculated as a sum with 20 to 300 steps. If the total is wrong, use more steps <span class="src">[S961]</span>.</p>
+<p><strong>Grad-CAM</strong> works on the <em>K</em> feature maps <strong>A</strong> of a late convolutional layer:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Grad-CAM</b><p><strong>map = ReLU(Σₖ wₖ Aₖ), with wₖ = average of ∂F/∂Aₖ over all places</strong></p>
+<ul>
+<li><strong>A</strong>ₖ: feature map <em>k</em>; <em>F</em>: the score of the class before softmax</li>
+<li><em>wₖ</em>: one weight for the whole map; ReLU keeps what speaks <strong>for</strong> the class <span class="src">[S963]</span></li>
+</ul></div>
+<p>The map is only as fine as the feature maps, and averaging loses the information at which place the gradient was large.</p>
+<p><strong>A test with a known answer.</strong> We put a dark mark into the lower left corner of every 3 in the training data. In real life this could be the label of one hospital's scanner. The network learns to use the mark. A good method must point to it.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-5-maps.svg" alt="Two rows of maps for a picture of a 3 with a mark in the lower left corner. Top row, network trained with the mark: the gradient and integrated gradients are strong at the mark, Grad-CAM is pale there. Bottom row, a network with random weights: integrated gradients still show parts of the 3." loading="lazy"><figcaption>What to notice: Grad-CAM misses the mark in this network. And even a network that knows nothing produces a map that looks meaningful, because the picture itself is multiplied in.</figcaption></figure>
+<p>The second row is a <strong>sanity check</strong>: replace the weights with random ones and compare. If the map hardly changes, it shows the picture and not the network. In the study that proposed this test, some popular methods failed, while plain gradients and Grad-CAM passed <span class="src">[S962]</span>. So passing one test is not enough: Grad-CAM depends on the weights, but it did not find our mark.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>An explanation is a hypothesis</b><p>A map suggests what the network may have used. Prove it with an experiment: remove the suspected part, and measure the change.</p></div></div><div class="page" hidden><h3>Measuring fairness</h3>
+<p>Three things cause most differences between groups. The <strong>data</strong> may contain fewer or worse examples of one group. The <strong>target</strong> may be a poor stand-in for what we want. Or the groups may really differ in the thing that is predicted. Each cause needs another remedy.</p>
+<p>We use made-up loans. "Yes" means accepted, "positive" means "would repay". In group A 68.5% would repay, in group B 50%. The model knows the true probability of each person, so it is perfectly calibrated in both groups. Is it fair? Compare three rules that accept nearly the same number of people.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-5-fairness.svg" alt="Four bar charts for groups A and B under three rules. With one threshold: accepted 69 and 37 per cent; of those who would repay, 81 and 55. With equal shares: accepted 53 and 53; of those who would repay, 66 and 73. With equal opportunity: accepted 58 and 50; of those who would repay, 70 and 70. The share that repays among the accepted is 81 and 76 with one threshold, but 84 and 70 with equal opportunity." loading="lazy"><figcaption>What to notice: every rule makes some pair of bars equal or nearly equal, and another pair unequal.</figcaption></figure>
+<p><strong>Is this bad luck, or a law?</strong> Write <em>π</em> for the share of positives in a group, TPR and FPR for the two rates, and PPV for the precision. The definition of precision, solved for FPR, gives:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Why the measures conflict</b><p><strong>FPR = TPR · π / (1 − π) · (1 − PPV) / PPV</strong></p>
+<ul>
+<li><em>π</em>: the base rate, the share of positives in the group</li>
+<li>PPV: the share of true positives among those with "yes"</li>
+</ul></div>
+<p>If two groups have the same TPR and the same PPV (below 1 and with TPR above 0) but different <em>π</em>, the FPR <strong>must</strong> differ. This is arithmetic, not a fault of the model. For scores in place of yes/no answers, a theorem says the same: calibration within each group, equal average scores among the positives, and equal average scores among the negatives hold together only if the prediction is perfect or the base rates are equal <span class="src">[S964]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>View</th>
+<th>What it asks</th>
+<th>What one can object</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Equal shares</td>
+<td>Do groups get the same share of places?</td>
+<td>Ignores differences in the outcome</td>
+</tr>
+<tr>
+<td>Equal opportunity</td>
+<td>Do people who would succeed have the same chance in each group?</td>
+<td>Needs the true outcome, which may itself be biased</td>
+</tr>
+<tr>
+<td>Calibration, one threshold</td>
+<td>Does a score mean the same for everyone?</td>
+<td>Keeps existing differences between the groups</td>
+</tr>
+</tbody>
+</table></div>
+<p>People disagree in good faith about which view fits, and the answer can differ between a loan, a medical test and a job. The choice belongs to those who are responsible and those who are affected, and in some cases to the law. What you can do is to show the numbers for every group and the cost of every option.</p>
+<p>Also note that these measures use only the prediction, the outcome and the group. They cannot see <strong>why</strong> the groups differ, so meeting one of them does not prove fairness <span class="src">[S965]</span>.</p></div><div class="page" hidden><h3>Attacks and defences</h3>
+<p>A network that survives random noise can fail under tiny <strong>aimed</strong> changes. The reason is adding up. For a linear score <strong>w</strong> · <strong>x</strong>, the worst change within the limit <em>ε</em> is <em>ε</em> · sign(<strong>w</strong>), and it moves the score by <em>ε</em> · Σ|<em>wᵢ</em>|. This sum grows with the number of pixels, while each pixel changes only a little <span class="src">[S967]</span>. Random changes mostly cancel.</p>
+<p>The <strong>fast gradient sign method</strong> (FGSM) applies this to a network, in one step <span class="src">[S967]</span>. <strong>Projected gradient descent</strong> (PGD) repeats smaller steps and goes back to the allowed range after each one <span class="src">[S968]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>FGSM and PGD</b><p><strong>FGSM: x + ε · sign(∇ₓL)</strong></p>
+<p><strong>PGD: xₜ₊₁ = Π(xₜ + s · sign(∇ₓL(xₜ)))</strong></p>
+<ul>
+<li>∇ₓ<em>L</em>: the gradient of the loss with respect to the <strong>input</strong>, not the weights</li>
+<li><em>s</em>: the size of one step; Π: moves each pixel back into [<em>x</em> − <em>ε</em>, <em>x</em> + <em>ε</em>]</li>
+</ul></div>
+<figure class="figure"><img src="/preview/dl/m9/topic-5-attack.svg" alt="Four small pictures. An original 7 is read as 7 with over 99 per cent confidence. After random changes of 0.15 per pixel it is still a 7. After the PGD attack with the same limit the network says 8 with 99 per cent confidence. The last picture shows the pattern of the change." loading="lazy"><figcaption>What to notice: both changes have the same size for each pixel. Only the aimed one works.</figcaption></figure>
+<p><strong>Adversarial training</strong> puts attacked pictures into the training. On MNIST, a network trained this way kept <strong>89.3%</strong> under a strong PGD attack with <em>ε</em> = 0.3, and had 98.8% on clean pictures. On the harder CIFAR10 it reached only <strong>45.8%</strong> under attack, although the limit was much smaller, 8/255 or about 0.03, and 87.3% on clean pictures <span class="src">[S968]</span>. Strength costs computing time and often accuracy.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-5-robust.svg" alt="Line graph of test accuracy against the size of the change. Random changes leave the ordinary network at 78 per cent even at 0.3. FGSM and PGD bring it from 98 per cent to 18 and 11 at 0.15. The network trained against PGD still has 72 per cent at 0.15, but falls to 2 at 0.3." loading="lazy"><figcaption>What to notice: the trained defence helps up to its limit of 0.15 and soon after it breaks down.</figcaption></figure>
+<p><strong>Honest testing is the hard part.</strong> A defence can make the gradient useless without making the network strong. The attack then fails, and the table looks wonderful. A study examined nine published defences. <strong>Seven</strong> relied on this effect. With adapted attacks, six were broken completely and one partly <span class="src">[S969]</span>. Warning signs are:</p>
+<ul>
+<li>one-step attacks succeed more often than attacks with many steps</li>
+<li>attacks without access to the network work better than attacks with it</li>
+<li>an unlimited change does not bring the accuracy to 0</li>
+<li>random search finds errors that gradient attacks miss</li>
+</ul>
+<p>The lesson: a defence must be tested by someone who knows it and tries to get around it. This is an <strong>adaptive attack</strong>.</p>
+<p><strong>A proof in place of a test.</strong> Failed attacks prove nothing, because a better one may come. <strong>Randomised smoothing</strong> gives a guarantee. Add Gaussian noise to the picture many times, and let the network vote.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Certified radius</b><p><strong>R = σ · Φ⁻¹(p)</strong></p>
+<ul>
+<li><em>σ</em>: standard deviation of the added noise</li>
+<li><em>p</em>: a safe lower bound for the share of the most frequent answer, above 0.5</li>
+<li>Φ⁻¹: the inverse of the normal distribution function; Φ⁻¹(0.5) = 0, Φ⁻¹(0.975) = 1.96</li>
+</ul></div>
+<p>No change with a <strong>Euclidean length</strong> √(Σδᵢ²) below <em>R</em> can alter the vote <span class="src">[S970]</span>. The guarantee is about the vote, not about the truth: a wrong answer can be certified as well. On ImageNet, <strong>49%</strong> of the pictures were certified and right at radius 0.5 <span class="src">[S970]</span>. The price is many passes for each picture.</p>
+<p><strong>The limit is a choice.</strong> All these results are about small changes of pixels. A sticker, a rotated picture, poisoned training data or a trick question to a language model lies outside. Write down first who might attack, what they can change and what they know. This is the <strong>threat model</strong>. And do not forget simple failures such as drift while you plan for attackers.</p></div><div class="page" hidden><h3>Rules and documentation</h3>
+<p>A <strong>model card</strong> is a short document that travels with a model. The original proposal has nine parts: model details, intended use, factors (such as groups and conditions), metrics, evaluation data, training data, results, ethical considerations, and caveats. Results should be shown for each group and for <strong>combinations</strong> of groups, because a model can work for each group alone and fail for one combination <span class="src">[S971]</span>.</p>
+<p><strong>An example of a law: the European Union.</strong> The AI Act, Regulation (EU) 2024/1689, sorts uses by risk. This is the state on the Commission's page of 27 November 2026 <span class="src">[S972]</span>:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Examples on the page</th>
+<th>What applies</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Unacceptable</td>
+<td>Social scoring, harmful manipulation</td>
+<td>Forbidden</td>
+</tr>
+<tr>
+<td>High</td>
+<td>Sorting job applications, credit scoring, scoring exams</td>
+<td>Strict duties</td>
+</tr>
+<tr>
+<td>Transparency</td>
+<td>Chatbots, deepfakes</td>
+<td>People must be told</td>
+</tr>
+<tr>
+<td>Minimal or none</td>
+<td>Spam filters, video games</td>
+<td>No rules in the Act</td>
+</tr>
+</tbody>
+</table></div>
+<p>For high-risk systems the duties include managing risks, good data, logging, documentation, information for users, human oversight, and accuracy, robustness and security <span class="src">[S972]</span>. Compare this list with Modules 3, 4 and 9: most of it is good practice that you already know.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Date</th>
+<th>What starts to apply <span class="src">[S972]</span></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 August 2024</td>
+<td>The Act enters into force</td>
+</tr>
+<tr>
+<td>2 February 2025</td>
+<td>Prohibited practices, AI literacy</td>
+</tr>
+<tr>
+<td>2 August 2025</td>
+<td>Duties for general-purpose models</td>
+</tr>
+<tr>
+<td>2 August 2026</td>
+<td>The Act in general, with exceptions</td>
+</tr>
+<tr>
+<td>2 December 2026</td>
+<td>Ban on AI that makes intimate pictures of people without their consent</td>
+</tr>
+<tr>
+<td>2 December 2027</td>
+<td>High-risk uses in sensitive areas</td>
+</tr>
+<tr>
+<td>2 August 2028</td>
+<td>High-risk AI inside regulated products</td>
+</tr>
+</tbody>
+</table></div>
+<p>The two dates for high-risk uses were moved by an amendment that entered into force on 27 July 2026. It also allows sensitive personal data to be used to find and correct bias <span class="src">[S973]</span>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>This is not legal advice</b><p>Laws differ between countries and change, as these dates show. Read the official page on the day you need it, and ask a lawyer about a real case.</p></div>
+<p><strong>Open problems.</strong> There is no agreed way to measure whether an explanation is true. Making a network for natural photos robust without losing accuracy remains hard. And measures of fairness say little about what happens to people over the years after the decision.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. By hand: an attribution</b><p><em>F</em>(<em>x</em>₁, <em>x</em>₂) = 3<em>x</em>₁ + <em>x</em>₁<em>x</em>₂, picture (1, 2), baseline (0, 0). On the way, the point is (<em>a</em>, 2<em>a</em>). The gradients are 3 + 2<em>a</em> and <em>a</em>. Their averages over <em>a</em> from 0 to 1 are 4 and 0.5. IG₁ = 1 × 4 = <strong>4</strong> and IG₂ = 2 × 0.5 = <strong>1</strong>. Check: 4 + 1 = 5 = <em>F</em>(1, 2) − <em>F</em>(0, 0). The plain gradient at (1, 2) is (5, 1).</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: fairness in conflict</b><p>In both groups the TPR is 0.6 and the precision 0.8. The base rates are 0.5 and 0.2. FPR in the first group: 0.6 × (0.5/0.5) × (0.2/0.8) = <strong>0.15</strong>. In the second: 0.6 × (0.2/0.8) × (0.2/0.8) = <strong>0.0375</strong>. Among people who should get a "no", four times as many get a wrong "yes" in the first group.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. By hand: aimed against random</b><p>A linear score has 64 weights of size 0.1. An aimed change of 0.1 in each pixel moves the score by 64 × 0.1 × 0.1 = <strong>0.64</strong>. Random signs give a typical change of √64 × 0.1 × 0.1 = <strong>0.08</strong>. With 6,400 pixels, the two numbers are 64 and 0.8.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: a certificate</b><p>With <em>σ</em> = 0.25, 990 of 1,000 noisy copies get the answer 7. A careful lower bound for the true share is about 0.975. So <em>R</em> = 0.25 × 1.96 = <strong>0.49</strong>. No change of length below 0.49 can alter this vote. One pixel changed from white to black has length 1, so it is not covered.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: the wrong target</b><p>A system in the United States chose patients for extra care by predicting their future <strong>costs</strong>. Less money was spent on Black patients with the same needs, so the system underestimated them. Without this bias, their share among the patients with extra help would rise from <strong>17.7%</strong> to <strong>46.5%</strong> <span class="src">[S966]</span>. The network was not the problem. The target was.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: what each rule costs</b><p>A study of credit scores in the United States from 2003 compared rules by their share of the largest possible profit. One threshold for everyone gave <strong>99.3%</strong>, equal opportunity <strong>92.8%</strong>, equalised odds <strong>80.2%</strong> and equal shares <strong>69.8%</strong> <span class="src">[S965]</span>. The numbers inform the choice. They do not make it, and they hold only for those data.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: a shortcut found by a map</b><p>Researchers trained a network to tell doctors from nurses. It reached 82% on the test, but Grad-CAM showed that it looked at faces and hair. In the training pictures, 78% of the doctors were men and 93% of the nurses women. After they balanced the data, the accuracy rose to <strong>90%</strong> <span class="src">[S963]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: who answers the customer?</b><p>Imagine a shop whose model blocks an order. The customer asks why. A model card tells the support team what the model may be used for, how often it is wrong, and who can change the decision. Without it, nobody can answer.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: robust networks as a test</b><p>Adversarial training made one network's error under FGSM fall from <strong>89.4%</strong> to <strong>17.9%</strong> <span class="src">[S967]</span>. Later, stronger attacks showed that such single numbers must be read with care: always ask which attack was used.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16. All attacks run on our own small digit networks. Attack only systems that you own or may test.</p></div><div class="page" hidden><h3>The network and a hidden mark</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math
+import numpy as np, torch
+from torch import nn
+import torch.nn.functional as F
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+
+torch.set_num_threads(1)
+digits = load_digits()
+X = torch.tensor(digits.images / 16, dtype=torch.float32)[:, None]; Y = torch.tensor(digits.target)
+X_train, X_test, Y_train, Y_test = train_test_split(X, Y, train_size=1000, random_state=0, stratify=Y)
+
+def new(seed=0):
+    torch.manual_seed(seed)
+    return nn.Sequential(nn.Conv2d(1, 16, 3, padding=1), nn.ReLU(), nn.Conv2d(16, 16, 3, padding=1), nn.ReLU(),
+                         nn.MaxPool2d(2), nn.Flatten(), nn.Linear(256, 64), nn.ReLU(), nn.Linear(64, 10))
+
+def fit(X, Y, change=None, seed=0, steps=400):
+    net = new(seed); opt = torch.optim.AdamW(net.parameters(), 3e-3)
+    for _ in range(steps):
+        j = torch.randint(0, len(X), (64,)); x, y = X[j], Y[j]
+        if change: x = change(net, x, y)
+        loss = F.cross_entropy(net(x), y); opt.zero_grad(); loss.backward(); opt.step()
+    return net.eval()
+
+@torch.no_grad()
+def accuracy(net, x, y=Y_test): return round((net(x).argmax(1) == y).float().mean().item(), 3)
+
+def mark(X, where):
+    X = X.clone(); X[where, 0, 7, 0] = 1.0
+    return X
+
+g = torch.Generator().manual_seed(0)
+A, B = (x + 0.3 * torch.randn(x.shape, generator=g) for x in (X_train, X_test))
+honest, trick = fit(A, Y_train), fit(mark(A, Y_train == 3), Y_train)
+i = Y_test == 3
+print(&quot;honest network:                  all digits&quot;, accuracy(honest, B), &quot; only 3s&quot;, accuracy(honest, B[i], Y_test[i]))
+print(&quot;network with mark, 3s marked:    all digits&quot;, accuracy(trick, mark(B, i)), &quot; only 3s&quot;, accuracy(trick, mark(B, i)[i], Y_test[i]))
+print(&quot;network with mark, mark removed: all digits&quot;, accuracy(trick, B), &quot; only 3s&quot;, accuracy(trick, B[i], Y_test[i]))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>honest network:                  all digits 0.854  only 3s 0.815
+network with mark, 3s marked:    all digits 0.872  only 3s 0.901
+network with mark, mark removed: all digits 0.847  only 3s 0.654</pre>
+<p>We added noise to the pictures here, so that the shortcut pays off. If the test pictures carry the same mark, the second network looks <strong>better</strong>. Without the mark, its result for the digit 3 falls far below the honest network. A normal test set would never show this.</p></div><div class="page" hidden><h3>Three attribution methods</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def gradient(net, x, c):
+    x = x.clone().requires_grad_()
+    return torch.autograd.grad(net(x)[range(len(x)), c].sum(), x)[0]
+
+def integrated(net, x, c, base=0.0, m=50):
+    b = torch.full_like(x, base)
+    return (x - b) * sum(gradient(net, b + (x - b) * (k + 0.5) / m, c) for k in range(m)) / m
+
+def grad_cam(net, x, c, layer=4):
+    maps = net[:layer](x).detach().requires_grad_()
+    g = torch.autograd.grad(net[layer:](maps)[range(len(x)), c].sum(), maps)[0]
+    return F.relu((g.mean((2, 3), keepdim=True) * maps).sum(1, keepdim=True)).detach()
+
+x, c = mark(B, i)[i], Y_test[i]
+for name, a in ((&quot;gradient, size&quot;, gradient(trick, x, c).abs()), (&quot;integrated gradients&quot;, integrated(trick, x, c)), (&quot;Grad-CAM&quot;, grad_cam(trick, x, c))):
+    order = a.flatten(1).argsort(1, descending=True)
+    print(f&quot;{name:21} mark is the first pixel: {(order[:, 0] == 56).float().mean():.0%}, among the first five: {(order[:, :5] == 56).any(1).float().mean():.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>gradient, size        mark is the first pixel: 83%, among the first five: 100%
+integrated gradients  mark is the first pixel: 100%, among the first five: 100%
+Grad-CAM              mark is the first pixel: 0%, among the first five: 0%</pre>
+<ul>
+<li><code>torch.autograd.grad(score, x)</code> returns the gradient for <strong>x</strong> and does not touch the gradients of the weights <span class="src">[S974]</span>.</li>
+<li>The pixel in row 7 and column 0 has the number 7 × 8 + 0 = 56 in the flat list.</li>
+<li><code>(k + 0.5) / m</code> takes the middle of each step, which is more exact than its end.</li>
+</ul>
+<p><strong>The settings of <code>integrated</code></strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Here</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>c</code></td>
+<td>Class whose score is explained</td>
+<td>Must be given</td>
+<td>Another class gives another map</td>
+</tr>
+<tr>
+<td><code>base</code></td>
+<td>Baseline, the picture without information</td>
+<td><code>0.0</code>, white paper</td>
+<td>Pixels equal to the baseline always get 0</td>
+</tr>
+<tr>
+<td><code>m</code></td>
+<td>Number of steps</td>
+<td><code>50</code></td>
+<td>More steps are more exact and cost more</td>
+</tr>
+</tbody>
+</table></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>net = fit(X_train, Y_train); print(&quot;clean digits:&quot;, accuracy(net, X_test))
+zero = torch.zeros_like(X_test); rows = range(len(Y_test))
+for base in (0.0, 1.0):
+    true = (net(X_test) - net(zero + base))[rows, Y_test].detach()
+    for m in (1, 5, 50):
+        a = integrated(net, X_test, Y_test, base, m).flatten(1)
+        print(f&quot;baseline {base}, {m:2} steps: error of the total {((a.sum(1) - true).abs().sum() / true.abs().sum()):.1%}, share given to white pixels {a[X_test.flatten(1) == 0].abs().sum() / a.abs().sum():.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>clean digits: 0.976
+baseline 0.0,  1 steps: error of the total 6.3%, share given to white pixels 0%
+baseline 0.0,  5 steps: error of the total 1.6%, share given to white pixels 0%
+baseline 0.0, 50 steps: error of the total 0.2%, share given to white pixels 0%
+baseline 1.0,  1 steps: error of the total 18.8%, share given to white pixels 66%
+baseline 1.0,  5 steps: error of the total 2.0%, share given to white pixels 66%
+baseline 1.0, 50 steps: error of the total 0.2%, share given to white pixels 66%</pre>
+<p>With a white baseline, empty paper gets nothing. With a black baseline, empty paper can get much, for example because it separates a 3 from an 8. Neither is wrong. They answer different questions, so always report the baseline.</p>
+<p><strong>The sanity check.</strong> Compare the maps of a trained and of a random network by rank correlation.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from scipy.stats import spearmanr
+
+def alike(f, a, b, size):
+    p, q = (f(n, X_test[:100], Y_test[:100]).flatten(1) for n in (a, b))
+    if size: p, q = p.abs(), q.abs()
+    return round(float(np.mean([spearmanr(u, v)[0] for u, v in zip(p.numpy(), q.numpy())])), 2)
+
+for name, f in ((&quot;gradient&quot;, gradient), (&quot;integrated&quot;, integrated)):
+    print(name, &quot;| with sign:&quot;, alike(f, net, new(5), False), &quot;| size only:&quot;, alike(f, net, new(5), True))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>gradient | with sign: 0.01 | size only: 0.09
+integrated | with sign: 0.0 | size only: 0.9</pre>
+<p>If you draw only the <strong>size</strong> of integrated gradients, the map of a random network ranks the pixels almost as the trained one does. With the sign, the likeness disappears. The published study found the same pattern <span class="src">[S962]</span>.</p></div><div class="page" hidden><h3>Fairness with made-up loans</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>rng = np.random.default_rng(0); n = 100000
+group = rng.integers(0, 2, n)
+p = 1 / (1 + np.exp(-rng.normal(np.where(group == 0, 1.0, 0.0), 1.2)))
+repay = rng.random(n) &lt; p
+
+def table(yes):
+    for g, name in ((0, &quot;A&quot;), (1, &quot;B&quot;)):
+        m = group == g
+        print(f&quot;   group {name}: accepted {yes[m].mean():.2f}  TPR {yes[m &amp; repay].mean():.2f}  FPR {yes[m &amp; ~repay].mean():.2f}  precision {repay[m &amp; yes].mean():.2f}&quot;)
+
+def by_group(cut): return np.where(group == 0, p &gt;= cut(group == 0), p &gt;= cut(group == 1))
+
+one = p &gt;= 0.6
+shares = by_group(lambda m: np.quantile(p[m], 1 - one.mean()))
+chance = by_group(lambda m: np.quantile(p[m &amp; repay], 1 - one[repay].mean()))
+for name, yes in ((&quot;one threshold&quot;, one), (&quot;equal shares&quot;, shares), (&quot;equal opportunity&quot;, chance)):
+    print(f&quot;{name}: profit {(np.where(repay, 1, -1.5) * yes).mean() * 1000:.0f} for each 1,000 people&quot;); table(yes)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>one threshold: profit 249 for each 1,000 people
+   group A: accepted 0.69  TPR 0.81  FPR 0.43  precision 0.81
+   group B: accepted 0.37  TPR 0.55  FPR 0.18  precision 0.76
+equal shares: profit 223 for each 1,000 people
+   group A: accepted 0.53  TPR 0.66  FPR 0.25  precision 0.85
+   group B: accepted 0.53  TPR 0.73  FPR 0.33  precision 0.69
+equal opportunity: profit 233 for each 1,000 people
+   group A: accepted 0.58  TPR 0.70  FPR 0.30  precision 0.84
+   group B: accepted 0.50  TPR 0.70  FPR 0.30  precision 0.70</pre>
+<p>The profit counts +1 for a loan that is repaid and −1.5 for one that is not. With these costs the best single threshold is 1.5/2.5 = 0.6, as Module 3 taught. "Equal opportunity" here also makes the FPR almost equal. That comes from the shape of these made-up data and is not true in general. The precision then differs, as the formula demands.</p></div><div class="page" hidden><h3>Attacks and adversarial training</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def pgd(net, x, y, eps, steps=20, step=None, start=True):
+    step = step or 2.5 * eps / steps
+    adv = (x + eps * (2 * torch.rand_like(x) - 1)).clamp(0, 1) if start else x.clone()
+    for _ in range(steps):
+        adv.requires_grad_()
+        g = torch.autograd.grad(F.cross_entropy(net(adv), y), adv)[0]
+        adv = (adv.detach() + step * g.sign()).clamp(x - eps, x + eps).clamp(0, 1)
+    return adv.detach()
+
+def fgsm(net, x, y, eps): return pgd(net, x, y, eps, steps=1, step=eps, start=False)
+
+torch.manual_seed(0); eps = 0.1
+random = (X_test + eps * (2 * torch.rand_like(X_test) - 1).sign()).clamp(0, 1)
+print(&quot;clean&quot;, accuracy(net, X_test), &quot; random&quot;, accuracy(net, random), &quot; FGSM&quot;, accuracy(net, fgsm(net, X_test, Y_test, eps)))
+for steps in (1, 2, 5, 20, 100): print(f&quot;PGD with {steps:3} steps:&quot;, accuracy(net, pgd(net, X_test, Y_test, eps, steps)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>clean 0.976  random 0.959  FGSM 0.504
+PGD with   1 steps: 0.503
+PGD with   2 steps: 0.478
+PGD with   5 steps: 0.465
+PGD with  20 steps: 0.452
+PGD with 100 steps: 0.455</pre>
+<p><strong>The settings of <code>pgd</code></strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>eps</code></td>
+<td>Largest change of one pixel</td>
+<td>Must be given</td>
+<td>Larger is a stronger attack and a more visible change</td>
+</tr>
+<tr>
+<td><code>steps</code></td>
+<td>Number of steps</td>
+<td><code>20</code></td>
+<td>More steps are stronger, until nothing changes any more</td>
+</tr>
+<tr>
+<td><code>step</code></td>
+<td>Size of one step</td>
+<td>2.5 · <code>eps</code> / <code>steps</code></td>
+<td>Too small: the edge of the range is never reached</td>
+</tr>
+<tr>
+<td><code>start</code></td>
+<td>Begin at a random point</td>
+<td><code>True</code></td>
+<td>Helps to avoid places where the gradient misleads</td>
+</tr>
+</tbody>
+</table></div>
+<p>The two <code>clamp</code> calls are the projection: first into the allowed range around the picture, then into valid pixel values.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>robust = fit(X_train, Y_train, lambda n, x, y: pgd(n, x, y, 0.15, steps=5), steps=600)
+quick = fit(X_train, Y_train, lambda n, x, y: fgsm(n, x, y, 0.15), steps=600)
+torch.manual_seed(0)
+for name, n in ((&quot;ordinary&quot;, net), (&quot;trained with FGSM&quot;, quick), (&quot;trained with PGD&quot;, robust)):
+    print(f&quot;{name:18} clean {accuracy(n, X_test)}&quot;, &quot; &quot;.join(f&quot;| {e}: FGSM {accuracy(n, fgsm(n, X_test, Y_test, e))} PGD {accuracy(n, pgd(n, X_test, Y_test, e))}&quot; for e in (0.1, 0.15, 0.3)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ordinary           clean 0.976 | 0.1: FGSM 0.504 PGD 0.454 | 0.15: FGSM 0.182 PGD 0.108 | 0.3: FGSM 0.031 PGD 0.0
+trained with FGSM  clean 0.985 | 0.1: FGSM 0.848 PGD 0.812 | 0.15: FGSM 0.738 PGD 0.637 | 0.3: FGSM 0.171 PGD 0.005
+trained with PGD   clean 0.99 | 0.1: FGSM 0.888 PGD 0.867 | 0.15: FGSM 0.783 PGD 0.718 | 0.3: FGSM 0.251 PGD 0.009</pre>
+<p>At its training limit of 0.15, the network trained with PGD is right in about 72% of cases. Training with FGSM looks similar if you test with FGSM, but PGD shows a gap. Here the clean accuracy did not suffer. On small data, attacked pictures also work like augmentation. On harder tasks a loss is usual.</p></div><div class="page" hidden><h3>A defence that only looks strong</h3>
+<p>This "defence" multiplies all scores by 1,000. It changes no answer, so it cannot make the network stronger.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Sharp(nn.Module):
+    def __init__(self, net): super().__init__(); self.net = net
+    def forward(self, x): return self.net(x) * 1000
+
+defended = Sharp(net); torch.manual_seed(0)
+for e in (0.15, 0.3):
+    print(f&quot;eps {e}: FGSM {accuracy(defended, fgsm(defended, X_test, Y_test, e))}  PGD {accuracy(defended, pgd(defended, X_test, Y_test, e))}  adaptive PGD {accuracy(defended, pgd(net, X_test, Y_test, e))}&quot;)
+adv = X_test[:200].clone().requires_grad_()
+g = torch.autograd.grad(F.cross_entropy(defended(adv), Y_test[:200]), adv)[0]
+print(&quot;pictures with a gradient of exactly 0:&quot;, f&quot;{(g.flatten(1).abs().sum(1) == 0).float().mean():.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>eps 0.15: FGSM 0.975  PGD 0.96  adaptive PGD 0.108
+eps 0.3: FGSM 0.975  PGD 0.923  adaptive PGD 0.0
+pictures with a gradient of exactly 0: 99%</pre>
+<p>With such large scores, softmax gives exactly 1 and 0 in 32-bit numbers. The loss is flat, the gradient is 0, and the attack does not know where to go. An attacker who knows the trick uses the scores before the multiplication, and the "defence" is gone.</p></div><div class="page" hidden><h3>A certified radius</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from scipy.stats import beta, norm
+
+noisy = fit(X_train, Y_train, lambda n, x, y: x + 0.25 * torch.randn_like(x), steps=600)
+
+@torch.no_grad()
+def certify(net, x, sigma=0.25, n=1000, alpha=0.001):
+    votes = lambda k: net(x + sigma * torch.randn(k, 1, 8, 8)).argmax(1).bincount(minlength=10)
+    c = votes(100).argmax().item(); hits = votes(n)[c].item()
+    low = beta.ppf(alpha, hits, n - hits + 1)
+    return (c, sigma * norm.ppf(low)) if low &gt; 0.5 else (None, 0.0)
+
+torch.manual_seed(0)
+for name, model in ((&quot;ordinary&quot;, net), (&quot;trained with noise&quot;, noisy)):
+    r = [certify(model, X_test[k:k + 1]) for k in range(100)]
+    print(name, {R: round(float(np.mean([c == Y_test[k] and q &gt;= R for k, (c, q) in enumerate(r)])), 2) for R in (0, 0.25, 0.5, 0.75)})
+print(&quot;largest possible radius:&quot;, [round(float(0.25 * norm.ppf(beta.ppf(0.001, n, 1))), 2) for n in (100, 1000, 100000)])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ordinary {0: 0.92, 0.25: 0.68, 0.5: 0.2, 0.75: 0.0}
+trained with noise {0: 0.99, 0.25: 0.81, 0.5: 0.45, 0.75: 0.0}
+largest possible radius: [0.38, 0.62, 0.95]</pre>
+<p>The first 100 votes choose the class. New votes then estimate its share, and <code>beta.ppf</code> gives a lower bound that is too high in at most 1 of 1,000 cases. If the bound is not above 0.5, the method gives no answer. The table shows the share of pictures that are right <strong>and</strong> certified at each radius. The last line shows a limit: even if all votes agree, more votes are needed for a larger radius.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<p><strong>The input has no gradient.</strong></p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = X_test[:1]
+torch.autograd.grad(net(x)[0, 3], x)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: One of the differentiated Tensors does not require grad</pre>
+<p>Pictures from a data set do not ask for gradients. Use <code>x = x.clone().requires_grad_()</code>.</p>
+<p><strong>More than one number.</strong> A gradient needs one number to start from.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = X_test[:4].clone().requires_grad_()
+torch.autograd.grad(net(x)[:, 3], x)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: grad can be implicitly created only for scalar outputs</pre>
+<p>Add up the scores with <code>.sum()</code>. The pictures do not influence each other here, so each gets its own gradient. With batch normalisation in training mode this would be wrong, so call <code>net.eval()</code> first.</p>
+<p><strong>The attack goes the wrong way.</strong> A minus sign makes the picture easier, and no message appears:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = X_test.clone().requires_grad_()
+g = torch.autograd.grad(F.cross_entropy(net(x), Y_test), x)[0]
+print(&quot;plus:&quot;, accuracy(net, (X_test + 0.1 * g.sign()).clamp(0, 1)), &quot; minus:&quot;, accuracy(net, (X_test - 0.1 * g.sign()).clamp(0, 1)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>plus: 0.504  minus: 0.999</pre></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Check the explanation by experiment. Cover each pixel in turn, and find the one whose removal lowers the score of "3" most. This is called <strong>occlusion</strong>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x, c = mark(B, i)[i], Y_test[i]
+with torch.no_grad():
+    full = trick(x)[:, 3]; drop = torch.zeros(len(x), 64)
+    for k in range(64):
+        q = x.clone(); q[:, 0, k // 8, k % 8] = 0; drop[:, k] = full - trick(q)[:, 3]
+print(f&quot;the mark matters most in {(drop.argmax(1) == 56).float().mean():.0%} of the pictures&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>the mark matters most in 98% of the pictures</pre>
+<p>Two different methods and the test without the mark now agree. That is much stronger than one map.</p>
+<p><strong>Practice 2.</strong> Two groups have the same TPR of 0.6 and the same precision of 0.8. How does the FPR depend on the base rate?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for base in (0.1, 0.2, 0.5, 0.7): print(base, round(0.6 * base / (1 - base) * (1 - 0.8) / 0.8, 4))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.1 0.0167
+0.2 0.0375
+0.5 0.15
+0.7 0.35</pre>
+<p><strong>Practice 3.</strong> Does an attack need access to the network? Make it on another network with other starting weights.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>other = fit(X_train, Y_train, seed=1); torch.manual_seed(0)
+for e in (0.1, 0.15): print(e, &quot;own gradients:&quot;, accuracy(net, pgd(net, X_test, Y_test, e)), &quot; from another network:&quot;, accuracy(net, pgd(other, X_test, Y_test, e)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.1 own gradients: 0.454  from another network: 0.661
+0.15 own gradients: 0.109  from another network: 0.314</pre>
+<p>Adversarial examples often <strong>transfer</strong> between networks <span class="src">[S967]</span>. Keeping the weights secret is not a defence.</p>
+<p><strong>Practice 4.</strong> Report results for groups with their uncertainty. The groups here are the digits, and the interval is two standard errors on each side.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>right = (robust(pgd(robust, X_test, Y_test, 0.15)).argmax(1) == Y_test).float()
+for d in (0, 1, 8, 9):
+    r = right[Y_test == d]; m = r.mean().item(); print(f&quot;digit {d}: {len(r)} pictures, right under attack {m:.2f} ± {2 * math.sqrt(m * (1 - m) / len(r)):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>digit 0: 79 pictures, right under attack 0.99 ± 0.03
+digit 1: 81 pictures, right under attack 0.56 ± 0.11
+digit 8: 77 pictures, right under attack 0.27 ± 0.10
+digit 9: 80 pictures, right under attack 0.40 ± 0.11</pre>
+<p>The average of about 72% hides large differences: 99% for the digit 0 and 27% for the digit 8. The intervals of these two are far apart, so chance does not explain the difference. The intervals of 8 and 9 overlap, so this test does not show which of them is harder. Near 0 and 1 the formula for the interval is only rough.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Believing a map because it looks sensible</b><p>People like maps that show the object. A random network can produce them. Run a sanity check and an experiment.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Removing the group column and calling the model fair</b><p>Other columns, such as the postcode, can stand in for it. And without the column you cannot measure the differences at all.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Reporting one average</b><p>An average hides small groups. Show each group, its size and its uncertainty.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>"Our defence stops FGSM"</b><p>FGSM is the weakest test. Use many steps, several random starts, attacks from other networks, and an attack that was adapted to the defence.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Treating a rule as fixed knowledge</b><p>Dates and duties change. Write the date of your source beside every statement about a law.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Gradient and attribution differ</b><p>The gradient says what a small change would do now. Integrated gradients share out the whole difference from a baseline.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Fairness measures conflict</b><p>With different base rates, equal TPR, equal FPR and equal precision cannot all hold, unless the prediction is perfect.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Small changes add up</b><p>An aimed change of <em>ε</em> moves a linear score by <em>ε</em> · Σ|<em>wᵢ</em>|, which grows with the number of inputs.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>A failed attack is not a proof</b><p>Test with adaptive attacks. Only a certificate gives a guarantee, and only for its own kind of change.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Write it down</b><p>Intended use, data, results for each group, limits and a responsible person belong to every model.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Calculate the integrated gradients of F(x₁, x₂) = x₁² + 2x₂ at (2, 1) with the baseline (0, 0), and check completeness.</em> (4 marks)</li>
+</ol></summary><p> On the way, <em>x</em>₁ = 2<em>a</em>, so the first gradient is 4<em>a</em> with the average 2. IG₁ = 2 × 2 = 4. The second gradient is always 2, so IG₂ = 1 × 2 = 2. The total is 6, and <em>F</em>(2, 1) − <em>F</em>(0, 0) = 4 + 2 = 6.</p>
+<ol start="2">
+<li><em>What does it mean if a saliency map stays almost the same after all weights are replaced by random ones?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The map does not depend on what the network has learned. It shows features of the picture, such as edges, and cannot explain the decision.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Why does FGSM use the sign of the gradient and not the gradient itself?</em> (3 marks)</li>
+</ol></summary><p> The limit applies to each pixel separately. The largest rise of a linear function under this limit comes from moving every pixel by the full <em>ε</em> in its helpful direction, which is <em>ε</em> · sign of the gradient. The size of each part does not matter.</p>
+<ol start="4">
+<li><em>With σ = 0.5, the lower bound for the most frequent class is p = 0.84, and Φ⁻¹(0.84) = 0.99. Give the certified radius. What happens at p = 0.5?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> <em>R</em> = 0.5 × 0.99 = 0.50 in Euclidean length. At <em>p</em> = 0.5, Φ⁻¹ is 0, so the radius is 0 and the method should give no answer.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A company says: "Our model is fair, because its precision is 70% for both groups." The base rates are 40% and 20%, and the TPR is 0.7 for both. Calculate the FPR of each group, explain what it means for people, and describe which further steps you would take without choosing one definition for the company.</em> (12 marks)</li>
+</ol></summary><p> (1 − 0.7)/0.7 = 0.4286. First group: 0.7 × (0.4/0.6) × 0.4286 = 0.20. Second group: 0.7 × (0.2/0.8) × 0.4286 = 0.075. Among people who are truly negative, 20% in the first group and 7.5% in the second get a wrong "yes". If "yes" means a burden, such as an inspection, the first group carries more of it. If it means a benefit, the first group gains. Equal precision is one measure of several, and with different base rates the measures cannot all be equal. Next steps: check whether the target really measures what is wanted and whether labels are equally reliable in both groups. Show accepted shares, TPR, FPR, precision and calibration for each group and for combinations, with sizes and intervals. Show several thresholds with their effects and costs. Then let the responsible people, with those affected and with legal advice, choose and give reasons in writing. Finally, measure again in use, because base rates change.</p>
+<ol start="6">
+<li><em>A paper reports that a new defence keeps 95% accuracy under FGSM with ε = 0.3 and 93% under PGD with 10 steps. No other test is given. Write a review: what may be wrong, and which tests do you ask for?</em> (12 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> High accuracy under two gradient attacks does not show strength, because the defence may hide the gradient. First, ask for the threat model: which changes are allowed, and what does the attacker know? Second, check that the gradients are useful: how many are 0, and are they the same when the operation is repeated? Third, vary <em>ε</em>. The accuracy should fall steadily and reach 0 for an unlimited change. Fourth, vary the steps up to 100 or more, with several random starts and different step sizes, until the result no longer changes. Fifth, compare one step with many steps, and attacks from other networks with direct ones. If the weaker attack does better, the gradient is hidden. Sixth, use random search and attacks without gradients. Most important, ask for an adaptive attack: replace any part that is not smooth or that is random by a smooth stand-in or an average, and attack the scores before the final step. Report the lowest accuracy for each picture over all attacks, the clean accuracy, and the same tests for a network trained against PGD. Publish the code and weights. If a guarantee is claimed, give a certificate with its radius and the kind of change.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;How many backward passes does a plain gradient map need for one picture?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;64&quot;, &quot;0&quot;, &quot;1&quot;, &quot;50&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Backpropagation gives the slope for all input values in one pass.&quot;, &quot;w&quot;: [&quot;One pass gives the gradient of all 64 pixels at once.&quot;, &quot;A gradient cannot be found with a forward pass alone here.&quot;, &quot;&quot;, &quot;This is typical for integrated gradients with 50 steps.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;\&quot;Equalised odds\&quot; is met when which rates agree between the groups?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The share accepted and the profit&quot;, &quot;The true positive rate and the false positive rate&quot;, &quot;The base rate and the group size&quot;, &quot;The accuracy and the precision&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;It is stricter than equal opportunity, which asks only for equal true positive rates.&quot;, &quot;w&quot;: [&quot;This mixes demographic parity with money.&quot;, &quot;&quot;, &quot;These describe the data, not the decisions.&quot;, &quot;Neither is part of this definition.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does FGSM use to choose the direction of the change?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The difference between two pictures of other classes&quot;, &quot;The sign of the gradient of the loss for the weights&quot;, &quot;The size of the weights in the first layer only&quot;, &quot;The sign of the gradient of the loss for the input&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Every pixel moves by \u03b5 in the direction that raises the loss.&quot;, &quot;w&quot;: [&quot;No second picture is needed.&quot;, &quot;This gradient is for training, not for attacking.&quot;, &quot;The gradient passes through all layers.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In which year did the EU AI Act enter into force?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;2024&quot;, &quot;2016&quot;, &quot;2028&quot;, &quot;2026&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;It entered into force on 1 August 2024, and its parts apply step by step.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;No such act existed then.&quot;, &quot;This is the date for high-risk AI in regulated products.&quot;, &quot;In 2026 more parts started to apply, and an amendment entered into force.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does completeness say about integrated gradients?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;All attributions add up to the change of the output from the baseline&quot;, &quot;All classes together get the same total as the softmax output, 1&quot;, &quot;All pixels get a value that is different from 0 in every picture&quot;, &quot;All attributions are at least 0, so none can speak against a class&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The total equals F(x) \u2212 F(baseline), which gives a simple test of the calculation.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The method explains one score at a time.&quot;, &quot;A pixel equal to the baseline gets 0.&quot;, &quot;Negative values are possible and useful.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;F(x\u2081, x\u2082) = x\u2081 \u00b7 x\u2082 at (2, 3), this time with the baseline (0, 3). What are the integrated gradients?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;(0, 6)&quot;, &quot;(6, 0)&quot;, &quot;(3, 2)&quot;, &quot;(3, 3)&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;On the way x\u2082 stays 3, so the first gradient is always 3, and 2 \u00d7 3 = 6. The total equals F(2, 3) \u2212 F(0, 3) = 6.&quot;, &quot;w&quot;: [&quot;The second input equals its baseline, so it gets 0.&quot;, &quot;&quot;, &quot;This is the plain gradient at the point.&quot;, &quot;This is the result with the baseline (0, 0), where both inputs start at 0.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why did the shortcut network look better than the honest one on the marked test set?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The network with the mark had more layers and more weights&quot;, &quot;The mark removed the noise from the rest of the picture&quot;, &quot;The test pictures were part of the training set by mistake&quot;, &quot;The test pictures held the same mark as the training pictures&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;A test set from the same source shares its shortcuts, so it cannot reveal them.&quot;, &quot;w&quot;: [&quot;Both networks had the same design.&quot;, &quot;It changed only one pixel.&quot;, &quot;The two sets were separate.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Under \&quot;equal opportunity\&quot;, which pair of bars differs most between the groups?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The share accepted among all people&quot;, &quot;The share accepted among those who would repay&quot;, &quot;The share that repays among the accepted&quot;, &quot;The share accepted among those who would not&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The precision is 84% against 70%, a difference of 14 points.&quot;, &quot;w&quot;: [&quot;These bars are 58 and 50, a difference of 8 points.&quot;, &quot;This pair is equal by design: 70 and 70.&quot;, &quot;&quot;, &quot;These bars are 30 and 30.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A robust network was trained with \u03b5 = 0.1. What can you say about its behaviour at \u03b5 = 0.3?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It is at 0% there, because each defence ends at its limit&quot;, &quot;It is certified there, because it passed the training attack&quot;, &quot;Nothing is promised, and it must be measured&quot;, &quot;It has the same accuracy, since the training covers all sizes&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Defences usually lose their effect soon beyond the limit used in training.&quot;, &quot;w&quot;: [&quot;Some protection may remain beyond the limit.&quot;, &quot;Passing an attack is not a proof.&quot;, &quot;&quot;, &quot;The training saw changes only up to 0.1.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which fact would most weaken trust in a claimed defence?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;An unlimited change still leaves 60% accuracy&quot;, &quot;A change of zero leaves the clean accuracy&quot;, &quot;A larger \u03b5 lowers the accuracy step by step&quot;, &quot;A PGD attack is stronger than an FGSM attack&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;With unlimited change, any picture can become another one, so a working attack must reach 0%.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is how it should be.&quot;, &quot;This is the expected behaviour.&quot;, &quot;This is normal too.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;The base rate of group A is 0.6 and that of group B 0.3. TPR and precision are equal, and the precision is 0.75. How many times larger is the FPR of A?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;1 time&quot;, &quot;2 times&quot;, &quot;0.57 times&quot;, &quot;3.5 times&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;(0.6/0.4) / (0.3/0.7) = 1.5 / 0.4286 = 3.5. The other factors cancel.&quot;, &quot;w&quot;: [&quot;Equal FPRs would need equal base rates.&quot;, &quot;This is the ratio of the base rates, without 1 \u2212 \u03c0.&quot;, &quot;This is (1 \u2212 0.6)/(1 \u2212 0.3), only one part of the ratio.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The scores of a network are multiplied by 1,000. The accuracy under PGD jumps from 11% to 96%. What is the reason?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The boundaries between the classes move away from the pictures&quot;, &quot;The softmax saturates, so the gradient is 0 and the attack is blind&quot;, &quot;The network needs 1,000 times more steps to be attacked with PGD&quot;, &quot;The scores are larger, so a small change of a pixel matters less&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;An adaptive attack on the scores before the multiplication brings the accuracy back to 11%.&quot;, &quot;w&quot;: [&quot;The answers and boundaries stay exactly the same.&quot;, &quot;&quot;, &quot;More steps along a zero gradient do not help.&quot;, &quot;The change of the scores grows by the same factor.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A certificate of radius 0.5 in Euclidean length is given for a picture with 64 pixels. Which attack does it cover?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Four pixels are changed by 0.3&quot;, &quot;One pixel is changed by 0.9&quot;, &quot;Each pixel is changed by 0.05&quot;, &quot;Each pixel is changed by 0.1&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The length is \u221a64 \u00d7 0.05 = 0.4, which is below 0.5.&quot;, &quot;w&quot;: [&quot;The length is \u221a4 \u00d7 0.3 = 0.6, above 0.5.&quot;, &quot;The length is 0.9, above 0.5.&quot;, &quot;&quot;, &quot;The length is \u221a64 \u00d7 0.1 = 0.8, above 0.5.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Rank correlations between the maps of a trained and a random network are 0.0 with sign and 0.9 without sign. What does this teach?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;How a map is drawn can decide whether it passes the sanity check&quot;, &quot;The random network has secretly learned to recognise the pictures&quot;, &quot;The method passes the check, because one of the values is zero&quot;, &quot;The sign of an attribution is noise and should always be removed&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Without the sign, mostly the picture itself is left, because it is multiplied in.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Its weights were never trained.&quot;, &quot;It passes only when the sign is kept.&quot;, &quot;Here the sign carries the information about the weights.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A bank wants \&quot;the fair threshold\&quot; from its data team. What is the most professional answer?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Pick one threshold for all, since calibrated scores cannot be unfair&quot;, &quot;Show the effects of several definitions, and let those responsible choose&quot;, &quot;Refuse any answer, because the measures can never be calculated&quot;, &quot;Pick equal opportunity, because mathematics proves that it is the best&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The conflict is mathematical, but the choice between the measures is a matter of values and law.&quot;, &quot;w&quot;: [&quot;Calibration is one view of several.&quot;, &quot;&quot;, &quot;They are easy to calculate for known outcomes.&quot;, &quot;No theorem ranks the definitions.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S961</b> Sundararajan, Taly and Yan, "Axiomatic Attribution for Deep Networks", ICML 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1703.01365">Open the source</a></li><li><b>S962</b> Adebayo, Gilmer, Muelly, Goodfellow, Hardt and Kim, "Sanity Checks for Saliency Maps", NeurIPS 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1810.03292">Open the source</a></li><li><b>S963</b> Selvaraju and others, "Grad-CAM: Visual Explanations from Deep Networks via Gradient-based Localization", revised 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1610.02391">Open the source</a></li><li><b>S964</b> Kleinberg, Mullainathan and Raghavan, "Inherent Trade-Offs in the Fair Determination of Risk Scores", 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1609.05807">Open the source</a></li><li><b>S965</b> Hardt, Price and Srebro, "Equality of Opportunity in Supervised Learning", 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1610.02413">Open the source</a></li><li><b>S966</b> Obermeyer, Powers, Vogeli and Mullainathan, "Dissecting racial bias in an algorithm used to manage the health of populations", Science 366, 2019. <a target="_blank" rel="noopener" href="https://pubmed.ncbi.nlm.nih.gov/31649194/">Open the source</a></li><li><b>S967</b> Goodfellow, Shlens and Szegedy, "Explaining and Harnessing Adversarial Examples", ICLR 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1412.6572">Open the source</a></li><li><b>S968</b> Mądry, Makelov, Schmidt, Tsipras and Vladu, "Towards Deep Learning Models Resistant to Adversarial Attacks", 2017, revised 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1706.06083">Open the source</a></li><li><b>S969</b> Athalye, Carlini and Wagner, "Obfuscated Gradients Give a False Sense of Security", ICML 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1802.00420">Open the source</a></li><li><b>S970</b> Cohen, Rosenfeld and Kolter, "Certified Adversarial Robustness via Randomized Smoothing", ICML 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1902.02918">Open the source</a></li><li><b>S971</b> Mitchell and others, "Model Cards for Model Reporting", FAT* 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1810.03993">Open the source</a></li><li><b>S972</b> European Commission, "AI Act" (Regulation (EU) 2024/1689), page last updated 27 November 2026. <a target="_blank" rel="noopener" href="https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai">Open the source</a></li><li><b>S973</b> European Commission, "AI Omnibus enters into force", 27 July 2026. <a target="_blank" rel="noopener" href="https://digital-strategy.ec.europa.eu/en/news/ai-omnibus-enters-force">Open the source</a></li><li><b>S974</b> PyTorch 2.16, documentation text of torch.autograd.grad (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.autograd.grad.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

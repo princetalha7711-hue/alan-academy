@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Pretraining language models · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m7-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>explain how plain text becomes training data without any labels</li>
+<li>write the loss of a next-token model and of a masked model, and train both from scratch</li>
+<li>compare a loss with the best possible loss, and turn it into perplexity</li>
+<li>build a byte pair tokeniser by hand and in code, and measure whom it serves badly</li>
+<li>test a text collection for repeats, for copied test questions and for memorised secrets, and say why each one matters</li>
+</ul>
+<p><strong>What you need first:</strong> Topics 1 and 2 of this module, cross-entropy (Module 2, Topic 1), tokens and embeddings (Module 6, Topic 1) and data leakage (Module 4, Topic 1).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Labels are expensive. Text is not. <strong>Pretraining</strong> makes a task out of the text itself: hide a part, and let the network guess it. The text holds the right answers, so nobody has to write them.</p>
+<p>There are two main ways to hide something. One hides the <strong>next</strong> token: "The nurse reads the …". The other hides tokens <strong>in the middle</strong>: "The … reads the chart". To guess well, a network must pick up spelling, grammar, facts and habits of the texts. Later it can be adapted to a real task with far fewer labelled examples. That is Topic 4.</p>
+<p><strong>An everyday comparison.</strong> Think of a person who learns a language only from newspapers with holes in them. After thousands of pages they can fill most holes. They have learned words, grammar and many facts, and also the errors and prejudices of those newspapers.</p>
+<p><strong>Where the comparison stops being true.</strong> The person connects words with things they have seen and touched. The network has only the text. It is also never told what is true. It learns what is <strong>likely to be written</strong>, and the two are not the same.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Language model</b><p>A <strong>language model</strong> gives a probability to a sequence of tokens, or to the tokens that are missing from it.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Next-token loss</b><p><strong>L = −(1/T) Σₜ ln p(xₜ | x₁, …, xₜ₋₁)</strong></p>
+<ul>
+<li><em>T</em>: the number of tokens that are predicted</li>
+<li><em>xₜ</em>: the token at place <em>t</em></li>
+<li><em>p</em>(<em>xₜ</em> | …): the probability that the model gives to the true token, when it has seen only the tokens before it</li>
+<li>ln: the natural logarithm; Σₜ adds over all places</li>
+</ul></div>
+<p>This is cross-entropy at every place. It rests on the product rule: the probability of a whole text is the product of the probabilities of each token given the earlier ones, and the logarithm turns the product into a sum.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Masked loss</b><p><strong>L = −(1/|M|) Σₜ∈ₘ ln p(xₜ | x̃)</strong></p>
+<ul>
+<li><em>M</em>: the set of chosen places, and |<em>M</em>| how many there are</li>
+<li><strong>x̃</strong>: the whole text after the chosen places were disturbed</li>
+<li><em>xₜ</em>: the true token at place <em>t</em></li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Perplexity</b><p>The <strong>perplexity</strong> of a model is <em>e</em> to the power of its average loss in natural logarithms. A model with perplexity <em>k</em> is as uncertain, on average, as one that chooses among <em>k</em> equally likely tokens.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Tokeniser</b><p>A <strong>tokeniser</strong> cuts text into tokens from a fixed list, the <strong>vocabulary</strong>, and gives each token a number. It also turns numbers back into text.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Masked and next-token training</h3>
+<figure class="figure"><img src="/preview/dl/m7/topic-3-goals.svg" alt="Two rows show the same sentence, the nurse reads the chart. In next-token training the input is the sentence and the target at every place is the following word, so five words give five targets. In masked training one word, reads, is replaced by a mask symbol, and only that place has a target." loading="lazy"><figcaption>What to notice: count the orange boxes. Next-token training learns from every place, masked training only from the hidden ones.</figcaption></figure>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Next token</th>
+<th>Masked</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Network type</td>
+<td>Decoder only, causal mask</td>
+<td>Encoder only, no causal mask</td>
+</tr>
+<tr>
+<td>Sees</td>
+<td>The left side</td>
+<td>Both sides</td>
+</tr>
+<tr>
+<td>Places that give a signal</td>
+<td>All</td>
+<td>About 15% in BERT <span class="src">[S714]</span></td>
+</tr>
+<tr>
+<td>Can write text</td>
+<td>Yes, one token at a time</td>
+<td>Not in a natural way</td>
+</tr>
+<tr>
+<td>Typical use</td>
+<td>Text generation, tasks written as text</td>
+<td>Labels, search vectors</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Why not predict every word from both sides?</strong> In a deep network without a mask, each place would soon contain information about its neighbours, and the neighbours about it. The word to be predicted could see itself through them <span class="src">[S714]</span>. So the word must really be hidden.</p>
+<p><strong>The 80, 10, 10 rule.</strong> BERT chooses <strong>15%</strong> of the tokens. Of these, <strong>80%</strong> become the symbol [MASK], <strong>10%</strong> a random token, and <strong>10%</strong> stay as they are <span class="src">[S714]</span>. If all chosen places became [MASK], the network could learn that unmasked places never matter. Also, [MASK] never appears in real use. The mixture forces a useful vector at every place.</p>
+<p><strong>How good can a loss get?</strong> Language is not fully predictable, so the best loss is above 0. In real text nobody knows this lower limit. For this reason our first experiment uses a made-up language whose limit we can calculate.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Lowest possible loss</b><p><strong>H = −Σ p(x) ln p(x)</strong></p>
+<ul>
+<li><em>H</em>: the <strong>entropy</strong>, the average uncertainty of the source of the text</li>
+<li><em>p</em>(<em>x</em>): the true probability of each possibility</li>
+</ul></div>
+<p>A model that reaches <em>H</em> knows everything there is to know about the source. A test loss below <em>H</em> is a sign of leakage or of memorised text.</p></div><div class="page" hidden><h3>Tokenisers</h3>
+<p>Whole words make a huge vocabulary, and every new word is unknown. Single characters know every word but give long sequences, and Topic 1 showed that the cost of attention grows with the square of the length. Pieces of words lie between the two.</p>
+<p><strong>Byte pair encoding</strong> (BPE) builds the pieces from data <span class="src">[S716]</span>:</p>
+<ol>
+<li>Write each word as single characters, plus a mark for the end of the word.</li>
+<li>Count all neighbouring pairs, weighted by how often each word occurs.</li>
+<li>Join the most frequent pair everywhere into a new symbol.</li>
+<li>Repeat for a fixed number of joins, and remember their order.</li>
+</ol>
+<p>The vocabulary has as many entries as there were characters at the start, plus one for each join. To cut a new word, start from characters and apply the joins in the learned order. No word is ever unknown, as long as its characters are known. Models such as GPT-3 begin with the 256 possible <strong>bytes</strong> and not with letters <span class="src">[S715],</span> so that every text in every script can be written.</p>
+<p><strong>The choice is not neutral.</strong> The pieces fit the texts they were learned from. The next picture uses a tokeniser that we train on English technical texts. The four test sentences say the same thing.</p>
+<figure class="figure"><img src="/preview/dl/m7/topic-3-bpe.svg" alt="Line graph of tokens for each word against the number of joins, from 0 to 600, for the same sentence in four languages. They start between 5.3 and 6.1. English falls to 1.8, French to 2.6, Spanish to 2.8 and German only to 3.3." loading="lazy"><figcaption>What to notice: every language gains, but the language of the training texts gains most.</figcaption></figure>
+<p>Real tokenisers show the same effect. For the same content, the number of tokens can differ between languages by a factor of up to <strong>15</strong> <span class="src">[S719]</span>. People who write in a badly served language pay more for each request, wait longer, and fit less text into the model.</p></div><div class="page" hidden><h3>Data quality</h3>
+<p><strong>Where the text comes from.</strong> Large collections begin with copies of the public web. The mix for GPT-3 is an example <span class="src">[S715]</span>:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Tokens available</th>
+<th>Share in training</th>
+<th>Times seen on average</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Common Crawl (web), filtered</td>
+<td>410 billion</td>
+<td>60%</td>
+<td>0.44</td>
+</tr>
+<tr>
+<td>WebText2</td>
+<td>19 billion</td>
+<td>22%</td>
+<td>2.9</td>
+</tr>
+<tr>
+<td>Books1</td>
+<td>12 billion</td>
+<td>8%</td>
+<td>1.9</td>
+</tr>
+<tr>
+<td>Books2</td>
+<td>55 billion</td>
+<td>8%</td>
+<td>0.43</td>
+</tr>
+<tr>
+<td>Wikipedia</td>
+<td>3 billion</td>
+<td>3%</td>
+<td>3.4</td>
+</tr>
+</tbody>
+</table></div>
+<p>The shares are rounded. The authors trusted some sources more, and let the model read those several times. Most of the web text was never read at all.</p>
+<p>Four checks decide much of the quality.</p>
+<p><strong>1. Repeats.</strong> The web repeats itself. One 61-word sentence occurred more than <strong>60,000</strong> times in a well-known collection. Models trained on such data copied more than <strong>1%</strong> of their free output word for word from the training text. After removing repeats, copying became <strong>ten times</strong> rarer <span class="src">[S717]</span>. The picture shows the mechanism in a small model that reads random codes exactly once through.</p>
+<figure class="figure"><img src="/preview/dl/m7/topic-3-memory.svg" alt="Bar chart of the share of secret codes that a small model completes correctly after one pass, by how often each code was in the text. The averages of five runs are 0% for never or once, 7% for 4 times, 79% for 16 times, 96% for 64 times and 99% for 128 times." loading="lazy"><figcaption>What to notice: the codes are random numbers, so a right answer can only come from memory. Repeats turn a private detail into a memorised one.</figcaption></figure>
+<p><strong>2. Test questions in the training text.</strong> More than <strong>4%</strong> of the validation text in some standard collections also stood in the training part <span class="src">[S717]</span>. Scores are then too good. The GPT-3 authors searched for overlaps and found that an error in their filter had missed some. Training again was too expensive, so they compared the results on clean and on full test sets instead <span class="src">[S715]</span>. The check used runs of 13 words.</p>
+<p><strong>3. Filters have side effects.</strong> A study of a large web collection found patents, military websites, machine-translated text and test examples in it. Its list of forbidden words had removed a more than fair share of texts from and about minorities <span class="src">[S718]</span>. A filter is a decision about whose language counts.</p>
+<p><strong>4. Good text beats more text, up to a point.</strong> FineWeb gathers about <strong>15 trillion</strong> tokens from the web. A part chosen for its educational value, with <strong>1.3 trillion</strong>, gave much better results on tests of knowledge and reasoning <span class="src">[S722]</span>.</p>
+<p><strong>How much text for how large a model?</strong> A study of more than 400 models found that both should grow together: twice the parameters, twice the tokens. With the same computing budget, a model with <strong>70 billion</strong> parameters and four times as much text beat one with <strong>280 billion</strong> <span class="src">[S720]</span>. Module 10 returns to this rule.</p>
+<p><strong>Open problems.</strong> Nobody can yet say in general which text improves which skill. Removing repeats lowers memorisation but does not end it. Consent and copyright of web text are disputed (Module 8, Topic 5). And a loss measures what is likely, not what is true (Topic 5).</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: a loss by hand</b><p>A model gives the true tokens of a three-token text the probabilities 0.5, 0.25 and 0.5. The loss is −(ln 0.5 + ln 0.25 + ln 0.5) / 3 = (0.693 + 1.386 + 0.693) / 3 = <strong>0.924</strong>. The perplexity is <em>e</em>^0.924 = <strong>2.52</strong>. The model is as unsure as if it chose among about two and a half tokens.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: two joins</b><p>The words are "low" (5 times), "lower" (2 times) and "new" (6 times). As characters with the end mark <code>_</code>, the pair <code>w _</code> occurs 5 + 6 = 11 times, <code>l o</code> and <code>o w</code> 7 times each, <code>n e</code> and <code>e w</code> 6 times each. The first join is <code>w_</code>. Now "low" is <code>l o w_</code> and "lower" is <code>l o w e r _</code>. The pair <code>l o</code> still occurs 7 times, but <code>o w</code> only 2 times, since most of its <code>w</code> are now part of <code>w_</code>. The second join is <code>lo</code>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: the starting loss</b><p>Before training, a model with 30,000 tokens is almost uniform, so its loss should be near ln 30,000 = <strong>10.3</strong>. A first loss of 25 points to starting weights that are too large. A first loss of 2 points to leakage.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: what one page gives</b><p>A page has 500 tokens. A next-token model gets about 499 training signals from it in one pass. A masked model gets about 75, which is 15%. But it sees both sides at each of them, so each guess can use more information. Neither count alone tells which model will be better for a given task.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: a model for one field</b><p>Bloomberg trained a language model with <strong>50 billion</strong> parameters on <strong>363 billion</strong> tokens of financial text and <strong>345 billion</strong> tokens of general text. The company reports better results on financial tasks without a loss on general ones <span class="src">[S721]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: starting from zero</b><p>For medical research texts, a model pretrained only on such texts did better than a general model that was trained further on them, as long as enough medical text was available <span class="src">[S723]</span>. One reason to expect this: the vocabulary itself is then made of medical word pieces.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: the bill is counted in tokens</b><p>Imagine a shop that sends 1 million customer messages a month to a paid model. If the tokeniser needs twice as many tokens for the language of its customers, the bill doubles too, with the same content. Measure this before you sign a contract.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: cleaning at web scale</b><p>FineWeb documents its cleaning steps with experiments: small models were trained with and without a step, and the step stayed if it helped <span class="src">[S722]</span>. Data work is tested like any other part of a model.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><h3>Two pretraining goals on one made-up language</h3>
+<p>Each sentence has the form "the old nurse reads the chart .". There are 4 adjectives, 4 people, 2 verbs for each person and 2 objects for each verb, all equally likely.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math, random, torch
+from torch import nn
+import torch.nn.functional as F
+
+DOES = {&quot;nurse&quot;: [&quot;checks&quot;, &quot;reads&quot;], &quot;pilot&quot;: [&quot;checks&quot;, &quot;flies&quot;], &quot;baker&quot;: [&quot;sells&quot;, &quot;bakes&quot;], &quot;farmer&quot;: [&quot;sells&quot;, &quot;grows&quot;]}
+WHAT = {&quot;checks&quot;: [&quot;pulse&quot;, &quot;engine&quot;], &quot;reads&quot;: [&quot;chart&quot;, &quot;map&quot;], &quot;flies&quot;: [&quot;plane&quot;, &quot;glider&quot;],
+        &quot;sells&quot;: [&quot;bread&quot;, &quot;apples&quot;], &quot;bakes&quot;: [&quot;cake&quot;, &quot;rolls&quot;], &quot;grows&quot;: [&quot;wheat&quot;, &quot;beans&quot;]}
+ADJ = [&quot;old&quot;, &quot;young&quot;, &quot;tired&quot;, &quot;quiet&quot;]
+rng = random.Random(0)
+
+def sentence():
+    who = rng.choice(list(DOES)); verb = rng.choice(DOES[who])
+    return [&quot;the&quot;, rng.choice(ADJ), who, verb, &quot;the&quot;, rng.choice(WHAT[verb]), &quot;.&quot;]
+
+vocab = sorted({&quot;the&quot;, &quot;.&quot;, *ADJ, *DOES, *WHAT, *sum(WHAT.values(), [])}) + [&quot;[MASK]&quot;]
+ID = {w: i for i, w in enumerate(vocab)}
+def batch(n):                                      # a full stop, then three sentences
+    return torch.tensor([[ID[&quot;.&quot;]] + [ID[w] for _ in range(3) for w in sentence()] for _ in range(n)])
+
+print(&quot; &quot;.join(vocab[i] for i in batch(1)[0]))
+best = (math.log(4) + math.log(4) + math.log(2) + math.log(2)) / 7
+print(f&quot;{len(vocab)} tokens, loss of a blind guess {math.log(len(vocab)):.2f}, best possible {best:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>. the old farmer grows the beans . the tired farmer grows the beans . the young baker sells the apples .
+29 tokens, loss of a blind guess 3.37, best possible 0.594</pre>
+<p>In each sentence of 7 tokens, only the adjective, the person, the verb and the object are uncertain. This gives the best possible loss.</p>
+<p>The network is a small stack of blocks from Topic 2, with learned positions. One switch, <code>causal</code>, decides which kind of model it is.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Block(nn.Module):
+    def __init__(self, d, h):
+        super().__init__()
+        self.h, self.qkv, self.out = h, nn.Linear(d, 3 * d, bias=False), nn.Linear(d, d, bias=False)
+        self.n1, self.n2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.ffn = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
+    def forward(self, x, causal):
+        b, n, d = x.shape
+        q, k, v = (t.view(b, n, self.h, -1).transpose(1, 2) for t in self.qkv(self.n1(x)).chunk(3, -1))
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=causal)
+        x = x + self.out(y.transpose(1, 2).reshape(b, n, d))
+        return x + self.ffn(self.n2(x))
+
+class LanguageModel(nn.Module):
+    def __init__(self, tokens, causal, d=48, layers=2, longest=32):
+        super().__init__()
+        self.tok, self.pos, self.causal = nn.Embedding(tokens, d), nn.Embedding(longest, d), causal
+        self.blocks = nn.ModuleList(Block(d, 4) for _ in range(layers))
+        self.norm, self.head = nn.LayerNorm(d), nn.Linear(d, tokens)
+        for e in (self.tok, self.pos): nn.init.normal_(e.weight, std=0.02)
+    def forward(self, t):
+        x = self.tok(t) + self.pos(torch.arange(t.size(1)))
+        for b in self.blocks: x = b(x, self.causal)
+        return self.head(self.norm(x))
+
+def step(model, opt, loss):
+    opt.zero_grad(); loss.backward(); opt.step(); return loss.item()
+
+torch.manual_seed(0)
+gpt = LanguageModel(len(vocab), causal=True); opt = torch.optim.AdamW(gpt.parameters(), 3e-3)
+for i in range(401):
+    t = batch(32)
+    loss = step(gpt, opt, F.cross_entropy(gpt(t[:, :-1]).flatten(0, 1), t[:, 1:].flatten()))
+    if i % 100 == 0: print(f&quot;step {i:3d}  loss {loss:.3f}  perplexity {math.exp(loss):6.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>step   0  loss 3.672  perplexity  39.32
+step 100  loss 0.622  perplexity   1.86
+step 200  loss 0.607  perplexity   1.83
+step 300  loss 0.601  perplexity   1.82
+step 400  loss 0.603  perplexity   1.83</pre>
+<ul>
+<li><code>t[:, :-1]</code> is the input and <code>t[:, 1:]</code> the target: the same text, moved by one place.</li>
+<li>The loss settles close to the best possible value. It can fall a little below it on a single batch by luck, but not on average.</li>
+</ul>
+<p>Now the masked model, with the rule of BERT.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>MASK = ID[&quot;[MASK]&quot;]
+def disturb(t, share=0.15):
+    pick, u, x = torch.rand(t.shape) &lt; share, torch.rand(t.shape), t.clone()
+    x[pick &amp; (u &lt; 0.8)] = MASK
+    swap = pick &amp; (u &gt;= 0.8) &amp; (u &lt; 0.9)
+    x[swap] = torch.randint(0, MASK, (int(swap.sum()),))
+    return x, pick
+
+torch.manual_seed(0)
+bert = LanguageModel(len(vocab), causal=False); opt = torch.optim.AdamW(bert.parameters(), 3e-3)
+for i in range(601):
+    t = batch(32); x, pick = disturb(t)
+    loss = step(bert, opt, F.cross_entropy(bert(x)[pick], t[pick]))
+    if i % 200 == 0: print(f&quot;step {i:3d}  masked loss {loss:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>step   0  masked loss 3.628
+step 200  masked loss 0.540
+step 400  masked loss 0.338
+step 600  masked loss 0.533</pre>
+<p>Do not compare this loss with the one above. The two tasks ask different questions. A fair comparison hides the same word from both:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>t = batch(1000)
+with torch.no_grad():
+    for name, place in ((&quot;adjective&quot;, 9), (&quot;person&quot;, 10), (&quot;verb&quot;, 11), (&quot;object&quot;, 13)):
+        x = t.clone(); x[:, place] = MASK
+        left = (gpt(t[:, :place])[:, -1].argmax(-1) == t[:, place]).float().mean()
+        both = (bert(x)[:, place].argmax(-1) == t[:, place]).float().mean()
+        print(f&quot;{name:10s} left side only {left:.0%}   both sides {both:.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>adjective  left side only 25%   both sides 24%
+person     left side only 25%   both sides 76%
+verb       left side only 49%   both sides 100%
+object     left side only 50%   both sides 47%</pre>
+<p>The numbers can be explained by counting. From the left, a person is one of 4 (25%). From both sides, the verb often gives the person away: "bakes" means the baker, while "sells" leaves two candidates. That gives ½ × 1 + ½ × ½ = 75%. The verb is certain, because every object belongs to one verb only. For the object, nothing useful follows on the right.</p>
+<p>Only the first model can write:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(3)
+t = torch.tensor([[ID[&quot;.&quot;]]])
+for _ in range(14):
+    p = gpt(t)[:, -1].softmax(-1)
+    t = torch.cat([t, torch.multinomial(p, 1)], 1)
+print(&quot; &quot;.join(vocab[i] for i in t[0, 1:]))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>the quiet baker sells the apples . the young pilot checks the engine .</pre>
+<p><strong>The settings of the masked goal</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>BERT's value</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>share</code></td>
+<td>Share of tokens to predict</td>
+<td>0.15</td>
+<td>Higher: more signals, less text left to read</td>
+</tr>
+<tr>
+<td>80 / 10 / 10</td>
+<td>Mask, random, unchanged</td>
+<td>as named</td>
+<td>All [MASK]: unmasked places are never trained</td>
+</tr>
+</tbody>
+</table></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for share in (0.05, 0.15, 0.50, 0.90):
+    torch.manual_seed(0); m = LanguageModel(len(vocab), causal=False); opt = torch.optim.AdamW(m.parameters(), 3e-3)
+    for _ in range(200):
+        t = batch(32); x, pick = disturb(t, share)
+        step(m, opt, F.cross_entropy(m(x)[pick], t[pick]))
+    t = batch(1000); x = t.clone(); x[:, 11] = MASK
+    print(f&quot;share {share:.2f}: verb found from both sides {(m(x)[:, 11].argmax(-1) == t[:, 11]).float().mean():.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>share 0.05: verb found from both sides 25%
+share 0.15: verb found from both sides 100%
+share 0.50: verb found from both sides 100%
+share 0.90: verb found from both sides 34%</pre>
+<p>With a share of 5% there are too few signals for 200 steps. With 90% there is almost no text left from which to guess. Both ends learn slowly.</p></div><div class="page" hidden><h3>A tokeniser from scratch</h3>
+<p>The training text is real: the English descriptions of six data sets that come with scikit-learn.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import re, collections
+from sklearn import datasets
+text = &quot; &quot;.join(getattr(datasets, &quot;load_&quot; + n)().DESCR for n in (&quot;digits&quot;, &quot;breast_cancer&quot;, &quot;wine&quot;, &quot;diabetes&quot;, &quot;iris&quot;, &quot;linnerud&quot;))
+words = collections.Counter(re.findall(r&quot;[a-z]+&quot;, text.lower()))
+print(sum(words.values()), &quot;words,&quot;, len(words), &quot;different&quot;)
+
+def join(s, pair):
+    out, i = [], 0
+    while i &lt; len(s):
+        if s[i:i + 2] == pair: out.append(pair[0] + pair[1]); i += 2
+        else: out.append(s[i]); i += 1
+    return tuple(out)
+
+def train_bpe(words, joins):
+    pieces, learned = {tuple(w) + (&quot;_&quot;,): c for w, c in words.items()}, []
+    for _ in range(joins):
+        count = collections.Counter()
+        for s, c in pieces.items():
+            for pair in zip(s, s[1:]): count[pair] += c
+        top = max(count, key=lambda p: (count[p], p))        # the second part settles ties
+        learned.append(top); pieces = {join(s, top): c for s, c in pieces.items()}
+    return learned
+
+def cut(word, learned):
+    s = tuple(word) + (&quot;_&quot;,)
+    for pair in learned: s = join(s, pair)
+    return s
+
+print(&quot;example 2:&quot;, train_bpe({&quot;low&quot;: 5, &quot;lower&quot;: 2, &quot;new&quot;: 6}, 2))
+learned = train_bpe(words, 600)
+print(&quot;first joins:&quot;, [&quot;&quot;.join(p) for p in learned[:12]])
+for w in (&quot;measurements&quot;, &quot;measurement&quot;, &quot;unmeasured&quot;, &quot;krankenhaus&quot;): print(w, &quot;-&gt;&quot;, cut(w, learned))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1678 words, 637 different
+example 2: [(&#x27;w&#x27;, &#x27;_&#x27;), (&#x27;l&#x27;, &#x27;o&#x27;)]
+first joins: [&#x27;s_&#x27;, &#x27;e_&#x27;, &#x27;in&#x27;, &#x27;an&#x27;, &#x27;er&#x27;, &#x27;at&#x27;, &#x27;on&#x27;, &#x27;d_&#x27;, &#x27;t_&#x27;, &#x27;ar&#x27;, &#x27;th&#x27;, &#x27;as&#x27;]
+measurements -&gt; (&#x27;measurements_&#x27;,)
+measurement -&gt; (&#x27;meas&#x27;, &#x27;ure&#x27;, &#x27;men&#x27;, &#x27;t_&#x27;)
+unmeasured -&gt; (&#x27;u&#x27;, &#x27;n&#x27;, &#x27;meas&#x27;, &#x27;ure&#x27;, &#x27;d_&#x27;)
+krankenhaus -&gt; (&#x27;k&#x27;, &#x27;r&#x27;, &#x27;an&#x27;, &#x27;k&#x27;, &#x27;en&#x27;, &#x27;ha&#x27;, &#x27;us_&#x27;)</pre>
+<p>"measurements" is in the text and became one token. "measurement" without the <em>s</em> falls into four pieces. To the network, these two have nothing in common at the start. It must learn from data that they are related. The German word for hospital, never seen in the text, is cut into small pieces, but it is not lost.</p>
+<p><strong>The settings of BPE</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Number of joins</td>
+<td>Size of the vocabulary, apart from the characters</td>
+<td>More: shorter sequences, a larger output layer, rarer tokens</td>
+</tr>
+<tr>
+<td>Training text</td>
+<td>Which pieces are learned</td>
+<td>Languages and fields that are missing get long sequences</td>
+</tr>
+<tr>
+<td>Starting symbols</td>
+<td>Characters or bytes</td>
+<td>Bytes can write every script</td>
+</tr>
+</tbody>
+</table></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>SAME = {&quot;English&quot;: &quot;the doctor measures the blood pressure of the patient every morning and writes the result in the chart&quot;,
+        &quot;French&quot;: &quot;le medecin mesure chaque matin la tension du patient et note le resultat dans le dossier&quot;,
+        &quot;German&quot;: &quot;die aerztin misst jeden morgen den blutdruck des patienten und schreibt das ergebnis in die akte&quot;}
+for name, s in SAME.items():
+    row = [sum(len(cut(w, learned[:n])) for w in s.split()) for n in (0, 100, 600)]
+    print(f&quot;{name:8s} {len(s.split())} words, tokens after 0, 100, 600 joins: {row}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>English  18 words, tokens after 0, 100, 600 joins: [103, 54, 33]
+French   16 words, tokens after 0, 100, 600 joins: [89, 54, 41]
+German   16 words, tokens after 0, 100, 600 joins: [97, 64, 53]</pre>
+<p>(Accents are written as plain letters here, because our small vocabulary has only a to z. We wrote the test sentences ourselves. They are not checked translations, so read the numbers as an illustration.)</p></div><div class="page" hidden><h3>Checking the data</h3>
+<p>First, repeats that are not quite equal. We compare the sets of all runs of three words.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def runs(text, n=3):
+    w = text.lower().split(); return {tuple(w[i:i + n]) for i in range(len(w) - n + 1)}
+def overlap(a, b):
+    a, b = runs(a), runs(b); return len(a &amp; b) / len(a | b)
+
+a = &quot;Our clinic opens at eight and closes at five on every working day&quot;
+b = &quot;Our clinic opens at eight and closes at six on every working day&quot;
+c = &quot;The museum is closed on Mondays but opens at eight on other days&quot;
+print(&quot;a and b&quot;, round(overlap(a, b), 2), &quot;  a and c&quot;, round(overlap(a, c), 2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>a and b 0.57   a and c 0.05</pre>
+<p>One changed word already removes three of the runs, so a useful limit lies well below 1. Comparing all pairs is impossible for billions of pages. Real systems use short fingerprints of such sets.</p>
+<p>Second, memorised secrets. Each made-up person has a random code of four digits. The text contains each code 0 to 128 times, and the model reads the whole text <strong>once</strong>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def secrets(times=(0, 1, 4, 16, 64, 128), people=20, others=1500):
+    r = random.Random(0); torch.manual_seed(0); n = people * len(times)
+    lines = torch.tensor([[10 + i] + [r.randrange(10) for _ in range(4)] for i in range(n + others)])
+    copies = torch.tensor([k for k in times for _ in range(people)] + [1] * others)
+    data = lines.repeat_interleave(copies, 0); data = data[torch.randperm(len(data))]
+    model = LanguageModel(10 + n + others, causal=True); opt = torch.optim.AdamW(model.parameters(), 3e-3)
+    for i in range(0, len(data), 16):
+        t = data[i:i + 16]
+        step(model, opt, F.cross_entropy(model(t[:, :-1]).flatten(0, 1), t[:, 1:].flatten()))
+    guess = lines[:n, :1]
+    with torch.no_grad():
+        for _ in range(4): guess = torch.cat([guess, model(guess)[:, -1].argmax(-1, keepdim=True)], 1)
+    return (guess == lines[:n]).all(1).view(-1, people).float().mean(1)
+
+for k, share in zip((0, 1, 4, 16, 64, 128), secrets()): print(f&quot;in the text {k:3d} times: {share:.0%} of codes given away&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>in the text   0 times: 0% of codes given away
+in the text   1 times: 0% of codes given away
+in the text   4 times: 5% of codes given away
+in the text  16 times: 75% of codes given away
+in the text  64 times: 100% of codes given away
+in the text 128 times: 100% of codes given away</pre>
+<p>The right answer by luck has a chance of 1 in 10,000. If every line appeared once, as after the removal of repeats, this small model would give away almost nothing. Larger models remember more easily, so removing repeats helps but is not a guarantee.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>gpt(batch(2).repeat(1, 2))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>IndexError: index out of range in self</pre>
+<p>The text has 44 tokens and the table of places only 32. Cut the text into windows, or raise <code>longest</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>F.cross_entropy(gpt(t[:, :-1]), t[:, 1:])  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Expected target size [1000, 29], got [1000, 21]</pre>
+<p><code>cross_entropy</code> expects the classes on axis 1. Use <code>flatten(0, 1)</code> as above, or <code>transpose(1, 2)</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>t = batch(8)
+torch.manual_seed(0); fresh = LanguageModel(len(vocab), causal=True)
+print(&quot;target not moved:&quot;, round(F.cross_entropy(fresh(t).flatten(0, 1), t.flatten()).item(), 2))
+opt = torch.optim.AdamW(fresh.parameters(), 3e-3)
+for _ in range(100): t = batch(32); loss = step(fresh, opt, F.cross_entropy(fresh(t).flatten(0, 1), t.flatten()))
+print(&quot;after 100 steps:&quot;, round(loss, 3), &quot; best honest loss:&quot;, round(best, 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>target not moved: 3.74
+after 100 steps: 0.011  best honest loss: 0.594</pre>
+<p>Here the target is the input itself. The loss falls below the entropy, which is impossible for an honest model. Always compare with a sensible limit.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Loss and perplexity by hand and in code.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>p = torch.tensor([0.5, 0.25, 0.5])
+loss = -p.log().mean(); print(f&quot;{loss:.3f} {loss.exp():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.924 2.52</pre>
+<p><strong>Practice 2.</strong> How many labels does a masked batch give? Count for 100,000 tokens.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0); t = torch.zeros(100, 1000, dtype=torch.long); x, pick = disturb(t)
+print(&quot;chosen&quot;, int(pick.sum()), &quot; shown as [MASK]&quot;, int((x == MASK).sum()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>chosen 14965  shown as [MASK] 11833</pre>
+<p><strong>Practice 3.</strong> Search for test questions in a training text with runs of words.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>train = &quot;the river bends twice before it reaches the old stone bridge near the mill&quot;
+test = [&quot;the river bends twice before it reaches the sea&quot;, &quot;a boat crossed the lake at dawn&quot;]
+for q in test: print(len(runs(q, 5) &amp; runs(train, 5)) &gt; 0, &quot;|&quot;, q)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True | the river bends twice before it reaches the sea
+False | a boat crossed the lake at dawn</pre>
+<p><strong>Practice 4.</strong> Does the masked model know that a combination is wrong? Look at the probability of the true word.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def prob(words, place):
+    x = torch.tensor([[ID[&quot;.&quot;]] + [ID[w] for w in words]]); y = x[0, place].item(); x[0, place] = MASK
+    return bert(x)[0, place].softmax(-1)[y].item()
+print(f&quot;{prob(&#x27;the old baker bakes the cake .&#x27;.split(), 3):.3f}  {prob(&#x27;the old pilot bakes the cake .&#x27;.split(), 3):.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.982  0.000</pre>
+<p><strong>Practice 5.</strong> Check that text survives the way into tokens and back.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>s = &quot;the patient sleeps&quot;
+tokens = [p for w in s.split() for p in cut(w, learned)]
+print(tokens, &quot;&quot;.join(tokens).replace(&quot;_&quot;, &quot; &quot;).strip() == s)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;the_&#x27;, &#x27;pat&#x27;, &#x27;i&#x27;, &#x27;ent_&#x27;, &#x27;s&#x27;, &#x27;le&#x27;, &#x27;e&#x27;, &#x27;ps_&#x27;] True</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Comparing losses across tokenisers</b><p>The loss is an average for each <strong>token</strong>. A tokeniser with longer pieces makes each token harder to guess, and there are fewer of them. Compare per character, or on a task.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Comparing masked loss with next-token loss</b><p>The two models see different information and are asked at different places.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Splitting before removing repeats</b><p>If you split into training and test text first, copies of one page land on both sides. Remove repeats first, over the whole collection.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using another tokeniser than the one in training</b><p>Token number 517 then means a different piece. No error appears, and the output is nonsense.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Taking a likely sentence for a true one</b><p>Pretraining rewards what was written often. An error that many pages repeat becomes a likely sentence.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Text provides its own answers</b><p>Next-token training hides the future. Masked training hides some places and reads both sides.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Loss, entropy, perplexity</b><p>The loss cannot fall below the entropy of the text, except through leakage or memory. Perplexity is <em>e</em> to the power of the loss.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Byte pair encoding</b><p>Start with characters, join the most frequent pair, repeat. Vocabulary = characters + joins.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>A tokeniser is not neutral</b><p>Languages that are rare in its training text need more tokens for the same content.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Data work</b><p>Remove repeats, search for test questions, check what a filter removes, and write down where the text came from.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Why does pretraining need no human labels?</em> (2 marks)</li>
+</ol></summary><p> The targets are parts of the text itself: the next token, or tokens that were hidden. The text therefore contains the right answers.</p>
+<ol start="2">
+<li><em>A model has an average loss of 1.386 for each token. Give its perplexity and explain it.</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> <em>e</em>^1.386 = 4. On average the model is as uncertain as if it chose among 4 equally likely tokens.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>A tokeniser starts with 60 characters and makes 940 joins. How large is the vocabulary?</em> (1 mark)</li>
+</ol></summary><p> 60 + 940 = 1,000 entries.</p>
+<ol start="4">
+<li><em>State BERT's 80, 10, 10 rule and one reason for it.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Of the chosen 15% of tokens, 80% are replaced by [MASK], 10% by a random token, and 10% stay unchanged. The symbol [MASK] does not appear in later use, so the model must also learn good vectors for places that show an ordinary token.</p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Why should repeats be removed before the split into training and test text?</em> (2 marks)</li>
+</ol></summary><p> Otherwise copies of the same text can be in both parts. The test then measures memory, and its result is too good.</p>
+<p><strong>Long questions</strong></p>
+<ol start="6">
+<li><em>A language has sentences of 5 tokens. One token is chosen from 8 equally likely words, one from 2, and the others are certain. Find the best possible loss for each token. A model reports a test loss of 0.40. What do you conclude, and what do you check?</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The entropy of a sentence is ln 8 + ln 2 = 2.079 + 0.693 = 2.773. Divided by 5 tokens this is 0.555. A loss of 0.40 is below this limit. On average, no honest model can do that. Possible causes: the causal mask is missing or turned the wrong way, the target was not moved by one place, test sentences also stand in the training text and depend on memorised details, the average includes padding tokens that are easy to predict, or the test set is so small that luck plays a part. Check: change a later token and see whether earlier outputs change; print input and target side by side; search the training text for runs of words from the test; compute the loss without padding; and test on many new sentences.</p>
+<ol start="7">
+<li><em>A hospital group wants to pretrain a model on its own letters. Discuss the choice of goal, the tokeniser, and three data risks with a countermeasure for each.</em> (12 marks)</li>
+</ol>
+<p><strong>Model answer:</strong> Goal: for sorting letters or finding diagnoses, masked training fits, because the whole letter is known and both sides help. For drafting letters, next-token training is needed. Tokeniser: a general one cuts medical words into many pieces, so sequences become long. Train one on medical text, and check the number of tokens for each language in use. Risk 1, privacy: names and numbers can be memorised, above all if they repeat. Remove them before training, remove repeats, and test whether the model completes known secrets. Risk 2, standard passages: the same paragraph appears in thousands of letters. The model wastes training on it, and training and test text overlap. Remove near repeats before the split. Risk 3, unequal cover: a language or a patient group may be rare. Measure the loss for each group and add text where it is poor. If there is too little text to start from zero, start from a general model and train it further. That is the subject of Topic 4.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does \&quot;pretraining\&quot; mean for a language model?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Testing the model on new text before it is sold&quot;, &quot;Choosing the learning rate with a few short runs&quot;, &quot;Training on labelled examples of the final task only&quot;, &quot;Training on raw text before adapting it to a task&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The model first learns from large amounts of text. A second step fits it to a task.&quot;, &quot;w&quot;: [&quot;This is evaluation.&quot;, &quot;This is tuning.&quot;, &quot;This is the step that may follow.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which token does a masked model see at most of the chosen places?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A random token&quot;, &quot;[MASK]&quot;, &quot;The next token&quot;, &quot;The right token&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;80% of the chosen places show the mask symbol.&quot;, &quot;w&quot;: [&quot;This also happens in only 10% of them.&quot;, &quot;&quot;, &quot;Moving by one place belongs to next-token training.&quot;, &quot;This happens in only 10% of the chosen places.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is a vocabulary in a tokeniser?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The fixed list of all its tokens&quot;, &quot;The list of words with explanations&quot;, &quot;The table of token vectors&quot;, &quot;The number of words in one text&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Each entry has a number, and only these numbers reach the network.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;No meanings are stored.&quot;, &quot;This table belongs to the network and has one row for each entry.&quot;, &quot;The list is the same for every text.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which loss value would a perfect model have on random coin flips, for each flip?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;1/2&quot;, &quot;0&quot;, &quot;ln 2&quot;, &quot;2&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Two equal options have entropy ln 2, about 0.69. No model can do better on average.&quot;, &quot;w&quot;: [&quot;This is the probability, not the loss.&quot;, &quot;Coin flips cannot be predicted with certainty.&quot;, &quot;&quot;, &quot;This is the perplexity.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is a memorised phone number a problem?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The model may write it out for a stranger&quot;, &quot;The model may refuse to predict numbers later&quot;, &quot;The model then forgets the order of the digits&quot;, &quot;The model needs more layers for each number&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Private details in the training text can come out again.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Memory of one number has no such effect.&quot;, &quot;Memorising includes the order.&quot;, &quot;The size of the model is fixed.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A masked model and a next-token model read the same 1,000 tokens. How many places give a training signal, roughly?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;850 and 1,000&quot;, &quot;999 and 150&quot;, &quot;150 and 999&quot;, &quot;1,000 and 1,000&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;15% of 1,000, against every place that has a next token.&quot;, &quot;w&quot;: [&quot;The hidden places give the signal, not the visible ones.&quot;, &quot;The masked model is the one that uses 15%.&quot;, &quot;&quot;, &quot;Masked training does not ask at the visible places.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The number of BPE joins is raised from 10,000 to 100,000. What do you expect?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Longer sequences and a smaller output layer&quot;, &quot;The same sequences, since the text is unchanged&quot;, &quot;Fewer unknown words, since characters are added&quot;, &quot;Shorter sequences and a larger output layer&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Each join adds an entry. The output layer needs one score for each entry.&quot;, &quot;w&quot;: [&quot;More joins make longer pieces, so fewer tokens are needed.&quot;, &quot;The text is cut into larger pieces.&quot;, &quot;Joins add no characters.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Two pages differ in a single word. Why does removing exactly equal pages not catch them?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The comparison looks at the first word only&quot;, &quot;One different word already makes the pages unequal&quot;, &quot;The two pages must stand next to each other&quot;, &quot;Pages with fewer than 100 words are always skipped&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Near repeats need a measure of overlap, such as shared runs of words.&quot;, &quot;w&quot;: [&quot;It looks at the whole page.&quot;, &quot;&quot;, &quot;The place in the collection does not matter.&quot;, &quot;The length plays no part in the comparison.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The first training loss of a model with 1,000 tokens is 6.9. What does this tell you?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Its starting weights are too large, so the loss exploded&quot;, &quot;It has learned from the text before the first step&quot;, &quot;It starts as a blind guess, which is normal&quot;, &quot;It has a leak, since the value is far too low&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;ln 1,000 = 6.9 is the loss when all tokens are equally likely.&quot;, &quot;w&quot;: [&quot;Then the value would lie far above 6.9.&quot;, &quot;A blind guess needs no learning.&quot;, &quot;&quot;, &quot;ln 1,000 is 6.9, so nothing is too low.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A model with 70 billion parameters beat one with 280 billion at the same computing budget. What made this possible?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It had been trained on test questions&quot;, &quot;It had a vocabulary four times as large&quot;, &quot;It had four times as many layers&quot;, &quot;It had read four times as much text&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;At a fixed budget, size and text must be balanced.&quot;, &quot;w&quot;: [&quot;The study does not explain it in this way.&quot;, &quot;The vocabulary was not the point of the study.&quot;, &quot;The budget went into text, not into layers.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is the main difference between the two rows of this picture?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;How many words the sentence has&quot;, &quot;How many places have a target&quot;, &quot;Which language the sentence is in&quot;, &quot;Which of the sentences is true&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Every place has a target in the upper row, and only one in the lower row.&quot;, &quot;w&quot;: [&quot;Both rows show the same five words.&quot;, &quot;&quot;, &quot;Both rows are English.&quot;, &quot;Truth plays no part in either goal.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The end mark \&quot;_\&quot; is left out when a BPE tokeniser is built. What gets lost?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The places where words end when tokens are joined again&quot;, &quot;The possibility to cut words that were never seen&quot;, &quot;The number of times that each of the words occurs&quot;, &quot;The order of the letters inside each of the words&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Without a mark, \&quot;the re\&quot; and \&quot;there\&quot; would give the same pieces.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Characters still cover every new word.&quot;, &quot;The counts are stored next to the words.&quot;, &quot;The order is kept in the pieces.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A test loss falls after 1,000 pages of the test set were copied into the training text by mistake. Which check would find this?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A look at the training loss, which would be higher&quot;, &quot;A search for long runs of words shared by both parts&quot;, &quot;A comparison of the average sentence length in both&quot;, &quot;A second run with another seed for the starting weights&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Shared runs of many words hardly occur by chance.&quot;, &quot;w&quot;: [&quot;It would not be higher, and it says nothing about the test.&quot;, &quot;&quot;, &quot;Copied pages change this average very little.&quot;, &quot;The copies would still be there.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is a low loss no proof that a model says true things?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It is measured only on numbers and never on words&quot;, &quot;It is measured in logarithms, which hide the errors&quot;, &quot;It is an average, and averages are never correct&quot;, &quot;It rewards likely text, and false text can be likely&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;If an error is written often, a good language model gives it a high probability.&quot;, &quot;w&quot;: [&quot;It is measured on all tokens.&quot;, &quot;The logarithm does not separate true from false.&quot;, &quot;The average is correct. It measures something else.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Your text has 4 equally likely words at each place, with no links between places. A next-token model and a masked model, which sees [MASK] at every chosen place, are both trained well. How do their losses compare?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Both reach about ln 4&quot;, &quot;The masked one is lower, since it sees both sides&quot;, &quot;Both reach about 0&quot;, &quot;The next-token one is lower, since it has more targets&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Without links between places, extra context is worthless, and the entropy is ln 4 in both cases.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The other side holds no information here.&quot;, &quot;Independent words cannot be predicted.&quot;, &quot;More targets speed up learning, but do not lower the limit.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S714</b> Devlin, Chang, Lee and Toutanova, "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding", 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1810.04805">Open the source</a></li><li><b>S715</b> Brown and others, "Language Models are Few-Shot Learners", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2005.14165">Open the source</a></li><li><b>S716</b> Sennrich, Haddow and Birch, "Neural Machine Translation of Rare Words with Subword Units", ACL 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1508.07909">Open the source</a></li><li><b>S717</b> Lee and others, "Deduplicating Training Data Makes Language Models Better", ACL 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2107.06499">Open the source</a></li><li><b>S718</b> Dodge and others, "Documenting Large Webtext Corpora: A Case Study on the Colossal Clean Crawled Corpus", 2021. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2104.08758">Open the source</a></li><li><b>S719</b> Petrov, La Malfa, Torr and Bibi, "Language Model Tokenizers Introduce Unfairness Between Languages", NeurIPS 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2305.15425">Open the source</a></li><li><b>S720</b> Hoffmann and others, "Training Compute-Optimal Large Language Models", 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2203.15556">Open the source</a></li><li><b>S721</b> Wu and others, "BloombergGPT: A Large Language Model for Finance", 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2303.17564">Open the source</a></li><li><b>S722</b> Penedo and others, "The FineWeb Datasets: Decanting the Web for the Finest Text Data at Scale", 2024. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2406.17557">Open the source</a></li><li><b>S723</b> Gu and others, "Domain-Specific Language Model Pretraining for Biomedical Natural Language Processing", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2007.15779">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

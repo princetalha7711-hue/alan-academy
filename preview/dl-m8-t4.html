@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Diffusion models · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m8-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>describe the noising process, and jump to any step with one formula</li>
+<li>derive the training goal from the variational bound, and say which factor is left out in practice</li>
+<li>build and train a diffusion model, and sample from it</li>
+<li>steer the result with guidance, and measure what this costs in variety</li>
+<li>sample in 10 or 20 steps instead of 200, and explain why this works without new training</li>
+<li>explain why a perfect score on the training goal would make the model useless</li>
+</ul>
+<p><strong>What you need first:</strong> the formula for the best denoiser from Topic 1, the ELBO and the KL divergence from Topic 2, and conditional generation from Topic 3.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Making a picture out of nothing in one go is hard. Destroying one is easy: add a little noise, again and again, until only noise is left. A diffusion model learns to undo one small step of this destruction. To create something new, it starts from pure noise and removes noise step by step.</p>
+<p>Each step is a simple task: "Here is a slightly noisy picture. Which part of it is noise?" That is a problem with a known answer, because we added the noise ourselves. So there is no contest between two networks as in Topic 3. There is one network, one squared error, and training is calm.</p>
+<p><strong>An everyday comparison.</strong> Drop ink into a glass of water. After a while the ink is everywhere, and nobody can see where the drop fell. If you could film it, and learn for each moment which way the ink has just moved, you could run the film backwards.</p>
+<p><strong>Where the comparison stops being true.</strong> Running the film backwards would give back the same drop. A diffusion model starts from <em>new</em> noise each time and ends at a new example. It does not recover a picture that was there before. There was none.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Diffusion model</b><p>A <strong>diffusion model</strong> is a generative model with two processes. The fixed <strong>forward process</strong> adds noise to data in <em>T</em> small steps until almost nothing but noise remains. The learned <strong>reverse process</strong> starts from noise and removes it step by step.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>One forward step</b><p><strong>xₜ = √αₜ · xₜ₋₁ + √βₜ · ε</strong></p>
+<ul>
+<li><strong>x</strong>₀: a real example; <strong>x</strong>ₜ: the same example after <em>t</em> steps</li>
+<li>βₜ: the variance of the noise added in step <em>t</em>, a small number that we choose</li>
+<li>αₜ = 1 − βₜ</li>
+<li><strong>ε</strong>: fresh noise, each entry normal with average 0 and variance 1</li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Noise schedule</b><p>The <strong>noise schedule</strong> is the list β₁, …, β_T. It decides how fast the data disappear.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The jump to step t</b><p><strong>xₜ = √ᾱₜ · x₀ + √(1 − ᾱₜ) · ε</strong></p>
+<ul>
+<li>ᾱₜ = α₁α₂…αₜ: the product of all α up to step <em>t</em> (read "alpha bar")</li>
+<li>√ᾱₜ: how much of the example is left</li>
+<li>√(1 − ᾱₜ): how much noise is in the mixture</li>
+</ul></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The training goal</b><p><strong>L = E [ ‖ε − ε_θ(xₜ, t)‖² ]</strong></p>
+<ul>
+<li>ε_θ: the network with weights θ. It sees <strong>x</strong>ₜ and the step number, and guesses the noise</li>
+<li>E: the average over real examples <strong>x</strong>₀, random steps <em>t</em> from 1 to <em>T</em>, and random noise <strong>ε</strong></li>
+</ul></div>
+<p>These follow Ho, Jain and Abbeel, who call the method a <strong>denoising diffusion probabilistic model</strong>, or <strong>DDPM</strong> <span class="src">[S851]</span>. They used <em>T</em> = <strong>1,000</strong> steps, with β rising in a straight line from 0.0001 to 0.02 <span class="src">[S851]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Adding and removing noise</h3>
+<figure class="figure"><img src="/preview/dl/m8/topic-4-forward.svg" alt="Two rows of five scatter plots. Top row, left to right: two crescents of points dissolve into one round cloud after 200 steps. Bottom row, right to left: a round cloud of new noise becomes two clean crescents. Rows look alike at each step." loading="lazy"><figcaption>What to notice: read the top row from left to right and the bottom row from right to left. At each step, the two clouds have the same shape, although no point in the bottom row belongs to a real one.</figcaption></figure>
+<p><strong>Why the jump formula is true.</strong> Take two steps:</p>
+<p><strong>x</strong>₂ = √α₂(√α₁<strong>x</strong>₀ + √β₁<strong>ε</strong>₁) + √β₂<strong>ε</strong>₂ = √(α₁α₂)<strong>x</strong>₀ + √(α₂β₁)<strong>ε</strong>₁ + √β₂<strong>ε</strong>₂</p>
+<p>The two noise terms are independent and normal, so their sum is normal, and the variances add up: α₂β₁ + β₂ = α₂(1 − α₁) + 1 − α₂ = 1 − α₁α₂. That is the formula for <em>t</em> = 2. The same argument leads from each step to the next. So we never have to simulate the steps one by one during training.</p>
+<p><strong>Why shrink the data?</strong> Without the factor √αₜ, the variance would grow without end. With it, data that start with variance 1 keep variance ᾱₜ + (1 − ᾱₜ) = 1. The network sees inputs of the same size at every step.</p>
+<p><strong>The way back.</strong> If we know both <strong>x</strong>ₜ and <strong>x</strong>₀, the step before is a normal distribution that can be computed exactly <span class="src">[S851]</span>:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>One exact step back</b><p><strong>q(xₜ₋₁ | xₜ, x₀) = N(μ̃ₜ, β̃ₜ I)</strong></p>
+<p><strong>μ̃ₜ = (1/√αₜ) · (xₜ − βₜ/√(1 − ᾱₜ) · ε)</strong></p>
+<p><strong>β̃ₜ = βₜ · (1 − ᾱₜ₋₁)/(1 − ᾱₜ)</strong></p>
+<ul>
+<li><strong>ε</strong>: the noise that is in <strong>x</strong>ₜ; here the jump formula was used to replace <strong>x</strong>₀</li>
+<li>β̃ₜ: the variance that remains, since many <strong>x</strong>ₜ₋₁ could have led to <strong>x</strong>ₜ</li>
+</ul></div>
+<p>When we generate, we do not know <strong>ε</strong>. The network supplies a guess. The sampler is this formula with ε_θ(<strong>x</strong>ₜ, <em>t</em>) in place of <strong>ε</strong>, followed by fresh noise with variance β̃ₜ. In the last step no noise is added <span class="src">[S851]</span>.</p>
+<p><strong>Link with Topic 1.</strong> There we proved that a good denoiser knows the score, the slope of the log density. The network ε_θ holds the same knowledge in another form. The jump formula describes a variable √ᾱₜ<strong>x</strong>₀ with noise of variance 1 − ᾱₜ. Put this into the formula of Topic 1, and you find:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Noise and score</b><p><strong>∇ ln pₜ(xₜ) = −E[ε | xₜ] / √(1 − ᾱₜ)</strong></p>
+<ul>
+<li><em>p</em>ₜ: the density of the noisy data at step <em>t</em></li>
+<li>E[<strong>ε</strong> | <strong>x</strong>ₜ]: the average noise that fits <strong>x</strong>ₜ, which is the best guess under squared error</li>
+</ul></div>
+<p>So removing noise means climbing towards places where noisy data are common. The whole method can be described in this language, with time running smoothly instead of in steps <span class="src">[S855]</span>.</p></div><div class="page" hidden><h3>The training goal</h3>
+<p>Where does the squared error come from? A diffusion model is a deep relative of the VAE from Topic 2. The noisy versions <strong>x</strong>₁, …, <strong>x</strong>_T play the part of the code. The encoder is the forward process, and it has nothing to learn. The ELBO applies as before.</p>
+<p><strong>Step 1.</strong> The bound splits into one term for each step: the KL divergence between the exact step back <em>q</em>(<strong>x</strong>ₜ₋₁ | <strong>x</strong>ₜ, <strong>x</strong>₀) and the step <em>p</em>_θ(<strong>x</strong>ₜ₋₁ | <strong>x</strong>ₜ) that the network makes.</p>
+<p><strong>Step 2.</strong> Both are normal. If we give them the same fixed variance σₜ², the KL divergence is only a distance between averages: ‖<strong>μ̃</strong>ₜ − <strong>μ</strong>_θ‖² / (2σₜ²).</p>
+<p><strong>Step 3.</strong> Write both averages with the formula above. The terms with <strong>x</strong>ₜ cancel, and the noise is left:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>One term of the bound</b><p><strong>βₜ² / (2σₜ² αₜ (1 − ᾱₜ)) · ‖ε − ε_θ(xₜ, t)‖²</strong></p>
+<ul>
+<li>σₜ²: the variance chosen for the reverse step, βₜ or β̃ₜ</li>
+<li>the fraction is a weight that depends only on <em>t</em></li>
+</ul></div>
+<p><strong>Step 4.</strong> Leave the weight out. The weight is very large for small <em>t</em>, where there is hardly any noise to find. Without it, training pays more attention to the noisier, harder steps. In the original paper, this gave better pictures, but a worse value of the log-likelihood <span class="src">[S851]</span>. A learned variance later improved the likelihood while the pictures stayed good <span class="src">[S854]</span>.</p>
+<p>This is a trade-off: the loss that is trained is no longer exactly the bound. "More probable data" and "better-looking samples" are different goals, as Topic 5 will show.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-4-schedule.svg" alt="Two line graphs over 200 steps. Left: the weight of the data falls from 1 to 0.08 while the weight of the noise rises from 0 to almost 1, crossing near step 74. Right: the loss of the trained network falls from about 1 at step 1 to almost 0 at step 200." loading="lazy"><figcaption>What to notice: at step 1 the noise is too faint to see, so the network cannot do better than an error of 1. At step 200 the input is the noise, so the task is trivial. The steps between teach the shape of the data.</figcaption></figure>
+<p>So the loss has no zero to aim at. Judge the training by its samples too.</p>
+<p><strong>A disturbing fact about the goal.</strong> We always train on a finite set of examples. For such a set, the best possible ε_θ can be written down without any training. It is a weighted average over the training examples. If you sample with this perfect solution, you get back the training examples and nothing else, as the code below shows. So a diffusion model creates something new only because the network does <em>not</em> reach the minimum. Its limited size and its smoothness fill the space between the examples in a sensible way.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Memorising is a real risk</b><p>From large public picture models, researchers extracted more than <strong>1,000</strong> training examples, among them photographs of individual people <span class="src">[S861]</span>.</p></div></div><div class="page" hidden><h3>Guidance</h3>
+<p>Often we want a particular kind of result: a certain digit, or a picture that fits a sentence. We can give the network the wish <em>c</em> as an extra input, as in Topic 3. In practice, the results often follow the wish too loosely. <strong>Guidance</strong> makes the wish count more.</p>
+<p><strong>The idea comes from Bayes' rule.</strong> It says <em>p</em>(<strong>x</strong> | <em>c</em>) ∝ <em>p</em>(<strong>x</strong>) · <em>p</em>(<em>c</em> | <strong>x</strong>). Take logarithms and slopes:</p>
+<p>∇ ln <em>p</em>(<strong>x</strong> | <em>c</em>) = ∇ ln <em>p</em>(<strong>x</strong>) + ∇ ln <em>p</em>(<em>c</em> | <strong>x</strong>)</p>
+<p>The last term points to where the wish is easiest to recognise. Multiply it by 1 + <em>w</em>, and the wish is weighted more. The term is also equal to a difference of two scores, with the wish and without. So no separate classifier is needed.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Classifier-free guidance</b><p><strong>Classifier-free guidance</strong> uses one network that was trained both with and without the condition, and moves its answer further in the direction in which the condition changes it.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Classifier-free guidance</b><p><strong>ε̂ = (1 + w) · ε_θ(xₜ, t, c) − w · ε_θ(xₜ, t, ∅)</strong></p>
+<ul>
+<li><em>c</em>: the condition, for example a class</li>
+<li>∅: the sign for "no condition"</li>
+<li><em>w</em>: the guidance weight; 0 means the ordinary conditional model</li>
+</ul></div>
+<p>To train it, replace the label by ∅ in a part of the examples. Ho and Salimans tried shares of 0.1, 0.2 and 0.5, and found 0.5 worst <span class="src">[S853]</span>. Many programs use the scale <em>s</em> = 1 + <em>w</em> instead, so check the convention before you copy a value.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-4-guidance.svg" alt="Four scatter plots of one crescent. Grey marks the real points. With w = minus 0.5 the generated points spread beyond the crescent. With w = 0 they cover it. With w = 3 they form a thin line and miss the left end. With w = 8 they miss more of it, and some lie below the crescent." loading="lazy"><figcaption>What to notice: the left end of this crescent lies near the other class. Guidance avoids it, although it is a perfectly good part of the shape.</figcaption></figure>
+<p><strong>What it costs.</strong> Guidance favours examples that are easy to recognise. Unusual but correct ones disappear. In the authors' tests on ImageNet with 64 × 64 pixels, going from <em>w</em> = 0 to <em>w</em> = 4 raised a measure of clear, recognisable pictures from <strong>53.7</strong> to <strong>260.2</strong>. But the distance between generated and real pictures (FID, lower is better, see Topic 5) went from <strong>1.80</strong> to <strong>26.22</strong>. Its best value was at the small weight <em>w</em> = 0.1 <span class="src">[S853]</span>. The authors warn that this loss of variety can hit groups that are already rare in the data <span class="src">[S853]</span>. Guidance also needs two network calls for each step.</p>
+<p>The next picture uses the same method on real digits.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-4-digits.svg" alt="Three rows of ten small digits, 0 to 9. The first row, w = 0, is readable but the 5 and the 7 are grey and unclear. The second row, w = 2, from the same noise, is darker and clearer. The third row shows the nearest real digit to each in row two: similar, but not identical." loading="lazy"><figcaption>What to notice: with guidance the unclear 5 and 7 become clear. The last row is a check for copying: the new digits resemble real ones, but the pixels differ.</figcaption></figure></div><div class="page" hidden><h3>Faster sampling</h3>
+<p>The original sampler calls the network once for each of 1,000 steps. In one comparison, 50,000 pictures of 32 × 32 pixels took about <strong>20 hours</strong>, against less than a minute for a GAN on the same hardware <span class="src">[S852]</span>.</p>
+<p><strong>The key observation.</strong> The training goal uses only the jump from <strong>x</strong>₀ to <strong>x</strong>ₜ. It never uses the single steps. So a network that is already trained fits <em>every</em> process with the same jumps, also one with far fewer steps <span class="src">[S852]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The DDIM step</b><p><strong>x̂₀ = (xₜ − √(1 − ᾱₜ) · ε_θ) / √ᾱₜ</strong></p>
+<p><strong>xₛ = √ᾱₛ · x̂₀ + √(1 − ᾱₛ − σ²) · ε_θ + σ · z</strong></p>
+<ul>
+<li><strong>x̂</strong>₀: the clean example that the network has in mind at this moment</li>
+<li><em>s</em>: the next step to visit, any step earlier than <em>t</em></li>
+<li><strong>z</strong>: fresh noise; σ = η · √((1 − ᾱₛ)/(1 − ᾱₜ)) · √(1 − ᾱₜ/ᾱₛ)</li>
+<li>η: 1 gives the DDPM sampler, 0 gives a sampler without fresh noise</li>
+</ul></div>
+<p>In words: guess the clean example, then put it back to a lower noise level. With η = 0, the method is called <strong>DDIM</strong>, a denoising diffusion implicit model <span class="src">[S852]</span>. The whole path then depends only on the starting noise. So the starting noise works as a code: the same noise with 20 or 200 steps gives nearly the same example.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-4-steps.svg" alt="Line graph of the average distance from a real point to the nearest generated one, for 3 to 200 steps. Both samplers fall from about 0.22 at 3 steps to 0.03 at 20 steps and 0.024 at 200, the level of real points. At 5 steps, the sampler without new noise is better, 0.065 against 0.080." loading="lazy"><figcaption>What to notice: on this easy problem, 20 to 50 steps are as good as 200. Between 3 and 10 steps, quality is lost quickly.</figcaption></figure>
+<p>On real pictures the gap between the two samplers is much larger. On the CIFAR-10 pictures, with 10 steps, the authors report an FID of <strong>13.36</strong> for η = 0 and <strong>41.07</strong> for η = 1. With 1,000 steps the values are 4.04 and 4.73 <span class="src">[S852]</span>.</p>
+<p><strong>Why do few steps fail at all?</strong> With η = 0, the path from noise to data is a curve, the solution of a differential equation <span class="src">[S855]</span>. Each step replaces a piece of the curve by a straight line. Four other ways to save time:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Way</th>
+<th>Idea</th>
+<th>Price</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Work in a small code space</td>
+<td>Run the diffusion on the code of an autoencoder (Topic 1) <span class="src">[S808]</span></td>
+<td>Detail lost by the autoencoder stays lost</td>
+</tr>
+<tr>
+<td>Progressive distillation</td>
+<td>A student learns to do two steps of its teacher in one, again and again; <strong>4</strong> steps gave an FID of 3.0 on CIFAR-10 <span class="src">[S856]</span></td>
+<td>More training</td>
+</tr>
+<tr>
+<td>Consistency models</td>
+<td>A network jumps from any noise level straight to the clean example; one step gave an FID of 3.55 on CIFAR-10 <span class="src">[S857]</span></td>
+<td>More training; a small loss of quality</td>
+</tr>
+<tr>
+<td>Flow matching</td>
+<td>Learn the direction of travel along chosen paths, which may be nearly straight <span class="src">[S858]</span></td>
+<td>A new training goal, so a new model</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Open problems.</strong></p>
+<ul>
+<li><strong>Guidance without loss.</strong> Keeping variety while improving clarity was named as an open problem by the authors of guidance <span class="src">[S853]</span>.</li>
+<li><strong>Generalising against copying.</strong> We know that the perfect solution copies. Why real networks stop short of it in such a useful way, and when they do not, is still being studied.</li>
+</ul></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. By hand: add noise, then guess</b><p>Let ᾱₜ = 0.64, so the weights are 0.8 and 0.6. The clean value is <em>x</em>₀ = 2 and the noise is ε = −1. Then <em>x</em>ₜ = 0.8 × 2 + 0.6 × (−1) = <strong>1.0</strong>. Suppose the network guesses −0.5 instead of −1. Its idea of the clean value is (1.0 − 0.6 × (−0.5)) / 0.8 = <strong>1.625</strong>. The squared error of the noise guess is 0.25.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: one DDIM step</b><p>Continue to a step with ᾱₛ = 0.9216, so the weights are 0.96 and 0.28. With η = 0: <em>x</em>ₛ = 0.96 × 1.625 + 0.28 × (−0.5) = 1.56 − 0.14 = <strong>1.42</strong>. The next call of the network sees less noise, and can correct the guess of 1.625.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: what guidance does to a choice</b><p>Two places A and B are equally common in the data. A classifier would say "cat" with chance 0.9 at A and 0.5 at B. The conditional model prefers A by 0.9/0.5 = 1.8 to 1. With <em>w</em> = 3, the idea behind guidance raises this chance to the power 1 + <em>w</em> = 4, so A is preferred by 1.8⁴ = <strong>10.5</strong> to 1. B is still a valid cat, but you will rarely see it.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: counting the cost</b><p>A model has 1,000 steps and uses guidance: 2 × 1,000 = 2,000 network calls for a picture. With 50 DDIM steps it is 100, which is <strong>20 times</strong> cheaper. A student network that has learned guided results in 4 steps needs only 4 calls.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: X-rays on request</b><p>RoentGen adapts a latent diffusion model to chest X-rays, so that a sentence in the words of a radiologist gives a matching picture. In the authors' tests, a classifier improved by <strong>5%</strong> when it was trained on synthetic and real pictures together <span class="src">[S859]</span>. Synthetic scans can help training. They are not evidence about any patient.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance and business: tables instead of pictures</b><p>TabDDPM runs diffusion on tables with numbers and categories. In the authors' tests, it was better than earlier GANs and VAEs, and they suggest it for cases in which the real table may not be shared <span class="src">[S860]</span>. Remember the warning above: synthetic does not automatically mean private.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: pictures from text</b><p>Latent diffusion models do the noising and denoising in the small code space of an autoencoder. This cuts the computing for training and for sampling, and the condition can be a text <span class="src">[S808]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: filling in what is missing</b><p>A trained diffusion model can be used for tasks it was not trained for, such as filling a hole in a picture or adding colour, because the score can be combined with what has been measured <span class="src">[S855]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>We build the whole method for points on a plane, where everything can be seen and measured. The data are made up: two crescents, one for each class. The code ran with PyTorch 2.16.</p></div><div class="page" hidden><h3>Data, schedule and jump</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math, numpy as np, torch
+from torch import nn
+import torch.nn.functional as F
+from sklearn.datasets import make_moons
+
+torch.set_num_threads(1)
+points, label = make_moons(4000, noise=0.06, random_state=0)
+mean, std = points.mean(0), points.std(0)
+X = torch.tensor((points - mean) / std, dtype=torch.float32)    # average 0, variance 1
+y = torch.tensor(label)                                         # 0: upper crescent, 1: lower
+fresh, fresh_label = make_moons(2000, noise=0.06, random_state=1)
+real = torch.tensor((fresh - mean) / std, dtype=torch.float32)  # never used in training
+
+T = 200
+beta = torch.linspace(1e-4, 0.05, T)
+alpha = 1 - beta
+abar = torch.cumprod(alpha, 0)
+for t in (0, 49, 99, 199):
+    print(f&quot;step {t + 1:3d}  weight of data {abar[t].sqrt():.3f}  weight of noise {(1 - abar[t]).sqrt():.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>step   1  weight of data 1.000  weight of noise 0.010
+step  50  weight of data 0.855  weight of noise 0.519
+step 100  weight of data 0.532  weight of noise 0.847
+step 200  weight of data 0.078  weight of noise 0.997</pre>
+<ul>
+<li><code>torch.cumprod(alpha, 0)</code> gives all products α₁, α₁α₂, α₁α₂α₃ … along axis 0 <span class="src">[S862]</span>.</li>
+<li>Python counts from 0, so <code>abar[0]</code> belongs to step 1.</li>
+<li>With only 200 steps, β must rise further than 0.02, or data would be left at the end.</li>
+</ul>
+<p>Is the jump the same as many small steps? We test it with the covariance.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>g = torch.Generator().manual_seed(0)
+x = X.clone()
+for t in range(100):
+    x = alpha[t].sqrt() * x + beta[t].sqrt() * torch.randn(x.shape, generator=g)
+jump = abar[99].sqrt() * X + (1 - abar[99]).sqrt() * torch.randn(X.shape, generator=g)
+print(&quot;100 small steps&quot;, [f&quot;{v:.2f}&quot; for v in torch.cov(x.T).flatten()])
+print(&quot;one jump       &quot;, [f&quot;{v:.2f}&quot; for v in torch.cov(jump.T).flatten()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>100 small steps [&#x27;0.98&#x27;, &#x27;-0.10&#x27;, &#x27;-0.10&#x27;, &#x27;0.99&#x27;]
+one jump        [&#x27;1.00&#x27;, &#x27;-0.12&#x27;, &#x27;-0.12&#x27;, &#x27;1.02&#x27;]</pre>
+<p>The two agree up to chance, and the variances stay near 1.</p></div><div class="page" hidden><h3>The network</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Denoiser(nn.Module):
+    def __init__(self, d=2, h=128, classes=2):
+        super().__init__()
+        self.label = nn.Embedding(classes + 1, 32)              # one extra row for &quot;no label&quot;
+        self.register_buffer(&quot;speed&quot;, torch.exp(torch.linspace(0, math.log(20), 16)) * math.pi)
+        self.first, self.cond, self.last = nn.Linear(d, h), nn.Linear(64, h), nn.Linear(h, d)
+        self.blocks = nn.ModuleList(nn.Sequential(
+            nn.LayerNorm(h), nn.Linear(h, h), nn.SiLU(), nn.Linear(h, h)) for _ in range(3))
+    def forward(self, x, t, c):
+        a = t[:, None] / T * self.speed
+        side = self.cond(torch.cat([a.sin(), a.cos(), self.label(c)], 1))
+        h = self.first(x)
+        for block in self.blocks:
+            h = h + block(h + side)
+        return self.last(h)</pre></div>
+<ul>
+<li>The step number becomes 32 sine and cosine values, like the positions in Module 7. Without it, the network could not know how much noise to expect.</li>
+<li><code>side</code> carries step and label into every residual block.</li>
+<li><code>nn.SiLU</code> is a smooth relative of ReLU, <em>x</em> · sigmoid(<em>x</em>). Smooth is useful here, because the score is a smooth function.</li>
+<li>The output has the shape of the input, since it is a guess of the noise. For pictures, a U-Net (Module 5) or a transformer takes the place of these blocks.</li>
+</ul></div><div class="page" hidden><h3>Training</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def train(model, X, y, none, steps=3000, batch=256, lr=2e-3, drop=0.2):
+    opt = torch.optim.Adam(model.parameters(), lr)
+    decay = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
+    for _ in range(steps):
+        i = torch.randint(0, len(X), (batch,))
+        c = torch.where(torch.rand(batch) &lt; drop, none, y[i])   # hide some labels
+        t = torch.randint(0, T, (batch,))                       # a random step for each example
+        eps = torch.randn_like(X[i])
+        a = abar[t][:, None]
+        loss = F.mse_loss(model(a.sqrt() * X[i] + (1 - a).sqrt() * eps, t, c), eps)
+        opt.zero_grad(); loss.backward(); opt.step(); decay.step()
+    return model.requires_grad_(False)
+
+torch.manual_seed(0)
+model = train(Denoiser(), X, y, none=2)
+print(&quot;parameters:&quot;, sum(p.numel() for p in model.parameters()))
+
+g = torch.Generator().manual_seed(1)
+for t in (0, 49, 99, 199):
+    eps = torch.randn(4000, 2, generator=g)
+    noisy = abar[t].sqrt() * X + (1 - abar[t]).sqrt() * eps
+    guess = model(noisy, torch.full((4000,), t), y)
+    clean = (noisy - (1 - abar[t]).sqrt() * guess) / abar[t].sqrt()
+    print(f&quot;step {t + 1:3d}  noise error {F.mse_loss(guess, eps):.3f}  error of the clean point {F.mse_loss(clean, X):.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>parameters: 108898
+step   1  noise error 1.028  error of the clean point 0.0001
+step  50  noise error 0.477  error of the clean point 0.1756
+step 100  noise error 0.171  error of the clean point 0.4324
+step 200  noise error 0.004  error of the clean point 0.7100</pre>
+<p>The two errors run in opposite directions. At step 1 the noise cannot be seen, but the clean point is almost given. At step 200 the noise is obvious, and the clean point can hardly be guessed.</p>
+<p><strong>The settings of the method</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Here</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>T</code></td>
+<td>Number of noise levels</td>
+<td>200</td>
+<td>More: finer steps, slower full sampling</td>
+</tr>
+<tr>
+<td>last β</td>
+<td>How strong the noise becomes</td>
+<td>0.05</td>
+<td>Too small: data remain at step <code>T</code>, but sampling starts from pure noise</td>
+</tr>
+<tr>
+<td><code>drop</code></td>
+<td>Share of hidden labels</td>
+<td>0.2</td>
+<td>0: no "no label" answer, so no guidance</td>
+</tr>
+<tr>
+<td><code>w</code></td>
+<td>Guidance weight</td>
+<td>0</td>
+<td>Larger: clearer, less varied</td>
+</tr>
+<tr>
+<td><code>S</code></td>
+<td>Steps used when sampling</td>
+<td><code>T</code></td>
+<td>Fewer: faster, and worse below a limit</td>
+</tr>
+<tr>
+<td><code>eta</code></td>
+<td>Amount of fresh noise</td>
+<td>0 or 1</td>
+<td>0: the result depends only on the starting noise</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Sampling</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def predict(x, t, c, w=0.0):
+    t = torch.full((len(x),), t)
+    if w == 0:
+        return model(x, t, c)
+    return (1 + w) * model(x, t, c) - w * model(x, t, torch.full_like(c, 2))
+
+def ddpm(c, w=0.0, seed=0, fresh_noise=True):
+    g = torch.Generator().manual_seed(seed)
+    x = torch.randn(len(c), 2, generator=g)
+    for t in range(T - 1, -1, -1):
+        x = (x - beta[t] / (1 - abar[t]).sqrt() * predict(x, t, c, w)) / alpha[t].sqrt()
+        if t &gt; 0 and fresh_noise:
+            var = beta[t] * (1 - abar[t - 1]) / (1 - abar[t])
+            x = x + var.sqrt() * torch.randn(x.shape, generator=g)
+    return x
+
+def judge(made, real):
+    d = torch.cdist(made, real)
+    return f&quot;made to real {d.min(1).values.mean():.3f}   real to made {d.min(0).values.mean():.3f}&quot;
+
+c = torch.arange(2000) % 2                                      # half of each class
+start = torch.randn(2000, 2, generator=torch.Generator().manual_seed(9))
+print(&quot;training points &quot;, judge(X[:2000], real))
+print(&quot;pure noise      &quot;, judge(start, real))
+print(&quot;diffusion       &quot;, judge(ddpm(c), real))
+print(&quot;without label   &quot;, judge(ddpm(torch.full_like(c, 2)), real))
+print(&quot;no fresh noise  &quot;, judge(ddpm(c, fresh_noise=False), real))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>training points  made to real 0.022   real to made 0.023
+pure noise       made to real 0.239   real to made 0.048
+diffusion        made to real 0.022   real to made 0.024
+without label    made to real 0.050   real to made 0.029
+no fresh noise   made to real 0.019   real to made 0.636</pre>
+<p><code>judge</code> gives two averages. "Made to real" is small if each generated point lies near a real one. "Real to made" is small if each real point has a generated one nearby. You need both: the first alone does not notice missing parts.</p>
+<p>The model is as close to the test points as the training points are. Without a label it is worse, since only a fifth of the training examples taught that case. The last line shows a classic mistake. The DDPM formula without its fresh noise gives points in good places, but they collapse to a small part of the shape: "real to made" jumps to <strong>0.636</strong>.</p></div><div class="page" hidden><h3>Guidance in numbers</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>lower = real[torch.tensor(fresh_label) == 1]
+one = torch.ones(1000, dtype=torch.long)
+print(f&quot;real points: spread from left to right {lower[:, 0].std():.2f}&quot;)
+for w in (-0.5, 0, 1, 3, 8):
+    s = ddpm(one, w)
+    print(f&quot;w={w:&lt;4}  {judge(s, lower)}   spread {s[:, 0].std():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>real points: spread from left to right 0.82
+w=-0.5  made to real 0.066   real to made 0.026   spread 0.85
+w=0     made to real 0.022   real to made 0.024   spread 0.80
+w=1     made to real 0.020   real to made 0.032   spread 0.70
+w=3     made to real 0.020   real to made 0.049   spread 0.62
+w=8     made to real 0.028   real to made 0.069   spread 0.54</pre>
+<p>From <em>w</em> = 0 to <em>w</em> = 8, the spread falls from 0.80 to <strong>0.54</strong>, and "real to made" almost triples. "Made to real" hardly changes at first: every single point looks fine. If you only look at a few beautiful samples, you will not notice the loss.</p></div><div class="page" hidden><h3>DDIM: fewer steps</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def ddim(c, S, w=0.0, eta=0.0, seed=0, guess=predict):
+    g = torch.Generator().manual_seed(seed)
+    x = torch.randn(len(c), 2, generator=g)
+    visit = torch.linspace(T - 1, 0, S).round().long().tolist()
+    for t, s in zip(visit, visit[1:] + [None]):
+        now, then = abar[t], abar[s] if s is not None else torch.tensor(1.0)
+        eps = guess(x, t, c, w)
+        clean = (x - (1 - now).sqrt() * eps) / now.sqrt()
+        sigma = eta * ((1 - then) / (1 - now) * (1 - now / then)).sqrt()
+        x = then.sqrt() * clean + (1 - then - sigma**2).clamp(min=0).sqrt() * eps
+        x = x + sigma * torch.randn(x.shape, generator=g)
+    return x
+
+for S in (3, 5, 10, 20, 200):
+    print(f&quot;S={S:3d}  η=0: {judge(ddim(c, S), real)}   η=1: {judge(ddim(c, S, eta=1.0), real)}&quot;)
+gap = (ddim(c, T, eta=1.0) - ddpm(c)).abs().max()
+print(&quot;largest gap between DDIM with η=1 and DDPM:&quot;, f&quot;{gap:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>S=  3  η=0: made to real 0.148   real to made 0.214   η=1: made to real 0.150   real to made 0.220
+S=  5  η=0: made to real 0.053   real to made 0.065   η=1: made to real 0.059   real to made 0.080
+S= 10  η=0: made to real 0.026   real to made 0.036   η=1: made to real 0.022   real to made 0.040
+S= 20  η=0: made to real 0.023   real to made 0.029   η=1: made to real 0.020   real to made 0.030
+S=200  η=0: made to real 0.024   real to made 0.024   η=1: made to real 0.022   real to made 0.024
+largest gap between DDIM with η=1 and DDPM: 0.000</pre>
+<ul>
+<li><code>visit</code> lists the steps that are used, from the last to the first.</li>
+<li>After the last step, ᾱ is set to 1: no noise is left.</li>
+<li>With η = 1 and all steps, the two samplers give the same points. The two formulas look different, but they are the same.</li>
+</ul></div><div class="page" hidden><h3>The perfect solution only copies</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>few = X[:200]
+def perfect(x, t, c, w):
+    dist = torch.cdist(x, abar[t].sqrt() * few)**2
+    clean = torch.softmax(-dist / (2 * (1 - abar[t])), dim=1) @ few
+    return (x - abar[t].sqrt() * clean) / (1 - abar[t]).sqrt()
+
+made = ddim(c, 50, guess=perfect)
+d, which = torch.cdist(made, few).min(1)
+print(f&quot;average distance to a training point {d.mean():.4f}, training points hit: {len(which.unique())} of 200&quot;)
+print(&quot;compared with test points:&quot;, judge(made, real))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>average distance to a training point 0.0027, training points hit: 199 of 200
+compared with test points: made to real 0.022   real to made 0.068</pre>
+<p><code>perfect</code> needs no weights. For each noisy point, it computes how probable each of 200 training points is as its origin, and averages them. This is exactly E[<strong>x</strong>₀ | <strong>x</strong>ₜ] for this training set, so no network can have a lower loss on it. Yet the 2,000 samples are nothing but copies of the 200 points. "Real to made" is almost three times as large as for our trained network.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>model(X[:4], 50, y[:4])  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>TypeError: &#x27;int&#x27; object is not subscriptable</pre>
+<p>The network needs one step number for each example. Use <code>torch.full((4,), 50)</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>t = torch.randint(0, T, (256,))
+abar[t].sqrt() * X[:256]  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: The size of tensor a (256) must match the size of tensor b (2) at non-singleton dimension 1</pre>
+<p><code>abar[t]</code> has shape (256,) and the data (256, 2). Add an axis: <code>abar[t][:, None]</code>. For pictures with shape (256, 3, 32, 32), it takes three new axes.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>model(X[:4], torch.full((4,), 50), torch.full((4,), 3))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>IndexError: index out of range in self</pre>
+<p>The table of labels has rows 0, 1 and 2, where 2 means "no label". There is no row 3.</p>
+<p>One error gives no message: passing the <em>count</em> of the loop (0, 1, 2, …, S − 1) to the network instead of the true step from <code>visit</code>. The network then expects the wrong amount of noise.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Compute the weight that the training goal leaves out, for σₜ² = βₜ.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>weight = beta / (2 * alpha * (1 - abar))
+for t in (0, 9, 49, 99, 199):
+    print(f&quot;step {t + 1:3d}  weight {weight[t]:.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>step   1  weight 0.5000
+step  10  weight 0.0967
+step  50  weight 0.0233
+step 100  weight 0.0178
+step 200  weight 0.0265</pre>
+<p><strong>Practice 2.</strong> Check examples 1 and 2.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>now, then, x0, eps, guess = 0.64, 0.9216, 2.0, -1.0, -0.5
+xt = now**0.5 * x0 + (1 - now)**0.5 * eps
+clean = (xt - (1 - now)**0.5 * guess) / now**0.5
+print(round(xt, 3), round(clean, 3), round(then**0.5 * clean + (1 - then)**0.5 * guess, 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1.0 1.625 1.42</pre>
+<p><strong>Practice 3.</strong> How much data is left at the last step for different schedules?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for T_, last in ((1000, 0.02), (200, 0.02), (200, 0.05)):
+    left = torch.cumprod(1 - torch.linspace(1e-4, last, T_), 0)[-1].sqrt()
+    print(f&quot;T={T_:4d}, last β={last}: weight of the data at the end {left:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>T=1000, last β=0.02: weight of the data at the end 0.006
+T= 200, last β=0.02: weight of the data at the end 0.364
+T= 200, last β=0.05: weight of the data at the end 0.078</pre>
+<p>The usual end value 0.02 is made for 1,000 steps. With 200 steps, more than a third of the data would still be there, and starting from pure noise would be wrong.</p>
+<p><strong>Practice 4.</strong> Is the starting noise a code? Use the same noise with different numbers of steps.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>full = ddim(c, 200)
+for S in (10, 20, 50):
+    print(f&quot;S={S}: η=0 moves a point by {(ddim(c, S) - full).norm(dim=1).mean():.3f}, &quot;
+          f&quot;η=1 by {(ddim(c, S, eta=1.0) - full).norm(dim=1).mean():.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>S=10: η=0 moves a point by 0.107, η=1 by 1.139
+S=20: η=0 moves a point by 0.047, η=1 by 1.183
+S=50: η=0 moves a point by 0.015, η=1 by 1.179</pre>
+<p><strong>Practice 5.</strong> Does our trained network copy? Compare its distance to the training points with that of the test points.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>print(f&quot;generated: {torch.cdist(ddpm(c), X).min(1).values.mean():.4f}&quot;)
+print(f&quot;test data: {torch.cdist(real, X).min(1).values.mean():.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>generated: 0.0159
+test data: 0.0167</pre>
+<p>The two are alike, so the samples are no closer to the training points than new real data are. This is a check of the average only. It does not rule out single copies.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Simulating every step in training</b><p>The jump formula gives <strong>x</strong>ₜ at once. Simulating 1,000 steps for each example wastes time and gains nothing.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Leaving out the fresh noise</b><p>The DDPM step without noise is not DDIM. DDIM also changes the weights of the other terms. Leaving out only the noise makes the samples collapse.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Turning guidance up until it looks good</b><p>Single pictures become clearer while unusual ones disappear. Measure variety as well.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mixing up two meanings of α</b><p>The DDIM paper writes α for what the DDPM paper calls ᾱ <span class="src">[S852]</span>. Check this before you copy a formula.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Two processes</b><p>The forward process is fixed and adds noise. The reverse process is learned and removes it.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>One formula for training</b><p><strong>x</strong>ₜ = √ᾱₜ<strong>x</strong>₀ + √(1 − ᾱₜ)<strong>ε</strong>. Pick a random step, add noise, and train the network to guess <strong>ε</strong> with a squared error.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The same knowledge in three forms</b><p>A guess of the noise, a guess of the clean example and the score can be turned into one another.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Guidance trades variety for clarity</b><p>ε̂ = (1 + <em>w</em>)ε(with <em>c</em>) − <em>w</em>ε(without). It needs a model that has also been trained without the condition.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Sampling can be shortened later</b><p>The training goal only fixes the jumps, so the steps for sampling can be chosen afterwards.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Perfect would be useless</b><p>The exact minimum on a finite training set only copies it. New examples come from how the network generalises.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Write the formula for the jump to step t and explain its two weights.</em> (3 marks)</li>
+</ol></summary><p> <strong>x</strong>ₜ = √ᾱₜ<strong>x</strong>₀ + √(1 − ᾱₜ)<strong>ε</strong>. √ᾱₜ is the share of the original example, where ᾱₜ is the product of all 1 − β up to step <em>t</em>. √(1 − ᾱₜ) is the share of the noise. The squares of the two weights add up to 1.</p>
+<ol start="2">
+<li><em>With ᾱₜ = 0.36 and xₜ = 1.4, the network guesses noise 0.5. What clean value does it have in mind?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> (1.4 − 0.8 × 0.5) / 0.6 = 1.0 / 0.6 = 1.67.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Why is the loss close to 1 at the first step, even for a well-trained network?</em> (3 marks)</li>
+</ol></summary><p> At step 1 the noise is multiplied by a tiny weight. It can hardly be told apart from the natural spread of the data. The best guess is then close to 0, the average of the noise. The squared error of this guess is the variance of the noise, which is 1.</p>
+<ol start="4">
+<li><em>Why can a trained model be sampled with 50 steps although it was trained with 1,000?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The training goal depends only on the distribution of <strong>x</strong>ₜ given <strong>x</strong>₀ at each step, and not on how one step leads to the next. Any process with the same distributions fits the same network. So one may visit only 50 of the noise levels. The price is a larger error in each step.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Derive the noise-guessing loss from the variational bound. Say clearly where an approximation or a choice is made.</em> (12 marks)</li>
+</ol></summary><p> Treat <strong>x</strong>₁ to <strong>x</strong>_T as hidden variables, with the fixed forward process as encoder. The bound then contains, for each step, the KL divergence between <em>q</em>(<strong>x</strong>ₜ₋₁ | <strong>x</strong>ₜ, <strong>x</strong>₀) and <em>p</em>_θ(<strong>x</strong>ₜ₋₁ | <strong>x</strong>ₜ). The first is normal with average <strong>μ̃</strong>ₜ = (<strong>x</strong>ₜ − βₜ/√(1 − ᾱₜ) <strong>ε</strong>)/√αₜ and variance β̃ₜ. <em>Choice 1:</em> the model is also normal, with a fixed variance σₜ². If the variances are fixed, the KL divergence is ‖<strong>μ̃</strong>ₜ − <strong>μ</strong>_θ‖²/(2σₜ²) plus a constant. <em>Choice 2:</em> write <strong>μ</strong>_θ in the same form as <strong>μ̃</strong>ₜ, with ε_θ in place of <strong>ε</strong>. <strong>x</strong>ₜ cancels in the difference, and what remains is βₜ²/(2σₜ²αₜ(1 − ᾱₜ)) · ‖<strong>ε</strong> − ε_θ‖². <em>Choice 3:</em> leave out the factor and draw <em>t</em> uniformly. This is no longer the bound. It gives less weight to steps with little noise. Ho and others found better samples and a worse likelihood with it.</p>
+<ol start="6">
+<li><em>Explain classifier-free guidance: where the formula comes from, how the network is trained, what it costs, and how you would choose w for a medical data set.</em> (12 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> By Bayes' rule, the slope of ln <em>p</em>(<strong>x</strong> | <em>c</em>) is the slope of ln <em>p</em>(<strong>x</strong>) plus the slope of ln <em>p</em>(<em>c</em> | <strong>x</strong>). Weighting the last term by 1 + <em>w</em> strengthens the condition. That term is the difference between the conditional and the unconditional score, and scores are noise guesses times a factor. This gives ε̂ = (1 + <em>w</em>)ε(<strong>x</strong>ₜ, <em>c</em>) − <em>w</em>ε(<strong>x</strong>ₜ, ∅). One network learns both, because the label is replaced by ∅ in about 10 to 20% of the training examples. Costs: two network calls for each step, and less variety, because examples that are hard to recognise become rare. In medicine these are often the important ones, such as early or unusual forms of a disease. I would therefore start with <em>w</em> near 0 and raise it only a little. For each value I would measure how well the samples match the condition, and also whether every subgroup of real cases has generated cases nearby. I would check the final use, for example whether a classifier trained with the samples improves on <em>real</em> test patients, and choose the smallest <em>w</em> that is sufficient. I would report <em>w</em> together with the data.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which part of a diffusion model is learned?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The random numbers that are added as noise&quot;, &quot;The step from more noise to less noise&quot;, &quot;The number of steps that are in the schedule&quot;, &quot;The step from less noise to more noise&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Only the reverse process has weights.&quot;, &quot;w&quot;: [&quot;They are drawn and never learned.&quot;, &quot;&quot;, &quot;This is chosen by the person who builds the model.&quot;, &quot;The forward process is fixed in advance.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does the network guess in the DDPM training goal?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The label of the example&quot;, &quot;The size of the schedule&quot;, &quot;The noise in the mixture&quot;, &quot;The number of the step&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The target is the noise that we mixed in ourselves.&quot;, &quot;w&quot;: [&quot;The label can be an input, but it is not the target.&quot;, &quot;The schedule is fixed.&quot;, &quot;&quot;, &quot;The step number is given to the network.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is no discriminator needed to train a diffusion model?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The generated examples are checked by people&quot;, &quot;The noise makes all of the examples look equal&quot;, &quot;The network is too small to need a second one&quot;, &quot;The right answer for each noisy example is known&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Because the noise is known, an ordinary squared error is enough.&quot;, &quot;w&quot;: [&quot;Nobody checks samples during training.&quot;, &quot;At most steps the examples can still be told apart.&quot;, &quot;Size is not the reason.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does the sign \u2205 mean in classifier-free guidance?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;No condition is given&quot;, &quot;No sample is accepted&quot;, &quot;No network is called&quot;, &quot;No noise is left in it&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The network has learned an extra \&quot;label\&quot; that means \&quot;no condition\&quot;.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Samples are not accepted or rejected.&quot;, &quot;The network is called with \u2205 as its label.&quot;, &quot;The noise level is given by the step.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Latent diffusion saves computing. Where does it run the noising and denoising?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;In the labels of a large image classifier&quot;, &quot;In the largest pixels of the finished picture&quot;, &quot;In the small code space of an autoencoder&quot;, &quot;In the weights of a second diffusion model&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The code has far fewer numbers than the picture, and the decoder turns it into pixels.&quot;, &quot;w&quot;: [&quot;Labels hold too little to rebuild a picture.&quot;, &quot;It works on codes, and pixels come at the end.&quot;, &quot;&quot;, &quot;Weights are not the data that is generated.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;With \u1fb1\u209c = 0.36, x\u2080 = 1 and \u03b5 = \u22120.5, what is x\u209c?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;0.2&quot;, &quot;0.5&quot;, &quot;1.0&quot;, &quot;0.0&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;0.6 \u00d7 1 + 0.8 \u00d7 (\u22120.5) = 0.6 \u2212 0.4 = 0.2.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This adds 1 and \u22120.5 without weights.&quot;, &quot;This has the wrong sign for the noise: 0.6 + 0.4.&quot;, &quot;This is about 0.36 \u2212 0.32, which leaves out the root of \u1fb1.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;With \u221a\u1fb1\u209c = 0.6, \u221a(1\u2212\u1fb1\u209c) = 0.8, x\u209c = 2 and a guessed noise of 1, which clean value results?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;4.67&quot;, &quot;2.0&quot;, &quot;1.2&quot;, &quot;1.0&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;(2 \u2212 0.8 \u00d7 1)/0.6 = 1.2/0.6 = 2.0.&quot;, &quot;w&quot;: [&quot;This adds the noise instead of subtracting it.&quot;, &quot;&quot;, &quot;This forgets to divide by 0.6.&quot;, &quot;This subtracts the noise without its weight.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which change makes the DDIM formula equal to the DDPM sampler?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;\u03b7 = 1 and the weight w is also 1&quot;, &quot;\u03b7 = 0 and all steps are visited&quot;, &quot;\u03b7 = 0 and the schedule is reversed&quot;, &quot;\u03b7 = 1 and all steps are visited&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;\u03b7 sets the amount of fresh noise, and 1 gives exactly the DDPM amount.&quot;, &quot;w&quot;: [&quot;The guidance weight is a separate matter.&quot;, &quot;Then no fresh noise is added, so it is not DDPM.&quot;, &quot;The schedule is the same for both.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A program calls its guidance scale s and uses s = 1 for \&quot;no guidance\&quot;. Which w of the lesson matches s = 5?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;5&quot;, &quot;4&quot;, &quot;0.2&quot;, &quot;6&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;s = 1 + w, so w = 5 \u2212 1 = 4.&quot;, &quot;w&quot;: [&quot;The two conventions differ by 1.&quot;, &quot;&quot;, &quot;The scale is not turned upside down.&quot;, &quot;The 1 is subtracted, not added.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In our toy experiment, \&quot;made to real\&quot; stayed low up to w = 3 while \&quot;real to made\&quot; doubled. What follows?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Single samples look poor, but every region is covered&quot;, &quot;The network has forgotten how to use the class label&quot;, &quot;The number of sampling steps was too small for the job&quot;, &quot;Single samples look good, but some regions are missing&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Good looks and good coverage are different things and need different measures.&quot;, &quot;w&quot;: [&quot;The two distances say the reverse.&quot;, &quot;Guidance makes the label count more.&quot;, &quot;The number of steps was the same for all w.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does the loss weight in the bound contain 1/(2\u03c3\u209c\u00b2)?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It corrects the average of data that are not centred&quot;, &quot;It is a learning rate that falls while training goes on&quot;, &quot;It comes from the KL divergence of two normal steps&quot;, &quot;It is the chance that the step t is drawn in training&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;For equal variances, the KL divergence is the squared distance of the averages over 2\u03c3\u209c\u00b2.&quot;, &quot;w&quot;: [&quot;The data are centred before training.&quot;, &quot;It depends on the step of the process, not on the training time.&quot;, &quot;&quot;, &quot;Steps are drawn uniformly.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which statement about the score and the noise guess is correct?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The noise guess divided by \u2212\u221a(1\u2212\u1fb1\u209c) is the score&quot;, &quot;The noise guess divided by +\u221a(1\u2212\u1fb1\u209c) is the score&quot;, &quot;The noise guess and the score have no connection&quot;, &quot;The noise guess multiplied by \u221a\u1fb1\u209c is the score&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Topic 1&#x27;s formula for the best denoiser gives \u2207 ln p\u209c = \u2212E[\u03b5 | x\u209c]/\u221a(1\u2212\u1fb1\u209c).&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The sign is wrong: noise leads away from the data.&quot;, &quot;They contain the same information.&quot;, &quot;The factor belongs to the noise, not to the data.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why do too few DDIM steps give poor samples?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The network was trained only on the first few levels&quot;, &quot;Straight steps leave the curved path from noise to data&quot;, &quot;The guess of the noise needs an average over the steps&quot;, &quot;Few steps leave too little time to draw enough noise&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Each step treats the direction as constant. The longer the step, the larger the error.&quot;, &quot;w&quot;: [&quot;It was trained on all levels.&quot;, &quot;&quot;, &quot;Each step uses its own guess.&quot;, &quot;With \u03b7 = 0 only the starting noise is drawn.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A company claims: \&quot;Our diffusion model creates new data, so the training data cannot leak.\&quot; What is the best reply?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Such models always repeat all of their examples&quot;, &quot;Such models are safe once the loss is low enough&quot;, &quot;Such models never see the real training examples&quot;, &quot;Such models can memorise and repeat single examples&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Researchers extracted more than 1,000 training examples from large picture models.&quot;, &quot;w&quot;: [&quot;Most samples are not copies.&quot;, &quot;The lowest possible loss means copying.&quot;, &quot;They are trained on noisy versions of real examples.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;For which data would a high guidance weight do the most harm?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Pictures for a decorative wallpaper&quot;, &quot;Common and typical forms of a disease&quot;, &quot;Rare but valid forms of a disease&quot;, &quot;Clear pictures of a common road sign&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Guidance pushes towards what is easily recognised, so unusual valid cases disappear first.&quot;, &quot;w&quot;: [&quot;Little depends on the full variety here.&quot;, &quot;Typical cases are favoured by guidance.&quot;, &quot;&quot;, &quot;Clear and common examples stay.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S808</b> Rombach, Blattmann, Lorenz, Esser and Ommer, "High-Resolution Image Synthesis with Latent Diffusion Models", CVPR 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2112.10752">Open the source</a></li><li><b>S851</b> Ho, Jain and Abbeel, "Denoising Diffusion Probabilistic Models", NeurIPS 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2006.11239">Open the source</a></li><li><b>S852</b> Song, Meng and Ermon, "Denoising Diffusion Implicit Models", 2020, ICLR 2021. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2010.02502">Open the source</a></li><li><b>S853</b> Ho and Salimans, "Classifier-Free Diffusion Guidance", 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2207.12598">Open the source</a></li><li><b>S854</b> Nichol and Dhariwal, "Improved Denoising Diffusion Probabilistic Models", 2021. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2102.09672">Open the source</a></li><li><b>S855</b> Song, Sohl-Dickstein, Kingma, Kumar, Ermon and Poole, "Score-Based Generative Modeling through Stochastic Differential Equations", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2011.13456">Open the source</a></li><li><b>S856</b> Salimans and Ho, "Progressive Distillation for Fast Sampling of Diffusion Models", 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2202.00512">Open the source</a></li><li><b>S857</b> Song, Dhariwal, Chen and Sutskever, "Consistency Models", 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2303.01469">Open the source</a></li><li><b>S858</b> Lipman, Chen, Ben-Hamu, Nickel and Le, "Flow Matching for Generative Modeling", 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2210.02747">Open the source</a></li><li><b>S859</b> Chambon and others, "RoentGen: Vision-Language Foundation Model for Chest X-ray Generation", 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2211.12737">Open the source</a></li><li><b>S860</b> Kotelnikov, Baranchuk, Rubachev and Babenko, "TabDDPM: Modelling Tabular Data with Diffusion Models", 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2209.15421">Open the source</a></li><li><b>S861</b> Carlini and others, "Extracting Training Data from Diffusion Models", 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2301.13188">Open the source</a></li><li><b>S862</b> PyTorch 2.16, documentation text of torch.cumprod and torch.nn.Embedding (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.cumprod.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

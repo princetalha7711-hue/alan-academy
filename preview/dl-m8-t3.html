@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Generative adversarial networks · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m8-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>explain how two networks with opposite goals can learn to generate data</li>
+<li>derive the best possible discriminator, and say what the generator then minimises</li>
+<li>choose a loss that still teaches the generator when it is losing</li>
+<li>recognise circling, mode collapse and a silent discriminator, and steady the training with a gradient penalty</li>
+<li>build a network that draws a digit on request, and test whether it obeys</li>
+</ul>
+<p><strong>What you need first:</strong> binary cross-entropy from Module 2, Topic 1, Adam from Module 3, Topic 4, and the KL divergence from Topic 2 of this module.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A variational autoencoder compares its output with the input, pixel by pixel. This leads to averages, and averages look blurred. Suppose we had a judge instead, who only asks: "Does this look real?" A blurred picture would fail at once.</p>
+<p>Nobody can write down the rules of such a judge. So we train one. A <strong>generative adversarial network</strong>, or GAN, consists of two networks. The <strong>generator</strong> turns random numbers into an example. The <strong>discriminator</strong> sees real and generated examples and learns to tell them apart. The generator learns from the discriminator's judgement how to be taken for real. As one gets better, the task of the other gets harder.</p>
+<p><strong>An everyday comparison.</strong> Think of a trainee cook and a taster. The cook never sees the original recipe. The taster knows the original dish and says which plate is the copy. If the taster can also say <em>what</em> gives the copy away, the cook can improve.</p>
+<p><strong>Where the comparison stops being true.</strong> The taster has years of experience, while the discriminator starts as ignorant as the generator. And the "what gives it away" is not said in words. It is a gradient: the direction in which each pixel should change to look more real.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Generator</b><p>The <strong>generator</strong> <em>G</em> is a network that turns a random vector <strong>z</strong>, drawn from a fixed distribution such as the standard normal one, into an example <em>G</em>(<strong>z</strong>). The distribution of its outputs is written <em>p_g</em>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Discriminator</b><p>The <strong>discriminator</strong> <em>D</em> is a network that gives, for an example <strong>x</strong>, an estimate <em>D</em>(<strong>x</strong>) between 0 and 1 of the chance that <strong>x</strong> is real and not generated.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The game</b><p><strong>min_G max_D V(D, G) = E_x[ln D(x)] + E_z[ln(1 − D(G(z)))]</strong></p>
+<ul>
+<li>E_x: the average over real examples <strong>x</strong>, with density <em>p</em>(<strong>x</strong>)</li>
+<li>E_z: the average over random vectors <strong>z</strong></li>
+<li><em>D</em> wants <em>V</em> large: <em>D</em>(<strong>x</strong>) near 1 for real examples, <em>D</em>(<em>G</em>(<strong>z</strong>)) near 0</li>
+<li><em>G</em> wants <em>V</em> small: <em>D</em>(<em>G</em>(<strong>z</strong>)) near 1</li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Mode collapse</b><p><strong>Mode collapse</strong> means that the generator gives only a few kinds of output, although the data contain many. A <strong>mode</strong> is a peak of the distribution, that is, one common kind of example.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Conditional GAN</b><p>In a <strong>conditional GAN</strong>, extra information <strong>c</strong>, such as a label, is given to both networks. The generator draws from <em>p_g</em>(<strong>x</strong> | <strong>c</strong>), and the discriminator judges the pair (<strong>x</strong>, <strong>c</strong>).</p></div>
+<p>The game was introduced by Goodfellow and others in 2014 <span class="src">[S818], and</span> the conditional form in the same year <span class="src">[S823]</span>. The definitions follow Goodfellow's later tutorial <span class="src">[S819]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Two networks in a contest</h3>
+<figure class="figure"><img src="/preview/dl/m8/topic-3-flow.svg" alt="Flow diagram. Noise z enters the generator G, which gives G of z. Real examples and generated examples enter the discriminator D, which gives the chance of real. A dashed arrow carries the gradient from the discriminator back to the generator." loading="lazy"><figcaption>What to notice: the generator never sees a real example. All it learns about them comes through the discriminator's gradient.</figcaption></figure>
+<p>Training alternates between two steps:</p>
+<ol>
+<li><strong>Discriminator step.</strong> Take a batch of real and a batch of generated examples. Improve <em>D</em> as an ordinary classifier with the targets 1 and 0. Keep <em>G</em> fixed.</li>
+<li><strong>Generator step.</strong> Generate a new batch, pass it through <em>D</em>, and change the weights of <em>G</em> so that <em>D</em> answers "real" more often. Keep <em>D</em> fixed.</li>
+</ol>
+<p><strong>What would a perfect discriminator say?</strong> Fix <em>G</em>. Write <em>V</em> as one integral: ∫ [<em>p</em>(<strong>x</strong>) ln <em>D</em>(<strong>x</strong>) + <em>p_g</em>(<strong>x</strong>) ln(1 − <em>D</em>(<strong>x</strong>))] d<strong>x</strong>. We may choose <em>D</em> separately at each <strong>x</strong>. The slope of <em>a</em> ln <em>D</em> + <em>b</em> ln(1 − <em>D</em>) is <em>a</em>/<em>D</em> − <em>b</em>/(1 − <em>D</em>). It is zero at <em>D</em> = <em>a</em>/(<em>a</em> + <em>b</em>). So:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The best discriminator</b><p><strong>D*(x) = p(x) / (p(x) + p_g(x))</strong></p>
+<ul>
+<li><em>p</em>(<strong>x</strong>): density of the real data at <strong>x</strong></li>
+<li><em>p_g</em>(<strong>x</strong>): density of the generated data at <strong>x</strong></li>
+</ul></div>
+<p>The discriminator thus estimates a <strong>ratio of two densities</strong> without knowing either. That is what makes the method work: for a neural generator, <em>p_g</em> cannot be computed.</p>
+<p><strong>What does the generator then minimise?</strong> Put <em>D</em>* into <em>V</em>. With the mixture <em>m</em> = ½(<em>p</em> + <em>p_g</em>), we have <em>D</em>* = <em>p</em>/(2<em>m</em>), so</p>
+<p><em>V</em>(<em>D</em>*, <em>G</em>) = E_x[ln (<em>p</em>/2<em>m</em>)] + E_g[ln (<em>p_g</em>/2<em>m</em>)] = −ln 4 + KL(<em>p</em> ‖ <em>m</em>) + KL(<em>p_g</em> ‖ <em>m</em>)</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Jensen-Shannon divergence</b><p><strong>JS(p, p_g) = ½ KL(p ‖ m) + ½ KL(p_g ‖ m), and V(D*, G) = −ln 4 + 2 JS(p, p_g)</strong></p>
+<ul>
+<li><em>m</em> = ½(<em>p</em> + <em>p_g</em>): the average of the two densities</li>
+<li>JS is 0 only if <em>p</em> = <em>p_g</em>, and never larger than ln 2</li>
+</ul></div>
+<p>So the best generator copies the data distribution, and then <em>D</em>* = ½ everywhere: the discriminator can only guess <span class="src">[S818]</span>.</p>
+<p>This proof assumes a perfect discriminator at every step, and it changes distributions directly, not weights. Real training has neither. It shows where the balance lies, not that training arrives there.</p></div><div class="page" hidden><h3>Training trouble</h3>
+<p><strong>Trouble 1: no signal for a losing generator.</strong> At the start, generated examples are easy to spot, and <em>D</em>(<em>G</em>(<strong>z</strong>)) is near 0. Let <em>o</em> be the output of <em>D</em> before the sigmoid, so that <em>D</em> = σ(<em>o</em>). The slope of ln(1 − <em>D</em>) with respect to <em>o</em> is −<em>D</em>, which is then almost 0. The generator is told that it is bad, but hardly how to improve. The usual way out is to minimise −ln <em>D</em>(<em>G</em>(<strong>z</strong>)) instead, called the <strong>non-saturating loss</strong> <span class="src">[S819]</span>. Its slope is −(1 − <em>D</em>), which is close to −1 just when help is needed.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-3-signal.svg" alt="Line graph of the size of the slope against the discriminator&#x27;s answer from 0 to 1. For the loss minus ln D the size falls from 1 to 0. For the loss ln of 1 minus D it rises from 0 to 1. The area below 0.1 is marked as the start of training." loading="lazy"><figcaption>What to notice: both losses want the same thing, but in the yellow area only the blue one gives a strong signal.</figcaption></figure>
+<p><strong>Trouble 2: circling.</strong> An ordinary loss has a floor, and gradient descent goes down to it. A game has none: when one player moves, the ground changes for the other. The smallest example is <em>V</em>(<em>x</em>, <em>y</em>) = <em>xy</em>, where <em>x</em> wants <em>V</em> small and <em>y</em> wants it large. The balance is at (0, 0). With gradient steps of size η, both at the same time:</p>
+<p><em>x</em>′ = <em>x</em> − η<em>y</em> and <em>y</em>′ = <em>y</em> + η<em>x</em>, so <em>x</em>′² + <em>y</em>′² = (1 + η²)(<em>x</em>² + <em>y</em>²)</p>
+<p>Each step moves <em>away</em> from the balance. Now add a penalty (γ/2)<em>y</em>² for the second player. For very small steps, the motion follows a matrix with the characteristic equation λ² + γλ + 1 = 0. Both solutions have a negative real part when γ &gt; 0, so the path spirals inwards.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-3-spiral.svg" alt="Two paths starting at the point 1, 0. Without a penalty the path spirals outwards to a distance of more than 2. With a penalty on y it spirals into the centre." loading="lazy"><figcaption>What to notice: a smaller learning rate would only slow the left spiral down. The penalty changes its direction.</figcaption></figure>
+<p>In a real GAN the matching remedy is a penalty on the slope of the discriminator:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Gradient penalty on real examples</b><p><strong>R₁ = (γ/2) E_x[‖∇ₓ o(x)‖²]</strong></p>
+<ul>
+<li><em>o</em>(<strong>x</strong>): the discriminator's output before the sigmoid</li>
+<li>∇ₓ: the gradient with respect to the <strong>input</strong>, not the weights</li>
+<li>γ: the strength, a setting; R₁ is added to the discriminator's loss</li>
+</ul></div>
+<p>Mescheder and others showed by a simple counterexample that plain GAN training need not converge, and proved that training with such penalties, centred at zero, converges near the balance <span class="src">[S821]</span>. "Near" matters: the proof says nothing about a start far away.</p>
+<p><strong>Trouble 3: mode collapse.</strong> Nothing in the generator's loss asks for variety. Each generated example is judged alone. If one kind of output fools the discriminator, the generator may produce only that. Then the discriminator learns to reject it, and the generator moves to the next kind. In the next picture the data form eight groups. The two rows start from the same weights. The only setting that differs is how fast the discriminator learns.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-3-ring.svg" alt="Eight small plots in two rows, with circles for the eight groups of real data. In the balanced run the generated points reach all eight groups at steps 600 to 2400 and gather there more and more. With a slower discriminator the points form one clump near a single group, and this group changes from step to step." loading="lazy"><figcaption>What to notice: in this lower run the clump wanders from group to group. The generator is always chasing the weak point of a discriminator that is too slow.</figcaption></figure>
+<p><strong>Trouble 4: the distance itself.</strong> Suppose all real data sit at the point 0, and all generated data at the point θ. For θ ≠ 0 the two never overlap, and JS = ln 2 whether θ is 5 or 0.01. A constant has no slope, so a perfect discriminator gives no direction. The <strong>Wasserstein distance</strong> is the smallest average distance over which one distribution must be moved to become the other. Here it is |θ|, and it falls steadily as θ approaches 0. A <strong>Wasserstein GAN</strong> estimates this distance with a discriminator whose slope is limited. Its authors report more stable learning, and a loss curve that tells you something about progress <span class="src">[S820]</span>. In an ordinary GAN it does not: the losses show who is winning, not how good the pictures are.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Remedy</th>
+<th>What it does</th>
+<th>Price</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Non-saturating loss</td>
+<td>Strong signal for a weak generator</td>
+<td>The neat link with JS is lost</td>
+</tr>
+<tr>
+<td>Gradient penalty R₁</td>
+<td>Damps the circling</td>
+<td>A second derivative at each step</td>
+</tr>
+<tr>
+<td><strong>Spectral normalisation</strong></td>
+<td>Divides each weight matrix of <em>D</em> by its largest stretching factor</td>
+<td>Very cheap <span class="src">[S822]</span>; limits what <em>D</em> can express</td>
+</tr>
+<tr>
+<td>Wasserstein loss</td>
+<td>A useful distance without overlap</td>
+<td>Needs a limited slope; does not always converge <span class="src">[S821]</span></td>
+</tr>
+<tr>
+<td>Batch comparison</td>
+<td><em>D</em> sees how alike the examples of a batch are <span class="src">[S819]</span></td>
+<td>Examples are no longer judged alone</td>
+</tr>
+<tr>
+<td>One-sided label smoothing</td>
+<td>Target 0.9 instead of 1 for real examples <span class="src">[S819]</span></td>
+<td><em>D</em> no longer aims at the ratio above</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Conditional generation</h3>
+<p>An ordinary GAN decides by itself what it draws. Often we want to choose: a digit 7, a street at night, a lesion of a certain type. The recipe is simple. Give the condition <strong>c</strong> to <em>both</em> networks. For a label, append its one-hot vector to the input.</p>
+<p>Why must the discriminator see it too? If it judges only whether a picture looks real, the generator is free to ignore the request. A perfect 3 is a real-looking picture, also when a 7 was asked for. If the discriminator judges the pair, a 3 with the label 7 never occurs in the real data and is easy to reject. The best discriminator then compares <em>p</em>(<strong>x</strong>, <strong>c</strong>) with <em>p_g</em>(<strong>x</strong>, <strong>c</strong>), so the balance is reached only when every condition has the right distribution.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-3-digits.svg" alt="Grid of generated 8 by 8 digits with five rows and a column for each label from 0 to 9. Almost every picture shows the requested digit, with differences in shape and thickness within each column. Two of the fours are hard to read." loading="lazy"><figcaption>What to notice: look down a column to judge variety, and across a row to judge obedience. Not every picture succeeds.</figcaption></figure>
+<p>Labels help even apart from control. Goodfellow's tutorial notes that using labels in almost any form improves how samples look, and warns that models with labels should only be compared with other models that use them <span class="src">[S819]</span>.</p>
+<p><strong>A comparison of the generators so far</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>VAE</th>
+<th>GAN</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Learns from</td>
+<td>A bound on the likelihood</td>
+<td>A second network</td>
+</tr>
+<tr>
+<td>Typical flaw</td>
+<td>Soft samples</td>
+<td>Missing kinds of samples, unstable training</td>
+</tr>
+<tr>
+<td>Encoder included</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Likelihood of an example</td>
+<td>Can be estimated</td>
+<td>Not available</td>
+</tr>
+<tr>
+<td>Drawing a sample</td>
+<td>One pass</td>
+<td>One pass</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Open problems.</strong></p>
+<ul>
+<li><strong>Does it converge?</strong> Proofs exist close to the balance or for idealised players. A general guarantee for large networks does not exist.</li>
+<li><strong>Is the craft still needed?</strong> For years, GANs relied on many small tricks. A recent study combines a loss that compares real with generated examples directly, and gradient penalties, and can prove local convergence. It then drops the tricks, and reports better results than a well-known older GAN on several datasets <span class="src">[S825]</span>. Whether this holds for much larger and more varied data is still being tested.</li>
+<li><strong>When to stop.</strong> Without a likelihood or a loss that falls, quality has to be measured in other ways. Topic 5 is about them.</li>
+</ul></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. By hand: reading a discriminator</b><p>At some point the real density is 0.3 and the generated density is 0.1. The best answer is <em>D</em>* = 0.3/(0.3 + 0.1) = <strong>0.75</strong>. The other way round, an answer of 0.2 means <em>p</em>/<em>p_g</em> = 0.2/0.8 = ¼: the generator produces such examples four times as often as it should.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: the value of the game</b><p>Three outcomes A, B and C. Real data: (½, ½, 0). Generator: (0, ½, ½). The best discriminator answers 1, ½ and 0. So <em>V</em> = ½ ln 1 + ½ ln ½ + ½ ln ½ + ½ ln 1 = −ln 2 = −0.693. By the formula, <em>m</em> = (¼, ½, ¼) and KL(<em>p</em> ‖ <em>m</em>) = ½ ln 2 + ½ ln 1 = 0.347, and the same for the generator. So JS = 0.347, and −ln 4 + 2 × 0.347 = −1.386 + 0.693 = <strong>−0.693</strong>. Both ways agree.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: how fast the circle grows</b><p>In the game <em>xy</em> with η = 0.1, each step multiplies the distance from the balance by √1.01 = 1.005. After 160 steps this is 1.01⁸⁰ = <strong>2.2</strong>. With η = 0.01 and 1,600 steps, which is the same total way, the factor is only 1.0001⁸⁰⁰ = 1.08. Small steps circle nearly in place, but they do not arrive.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: more pictures of a rare finding</b><p>A clinic has 60 pictures of one finding and 65 of another. A conditional GAN is trained on them, and draws more examples of each. The classifier is trained on real and generated pictures together. The honest test uses real pictures of <em>other</em> patients. The GAN must not have seen those patients either, or the test is spoiled by data leakage.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: liver lesions</b><p>With only <strong>182</strong> lesions from CT scans, Frid-Adar and others compared ordinary augmentation with added GAN pictures. The share of lesions found rose from <strong>78.6%</strong> to <strong>85.7%</strong>, and specificity from 88.4% to 92.4% <span class="src">[S826]</span>. The dataset is very small, so the exact gain is uncertain. It is a reason to test the idea, not a promise.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: artificial price series</b><p>Real markets show calm weeks and wild weeks in clusters. Quant GANs generate price series with such clusters, and with other known patterns of real series <span class="src">[S827]</span>. Series like these are used to test trading or risk rules on more than the one history that really happened. They can only contain what the past has shown.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: a made-up photo service</b><p>Imagine a service that enlarges small product photos. Trained with squared error alone, it gives smooth, blurred cloth. With an added discriminator the cloth gets a sharp, believable weave. But the threads are invented. For a shop this may be acceptable. For a number plate or a medical scan, an invented detail is a false statement.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: one pass is fast</b><p>A GAN draws a sample in a single pass through the generator, while the diffusion models of Topic 4 usually need many. This speed is one reason why researchers return to GANs and to discriminators as extra judges <span class="src">[S825]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><h3>Eight groups on a ring</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math, numpy as np, torch
+from torch import nn
+import torch.nn.functional as F
+
+torch.set_num_threads(1)
+angle = torch.arange(8) * math.pi / 4
+CENTRES = 2 * torch.stack([angle.cos(), angle.sin()], 1)
+def real(n):
+    return CENTRES[torch.randint(0, 8, (n,))] + 0.05 * torch.randn(n, 2)
+
+def mlp(d_in, d_out, h=64, *end):
+    return nn.Sequential(nn.Linear(d_in, h), nn.LeakyReLU(0.2), nn.Linear(h, h), nn.LeakyReLU(0.2),
+                         nn.Linear(h, d_out), *end)
+
+def train_ring(lr_d=1e-3, lr_g=1e-3, steps=1500, report=500, seed=0):
+    torch.manual_seed(seed)
+    G, D = mlp(4, 2), mlp(2, 1)                               # D gives o, before the sigmoid
+    opt_g = torch.optim.Adam(G.parameters(), lr_g, betas=(0.5, 0.99))
+    opt_d = torch.optim.Adam(D.parameters(), lr_d, betas=(0.5, 0.99))
+    history = []
+    for step in range(1, steps + 1):
+        fake = G(torch.randn(128, 4)).detach()                # no gradient into G here
+        loss_d = F.softplus(-D(real(128))).mean() + F.softplus(D(fake)).mean()
+        opt_d.zero_grad(); loss_d.backward(); opt_d.step()
+        loss_g = F.softplus(-D(G(torch.randn(128, 4)))).mean()
+        opt_g.zero_grad(); loss_g.backward(); opt_g.step()
+        if step % report == 0:
+            x = G(torch.randn(1000, 4)).detach()
+            d, group = torch.cdist(x, CENTRES).min(1)
+            groups = (torch.bincount(group[d &lt; 0.3], minlength=8) &gt; 20).sum().item()
+            history.append(groups)
+    print(f&quot;lr_d {lr_d}  seed {seed}  groups reached {history} of 8   last losses D {loss_d.item():.2f}  G {loss_g.item():.2f}&quot;)
+    return G, D
+
+G, D = train_ring()
+for seed in (0, 1, 2):
+    train_ring(lr_d=2e-4, seed=seed)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>lr_d 0.001  seed 0  groups reached [7, 8, 8] of 8   last losses D 1.13  G 1.09
+lr_d 0.0002  seed 0  groups reached [1, 3, 8] of 8   last losses D 1.36  G 0.71
+lr_d 0.0002  seed 1  groups reached [2, 0, 2] of 8   last losses D 1.42  G 0.66
+lr_d 0.0002  seed 2  groups reached [2, 0, 2] of 8   last losses D 1.38  G 0.66</pre>
+<ul>
+<li><code>softplus(a)</code> is ln(1 + eᵃ). It gives both parts of the loss: −ln σ(<em>o</em>) = softplus(−<em>o</em>), and −ln(1 − σ(<em>o</em>)) = softplus(<em>o</em>).</li>
+<li><code>.detach()</code> cuts the generator out of the discriminator step.</li>
+<li>In the generator step, gradients also flow into <em>D</em>. They are not used, and <code>opt_d.zero_grad()</code> removes them before the next discriminator step.</li>
+</ul>
+<p>For comparison: a discriminator that can only guess has the loss 2 ln 2 = 1.39, and the generator's loss is then ln 2 = 0.69. The last losses of the slow runs lie close to these values, which looks like the ideal balance, although two of the three generators have collapsed.</p>
+<p>The list shows the groups reached after 500, 1,000 and 1,500 steps. With a slow discriminator, seed 0 starts collapsed and recovers, while seeds 1 and 2 stay collapsed. A single run of a GAN proves little: <strong>always repeat with several seeds</strong>.</p>
+<p><strong>The settings of our GAN</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Here</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lr_d</code>, <code>lr_g</code></td>
+<td>Learning rates of the two networks</td>
+<td>0.001 each</td>
+<td>Their <em>ratio</em> decides who leads. With a slow <em>D</em>, two of three runs above stayed collapsed</td>
+</tr>
+<tr>
+<td><code>betas[0]</code></td>
+<td>Momentum in Adam</td>
+<td>0.5, default 0.9</td>
+<td>Old directions mislead in a game that keeps changing, so it is often lowered</td>
+</tr>
+<tr>
+<td>length of <strong>z</strong></td>
+<td>Random numbers for each example</td>
+<td>4</td>
+<td>Too few cannot cover all the ways in which the data vary</td>
+</tr>
+<tr>
+<td>steps of <em>D</em> per step of <em>G</em></td>
+<td>How well <em>D</em> keeps up</td>
+<td>1</td>
+<td>More makes <em>D</em> closer to <em>D</em>*, and costs time</td>
+</tr>
+<tr>
+<td><code>gamma</code> (below)</td>
+<td>Strength of R₁</td>
+<td>1.0</td>
+<td>0: no damping. Very large: <em>D</em> becomes flat and teaches little</td>
+</tr>
+</tbody>
+</table></div>
+<p>The same loss can be written with PyTorch's own function:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>o = torch.tensor([2.0, -1.0])
+one, zero = torch.ones(2), torch.zeros(2)
+print(F.softplus(-o).mean().item(), F.binary_cross_entropy_with_logits(o, one).item())
+print(F.softplus(o).mean().item(), F.binary_cross_entropy_with_logits(o, zero).item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.7200947999954224 0.7200948596000671
+1.220094919204712 1.220094919204712</pre>
+<p><strong>The settings of <code>F.binary_cross_entropy_with_logits</code></strong> <span class="src">[S824]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>input</code></td>
+<td>Values <strong>before</strong> the sigmoid</td>
+<td>Must be given</td>
+<td>Passing values after a sigmoid gives a wrong loss without an error</td>
+</tr>
+<tr>
+<td><code>target</code></td>
+<td>Values from 0 to 1, same shape</td>
+<td>Must be given</td>
+<td>0.9 for real examples is one-sided label smoothing</td>
+</tr>
+<tr>
+<td><code>weight</code></td>
+<td>Factor for each example</td>
+<td><code>None</code></td>
+<td>Some examples count more</td>
+</tr>
+<tr>
+<td><code>reduction</code></td>
+<td><code>'mean'</code>, <code>'sum'</code>, <code>'none'</code></td>
+<td><code>'mean'</code></td>
+<td>One number or one for each example</td>
+</tr>
+<tr>
+<td><code>pos_weight</code></td>
+<td>Factor for the target 1</td>
+<td><code>None</code></td>
+<td>Real examples count more or less</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>A silent and a speaking loss</h3>
+<p>We take a fresh generator, train only the discriminator, and measure the gradient that each loss sends to the generator.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+G0, D0 = mlp(4, 2), mlp(2, 1)
+opt = torch.optim.Adam(D0.parameters(), 1e-3)
+z = torch.randn(512, 4)
+def size(loss):
+    return torch.cat([g.flatten() for g in torch.autograd.grad(loss, G0.parameters(), retain_graph=True)]).norm().item()
+for step in range(601):
+    if step in (0, 200, 600):
+        o = D0(G0(z))
+        print(f&quot;D trained {step:3d} steps: D(fake) {o.sigmoid().mean():.3f}   gradient ln(1-D): {size(-F.softplus(o).mean()):.4f}&quot;
+              f&quot;   gradient -ln D: {size(F.softplus(-o).mean()):.4f}&quot;)
+    loss = F.softplus(-D0(real(128))).mean() + F.softplus(D0(G0(torch.randn(128, 4)).detach())).mean()
+    opt.zero_grad(); loss.backward(); opt.step()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>D trained   0 steps: D(fake) 0.532   gradient ln(1-D): 0.0139   gradient -ln D: 0.0122
+D trained 200 steps: D(fake) 0.005   gradient ln(1-D): 0.0126   gradient -ln D: 1.9493
+D trained 600 steps: D(fake) 0.000   gradient ln(1-D): 0.0017   gradient -ln D: 2.7106</pre>
+<p>After 600 steps the discriminator is sure of itself. The gradient of the first loss has almost vanished, while that of the second is more than 1,000 times as large.</p></div><div class="page" hidden><h3>The game <em>xy</em></h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def play(gamma, eta=0.1, steps=160):
+    x, y = 1.0, 0.0
+    for _ in range(steps):
+        x, y = x - eta * y, y + eta * (x - gamma * y)
+    return math.hypot(x, y)
+for gamma in (0.0, 0.2, 0.6):
+    print(f&quot;penalty {gamma}: distance from the balance {play(gamma):.3f}&quot;)
+print(&quot;small steps, no penalty:&quot;, round(play(0.0, eta=0.01, steps=1600), 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>penalty 0.0: distance from the balance 2.217
+penalty 0.2: distance from the balance 0.461
+penalty 0.6: distance from the balance 0.016
+small steps, no penalty: 1.083</pre></div><div class="page" hidden><h3>Digits on request</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.datasets import load_digits
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import train_test_split
+
+X, y = load_digits(return_X_y=True)
+X, y = torch.tensor(X / 16, dtype=torch.float32), torch.tensor(y)
+Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.25, random_state=0, stratify=y)
+referee = LogisticRegression(max_iter=2000).fit(Xtr, ytr)      # trained on real digits only
+
+def train_digits(gamma=1.0, label_for_d=True, steps=2000):
+    torch.manual_seed(0)
+    G, D = mlp(16 + 10, 64, 128, nn.Sigmoid()), mlp(64 + 10, 1, 128)
+    opt_g = torch.optim.Adam(G.parameters(), 1e-3, betas=(0.5, 0.99))
+    opt_d = torch.optim.Adam(D.parameters(), 1e-3, betas=(0.5, 0.99))
+    hot = lambda c: F.one_hot(c, 10).float()
+    draw = lambda c: G(torch.cat([torch.randn(len(c), 16), hot(c)], 1))
+    judge = lambda x, c: D(torch.cat([x, hot(c) * label_for_d], 1))
+    for _ in range(steps):
+        i = torch.randint(0, len(Xtr), (128,))
+        x, c = Xtr[i].requires_grad_(), ytr[i]
+        o = judge(x, c)
+        loss = F.softplus(-o).mean() + F.softplus(judge(draw(c).detach(), c)).mean()
+        if gamma &gt; 0:
+            slope = torch.autograd.grad(o.sum(), x, create_graph=True)[0]
+            loss = loss + gamma / 2 * slope.pow(2).sum(1).mean()
+        opt_d.zero_grad(); loss.backward(); opt_d.step()
+        c = torch.randint(0, 10, (128,))
+        loss = F.softplus(-judge(draw(c), c)).mean()
+        opt_g.zero_grad(); loss.backward(); opt_g.step()
+    return draw
+
+def test(draw):
+    with torch.no_grad():
+        c = torch.arange(10).repeat(200); x = draw(c)
+    obeys = (torch.tensor(referee.predict(x)) == c).float().mean()
+    variety = np.mean([(x[c == k].var(0).sum() / Xtr[ytr == k].var(0).sum()).item() for k in range(10)])
+    useful = LogisticRegression(max_iter=1000).fit(x, c).score(Xte, yte)
+    return f&quot;obeys {obeys:.1%}   variety {variety:.2f}   classifier trained on it {useful:.1%}&quot;
+
+print(f&quot;referee on real test digits {referee.score(Xte, yte):.1%}&quot;)
+draw = train_digits()
+print(&quot;with penalty        &quot;, test(draw))
+print(&quot;without penalty     &quot;, test(train_digits(gamma=0.0)))
+print(&quot;D not told the label&quot;, test(train_digits(label_for_d=False, steps=1000)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>referee on real test digits 96.9%
+with penalty         obeys 95.8%   variety 0.90   classifier trained on it 92.7%
+without penalty      obeys 96.0%   variety 0.57   classifier trained on it 83.3%
+D not told the label obeys 9.3%   variety 1.59   classifier trained on it 5.6%</pre>
+<ul>
+<li><code>create_graph=True</code> keeps the calculation of the slope, so that the penalty itself can be differentiated.</li>
+<li><strong>Obeys</strong> is the share of generated digits that the referee reads as the requested label.</li>
+<li><strong>Variety</strong> is the pixel variance inside each class, divided by that of real digits. A value well below 1 is a sign of partial collapse.</li>
+<li>The last number trains a new classifier on generated digits only, and tests it on <em>real</em> ones. It falls if the pictures are wrong or too much alike.</li>
+</ul>
+<p>The penalty hardly changes obedience, but it clearly improves variety. If the discriminator is not told the label, obedience drops to about 9%, no better than chance. The generator then draws digits, but not the ones you asked for.</p>
+<p>Even the best generated set trains a weaker classifier than the real digits do. The generator learned from the same 1,347 pictures, so it cannot add knowledge that is not in them.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>fake = G(torch.randn(8, 4))
+F.softplus(D(fake)).mean().backward()
+F.softplus(-D(fake)).mean().backward()  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Trying to backward through the graph a second time (or directly access saved tensors after they have already been freed). Saved intermediate values of the graph are freed when you call .backward() or autograd.grad(). Specify retain_graph=True if you need to backward through the graph a second time or if you need to access saved tensors after calling backward.</pre>
+<p>The first <code>backward</code> has already used up the part of the graph inside <em>G</em>. Use <code>fake.detach()</code> in the discriminator step, and compute a new pass for the generator.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>F.binary_cross_entropy(torch.tensor([2.3, -0.4]), torch.ones(2))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: all elements of input should be between 0 and 1</pre>
+<p>This function wants values after the sigmoid. For raw outputs use the version with <code>_with_logits</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = real(4)
+torch.autograd.grad(D(x).sum(), x)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: One of the differentiated Tensors does not require grad</pre>
+<p>For a penalty on the slope, the input must take part in the gradient. Call <code>x.requires_grad_()</code> before the forward pass.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Check example 2 with a few lines.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>p, g = np.array([0.5, 0.5, 0.0]), np.array([0.0, 0.5, 0.5])
+m = (p + g) / 2
+kl = lambda a, b: sum(ai * math.log(ai / bi) for ai, bi in zip(a, b) if ai &gt; 0)
+js = (kl(p, m) + kl(g, m)) / 2
+print(&quot;JS&quot;, round(js, 3), &quot;value of the game&quot;, round(-math.log(4) + 2 * js, 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>JS 0.347 value of the game -0.693</pre>
+<p><strong>Practice 2.</strong> What does the trained ring discriminator say at the centre of a real group, and halfway between two groups?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>between = (CENTRES + CENTRES.roll(-1, 0)) / 2
+print(&quot;in the groups &quot;, D(CENTRES).sigmoid().detach().squeeze().numpy().round(2))
+print(&quot;between groups&quot;, D(between).sigmoid().detach().squeeze().numpy().round(2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>in the groups  [0.66 0.63 0.59 0.45 0.74 0.63 0.65 0.61]
+between groups [0.1  0.12 0.06 0.07 0.06 0.17 0.09 0.08]</pre>
+<p>Between the groups the discriminator answers about 0.1. By the formula, the generator is still far too active there. This is the signal that pushes its points towards the groups.</p>
+<p><strong>Practice 3.</strong> Two points as distributions: real data at 0, generated data at θ. Compare the two distances.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for theta in (5.0, 1.0, 0.01, 0.0):
+    js = 0.0 if theta == 0 else math.log(2)
+    print(f&quot;θ = {theta:4}: JS {js:.3f}   Wasserstein {abs(theta):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>θ =  5.0: JS 0.693   Wasserstein 5.00
+θ =  1.0: JS 0.693   Wasserstein 1.00
+θ = 0.01: JS 0.693   Wasserstein 0.01
+θ =  0.0: JS 0.000   Wasserstein 0.00</pre>
+<p><strong>Practice 4.</strong> Spectral normalisation divides a weight matrix by its largest stretching factor.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+layer = nn.Linear(20, 20, bias=False)
+before = torch.linalg.matrix_norm(layer.weight, 2).item()
+layer = nn.utils.parametrizations.spectral_norm(layer, n_power_iterations=20)
+after = torch.linalg.matrix_norm(layer.weight, 2).item()
+print(f&quot;largest stretching factor before {before:.2f}, after {after:.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>largest stretching factor before 1.10, after 1.00</pre>
+<p><strong>Practice 5.</strong> Is the generator only repeating training pictures? Compare the distance to the nearest training picture with that of real test digits.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>with torch.no_grad():
+    x = draw(yte)
+near = lambda a: torch.cdist(a, Xtr).min(1).values
+print(f&quot;generated: average {near(x).mean():.2f}, smallest {near(x).min():.2f}&quot;)
+print(f&quot;real test: average {near(Xte).mean():.2f}, smallest {near(Xte).min():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>generated: average 1.26, smallest 0.71
+real test: average 1.08, smallest 0.50</pre>
+<p>The generated digits are no closer to the training pictures than new real digits are, so this generator does not copy. Copies would have distances near 0. This test finds exact copies only, not a slightly changed one.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Judging progress by the losses</b><p>Two falling losses are not to be expected, and a steady loss does not mean steady quality. Look at samples from a fixed set of <strong>z</strong>, and measure variety.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting to detach</b><p>Without <code>.detach()</code>, the discriminator step also fills the generator's gradients with the wrong goal. If you clear them later, it only costs time. If you do not, the generator is pushed in the wrong direction.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Showing the condition to one network only</b><p>A generator that is told the label, with a discriminator that is not, has no reason to obey.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Looking only at the best samples</b><p>A few beautiful pictures can come from a collapsed generator. Show an unselected batch.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Treating generated data as new evidence</b><p>A thousand generated patients from a hundred real ones are still the evidence of a hundred. Never use generated examples in the test set.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>The game</b><p>The discriminator learns to tell real from generated, the generator learns to be taken for real. At the ideal balance <em>p_g</em> = <em>p</em> and <em>D</em> = ½.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The best discriminator is a ratio</b><p><em>D</em>* = <em>p</em>/(<em>p</em> + <em>p_g</em>). With it, the original game minimises the Jensen-Shannon divergence.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Use the non-saturating loss</b><p>Minimise −ln <em>D</em>(<em>G</em>(<strong>z</strong>)). It gives a strong signal when the generator is losing.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>A game can circle</b><p>Gradient steps in a game may move away from the balance. A penalty on the discriminator's slope damps this.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Check for collapse and obedience</b><p>Losses show neither. Count kinds, measure variance inside classes, and test on real data.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>What is the best discriminator for fixed p and p_g? Compute its answer where p = 0.02 and p_g = 0.08.</em> (3 marks)</li>
+</ol></summary><p> <em>D</em>*(<strong>x</strong>) = <em>p</em>(<strong>x</strong>)/(<em>p</em>(<strong>x</strong>) + <em>p_g</em>(<strong>x</strong>)). Here it is 0.02/0.10 = 0.2.</p>
+<ol start="2">
+<li><em>Why is −ln D(G(z)) preferred to ln(1 − D(G(z))) for the generator?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Early in training <em>D</em>(<em>G</em>(<strong>z</strong>)) is close to 0. The slope of ln(1 − <em>D</em>) with respect to the output before the sigmoid is −<em>D</em>, so it almost vanishes. The slope of −ln <em>D</em> is −(1 − <em>D</em>), close to −1. The generator then gets a strong signal. Both push <em>D</em>(<em>G</em>(<strong>z</strong>)) up.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>A GAN trained on photos of ten kinds of animal draws only cats, all convincing. Name the problem, and say why the generator's loss does not prevent it.</em> (3 marks)</li>
+</ol></summary><p> This is mode collapse. The loss judges each generated picture alone and only asks whether it looks real. Convincing cats satisfy it, and nothing in it rewards variety.</p>
+<ol start="4">
+<li><em>In a conditional GAN, why does the discriminator need the label?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Only then can it reject a realistic picture that does not fit its label. Without the label, the generator is not punished for ignoring the request.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Show that with the best discriminator the game has the value −ln 4 + 2 JS(p, p_g). What does this say about the solution, and what does it not say about training?</em> (10 marks)</li>
+</ol></summary><p> For fixed <em>G</em>, <em>V</em> = ∫ [<em>p</em> ln <em>D</em> + <em>p_g</em> ln(1 − <em>D</em>)] d<strong>x</strong>. At each point the slope <em>p</em>/<em>D</em> − <em>p_g</em>/(1 − <em>D</em>) is zero for <em>D</em>* = <em>p</em>/(<em>p</em> + <em>p_g</em>), and this is a maximum because both logarithms curve downwards. With <em>m</em> = ½(<em>p</em> + <em>p_g</em>), <em>D</em>* = <em>p</em>/(2<em>m</em>) and 1 − <em>D</em>* = <em>p_g</em>/(2<em>m</em>). So <em>V</em> = E_p[ln(<em>p</em>/<em>m</em>) − ln 2] + E_g[ln(<em>p_g</em>/<em>m</em>) − ln 2] = −ln 4 + KL(<em>p</em> ‖ <em>m</em>) + KL(<em>p_g</em> ‖ <em>m</em>) = −ln 4 + 2 JS. Since JS is at least 0 and is 0 only for equal distributions, the lowest value −ln 4 is reached exactly for <em>p_g</em> = <em>p</em>, where <em>D</em>* = ½. It does not say that training gets there. The proof assumes a perfect discriminator for each generator and free choice of distributions. In practice both networks change by small gradient steps, have limited capacity and see batches. They can circle or collapse. If the distributions do not overlap, JS is constant at ln 2 and gives no direction.</p>
+<ol start="6">
+<li><em>A bank wants to use a GAN to create artificial fraud cases, because it has only 300 real ones. Give advice on training, testing and risks.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> First set aside real cases for testing, divided by customer and by time, before anything is trained. Train a conditional GAN on the training part, with the type of transaction as the condition for both networks. Use the non-saturating loss and a gradient penalty, because the set is small and the discriminator can memorise it. Follow samples from fixed random vectors, the variety inside each type, and the distance to the nearest training case. Test usefulness directly: train the fraud detector with and without generated cases, repeat with several seeds, and compare on the real test cases, at the threshold that will be used. Compare also with simple methods such as class weights or repeating the real cases. Risks: mode collapse gives many copies of a few patterns; the GAN cannot invent new kinds of fraud; generated cases may be close to a real customer, which is a privacy problem; and errors in the 300 cases are multiplied. If the gain is not larger than the differences between seeds, the simple method should be used.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which network of a GAN do you keep when you only want to draw new examples?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The discriminator&quot;, &quot;The generator&quot;, &quot;The encoder&quot;, &quot;The referee&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;After training, new random vectors are passed through the generator alone.&quot;, &quot;w&quot;: [&quot;It judges examples but cannot draw them.&quot;, &quot;&quot;, &quot;A plain GAN has no encoder.&quot;, &quot;This was a separate classifier used for testing in the lesson.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which numbers are the discriminator&#x27;s targets for real and for generated examples?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;1 and 0&quot;, &quot;9 and 10&quot;, &quot;1 and 1&quot;, &quot;0 and 0&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;It is trained as a classifier with two classes.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;These could be class numbers, but this is a yes or no question.&quot;, &quot;Both kinds would then count as real.&quot;, &quot;Then there would be nothing to tell apart.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does \&quot;adversarial\&quot; refer to in the name GAN?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Two losses with the same goal&quot;, &quot;Two datasets of opposite classes&quot;, &quot;Two programmers who compete&quot;, &quot;Two networks with opposite goals&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;What the discriminator wants to detect, the generator wants to hide.&quot;, &quot;w&quot;: [&quot;The goals are opposed to each other.&quot;, &quot;One dataset is enough.&quot;, &quot;Nobody competes except the networks.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which picture would a good discriminator reject most easily at the start of training?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A real picture used for the second time&quot;, &quot;A generated picture that equals a real one&quot;, &quot;A generated picture that is pure noise&quot;, &quot;A real picture of an unusual handwriting&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;An untrained generator gives noise, which looks nothing like the data.&quot;, &quot;w&quot;: [&quot;Real pictures stay real, however often they appear.&quot;, &quot;This cannot be told apart from a real one.&quot;, &quot;&quot;, &quot;It should learn to accept real pictures.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;You want a conditional GAN to draw a 7. What do you give to the generator?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Only the label 7, with no random numbers&quot;, &quot;Random numbers and the label 7&quot;, &quot;Only random numbers, with no label at all&quot;, &quot;A real picture of a 7 and its class label&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The label says what to draw, and the random numbers bring variety.&quot;, &quot;w&quot;: [&quot;Then each 7 would look exactly the same.&quot;, &quot;&quot;, &quot;Then the generator would not know the request.&quot;, &quot;The generator does not read real pictures.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is the value of \u2212ln D(G(z)) when the discriminator answers \u00bd?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;0.69&quot;, &quot;1.39&quot;, &quot;0.50&quot;, &quot;0.00&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;\u2212ln \u00bd = ln 2 = 0.69.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the discriminator&#x27;s loss at this point, 2 ln 2.&quot;, &quot;This is the answer of the discriminator, not its logarithm.&quot;, &quot;This would need an answer of 1.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is Adam&#x27;s first momentum setting often lowered for GANs?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Older gradients take up all of the memory available&quot;, &quot;Lower values are needed when the labels are missing&quot;, &quot;Older gradients point at an opponent that has changed&quot;, &quot;Lower values make the learning rate grow by itself&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;In a game, the surface that each player walks on keeps moving.&quot;, &quot;w&quot;: [&quot;Adam stores the same amount for any setting.&quot;, &quot;Labels have nothing to do with momentum.&quot;, &quot;&quot;, &quot;Momentum does not raise the learning rate.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The variance inside each class of generated digits is 0.3 times that of real digits. What does this suggest?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A referee that reads most digits wrongly&quot;, &quot;A discriminator that was never trained at all&quot;, &quot;A generator with more variety than the data&quot;, &quot;Partial mode collapse inside the classes&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The generated examples of a class are too much alike.&quot;, &quot;w&quot;: [&quot;The variance is computed without the referee.&quot;, &quot;The generator would then not draw digits.&quot;, &quot;Then the ratio would be above 1.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which use of generated pictures in a medical project is acceptable?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Replacing the test set by them fully&quot;, &quot;Adding them to the training set only&quot;, &quot;Adding them to the test set as well&quot;, &quot;Counting them as additional patients&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The final judgement must rest on real cases that neither network has seen.&quot;, &quot;w&quot;: [&quot;Then nothing is known about real patients.&quot;, &quot;&quot;, &quot;Tests must show how the model does on real patients.&quot;, &quot;They are not new people.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What must be true for a Wasserstein GAN&#x27;s estimate of the distance to work?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The discriminator&#x27;s slope must be limited&quot;, &quot;The generator must not use random numbers&quot;, &quot;The real data must be split into ten classes&quot;, &quot;The discriminator must answer only 0 or 1&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Without a limit it could make the difference of its scores as large as it likes.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Without them it could give only a single output.&quot;, &quot;Classes are not needed.&quot;, &quot;Here it gives a score without such limits.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Real data: outcomes A and B, each with chance \u00bd. The generator always gives A. What does the best discriminator answer for A?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;\u00bd&quot;, &quot;\u2154&quot;, &quot;1&quot;, &quot;\u2153&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;\u00bd/(\u00bd + 1) = \u2153.&quot;, &quot;w&quot;: [&quot;This would need equal chances of A in both distributions.&quot;, &quot;This is the chance that an A is generated.&quot;, &quot;A is also produced by the generator, so it is not surely real.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is the Wasserstein distance between a point at 0 and a point at 3 equal to 3?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The logarithm of their ratio is 3&quot;, &quot;The two points overlap in 3 places&quot;, &quot;All the mass has to be moved by 3&quot;, &quot;All the mass has to be doubled 3 times&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;It is the smallest average distance over which one distribution is carried to the other.&quot;, &quot;w&quot;: [&quot;No ratio of densities is used here.&quot;, &quot;They do not overlap at all.&quot;, &quot;&quot;, &quot;The amount of mass does not change.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Halving the learning rate in the game xy and doubling the number of steps does what to the path?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It still drifts outwards, but by less&quot;, &quot;It moves on exactly the same outer curve&quot;, &quot;It drifts outwards twice as far as before&quot;, &quot;It now reaches the balance after more steps&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The total growth is about exp(steps \u00d7 \u03b7\u00b2/2). Half the rate and double the steps halve this exponent.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The factor is (1 + \u03b7\u00b2/4) twice as often, which is smaller in total.&quot;, &quot;The growth per step falls with \u03b7\u00b2, so the total is smaller.&quot;, &quot;Each step still increases the distance.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A GAN and a VAE are compared by the likelihood of test data. Why is this comparison difficult?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A VAE&#x27;s likelihood needs the discriminator of the GAN&quot;, &quot;A GAN offers no likelihood that can be computed&quot;, &quot;A GAN&#x27;s likelihood is always exactly one half&quot;, &quot;A VAE offers no estimate of a likelihood at all&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The generator can draw samples, but the density of a given example is not available.&quot;, &quot;w&quot;: [&quot;The two models have nothing in common here.&quot;, &quot;&quot;, &quot;One half is the ideal answer of the discriminator.&quot;, &quot;Its ELBO is a lower bound, and tighter estimates exist.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Generated pictures lie as far from the training pictures as real test pictures do. What can you conclude?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The generator covers all the kinds of pictures in the data&quot;, &quot;The generator protects the privacy of all training people&quot;, &quot;The generator does not simply repeat training pictures&quot;, &quot;The generator has reached the ideal balance of the game&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The test finds exact or close copies in pixel distance, and nothing else.&quot;, &quot;w&quot;: [&quot;Missing kinds would not show in this test.&quot;, &quot;Slightly changed copies of a person could still be recognised.&quot;, &quot;&quot;, &quot;Many imperfect generators pass this test.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S818</b> Goodfellow and others, "Generative Adversarial Networks", 2014. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1406.2661">Open the source</a></li><li><b>S819</b> Goodfellow, "NIPS 2016 Tutorial: Generative Adversarial Networks", 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1701.00160">Open the source</a></li><li><b>S820</b> Arjovsky, Chintala and Bottou, "Wasserstein GAN", 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1701.07875">Open the source</a></li><li><b>S821</b> Mescheder, Geiger and Nowozin, "Which Training Methods for GANs do actually Converge?", ICML 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1801.04406">Open the source</a></li><li><b>S822</b> Miyato, Kataoka, Koyama and Yoshida, "Spectral Normalization for Generative Adversarial Networks", 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1802.05957">Open the source</a></li><li><b>S823</b> Mirza and Osindero, "Conditional Generative Adversarial Nets", 2014. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1411.1784">Open the source</a></li><li><b>S824</b> PyTorch 2.16, documentation text of torch.nn.functional.mse_loss, torch.nn.functional.binary_cross_entropy_with_logits, torch.nn.functional.softplus and torch.nn.utils.spectral_norm (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.nn.functional.mse_loss.html">Open the source</a></li><li><b>S825</b> Huang, Gokaslan, Kuleshov and Tompkin, "The GAN is dead; long live the GAN! A Modern GAN Baseline", NeurIPS 2024. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2501.05441">Open the source</a></li><li><b>S826</b> Frid-Adar and others, "GAN-based Synthetic Medical Image Augmentation for increased CNN Performance in Liver Lesion Classification", 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1803.01229">Open the source</a></li><li><b>S827</b> Wiese, Knobloch, Korn and Kretschmer, "Quant GANs: Deep Generation of Financial Time Series", 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1907.06673">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

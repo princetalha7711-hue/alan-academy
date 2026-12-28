@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Transformers beyond text · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m7-t6"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>turn a picture into a sequence of tokens, and say how patch size changes detail and cost</li>
+<li>build and train a small vision transformer from scratch</li>
+<li>turn sound into a spectrogram and then into tokens, and measure a transcript with the word error rate</li>
+<li>explain what a convolution knows before training, and what a transformer must learn from data</li>
+<li>read a claim such as "transformers beat convolution" critically, and plan a fair comparison</li>
+</ul>
+<p><strong>What you need first:</strong> the transformer block and positions (Topics 1 and 2 of this module), pretraining (Topic 3), convolution and its shift property (Module 5, Topic 1), and transfer learning (Module 5, Topic 4).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Nothing in a transformer block knows that its input is text. It takes a set of vectors, lets them exchange information, and gives back a set of vectors of the same size. So the real question for a new kind of data is: <strong>what are the tokens, and what tells the model where each one belongs?</strong></p>
+<p>For a picture, the answer is surprisingly crude. Cut it into small squares, turn every square into one vector, add a position vector, and use the same blocks as for text. For sound, cut time into short slices.</p>
+<p><strong>An everyday comparison.</strong> Think of a jigsaw puzzle whose pieces are all square. On the back of each piece stands a number. A group of people each takes a piece, and all may talk to all others at once. After a few rounds they agree on what the picture shows.</p>
+<p><strong>Where the comparison stops being true.</strong> A person knows that piece 1 lies next to piece 2, and above piece 5 if there are four in a row. At the start the model does not know this. To it, the numbers are only labels, and it must learn from many pictures which labels are neighbours.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Patch embedding</b><p>A picture is cut into squares of <em>P</em> × <em>P</em> pixels, called <strong>patches</strong>. Each patch is written as one long vector and multiplied by a learned matrix <strong>E</strong>. The result, one vector for each patch, is the <strong>patch embedding</strong>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Vision transformer (ViT)</b><p>A <strong>vision transformer</strong> is a transformer encoder that reads patch embeddings, usually with one extra learned <strong>class token</strong> in front. A final layer turns the output at the class token into scores for the classes.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>From picture to tokens</b><p><strong>N = H · W / P²</strong> and <strong>z₀ = [x_class ; x¹E ; x²E ; … ; xᴺE] + E_pos</strong></p>
+<ul>
+<li><em>H</em>, <em>W</em>: rows and columns of the picture; <em>P</em>: patch size</li>
+<li><em>N</em>: number of patches; the sequence has <em>N</em> + 1 tokens</li>
+<li>xⁱ: patch <em>i</em> as a row vector with <em>P</em>² · <em>C</em> numbers; <em>C</em>: channels</li>
+<li><strong>E</strong>: learned matrix, shape (<em>P</em>²<em>C</em>, <em>D</em>); <em>D</em>: width of the model</li>
+<li><strong>E_pos</strong>: one learned position vector for each token</li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Spectrogram</b><p>A <strong>spectrogram</strong> is a table that shows which pitches are strong at which time. Each column belongs to a short window of the sound, and each row to a band of frequencies.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Inductive bias</b><p>An <strong>inductive bias</strong> is an assumption about the solution that is built into a model before it sees any data.</p></div>
+<p>The first three definitions follow the paper that introduced the vision transformer <span class="src">[S768]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Vision transformers</h3>
+<figure class="figure"><img src="/preview/dl/m7/topic-6-patches.svg" alt="A handwritten five with 8 by 8 pixels is cut by an orange grid into 16 patches of 2 by 2 pixels, numbered row by row. Beside it the 16 patches stand in a row as a sequence, with an extra class token at place 0." loading="lazy"><figcaption>What to notice: in the sequence, patches 2 and 6 are four places apart, although they touch in the picture. Only the position vectors can tell the model.</figcaption></figure>
+<p>After the cutting, everything is known from Topic 2: pre-norm blocks with attention and a feed-forward part, without any causal mask, because all patches are visible from the start.</p>
+<p><strong>Why not use single pixels as tokens?</strong> A picture with 224 × 224 pixels has 50,176 pixels. Attention compares all pairs: about 2.5 billion for each head and layer. With patches of 16 × 16 there are 196 patches, and about 38,000 pairs.</p>
+<p><strong>Patch size is a trade-off.</strong> Halving <em>P</em> gives 4 times as many tokens and about <strong>16 times</strong> as many pairs. Small patches keep fine detail, and large ones are cheap but mix everything inside the square in a single step.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Blocks</th>
+<th>Width</th>
+<th>Heads</th>
+<th>Weights</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ViT-Base</td>
+<td>12</td>
+<td>768</td>
+<td>12</td>
+<td>86 million</td>
+</tr>
+<tr>
+<td>ViT-Large</td>
+<td>24</td>
+<td>1,024</td>
+<td>16</td>
+<td>307 million</td>
+</tr>
+<tr>
+<td>ViT-Huge</td>
+<td>32</td>
+<td>1,280</td>
+<td>16</td>
+<td>632 million</td>
+</tr>
+</tbody>
+</table></div>
+<p>The table is from <span class="src">[S768]</span>. "ViT-B/16" means the Base model with patches of 16 × 16 pixels.</p>
+<p><strong>Positions.</strong> The paper's position vectors are learned, one for each place, with no hint that the picture has two dimensions. Position vectors built from row and column gave no clear gain. With no positions at all, accuracy in one test fell from 64% to 61% <span class="src">[S768]</span>. So a bag of patches already says much, but not everything.</p>
+<p><strong>A larger picture at test time.</strong> With the same patch size it gives more tokens than there are position vectors. The usual remedy is to stretch the grid of position vectors by interpolation, like a small picture <span class="src">[S768]</span>.</p>
+<p><strong>What is different inside?</strong> A study of trained networks found that vision transformers gather information from the whole picture already in early layers. Their layers are more alike than those of convolutional networks, and the residual connections carry features strongly from low to high layers <span class="src">[S769]</span>.</p></div><div class="page" hidden><h3>Speech</h3>
+<p>Sound arrives as a long row of numbers, often 16,000 for each second. One number means nothing by itself, and a sequence of 480,000 tokens for half a minute would be far too long. So most systems first make a spectrogram.</p>
+<figure class="figure"><img src="/preview/dl/m7/topic-6-sound.svg" alt="Top: a made-up sound of half a second with 2,000 numbers. Two louder parts can be seen, but not their pitch. Bottom: its spectrogram with 51 columns and 51 rows. A dark bar near 550 hertz early on and a second dark bar near 1,150 hertz later show a low tone followed by a high one." loading="lazy"><figcaption>What to notice: "low, then high" is hard to see in the wave and obvious in the spectrogram.</figcaption></figure>
+<p><strong>Whisper</strong>, a well-known speech model of 2022, shows the whole route <span class="src">[S770]</span>:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Numbers</th>
+<th>Size for 30 seconds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sound</td>
+<td>16,000 numbers each second</td>
+<td>480,000</td>
+</tr>
+<tr>
+<td>Spectrogram</td>
+<td>windows of 25 ms, one every 10 ms, 80 rows</td>
+<td>3,000 columns × 80</td>
+</tr>
+<tr>
+<td>Two small convolutions, the second with stride 2</td>
+<td>neighbouring columns are joined</td>
+<td>1,500 tokens</td>
+</tr>
+<tr>
+<td>Encoder</td>
+<td>sine positions, attention over all tokens</td>
+<td>1,500 vectors</td>
+</tr>
+<tr>
+<td>Decoder</td>
+<td>writes text, looks back at the encoder</td>
+<td>text tokens</td>
+</tr>
+</tbody>
+</table></div>
+<p>The last column follows from the settings by simple division. The rows of the spectrogram use the <strong>mel scale</strong>, which spaces pitches roughly as people hear them: finely for low tones, coarsely for high ones.</p>
+<p>It was trained on <strong>680,000 hours</strong> of sound with matching text from the internet, and not on carefully prepared recordings <span class="src">[S770]</span>. A different route is to pretrain without any text: wav2vec 2.0 hides parts of the sound and learns to recognise what belongs there. After 53,000 hours without labels, <strong>ten minutes</strong> of labelled speech were enough for a word error rate of 4.8% on clean recordings <span class="src">[S774]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Word error rate (WER)</b><p><strong>WER = (S + D + I) / N</strong></p>
+<ul>
+<li>S: words replaced by other words; D: words left out; I: words added</li>
+<li>N: number of words in the correct text</li>
+<li>S + D + I is the smallest number of such changes that turns one text into the other</li>
+<li>WER can be above 100% if many words are added</li>
+</ul></div>
+<p><strong>What WER hides.</strong> "Take 15 mg" for "take 50 mg" is one wrong word in three, just like a harmless slip. Numbers, names and "not" matter more than others. Also, "do not" and "don't" would count as errors, so texts are first brought to one form. Two systems can be compared only with the same rules for this step.</p>
+<p><strong>The false statements of Topic 5 return here.</strong> The decoder is a language model. In silence or noise it may write fluent sentences that nobody said. Its authors report this themselves, together with repeated loops <span class="src">[S770]</span>.</p></div><div class="page" hidden><h3>Comparing with convolution</h3>
+<p>What does each design know before it sees a single picture?</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Convolution</th>
+<th>Vision transformer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Where a unit looks first</td>
+<td>at its neighbours</td>
+<td>at all patches</td>
+</tr>
+<tr>
+<td>Same weights at every place</td>
+<td>yes</td>
+<td>yes, for patch matrix, attention and feed-forward part</td>
+</tr>
+<tr>
+<td>A shifted input</td>
+<td>gives a shifted map (stride 1)</td>
+<td>no such promise: position vectors are fixed to places</td>
+</tr>
+<tr>
+<td>Global view</td>
+<td>after many layers or pooling</td>
+<td>from the first layer</td>
+</tr>
+<tr>
+<td>Cost with <em>N</em> places</td>
+<td>grows with <em>N</em></td>
+<td>attention grows with <em>N</em>²</td>
+</tr>
+</tbody>
+</table></div>
+<p>So convolution has a strong <strong>inductive bias</strong>: neighbours belong together, and patterns may appear anywhere. For photos this is usually true, and a true assumption saves data. A vision transformer has little of it, and must learn from examples what the convolution gets for free.</p>
+<figure class="figure"><img src="/preview/dl/m7/topic-6-data.svg" alt="Left: right answers on new digits against the number of training pictures, mean of three runs. The convolutional network has 87 percent with 60 pictures, 89 with 150, 96 with 400 and 97 with 1,200. The vision transformer has 48, 69, 85 and 92. Right: with 1,200 pictures, putting the patches in a fixed wrong order lowers the convolutional network from 97.0 to 95.0 and the transformer from 91.6 to 90.1." loading="lazy"><figcaption>What to notice: left, the gap shrinks as data grows, but does not close here. Right, both change little on these tiny pictures. For the transformer theory predicts no loss at all.</figcaption></figure>
+<p><strong>Why no loss?</strong> The wrong order is the same for every picture. A model with learned positions sees only that the position vectors have exchanged their names. They all start from the same random distribution, so on average training goes exactly the same way. The remaining difference on the right is chance. This is a clean way to see that the design itself knows nothing about neighbours.</p>
+<p><strong>The same picture on a large scale.</strong> With pretraining on ImageNet (about 1.3 million pictures), the larger model was <em>worse</em>. With 300 million pictures, it was better <span class="src">[S768]</span>:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Pretraining pictures</th>
+<th>ViT-Base/16</th>
+<th>ViT-Large/16</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ImageNet, 1.3 million</td>
+<td>77.9%</td>
+<td>76.5%</td>
+</tr>
+<tr>
+<td>JFT, 300 million (not public)</td>
+<td>84.2%</td>
+<td>87.1%</td>
+</tr>
+</tbody>
+</table></div>
+<p>(Right answers on ImageNet after fine-tuning.) The authors' conclusion was that training on a very large scale beats a built-in bias <span class="src">[S768]</span>.</p>
+<p><strong>Is that the end of convolution?</strong> No. The history since then is a warning against quick verdicts:</p>
+<ul>
+<li>A plain convolutional network, modernised step by step with ideas from transformers, reached 87.8% on ImageNet in 2022 and was level with the leading transformers of the time <span class="src">[S773]</span>.</li>
+<li>Popular vision transformers took ideas <em>back</em> from convolution, such as looking inside local windows and shrinking the map step by step <span class="src">[S773]</span>.</li>
+<li>In 2023, convolutional networks trained with the same huge computing budgets matched vision transformers, with a best result of 90.4% <span class="src">[S772]</span>.</li>
+</ul>
+<p>So much of the early difference came from <strong>data, training recipe and computing budget</strong>, not from the block alone. That does not make them equal in every way. A transformer can, for example, join pictures, sound and text in one sequence.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>How to choose today</b><p>Few pictures and no pretrained model: start with a convolutional network. A good pretrained model for a similar task: use it, whichever design it has. Several kinds of input together: a transformer is the natural choice. In all cases, measure on your own data.</p></div>
+<p><strong>Open problems.</strong> The attention cost still limits large pictures, long videos and long recordings. Nobody can yet predict from the data alone which built-in assumption will help. And many leading results rest on private data sets, so others cannot check them.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: count the tokens</b><p>A colour picture has 224 × 224 pixels, and P = 16. N = 224 × 224 / 256 = <strong>196</strong> patches, 197 tokens with the class token. Each patch holds 16 × 16 × 3 = 768 numbers.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: the cost of a sharper picture</b><p>The side grows from 224 to 448 at the same P. The number of patches goes from 196 to 784, 4 times more. The pairs grow from 196² = 38,416 to 784² = 614,656, <strong>16 times</strong> more. The weights stay the same, except for more position vectors.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: word error rate by hand</b><p>Correct: "take two tablets after breakfast every day" (7 words). Written: "take tablets after the breakfast every Monday". "two" is missing (D = 1), "the" was added (I = 1), and "day" became "Monday" (S = 1). WER = 3/7 = <strong>43%</strong>. The most dangerous error, the lost "two", counts no more than the harmless "the".</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: choosing a design for a factory</b><p>Imagine 2,000 photos of metal parts, with scratches about 5 pixels wide in pictures of 1,024 × 1,024. A ViT with P = 16 has 4,096 patches, about 16.8 million pairs per head and layer. A scratch fills only a part of one patch. A small convolutional network trained from scratch, or a pretrained one, is a sensible first step. A second candidate is a pretrained vision transformer on overlapping crops of 224 × 224. Both get the same crops, the same augmentation, the same tuning effort, and several seeds. The test uses parts from a later week.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: who is misheard?</b><p>In a 2024 study of Whisper, about <strong>1%</strong> of transcripts held whole invented phrases or sentences, and about 38% of these contained harmful content. It happened more often for people with aphasia, a speech disorder, whose speech has longer pauses <span class="src">[S771]</span>. An average over all speakers would have hidden this. A clinic should keep the recording, mark uncertain parts and test with its own patients' speech.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: one design for many inputs</b><p>Because pictures, sound and text all become token vectors, one kind of block, one kind of hardware and one set of tools can serve them all. This practical gain is one reason for the spread of transformers beyond text.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: languages with little data</b><p>In Whisper's training data, most languages have under 1,000 hours, and quality follows the amount of data closely <span class="src">[S770]</span>. Pretraining on unlabelled sound <span class="src">[S774]</span> is one hope for languages with few transcripts.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: the bill for training</b><p>In the vision transformer study, the largest model needed about 2,500 core-days on special chips for pretraining, and the convolutional network it was compared with 9,900 <span class="src">[S768]</span>. Later work compared both at equal budgets and found equal quality <span class="src">[S772]</span>. Ask for the budget before you believe a ranking.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 on a CPU, with the handwritten digits <span class="src">[S9] and</span> made-up sounds. All models are trained from scratch.</p></div><div class="page" hidden><h3>Cutting a picture into tokens</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from sklearn.datasets import load_digits
+torch.set_num_threads(1)
+
+d = load_digits()
+X = torch.tensor(d.images, dtype=torch.float32)[:, None] / 16
+y = torch.tensor(d.target)
+Xtr, ytr, Xte, yte = X[:1200], y[:1200], X[1200:], y[1200:]
+
+torch.manual_seed(0)
+by_hand = F.unfold(Xtr[:2], kernel_size=2, stride=2).transpose(1, 2)
+print(&quot;patches cut out:&quot;, tuple(by_hand.shape))
+E = nn.Conv2d(1, 48, kernel_size=2, stride=2, bias=False)
+one = by_hand @ E.weight.flatten(1).T
+two = E(Xtr[:2]).flatten(2).transpose(1, 2)
+print(&quot;tokens:&quot;, tuple(two.shape), &quot; the same:&quot;, torch.allclose(one, two, atol=1e-6))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>patches cut out: (2, 16, 4)
+tokens: (2, 16, 48)  the same: True</pre>
+<ul>
+<li><code>F.unfold</code> cuts out all windows and writes each one as a vector: 16 patches with 4 numbers.</li>
+<li>A convolution whose kernel and stride both equal P does the cutting and the multiplication by <strong>E</strong> in one step. So even a vision transformer begins with one convolution.</li>
+</ul></div><div class="page" hidden><h3>A small vision transformer</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class ViT(nn.Module):
+    def __init__(self, p=2, dim=48, layers=2, heads=4, size=8, use_pos=True):
+        super().__init__()
+        n = (size // p) ** 2
+        self.patch = nn.Conv2d(1, dim, p, stride=p)
+        self.cls = nn.Parameter(torch.zeros(1, 1, dim))
+        self.pos = nn.Parameter(torch.randn(1, n + 1, dim) * 0.02 * use_pos, requires_grad=use_pos)
+        layer = nn.TransformerEncoderLayer(dim, heads, 2 * dim, 0.0, activation=&quot;gelu&quot;,
+                                           batch_first=True, norm_first=True)
+        self.body = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
+        self.norm, self.out = nn.LayerNorm(dim), nn.Linear(dim, 10)
+    def forward(self, x):
+        t = self.patch(x).flatten(2).transpose(1, 2)
+        t = torch.cat([self.cls.expand(len(x), -1, -1), t], dim=1) + self.pos
+        return self.out(self.norm(self.body(t))[:, 0])
+
+def conv_net():
+    return nn.Sequential(
+        nn.Conv2d(1, 32, 3, padding=1), nn.BatchNorm2d(32), nn.ReLU(), nn.MaxPool2d(2),
+        nn.Conv2d(32, 64, 3, padding=1), nn.BatchNorm2d(64), nn.ReLU(), nn.MaxPool2d(2),
+        nn.Flatten(), nn.Linear(256, 64), nn.ReLU(), nn.Linear(64, 10))
+
+def fit(net, X, y, steps=400, lr=2e-3):
+    opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=0.05)
+    for i in range(steps):
+        opt.param_groups[0][&quot;lr&quot;] = lr * min(1, (i + 1) / 30) * (1 - i / steps)
+        b = torch.randint(0, len(X), (64,))
+        opt.zero_grad(); F.cross_entropy(net(X[b]), y[b]).backward(); opt.step()
+    return net.eval()
+
+@torch.no_grad()
+def acc(net, X):
+    return (net(X).argmax(1) == yte).float().mean().item()
+
+count = lambda net: sum(p.numel() for p in net.parameters())
+for name, make in ((&quot;conv&quot;, conv_net), (&quot;ViT&quot;, ViT)):
+    for n in (60, 1200):
+        torch.manual_seed(0)
+        net = fit(make(), Xtr[:n], ytr[:n])
+        print(f&quot;{name:5s} weights {count(net)}  pictures {n:5d}  normal {acc(net, Xte):.1%}  moved one pixel {acc(net, torch.roll(Xte, 1, 3)):.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>conv  weights 36106  pictures    60  normal 86.6%  moved one pixel 59.6%
+conv  weights 36106  pictures  1200  normal 96.6%  moved one pixel 78.1%
+ViT   weights 39610  pictures    60  normal 50.9%  moved one pixel 21.1%
+ViT   weights 39610  pictures  1200  normal 88.9%  moved one pixel 45.6%</pre>
+<p>Both networks have a similar number of weights and the same recipe. The convolutional one wins, most clearly with 60 pictures. The test on digits moved by one pixel is hard for both, but far harder for the transformer. The training pictures are all centred, so nothing told it that position does not matter.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>What this experiment does not show</b><p>Pictures of 8 × 8 pixels, two small designs and one recipe say nothing about large models. They show how the experiment is done: equal weights, equal steps, the same data, a changed amount of data.</p></div>
+<p><strong>The settings of our ViT</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>p</code></td>
+<td>patch size</td>
+<td>2</td>
+<td>Smaller: more tokens, more detail, much more work</td>
+</tr>
+<tr>
+<td><code>dim</code></td>
+<td>width of the token vectors</td>
+<td>48</td>
+<td>Larger: more capacity, more weights. Must be divisible by <code>heads</code></td>
+</tr>
+<tr>
+<td><code>layers</code></td>
+<td>number of blocks</td>
+<td>2</td>
+<td>More rounds of exchange</td>
+</tr>
+<tr>
+<td><code>heads</code></td>
+<td>attention heads</td>
+<td>4</td>
+<td>More ways to compare, each with a shorter vector</td>
+</tr>
+<tr>
+<td><code>use_pos</code></td>
+<td>learned position vectors</td>
+<td><code>True</code></td>
+<td><code>False</code>: the model sees a bag of patches</td>
+</tr>
+</tbody>
+</table></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for kw in (dict(p=4), dict(p=2), dict(p=1), dict(p=2, use_pos=False)):
+    torch.manual_seed(0)
+    net = ViT(**kw)
+    tokens = net.pos.shape[1]
+    fit(net, Xtr, ytr, steps=250)
+    print(f&quot;{str(kw):28s} tokens {tokens:3d}  pairs {tokens ** 2:5d}  accuracy {acc(net, Xte):.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>{&#x27;p&#x27;: 4}                     tokens   5  pairs    25  accuracy 92.1%
+{&#x27;p&#x27;: 2}                     tokens  17  pairs   289  accuracy 86.6%
+{&#x27;p&#x27;: 1}                     tokens  65  pairs  4225  accuracy 41.0%
+{&#x27;p&#x27;: 2, &#x27;use_pos&#x27;: False}   tokens  17  pairs   289  accuracy 60.6%</pre>
+<p>Large patches do best here: with so few pictures and only 250 steps, less has to be learned. Single pixels as tokens need much longer training. Without positions the model loses much, more than in the large study, because in such tiny patches the shape of a digit lies almost only in <em>where</em> the ink is.</p></div><div class="page" hidden><h3>Does order matter to the design?</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(5)
+perm = torch.randperm(16)
+def shuffle(x):
+    return F.fold(F.unfold(x, 2, stride=2)[:, :, perm], (8, 8), 2, stride=2)
+
+torch.manual_seed(0)
+net = ViT().eval()
+mixed = ViT().eval()
+mixed.load_state_dict(net.state_dict())
+mixed.pos.data[:, 1:] = net.pos.data[:, 1:][:, perm]
+with torch.no_grad():
+    print(&quot;largest difference:&quot;, f&quot;{(net(Xte[:50]) - mixed(shuffle(Xte[:50]))).abs().max().item():.0e}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>largest difference: 4e-07</pre>
+<p>If we shuffle the patches and the position vectors in the same way, the output is the same up to rounding. This is the proof from above in code: a fixed wrong order only renames the positions.</p></div><div class="page" hidden><h3>From sound to tokens</h3>
+<p>Our made-up "words" are two tones, one after the other: low-high, high-low, low-low or high-high. Pitch, start time and noise vary.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>RATE = 4000
+def sounds(n, noise=0.3):
+    y = torch.randint(0, 4, (n,))
+    t = torch.arange(RATE // 2) / RATE
+    tones = torch.tensor([[500., 1100.], [1100., 500.], [500., 500.], [1100., 1100.]])[y]
+    tones = tones * (1 + 0.1 * torch.randn(n, 1))
+    x = noise * torch.randn(n, RATE // 2)
+    for k in range(2):
+        start = 0.03 + 0.24 * k + 0.05 * torch.rand(n, 1)
+        x += ((t &gt;= start) &amp; (t &lt; start + 0.12)) * torch.sin(2 * torch.pi * tones[:, k:k + 1] * t)
+    return x, y
+
+def spectrogram(x, n_fft=100, hop=40):
+    s = torch.stft(x, n_fft, hop, window=torch.hann_window(n_fft), return_complex=True)
+    return torch.log(s.abs() ** 2 + 1e-3)
+
+torch.manual_seed(0)
+x, _ = sounds(8)
+print(&quot;sound:&quot;, tuple(x.shape), &quot; spectrogram:&quot;, tuple(spectrogram(x).shape))
+for n_fft, hop in ((100, 40), (400, 40), (100, 10)):
+    s = spectrogram(x, n_fft, hop)
+    print(f&quot;n_fft {n_fft}, hop {hop}: {s.shape[1]} rows of {RATE / n_fft:.0f} Hz, {s.shape[2]} columns, one every {1000 * hop / RATE:.1f} ms&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>sound: (8, 2000)  spectrogram: (8, 51, 51)
+n_fft 100, hop 40: 51 rows of 40 Hz, 51 columns, one every 10.0 ms
+n_fft 400, hop 40: 201 rows of 10 Hz, 51 columns, one every 10.0 ms
+n_fft 100, hop 10: 51 rows of 40 Hz, 201 columns, one every 2.5 ms</pre>
+<p><strong>Settings of <code>torch.stft</code></strong> <span class="src">[S775]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n_fft</code></td>
+<td>Length of the window in numbers</td>
+<td>must be given</td>
+<td>Longer: finer pitch, but blurred time</td>
+</tr>
+<tr>
+<td><code>hop_length</code></td>
+<td>Step between windows</td>
+<td><code>n_fft // 4</code></td>
+<td>Shorter: more columns, more tokens</td>
+</tr>
+<tr>
+<td><code>window</code></td>
+<td>Weights inside the window</td>
+<td>none (all 1, with a warning)</td>
+<td><code>torch.hann_window</code> fades the edges and avoids false pitches</td>
+</tr>
+<tr>
+<td><code>center</code></td>
+<td>Pad so that column <em>t</em> lies in the middle of its window</td>
+<td><code>True</code></td>
+<td><code>False</code>: fewer columns</td>
+</tr>
+<tr>
+<td><code>return_complex</code></td>
+<td>Form of the result</td>
+<td>must be set for real sound</td>
+<td>Use <code>True</code>, then <code>.abs()</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>You cannot have fine pitch and exact time at once: a pitch needs several swings of the wave to be seen, and these take time.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class SoundModel(nn.Module):
+    def __init__(self, dim=48, use_pos=True):
+        super().__init__()
+        self.stem = nn.Sequential(nn.Conv1d(51, dim, 3, padding=1), nn.GELU(),
+                                  nn.Conv1d(dim, dim, 3, stride=2, padding=1), nn.GELU())
+        self.pos = nn.Parameter(torch.randn(1, 26, dim) * 0.02 * use_pos, requires_grad=use_pos)
+        layer = nn.TransformerEncoderLayer(dim, 4, 96, 0.0, activation=&quot;gelu&quot;, batch_first=True, norm_first=True)
+        self.body, self.out = nn.TransformerEncoder(layer, 2, enable_nested_tensor=False), nn.Linear(dim, 4)
+    def forward(self, s):
+        t = self.stem(s).transpose(1, 2)
+        return self.out(self.body(t + self.pos).mean(1))
+
+for use_pos in (True, False):
+    torch.manual_seed(0)
+    net = SoundModel(use_pos=use_pos)
+    opt = torch.optim.AdamW(net.parameters(), lr=1e-3)
+    for _ in range(250):
+        x, target = sounds(64)
+        loss = F.cross_entropy(net(spectrogram(x)), target)
+        opt.zero_grad(); loss.backward(); opt.step()
+    net.eval()
+    row = []
+    with torch.no_grad():
+        for noise in (0.3, 1.0, 2.0):
+            x, target = sounds(500, noise)
+            row.append(f&quot;{(net(spectrogram(x)).argmax(1) == target).float().mean().item():.0%}&quot;)
+    print(&quot;positions&quot; if use_pos else &quot;no positions&quot;, &quot;noise 0.3, 1.0, 2.0:&quot;, row)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>positions noise 0.3, 1.0, 2.0: [&#x27;100%&#x27;, &#x27;81%&#x27;, &#x27;58%&#x27;]
+no positions noise 0.3, 1.0, 2.0: [&#x27;75%&#x27;, &#x27;25%&#x27;, &#x27;26%&#x27;]</pre>
+<ul>
+<li>The stem has two convolutions, the second with stride 2, as in Whisper. It makes 26 tokens out of 51 columns.</li>
+<li>Without positions the model reaches 75%. It recognises low-low and high-high, but it can only guess between low-high and high-low. That is half of the sounds, half right.</li>
+<li>Trained in light noise, the model drops from 100% to 58% in heavy noise. Test speech systems in the noise of their real place of use.</li>
+</ul></div><div class="page" hidden><h3>Word error rate</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def wer(right, written):
+    r, w = right.lower().split(), written.lower().split()
+    row = list(range(len(w) + 1))
+    for i, a in enumerate(r, 1):
+        old, row[0] = row[0], i
+        for j, b in enumerate(w, 1):
+            old, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, old + (a != b))
+    return row[-1] / len(r)
+
+print(round(wer(&quot;take two tablets after breakfast every day&quot;, &quot;take tablets after the breakfast every Monday&quot;), 3))
+print(round(wer(&quot;take 50 mg&quot;, &quot;take 15 mg&quot;), 3), round(wer(&quot;take 50 mg&quot;, &quot;take 50 mgs&quot;), 3))
+print(round(wer(&quot;do not stop&quot;, &quot;don&#x27;t stop&quot;), 3))
+print(wer(&quot;yes&quot;, &quot;yes thank you very much&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.429
+0.333 0.333
+0.667
+4.0</pre>
+<p><code>row[j]</code> holds the smallest number of changes from the first <em>i</em> right words to the first <em>j</em> written words. The second line shows two errors with the same WER and very different danger. The last shows a value above 100%.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<p><strong>A quiet error first.</strong> 8 is not divisible by 3, but nothing complains:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>print(&quot;output:&quot;, tuple(ViT(p=3)(Xte[:1]).shape), &quot; rows that are read:&quot;, 8 // 3 * 3, &quot;of 8&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>output: (1, 10)  rows that are read: 6 of 8</pre>
+<p>The convolution drops the last two rows and columns, so the model never sees the border. Add a check such as <code>assert size % p == 0</code>, or pad the picture.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>ViT(size=8)(torch.zeros(1, 1, 16, 16))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: The size of tensor a (65) must match the size of tensor b (17) at non-singleton dimension 1</pre>
+<p>A larger picture gives 65 tokens, but there are only 17 position vectors. Stretch the grid of positions:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def resize_positions(pos, new):
+    cls, grid = pos[:, :1], pos[:, 1:]
+    old = int(grid.shape[1] ** 0.5)
+    grid = grid.transpose(1, 2).reshape(1, -1, old, old)
+    grid = F.interpolate(grid, size=(new, new), mode=&quot;bilinear&quot;, align_corners=False)
+    return torch.cat([cls, grid.flatten(2).transpose(1, 2)], 1)
+
+net = ViT(size=8)
+net.pos = nn.Parameter(resize_positions(net.pos.data, 8))
+print(tuple(net.pos.shape), tuple(net(torch.zeros(1, 1, 16, 16)).shape))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(1, 65, 48) (1, 10)</pre>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.stft(torch.randn(1, 4000), 100, window=torch.hann_window(100))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: stft requires the return_complex parameter be given for real inputs, and will further require that return_complex=True in a future PyTorch release.</pre>
+<p>For real sound you must say <code>return_complex=True</code>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Count the weights of ViT-B/16 without training it, and check the parts.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from torchvision.models import vit_b_16
+big = vit_b_16(weights=None)
+print(&quot;all:&quot;, f&quot;{count(big):,}&quot;, &quot; patch matrix:&quot;, f&quot;{count(big.conv_proj):,}&quot;, &quot;=&quot;, 16 * 16 * 3 * 768 + 768)
+print(&quot;positions:&quot;, tuple(big.encoder.pos_embedding.shape), &quot;=&quot;, (224 // 16) ** 2 + 1, &quot;tokens&quot;)
+del big</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>all: 86,567,656  patch matrix: 590,592 = 590592
+positions: (1, 197, 768) = 197 tokens</pre>
+<p>This matches the 86 million in the paper <span class="src">[S776]</span>.</p>
+<p><strong>Practice 2.</strong> Tokens and pairs for several settings.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for side, p in ((224, 32), (224, 16), (224, 8), (384, 16)):
+    n = (side // p) ** 2 + 1
+    print(f&quot;side {side}, patch {p:2d}: {n:4d} tokens, {n * n:7,d} pairs&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>side 224, patch 32:   50 tokens,   2,500 pairs
+side 224, patch 16:  197 tokens,  38,809 pairs
+side 224, patch  8:  785 tokens, 616,225 pairs
+side 384, patch 16:  577 tokens, 332,929 pairs</pre>
+<p><strong>Practice 3.</strong> Whisper's sizes from its settings.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>seconds, rate, hop = 30, 16000, 0.010
+print(&quot;numbers:&quot;, seconds * rate, &quot; columns:&quot;, round(seconds / hop), &quot; tokens after stride 2:&quot;, round(seconds / hop) // 2)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>numbers: 480000  columns: 3000  tokens after stride 2: 1500</pre>
+<p><strong>Practice 4.</strong> Show that attention without positions ignores the order of the patches.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+net = ViT(use_pos=False).eval()
+with torch.no_grad():
+    print(torch.allclose(net(Xte[:20]), net(shuffle(Xte[:20])), atol=1e-5))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>"Transformers are simply better"</b><p>The answer depends on the amount of data, the pretraining, the recipe and the budget. Compare at equal effort, on your own task, with several seeds.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Training a large vision transformer from scratch on little data</b><p>Use a pretrained model or a convolutional network. The missing assumptions must come from data.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting what the patch size hides</b><p>A detail much smaller than a patch gets only a small part of one vector. Check the size of your smallest important object in pixels.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Looking only at the average word error rate</b><p>Report it for each group of speakers, language and noise level. Count invented sentences and wrong numbers separately.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Changing the preparation between training and use</b><p>Another sampling rate, window or mel setting gives a different table. The model does not complain. It only gets worse.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Everything can become tokens</b><p>Choose pieces, turn each into a vector, add positions. The blocks stay the same.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Patches</b><p>N = HW/P². Half the patch size means 4 times the tokens and about 16 times the pairs.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Sound</b><p>Wave, spectrogram, small convolutions, transformer. WER = (S + D + I)/N counts all words alike.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Bias against data</b><p>Convolution assumes neighbours and shifts. A vision transformer learns them. With little data the assumption helps, and with very much data it matters less.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Fair comparison</b><p>Same data, same budget, same care in tuning, several seeds. Later studies at equal budgets found the two families level.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>A picture has 256 × 256 pixels and 3 channels, and P = 32. Give the number of patches and the length of one patch vector before the embedding.</em> (3 marks)</li>
+</ol></summary><p> N = 256 × 256 / 1,024 = 64 patches. One patch has 32 × 32 × 3 = 3,072 numbers.</p>
+<ol start="2">
+<li><em>Why does a vision transformer need position vectors, while a convolution does not?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Attention treats its input as a set, so shuffled patches would give the same result. A convolution reads fixed neighbourhoods, so the arrangement is built into the operation.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Correct: "call the doctor now". Written: "call a doctor". Find the WER.</em> (2 marks)</li>
+</ol></summary><p> "the" became "a" (S = 1), and "now" is missing (D = 1). WER = 2/4 = 50%.</p>
+<ol start="4">
+<li><em>What happens to the spectrogram if the window becomes four times as long?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The rows become four times finer in pitch, so there are about four times as many. Events in time become blurred, because each column averages over a longer stretch.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Explain inductive bias, and use it to interpret the results of ViT-Base and ViT-Large with 1.3 million and with 300 million pretraining pictures.</em> (10 marks)</li>
+</ol></summary><p> An inductive bias is an assumption about the solution built into the model. Convolution assumes that neighbours belong together and that the same pattern may appear anywhere. A vision transformer looks at all patches from the start and has learned positions, so it assumes little. With 1.3 million pictures the Large model had 76.5% and the Base model 77.9%. The larger model had more freedom than the data could settle, so it fitted details that do not carry over. With 300 million pictures the order was reversed: 87.1% against 84.2%. Now there was enough data to learn the structure, and the larger capacity helped. The lesson is about data in relation to size, not about transformers being good or bad. The numbers come from one group and a private data set, and later work found convolutional networks level at equal budgets.</p>
+<ol start="6">
+<li><em>A hospital wants automatic transcripts of talks between doctors and patients. Plan the test, and name three risks.</em> (12 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Record, with consent, a sample from the real rooms, with different doctors, accents, ages and patients with speech disorders. Two people write the correct text. Split by patient. Bring both texts to one form with fixed rules, and report these rules. Measure WER for each group and noise level, not only the average. Count separately: wrong numbers, medicine names, lost negations, and whole invented sentences. Include recordings with long silences. Compare with the present way of working, for example typed notes, in quality and time. First risk: the decoder invents fluent text in pauses, which was found in about 1% of transcripts in one study and more for people with aphasia. Second risk: worse service for groups with little training data. Third risk: private talks leave the hospital or are stored too long. Measures: keep the sound beside the text for checking, mark uncertain parts, let the doctor confirm the note, and repeat the test after each new version.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What must you add to patch vectors so that a transformer knows where they lie?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A causal mask&quot;, &quot;More colour channels&quot;, &quot;Position vectors&quot;, &quot;Class labels&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;One learned vector for each place is added to the patch embedding.&quot;, &quot;w&quot;: [&quot;A mask hides tokens and does not name places.&quot;, &quot;Colour says nothing about the place.&quot;, &quot;&quot;, &quot;Labels are used only in the loss.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which operation cuts and embeds patches in a single step?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A convolution with stride equal to its kernel size&quot;, &quot;A softmax over all the pixels in the picture&quot;, &quot;A dropout layer that hides half of the pixels&quot;, &quot;A pooling layer that keeps the largest value only&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Kernel and stride of size P make windows that touch but do not overlap.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This turns scores into shares and cuts nothing.&quot;, &quot;This removes data at random.&quot;, &quot;This loses most of the patch.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is the unit of the word error rate?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Errors per second of the recording&quot;, &quot;Errors per word of the correct text&quot;, &quot;Errors per letter of the written text&quot;, &quot;Errors per speaker in the recording&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The number of changes is divided by the number of correct words.&quot;, &quot;w&quot;: [&quot;Time is not used.&quot;, &quot;&quot;, &quot;This would be a rate for letters.&quot;, &quot;Speakers are not counted.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which input does a speech transformer such as Whisper read first?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A list of spoken words&quot;, &quot;A map of the room&quot;, &quot;A photo of the lips&quot;, &quot;A spectrogram&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The sound is turned into a table of pitch strengths over time.&quot;, &quot;w&quot;: [&quot;The words are what it should find.&quot;, &quot;The room is not described.&quot;, &quot;It uses sound only.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What stays the same when a transformer moves from text to pictures?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The word list with its frequent letter groups&quot;, &quot;The blocks with attention and feed-forward parts&quot;, &quot;The meaning that each single position has&quot;, &quot;The need for a causal mask in every layer&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Only the way to make tokens and positions changes.&quot;, &quot;w&quot;: [&quot;Pictures need no word list.&quot;, &quot;&quot;, &quot;In a picture, places form a grid.&quot;, &quot;Pictures are read all at once.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A drone photo has 2,048 \u00d7 2,048 pixels. With P = 16, how many patches are there?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;16,384&quot;, &quot;262,144&quot;, &quot;128&quot;, &quot;4,096&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;2,048 / 16 = 128, and 128\u00b2 = 16,384. Attention would need about 268 million pairs.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is a side of 2,048 divided into patches of 4.&quot;, &quot;This is the number along one side.&quot;, &quot;This would be a side of 1,024 pixels.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;How could you process this drone photo without 268 million pairs in each head?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Add a second class token at the end&quot;, &quot;Remove the position vectors from the model&quot;, &quot;Use more attention heads with shorter vectors&quot;, &quot;Cut it into crops and handle each one alone&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Attention inside crops of 224 \u00d7 224 needs only about 38,000 pairs for each crop.&quot;, &quot;w&quot;: [&quot;This adds tokens and saves nothing.&quot;, &quot;The number of pairs stays the same.&quot;, &quot;Each head still compares all pairs.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A convolutional network and a ViT are tested on digits moved by one pixel. All training digits were centred. What happened in the lesson?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The ViT gained, since it sees all patches&quot;, &quot;Neither lost accuracy, as one pixel is little&quot;, &quot;Both lost accuracy, and the ViT lost more&quot;, &quot;Only the convolutional network lost accuracy&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Neither saw moved digits in training, but the filters bring part of this ability with them.&quot;, &quot;w&quot;: [&quot;Seeing all patches does not bring tolerance to shifts.&quot;, &quot;On 8 \u00d7 8 pictures one pixel is much.&quot;, &quot;&quot;, &quot;It lost less than the ViT.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What would you add to the training so that the ViT copes better with moved digits?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;More copies of the centred digits&quot;, &quot;A larger number of output classes&quot;, &quot;Copies that are shifted at random&quot;, &quot;Labels that name the first pixel&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Augmentation gives through data what the design does not assume.&quot;, &quot;w&quot;: [&quot;They teach nothing new about place.&quot;, &quot;The classes are not the problem.&quot;, &quot;&quot;, &quot;This does not help to read digits.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A modernised convolutional network of 2022 was level with leading vision transformers. What does this suggest?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Convolution was a kind of attention from the start&quot;, &quot;Part of the earlier gap came from training and details&quot;, &quot;Transformers had never worked well on any pictures&quot;, &quot;The test pictures had been exchanged in between&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;When modern recipes and design details were given to both, the difference became small.&quot;, &quot;w&quot;: [&quot;The two operations are different.&quot;, &quot;&quot;, &quot;They work very well.&quot;, &quot;The same benchmark was used.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A ViT with 86 million weights reaches 99% on your 5,000 training pictures and 61% on new ones. What is the best next step?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Train for three times as long&quot;, &quot;Remove the class token from it&quot;, &quot;Double the number of its blocks&quot;, &quot;Start from pretrained weights&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The model has too much freedom for so few pictures. Pretraining supplies the missing knowledge.&quot;, &quot;w&quot;: [&quot;The training pictures are already known by heart.&quot;, &quot;This does not reduce the need for data.&quot;, &quot;More freedom makes the gap larger.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why can WER fall although the transcripts become more dangerous?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Fewer small slips can hide more wrong doses&quot;, &quot;WER ignores all errors in long recordings&quot;, &quot;WER counts only words that are spelled wrongly&quot;, &quot;A lower WER always means more invented words&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;All words count alike, so a gain on harmless words can outweigh a loss on critical ones.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Length does not switch the count off.&quot;, &quot;It counts every replaced, missing and added word.&quot;, &quot;Invented words raise the WER.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In a fair test of two designs, each gets 20 tuning runs, the same data and the same hours of computing. What else is needed?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The same patch size for both designs&quot;, &quot;The same learning rate for both designs&quot;, &quot;A larger test set for the older design only&quot;, &quot;Several random starts for each final setting&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Differences between runs can be as large as the difference between designs.&quot;, &quot;w&quot;: [&quot;A convolutional network has no patches in this sense.&quot;, &quot;Each design should get its own best rate.&quot;, &quot;Both need the same test.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A recorder at 8,000 values per second feeds a model trained at 16,000 without any change. What goes wrong?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The attention weights become negative&quot;, &quot;All pitches and times seem to be shifted&quot;, &quot;The model stops with an error message&quot;, &quot;The number of classes is cut in half&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The model takes each second for half a second, so tones seem twice as high. Convert the rate first.&quot;, &quot;w&quot;: [&quot;They come from a softmax and stay positive.&quot;, &quot;&quot;, &quot;The shape may fit, so nothing is reported.&quot;, &quot;The output layer does not change.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is ImageNet accuracy after pretraining on 300 million private pictures hard to interpret?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It shows only the speed of the hardware&quot;, &quot;It cannot be measured on the test pictures&quot;, &quot;It mixes the effects of design and data&quot;, &quot;It is the same for each pretraining data set&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;A better number may come from the pictures rather than from the network, and others cannot check it.&quot;, &quot;w&quot;: [&quot;Accuracy is not speed.&quot;, &quot;It can, and it was.&quot;, &quot;&quot;, &quot;The results differed clearly.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S768</b> Dosovitskiy and others, "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2010.11929">Open the source</a></li><li><b>S769</b> Raghu, Unterthiner, Kornblith, Zhang and Dosovitskiy, "Do Vision Transformers See Like Convolutional Neural Networks?", 2021. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2108.08810">Open the source</a></li><li><b>S770</b> Radford and others, "Robust Speech Recognition via Large-Scale Weak Supervision" (Whisper), 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2212.04356">Open the source</a></li><li><b>S771</b> Koenecke, Choi, Mei, Schellmann and Sloane, "Careless Whisper: Speech-to-Text Hallucination Harms", 2024. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2402.08021">Open the source</a></li><li><b>S772</b> Smith, Brock, Berrada and De, "ConvNets Match Vision Transformers at Scale", 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2310.16764">Open the source</a></li><li><b>S773</b> Liu, Mao, Wu, Feichtenhofer, Darrell and Xie, "A ConvNet for the 2020s", 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2201.03545">Open the source</a></li><li><b>S774</b> Baevski, Zhou, Mohamed and Auli, "wav2vec 2.0: A Framework for Self-Supervised Learning of Speech Representations", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2006.11477">Open the source</a></li><li><b>S775</b> PyTorch 2.16, documentation text of torch.stft (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.stft.html">Open the source</a></li><li><b>S776</b> torchvision 0.29, source code of torchvision.models.vision_transformer (read in the installed package). <a target="_blank" rel="noopener" href="https://github.com/pytorch/vision/blob/main/torchvision/models/vision_transformer.py">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

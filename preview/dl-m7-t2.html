@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>The transformer block · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m7-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>split attention into several heads, and say when one head is not enough</li>
+<li>compare four ways to tell a transformer about order, and test them on texts longer than those in training</li>
+<li>explain what the feed-forward layer, the residual paths and the normalisation layers each do, and what breaks without them</li>
+<li>build a complete block, check it against the ready-made PyTorch layers, and count its parameters</li>
+<li>choose between an encoder, a decoder and an encoder-decoder for a task</li>
+</ul>
+<p><strong>What you need first:</strong> Topic 1 of this module, layer normalisation (Module 4, Topic 4), skip connections (Module 5, Topic 3) and learning rate warm-up (Module 3, Topic 5).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Self-attention moves information between tokens. On its own it is weak: it only mixes, it does not know the order, and many such layers in a row blur everything into one average. A <strong>transformer block</strong> adds what is missing. A transformer is a stack of such blocks.</p>
+<p><strong>An everyday comparison.</strong> Think of a team that writes a report in rounds. In each round there is first a meeting, where people exchange information. Several small groups meet at the same time, each on its own question. Afterwards everyone goes back to their own desk and thinks alone. In both steps people do not throw away their notes. They add new lines to them. After many rounds the notes are rich, and the first version is still in there.</p>
+<ul>
+<li>The small groups are the <strong>heads</strong> of multi-head attention.</li>
+<li>The desk work is the <strong>feed-forward layer</strong>, which treats each token alone.</li>
+<li>The notes that are kept and extended are the <strong>residual path</strong>.</li>
+</ul>
+<p><strong>Where the comparison stops being true.</strong> People can read their old notes line by line. In a network, old and new information are added into the same vector, and later layers must learn to separate them. Also, people know in which seat they sit. A token does not, unless we tell it.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Multi-head attention</b><p><strong>Multi-head attention</strong> runs <em>h</em> attention calculations side by side. Each head has its own small query, key and value matrices. The outputs of all heads are joined end to end and multiplied by one more learned matrix.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Multi-head attention</b><p><strong>MultiHead(X) = [H₁, …, H_h] W_O</strong>, with <strong>Hᵢ = Attention(XWᵢ_Q, XWᵢ_K, XWᵢ_V)</strong></p>
+<ul>
+<li><strong>X</strong>: the token vectors, one in each row, with width <em>d</em></li>
+<li><em>h</em>: the number of heads; each head works with width <em>d/h</em></li>
+<li><strong>Wᵢ_Q</strong>, <strong>Wᵢ_K</strong>, <strong>Wᵢ_V</strong>: the matrices of head <em>i</em>, each with shape (<em>d</em>, <em>d/h</em>)</li>
+<li>[…]: join the columns, which gives width <em>d</em> again</li>
+<li><strong>W_O</strong>: a matrix with shape (<em>d</em>, <em>d</em>) that mixes the heads</li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Position-wise feed-forward layer</b><p>A <strong>position-wise feed-forward layer</strong> is a small network with one hidden layer, applied to each token vector separately and with the same weights at every position.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Feed-forward layer of the first transformer</b><p><strong>FFN(x) = max(0, xW₁ + b₁) W₂ + b₂</strong></p>
+<ul>
+<li><strong>x</strong>: one token vector with width <em>d</em></li>
+<li><strong>W₁</strong>, <strong>b₁</strong>: weights and bias that widen the vector, usually to 4<em>d</em></li>
+<li>max(0, …): the ReLU function</li>
+<li><strong>W₂</strong>, <strong>b₂</strong>: weights and bias that bring it back to width <em>d</em></li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Transformer block</b><p>A <strong>transformer block</strong> is an attention layer followed by a position-wise feed-forward layer. Each of the two has a residual connection around it and a layer normalisation.</p></div>
+<p>These definitions follow the original paper, which used <em>d</em> = <strong>512</strong>, <em>h</em> = <strong>8</strong>, a hidden width of <strong>2,048</strong> and <strong>6</strong> layers in each stack <span class="src">[S701]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><figure class="figure"><img src="/preview/dl/m7/topic-2-block.svg" alt="Two flow diagrams of a block, read from bottom to top. In post-norm, attention is followed by adding the input and then by layer norm, and the same happens with the feed-forward layer. In pre-norm, layer norm comes before attention and before the feed-forward layer, and the straight path from input to output has only two additions on it." loading="lazy"><figcaption>What to notice: in the pre-norm block you can walk from input to output and meet nothing but two plus signs.</figcaption></figure></div><div class="page" hidden><h3>Multi-head attention</h3>
+<p>One head produces one set of weights for each token, so it hands over one average. If a token needs two different facts from two different places, one average is a poor container: the two values are added, and it is unclear which came from where. Two heads bring two separate averages.</p>
+<p><strong>More heads do not mean more parameters.</strong> Each head is narrower, so the four matrices together always have 4<em>d²</em> weights. With <em>d</em> = 512 this is 1,048,576, for 1 head or for 16. The amount of calculation is about the same too <span class="src">[S701]</span>.</p>
+<p><strong>How many heads?</strong> In the original translation tests, quality on the development data was <strong>24.9</strong> BLEU (a score for translations, higher is better) with 1 head, <strong>25.8</strong> with 8 and with 16, and <strong>25.4</strong> with 32 <span class="src">[S701]</span>. With very many heads each one becomes too narrow to compare well.</p>
+<p>Are all heads needed? After training, a large share of them can often be removed with little loss, and some layers manage with a single head <span class="src">[S711]</span>. This seems to contradict the picture above, but it does not have to. Extra heads may help the training to find a good solution, even if the finished network could do without them. How much of the benefit comes from training is still an open question.</p></div><div class="page" hidden><h3>Position information</h3>
+<p>Topic 1 proved that self-attention without a mask cannot see order. Four ways to add it:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>What it does</th>
+<th>Strength</th>
+<th>Weakness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Learned</td>
+<td>Adds one learned vector for each place</td>
+<td>Simple</td>
+<td>Nothing is known about places beyond the training length</td>
+</tr>
+<tr>
+<td>Sine and cosine</td>
+<td>Adds a fixed pattern of waves</td>
+<td>No parameters, defined for every place</td>
+<td>Being defined does not mean the network can use new places</td>
+</tr>
+<tr>
+<td>Rotary (RoPE)</td>
+<td>Turns queries and keys by an angle that grows with the place</td>
+<td>Scores depend on the <strong>distance</strong></td>
+<td>Slightly more work in every layer</td>
+</tr>
+<tr>
+<td>Linear penalty (ALiBi)</td>
+<td>Subtracts from each score an amount that grows with the distance</td>
+<td>Works well on longer texts</td>
+<td>Far tokens are always held back</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Sine and cosine positions</b><p><strong>PE(p, 2i) = sin(p · ωᵢ)</strong>, <strong>PE(p, 2i + 1) = cos(p · ωᵢ)</strong>, with <strong>ωᵢ = 1 / 10000^(2i/d)</strong></p>
+<ul>
+<li><em>p</em>: the place of the token, 0, 1, 2, …</li>
+<li><em>i</em>: the number of the pair of columns</li>
+<li>ωᵢ: the speed of the wave in this pair; the first pair turns fast, the last one very slowly</li>
+<li><em>d</em>: the width of the token vector</li>
+</ul></div>
+<p>Why waves? By the addition rules for sine and cosine, moving <em>k</em> places on turns each pair by the angle <em>kωᵢ</em>, wherever you start. So "3 places back" is the same linear step at every place, and a matrix can learn it. The original authors found that learned vectors worked almost equally well, and hoped that waves would do better on longer texts <span class="src">[S701]</span>.</p>
+<p><strong>Rotary positions</strong> use this turning directly <span class="src">[S709]</span>. Take a pair of entries from the query at place <em>p</em> and turn it by the angle <em>pωᵢ</em>. Do the same with the key at place <em>s</em> and the angle <em>sωᵢ</em>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Why rotary scores depend on the distance</b><p><strong>(R_p q) · (R_s k) = qᵀ R_pᵀ R_s k = qᵀ R_(s−p) k</strong></p>
+<ul>
+<li><strong>R_p</strong>: the matrix that turns by the angle <em>pω</em></li>
+<li><strong>R_pᵀ</strong>: its transpose, which turns back by the same angle</li>
+<li><strong>R_(s−p)</strong>: two turns joined into one, by the difference of the places</li>
+</ul></div>
+<p>Only <em>s − p</em> is left. The token gains order, but no absolute place.</p>
+<p>The next picture shows an experiment that you will run below. A small network must name the token that stood <strong>3</strong> places earlier. It is trained on sequences of <strong>24</strong> tokens and tested on <strong>48</strong>.</p>
+<figure class="figure"><img src="/preview/dl/m7/topic-2-positions.svg" alt="Line graph of the share of right answers for each place from 4 to 48. Without position information it is low everywhere. Learned, sine and rotary positions are all perfect up to place 24, where training ended. Beyond it, learned positions drop to chance at once, sine positions fall within a few places and recover only here and there, and rotary positions stay perfect up to place 40 and then drop to about 47%." loading="lazy"><figcaption>What to notice: up to the dashed line three methods look equally good. The difference shows only on lengths that were never trained.</figcaption></figure>
+<p>ALiBi was designed for this case. Its authors trained a model with <strong>1.3 billion</strong> parameters on 1,024 tokens. On 2,048 tokens it matched a sine model that had been trained on 2,048 <span class="src">[S710]</span>.</p></div><div class="page" hidden><h3>Feed-forward layers and residuals</h3>
+<p><strong>The feed-forward layer</strong> does what attention cannot. For fixed weights, attention is a linear mixture of values. The feed-forward layer brings a non-linear step for each token, and it holds most of the block's parameters: 8<em>d²</em> against 4<em>d²</em> with the usual hidden width of 4<em>d</em>. That is <strong>two thirds</strong>.</p>
+<p>Many newer models use a gated version. Two projections of the same token are multiplied entry by entry, so one can switch the other on or off. In tests, some of these versions did better than ReLU or GELU <span class="src">[S712]</span>. GELU is a smooth relative of ReLU.</p>
+<p><strong>The residual path</strong> writes <strong>x</strong> + <em>f</em>(<strong>x</strong>) instead of <em>f</em>(<strong>x</strong>). You know one reason from Module 5: gradients get a direct way back. In transformers there is a second reason. Attention is an average, and averages of averages become more and more alike. Without residuals the tokens lose their differences within a few layers.</p>
+<figure class="figure"><img src="/preview/dl/m7/topic-2-residual.svg" alt="Two line graphs. Left: similarity between the tokens over 12 untrained layers. Without residuals it passes 0.9 at layer 3 and reaches 1.0 by layer 8. With residuals it rises slowly to 0.15. Right: training loss at a high learning rate for three runs each. Pre-norm falls quickly to 0. Post-norm stays at the level of guessing in two runs and falls slowly in one. Without residuals the loss never leaves the level of guessing." loading="lazy"><figcaption>What to notice: on the left, all tokens become the same vector without residuals. A network cannot learn from tokens it cannot tell apart, as the flat grey lines on the right show.</figcaption></figure>
+<p><strong>Where to put the normalisation.</strong> The original transformer normalises <strong>after</strong> each addition: LayerNorm(<strong>x</strong> + <em>f</em>(<strong>x</strong>)), called <strong>post-norm</strong> <span class="src">[S701]</span>. Most later language models, such as GPT-3, normalise <strong>before</strong> each layer: <strong>x</strong> + <em>f</em>(LayerNorm(<strong>x</strong>)), called <strong>pre-norm</strong> <span class="src">[S715]</span>. Analysis shows that at the start of training, post-norm has large gradients near the output, so a high learning rate makes it unstable. This is why it needs warm-up. Pre-norm has well-behaved gradients and could be trained without warm-up <span class="src">[S708]</span>.</p>
+<p>Be careful with this result. In our small network, both kinds reached almost no loss at the learning rates 0.001, 0.003 and 0.01, with one run each. The difference appears at <strong>0.02</strong>, a very high rate. Pre-norm is easier to train. That alone does not make its final quality better.</p></div><div class="page" hidden><h3>Encoder and decoder types</h3>
+<p>The same block gives three kinds of network. Only the masks and one extra attention layer differ.</p>
+<figure class="figure"><img src="/preview/dl/m7/topic-2-types.svg" alt="Three grids of allowed attention. Encoder only: every token may look at every token. Decoder only: the lower triangle. Encoder-decoder: the source part is a full square, the target part a lower triangle, and a full rectangle connects target tokens to source tokens." loading="lazy"><figcaption>What to notice: the encoder-decoder contains both other patterns, joined by cross-attention.</figcaption></figure>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Encoder, decoder and encoder-decoder</b><p>An <strong>encoder-only</strong> transformer uses no causal mask, so each token sees both sides. A <strong>decoder-only</strong> transformer uses a causal mask in every layer. An <strong>encoder-decoder</strong> has an encoder for the source and a causal decoder for the target. Each decoder block has a second attention layer, <strong>cross-attention</strong>, whose queries come from the target and whose keys and values come from the encoder output.</p></div>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Named example</th>
+<th>Good for</th>
+<th>Not suited to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Encoder only</td>
+<td>BERT</td>
+<td>Labels for texts or words, search vectors</td>
+<td>Writing long text</td>
+</tr>
+<tr>
+<td>Decoder only</td>
+<td>GPT-3</td>
+<td>Writing, and tasks put as a text to continue</td>
+<td>Using the words to the right of a gap</td>
+</tr>
+<tr>
+<td>Encoder-decoder</td>
+<td>The first transformer, T5</td>
+<td>Turning one text into another, such as translation</td>
+<td>Nothing in principle, but it has two stacks to train and serve</td>
+</tr>
+</tbody>
+</table></div>
+<p>The examples are from <em>Dive into Deep Learning</em> <span class="src">[S713]</span>. One reason for the success of decoder-only models is practical: one stack reads the request and writes the answer, and every token gives a training signal. Whether two-sided reading is worth a second stack at very large scale is still discussed.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: split and join</b><p>A token vector has width 12, and there are 3 heads. Each head works with 12 / 3 = 4 numbers. After attention, 3 × 4 = 12 numbers are joined again. With 5 heads this would not work, because 12 cannot be divided by 5.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: turning a pair</b><p>Take ω = 90° for easy numbers. The query pair (1, 0) at place 1 is turned by 90° and becomes (0, 1). The key pair (1, 0) at place 2 is turned by 180° and becomes (−1, 0). The score is 0 × (−1) + 1 × 0 = <strong>0</strong>. Now move both on by 5 places. The query is turned by 540°, the same as 180°, and gives (−1, 0). The key is turned by 630°, the same as 270°, and gives (0, −1). The score is again <strong>0</strong>, because the distance is still 1.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: counting BERT</b><p>BERT base has 12 layers with <em>d</em> = 768 and a hidden width of 3,072 <span class="src">[S714]</span>. For each block, attention has 4 × (768² + 768) = 2,362,368 parameters, the feed-forward layer 2 × 768 × 3,072 + 3,072 + 768 = 4,722,432, and the two normalisations 4 × 768 = 3,072. That is 7,087,872 for each block and <strong>85.1 million</strong> for 12. The table of 30,000 token vectors adds 23.0 million, and 512 places add 0.4 million. The sum is <strong>108.5 million</strong>, close to the published 110 million <span class="src">[S714]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: GPT-3 on the back of an envelope</b><p>A block has about 4<em>d²</em> + 8<em>d²</em> = 12<em>d²</em> parameters. GPT-3 has 96 layers with <em>d</em> = 12,288 <span class="src">[S715]</span>. So 12 × 96 × 12,288² ≈ <strong>174 billion</strong>, against the published <strong>175 billion</strong>. One line of arithmetic explains almost the whole model.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: translation</b><p>The first transformer was built for translation. Its large version reached <strong>28.4</strong> BLEU from English to German, more than 2 points above the best earlier systems, after <strong>3.5 days</strong> of training on 8 graphics cards <span class="src">[S701]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: reading health records</b><p>BEHRT applies the transformer to the history of a patient <span class="src">[S707]</span>. An encoder fits well here, since the whole history is known when the question is asked. If the question is about the future, the later visits must still be kept out of the input.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: a made-up support desk</b><p>Imagine a company that sorts messages into 20 departments and also drafts replies. Sorting needs one label, so an encoder of moderate size is fast and cheap. Drafting needs a decoder. Using one large decoder for both is simpler to run and costs more for each message.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: fewer heads in use</b><p>Because many heads can be removed after training <span class="src">[S711],</span> researchers use head removal in two ways: to make models faster, and to find out which parts do what.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><h3>Multi-head attention</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math, torch
+from torch import nn
+import torch.nn.functional as F
+
+def rotate(x):                                     # x: (..., tokens, width)
+    n, d = x.shape[-2:]
+    angle = torch.arange(n)[:, None] * 10000 ** (-torch.arange(0, d, 2) / d)
+    a, b = x[..., 0::2], x[..., 1::2]
+    turned = torch.stack([a * angle.cos() - b * angle.sin(), a * angle.sin() + b * angle.cos()], -1)
+    return turned.flatten(-2)
+
+class MultiHead(nn.Module):
+    def __init__(self, d, h, rope=False):
+        super().__init__()
+        assert d % h == 0, &quot;the width must be divisible by the number of heads&quot;
+        self.h, self.rope = h, rope
+        self.qkv = nn.Linear(d, 3 * d, bias=False)
+        self.out = nn.Linear(d, d, bias=False)
+    def forward(self, x, causal=True):
+        b, n, d = x.shape
+        q, k, v = (t.view(b, n, self.h, d // self.h).transpose(1, 2) for t in self.qkv(x).chunk(3, -1))
+        if self.rope:
+            q, k = rotate(q), rotate(k)
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=causal)   # (b, h, n, d/h)
+        return self.out(y.transpose(1, 2).reshape(b, n, d))
+
+torch.manual_seed(0)
+x = torch.randn(2, 5, 32)
+mine, ready = MultiHead(32, 4), nn.MultiheadAttention(32, 4, bias=False, batch_first=True)
+with torch.no_grad():
+    ready.in_proj_weight.copy_(mine.qkv.weight); ready.out_proj.weight.copy_(mine.out.weight)
+print(&quot;same as PyTorch:&quot;, torch.allclose(mine(x, causal=False), ready(x, x, x)[0], atol=1e-6))
+for h in (1, 4, 16):
+    print(h, &quot;heads:&quot;, sum(p.numel() for p in MultiHead(32, h).parameters()), &quot;parameters&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>same as PyTorch: True
+1 heads: 4096 parameters
+4 heads: 4096 parameters
+16 heads: 4096 parameters</pre>
+<ul>
+<li>One matrix computes all queries, keys and values at once, and <code>chunk</code> cuts the result in three.</li>
+<li><code>view</code> splits the width into heads. <code>transpose(1, 2)</code> moves the heads in front of the tokens, so that attention runs for each head separately.</li>
+<li><code>reshape</code> joins the heads again. If you forget the second <code>transpose</code>, the shape is right and the content is scrambled.</li>
+</ul>
+<p><strong>The settings of <code>nn.MultiheadAttention</code></strong> <span class="src">[S724]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>embed_dim</code>, <code>num_heads</code></td>
+<td>Total width and number of heads</td>
+<td>Must be given</td>
+<td>Each head gets <code>embed_dim // num_heads</code></td>
+</tr>
+<tr>
+<td><code>dropout</code></td>
+<td>Dropout on the weights</td>
+<td><code>0.0</code></td>
+<td>Active only in training mode</td>
+</tr>
+<tr>
+<td><code>batch_first</code></td>
+<td>Input is (batch, tokens, width)</td>
+<td><code>False</code>: (tokens, batch, width)</td>
+<td>Which axis is mixed!</td>
+</tr>
+<tr>
+<td><code>need_weights</code> (when called)</td>
+<td>Also return the weights</td>
+<td><code>True</code></td>
+<td><code>False</code> is faster</td>
+</tr>
+<tr>
+<td><code>attn_mask</code>, <code>key_padding_mask</code> (when called)</td>
+<td><code>True</code> means <strong>blocked</strong></td>
+<td><code>None</code></td>
+<td>The opposite of Topic 1's function</td>
+</tr>
+</tbody>
+</table></div>
+<p>The setting <code>batch_first</code> causes silent errors. Below, only sentence 1 is changed, and we look at sentence 0:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>changed = x.clone(); changed[1] += 1.0
+for first in (True, False):
+    torch.manual_seed(0); layer = nn.MultiheadAttention(32, 4, batch_first=first)
+    same = torch.allclose(layer(x, x, x)[0][0], layer(changed, changed, changed)[0][0])
+    print(&quot;batch_first =&quot;, first, &quot;-&gt; sentence 0 unchanged:&quot;, same)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>batch_first = True -&gt; sentence 0 unchanged: True
+batch_first = False -&gt; sentence 0 unchanged: False</pre>
+<p>With the wrong setting, the layer mixes the sentences of a batch and not the tokens of a sentence. There is no error message.</p></div><div class="page" hidden><h3>When one head is not enough</h3>
+<p>Each token must name <strong>both</strong> neighbours: the token before it and the token after it.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def train_heads(h, steps=300, n=12, d=32):
+    torch.manual_seed(0)
+    net = nn.ModuleDict(dict(tok=nn.Embedding(10, d), pos=nn.Embedding(n, d), att=MultiHead(d, h), out=nn.Linear(d, 20)))
+    opt = torch.optim.Adam(net.parameters(), 3e-3)
+    def run(size):
+        t = torch.randint(0, 10, (size, n))
+        z = net[&quot;out&quot;](net[&quot;att&quot;](net[&quot;tok&quot;](t) + net[&quot;pos&quot;](torch.arange(n)), causal=False))
+        return z[:, 1:-1].reshape(-1, 2, 10), torch.stack([t[:, :-2], t[:, 2:]], -1).reshape(-1, 2)
+    for _ in range(steps):
+        z, y = run(64); loss = F.cross_entropy(z.flatten(0, 1), y.flatten())
+        opt.zero_grad(); loss.backward(); opt.step()
+    with torch.no_grad(): z, y = run(500)
+    return (z.argmax(-1) == y).all(1).float().mean().item()
+
+for h in (1, 2):
+    print(h, &quot;head(s): both neighbours right in&quot;, f&quot;{train_heads(h):.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1 head(s): both neighbours right in 17.8%
+2 head(s): both neighbours right in 100.0%</pre>
+<p>Both networks have the same number of parameters. One head can hand over only one mixture of the two neighbours, and the linear layer after it cannot take the mixture apart.</p></div><div class="page" hidden><h3>Positions, inside and beyond the training length</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def waves(n, d):
+    angle = torch.arange(n)[:, None] * 10000 ** (-torch.arange(0, d, 2) / d)
+    return torch.stack([angle.sin(), angle.cos()], -1).flatten(-2)
+
+def train_positions(kind, steps=350, n=24, longer=48, back=3, d=32):
+    torch.manual_seed(0)
+    net = nn.ModuleDict(dict(tok=nn.Embedding(10, d), att=MultiHead(d, 2, rope=kind == &quot;rotary&quot;),
+                             out=nn.Linear(d, 10), pos=nn.Embedding(longer, d)))
+    opt = torch.optim.Adam(net.parameters(), 3e-3)
+    def run(size, n):
+        t = torch.randint(0, 10, (size, n)); x = net[&quot;tok&quot;](t)
+        if kind == &quot;sine&quot;: x = x + waves(n, d)
+        if kind == &quot;learned&quot;: x = x + net[&quot;pos&quot;](torch.arange(n))
+        return net[&quot;out&quot;](net[&quot;att&quot;](x))[:, back:], t[:, :-back]
+    for _ in range(steps):
+        z, y = run(64, n); loss = F.cross_entropy(z.flatten(0, 1), y.flatten())
+        opt.zero_grad(); loss.backward(); opt.step()
+    with torch.no_grad(): z, y = run(1000, longer)
+    right = (z.argmax(-1) == y).float().mean(0)
+    return right[:n - back].mean().item(), right[n - back:].mean().item()
+
+for kind in (&quot;none&quot;, &quot;learned&quot;, &quot;sine&quot;, &quot;rotary&quot;):
+    inside, beyond = train_positions(kind)
+    print(f&quot;{kind:8s} trained places {inside:6.1%}   new places {beyond:6.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>none     trained places  27.4%   new places  18.5%
+learned  trained places 100.0%   new places  11.9%
+sine     trained places  99.9%   new places  34.4%
+rotary   trained places 100.0%   new places  84.4%</pre>
+<p>Chance is 10%. The learned vectors for places 25 to 48 were never trained, so they are random numbers. The sine pattern exists there, but the network has never seen those values. Rotary scores depend on the distance only, and a distance of 3 was trained at every place. So why does the rotary network fail from place 42 onwards? There, for the first time, a token stands at distance 41. The fastest pair of numbers turns by 1 radian for each place, and 41 − 3 = 38 places are almost exactly 6 full turns (6 × 2π = 37.7). The second pair turns by 0.32 radians for each place. Over 38 places this is 12.0, not far from 2 full turns (12.6). To these two pairs together, distance 41 looks much like distance 3. One pair alone is not enough: at distance 28 the fastest pair fits even better, but the second does not, and nothing goes wrong there. A longer training length should teach the network to tell the two distances apart with the slower pairs. We did not test this.</p>
+<p>We repeated the test with five more seeds. In all six runs the fall began at place 41 or 42, and between 82% and 94% of the new places were right. Learned vectors stayed near 12%, and sine positions between 24% and 34%. So the place of the failure is no accident of one run, but its size varies.</p>
+<p>A check of the distance rule, with the same two vectors at different places:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+q, k = torch.randn(8), torch.randn(8)
+Q, K = rotate(q.expand(40, 8)), rotate(k.expand(40, 8))
+print(&quot;places  2 and  5:&quot;, round((Q[2] @ K[5]).item(), 4))
+print(&quot;places 30 and 33:&quot;, round((Q[30] @ K[33]).item(), 4))
+print(&quot;places  2 and  9:&quot;, round((Q[2] @ K[9]).item(), 4))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>places  2 and  5: 1.5851
+places 30 and 33: 1.5851
+places  2 and  9: 0.1338</pre></div><div class="page" hidden><h3>The whole block</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Block(nn.Module):
+    def __init__(self, d, h, rope=True):
+        super().__init__()
+        self.att, self.n1, self.n2 = MultiHead(d, h, rope), nn.LayerNorm(d), nn.LayerNorm(d)
+        self.ffn = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
+    def forward(self, x, causal=True):
+        x = x + self.att(self.n1(x), causal)
+        return x + self.ffn(self.n2(x))
+
+count = lambda m: sum(p.numel() for p in m.parameters())
+block = Block(64, 4)
+print(&quot;attention&quot;, count(block.att), &quot; feed-forward&quot;, count(block.ffn), &quot; total&quot;, count(block))
+print(&quot;share of the feed-forward layer&quot;, f&quot;{count(block.ffn) / count(block):.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>attention 16384  feed-forward 33088  total 49728
+share of the feed-forward layer 67%</pre>
+<p>Do residuals matter? We send random tokens through 12 untrained layers and measure how similar the tokens become. A value of 1 means that all of them point in the same direction.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def similarity(x):
+    z = F.normalize(x, dim=-1); n = x.size(1)
+    return (((z @ z.transpose(1, 2)).sum((1, 2)) - n) / (n * (n - 1))).mean().item()
+
+for keep in (True, False):
+    torch.manual_seed(0); x = torch.randn(8, 32, 64); r = []
+    for _ in range(12):
+        b = Block(64, 4)
+        x = b(x) if keep else b.ffn(b.n2(b.att(b.n1(x))))
+        r.append(similarity(x))
+    print(&quot;with residuals   &quot; if keep else &quot;without residuals&quot;, [round(v, 2) for v in r[::3] + r[-1:]])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>with residuals    [0.01, 0.05, 0.08, 0.13, 0.15]
+without residuals [0.64, 0.95, 0.99, 1.0, 1.0]</pre>
+<p><strong>The settings of <code>nn.TransformerEncoderLayer</code></strong> <span class="src">[S724]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d_model</code>, <code>nhead</code></td>
+<td>Width and heads</td>
+<td>Must be given</td>
+<td>Size of the block</td>
+</tr>
+<tr>
+<td><code>dim_feedforward</code></td>
+<td>Hidden width</td>
+<td><code>2048</code></td>
+<td>Does <strong>not</strong> follow <code>d_model</code>: set it yourself</td>
+</tr>
+<tr>
+<td><code>dropout</code></td>
+<td>Dropout after both layers and on the weights</td>
+<td><code>0.1</code></td>
+<td>More regularisation</td>
+</tr>
+<tr>
+<td><code>activation</code></td>
+<td><code>"relu"</code>, <code>"gelu"</code> or a function</td>
+<td><code>"relu"</code></td>
+<td>Shape of the non-linear step</td>
+</tr>
+<tr>
+<td><code>norm_first</code></td>
+<td><code>True</code> is pre-norm</td>
+<td><code>False</code></td>
+<td>Where the normalisation stands</td>
+</tr>
+<tr>
+<td><code>batch_first</code></td>
+<td>As above</td>
+<td><code>False</code></td>
+<td>Which axis is mixed</td>
+</tr>
+</tbody>
+</table></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for width in (2048, 256):
+    print(&quot;dim_feedforward&quot;, width, &quot;-&gt;&quot;, count(nn.TransformerEncoderLayer(64, 4, dim_feedforward=width)), &quot;parameters&quot;)
+layer = nn.TransformerEncoderLayer(64, 4, 256, dropout=0.0, batch_first=True, norm_first=True)
+x = torch.randn(1, 6, 64); y = x.clone(); y[:, 4] = torch.randn(64)
+blocked = torch.ones(6, 6, dtype=torch.bool).triu(1)          # True = blocked
+print([torch.allclose(a, b, atol=1e-5) for a, b in zip(layer(x, src_mask=blocked)[0], layer(y, src_mask=blocked)[0])])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>dim_feedforward 2048 -&gt; 281152 parameters
+dim_feedforward 256 -&gt; 49984 parameters
+[True, True, True, True, False, False]</pre>
+<p>The first two lines show a trap: with a width of 64, the default hidden width is 32 times as large. The last line shows that an "encoder" layer with a causal mask behaves as a decoder-only block. A change at place 4 (counting from 0) is seen only from place 4 onwards.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>MultiHead(32, 5)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AssertionError: the width must be divisible by the number of heads</pre>
+<p>Choose a width that the number of heads divides.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.MultiheadAttention(32, 4, batch_first=True)(torch.randn(2, 5, 16), torch.randn(2, 5, 16), torch.randn(2, 5, 16))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AssertionError: was expecting embedding dimension of 32, but got 16</pre>
+<p>The input width must equal <code>embed_dim</code>. Add a linear layer in front, or change <code>embed_dim</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.Embedding(24, 32)(torch.arange(30))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>IndexError: index out of range in self</pre>
+<p>This is what learned positions do when a text is longer than the table. Cut the text, or use a method without a table.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Check that the feed-forward layer treats every token alone.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.randn(1, 5, 64)
+print(torch.allclose(block.ffn(x)[:, 2], block.ffn(x[:, 2]), atol=1e-6))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True</pre>
+<p><strong>Practice 2.</strong> Estimate GPT-3 from two numbers.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>layers, d = 96, 12288
+print(f&quot;{12 * layers * d**2 / 1e9:.0f} billion&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>174 billion</pre>
+<p><strong>Practice 3.</strong> Cross-attention: 4 target tokens ask 7 source tokens.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>target, source = torch.randn(1, 4, 32), torch.randn(1, 7, 32)
+y, w = nn.MultiheadAttention(32, 4, batch_first=True)(target, source, source)
+print(tuple(y.shape), tuple(w.shape))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(1, 4, 32) (1, 4, 7)</pre>
+<p><strong>Practice 4.</strong> Show that moving 3 places on is the same linear step everywhere in the wave pattern.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>P = waves(100, 16).double()
+step = torch.linalg.lstsq(P[:50], P[3:53]).solution        # fitted on places 0 to 49
+print(&quot;largest error on places 50 to 96:&quot;, f&quot;{(P[50:97] @ step - P[53:100]).abs().max():.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>largest error on places 50 to 96: 0.0088</pre>
+<p><strong>Practice 5.</strong> Build a gated feed-forward layer with about the same number of parameters. It has three matrices, so its hidden width is 2/3 of 4<em>d</em>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Gated(nn.Module):
+    def __init__(self, d):
+        super().__init__(); m = int(8 * d / 3)
+        self.a, self.g, self.o = nn.Linear(d, m, bias=False), nn.Linear(d, m, bias=False), nn.Linear(m, d, bias=False)
+    def forward(self, x): return self.o(self.a(x) * F.silu(self.g(x)))    # silu(x) = x times sigmoid(x)
+print(&quot;gated&quot;, count(Gated(64)), &quot; plain&quot;, count(block.ffn), &quot; shape&quot;, tuple(Gated(64)(x).shape))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>gated 32640  plain 33088  shape (1, 5, 64)</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Believing that more heads add capacity</b><p>With a fixed width, the number of parameters stays the same. More heads make each head narrower.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting the position information</b><p>The network still trains and the loss still falls, because much can be learned from which words occur. It only never learns the order. Test it with shuffled input.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Testing only on the training length</b><p>Three position methods looked equal inside the trained range. If long inputs matter, test on long inputs.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Leaving out the last normalisation in a pre-norm stack</b><p>In a pre-norm network the residual path is never normalised. Add one LayerNorm after the last block, before the output layer.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using a causal mask for a labelling task</b><p>If the whole text is known, a causal mask only hides useful words.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>The block</b><p>Attention moves information between tokens. The feed-forward layer works on each token alone. Both add to a residual path.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Heads</b><p><em>h</em> heads of width <em>d/h</em> cost the same as one wide head. They allow several separate mixtures.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Order must be added</b><p>Learned vectors, waves, rotation or a penalty for distance. Rotary scores depend only on the distance.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Residuals and normalisation</b><p>Without residuals the tokens become the same vector. Pre-norm is more stable at high learning rates than post-norm.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Three types</b><p>Encoder: sees both sides. Decoder: sees only the past. Encoder-decoder: both, joined by cross-attention.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>A rule for sizes</b><p>A block has about 12<em>d²</em> parameters, two thirds of them in the feed-forward layer.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>A layer has width 768 and 12 heads. How wide is one head, and how many weights do the four matrices have without bias?</em> (2 marks)</li>
+</ol></summary><p> One head has width 768 / 12 = 64. The four matrices have 4 × 768² = 2,359,296 weights.</p>
+<ol start="2">
+<li><em>Name two reasons for residual connections in a transformer.</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Gradients get a direct path back to early layers. They also keep the tokens different from each other: repeated averaging without residuals would make all token vectors alike.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>What is the difference between self-attention and cross-attention in a decoder block?</em> (2 marks)</li>
+</ol></summary><p> In self-attention the queries, keys and values come from the target sequence, with a causal mask. In cross-attention the queries come from the target, and the keys and values from the encoder output, without a causal mask.</p>
+<ol start="4">
+<li><em>Why may a decoder-only model with learned positions fail on a text of 3,000 tokens if it was trained on 2,048?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Its table has vectors for 2,048 places only. For later places there is no vector, or one that was never trained.</p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Estimate the number of parameters of 24 blocks with width 1,024.</em> (2 marks)</li>
+</ol></summary><p> 12 × 24 × 1,024² = 301,989,888, about 302 million, without embeddings.</p>
+<p><strong>Long questions</strong></p>
+<ol start="6">
+<li><em>Prove that rotary scores depend only on the distance between two places. Then explain what this means for texts longer than those in training, and what it does not guarantee.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Let <strong>R_p</strong> turn a pair of numbers by the angle <em>pω</em>. The score of a query at place <em>p</em> with a key at place <em>s</em> is (<strong>R_p q</strong>) · (<strong>R_s k</strong>) = <strong>qᵀR_pᵀR_s k</strong>. The transpose of a rotation is the rotation back, so <strong>R_pᵀR_s</strong> turns by <em>sω</em> − <em>pω</em> = (<em>s</em> − <em>p</em>)ω. The score is <strong>qᵀR</strong>₍ₛ₋ₚ₎<strong>k</strong> and contains only the distance. The same holds for every pair, and the full score is the sum over the pairs. A rule such as "look 3 places back" that was learned at places 1 to 24 therefore gives the same score at place 100. It does not guarantee good results on long texts. Larger distances that never occurred in training give new angles, and the fast pairs can turn to nearly the same angles as for a short distance, so a far token is confused with a near one. Also, the softmax now shares its total among more tokens, so the weight on the right one can fall.</p>
+<ol start="7">
+<li><em>Compare pre-norm and post-norm: write both formulas, describe what happens to the gradient, and judge the claim "pre-norm is better".</em> (10 marks)</li>
+</ol>
+<p><strong>Model answer:</strong> Post-norm computes <strong>x</strong> ← LayerNorm(<strong>x</strong> + <em>f</em>(<strong>x</strong>)). Pre-norm computes <strong>x</strong> ← <strong>x</strong> + <em>f</em>(LayerNorm(<strong>x</strong>)). In pre-norm the derivative of the output by the input contains the identity, so the gradient passes through the additions unchanged. In post-norm every step also passes through a normalisation. Theory shows that post-norm has large gradients near the output at the start, so high learning rates make training unstable and warm-up is needed. Pre-norm can be trained without it. The claim is too general. Pre-norm is easier to train, but with a suitable learning rate and warm-up, post-norm can learn just as well, as our small experiment showed. The choice also depends on depth, and a pre-norm stack needs one more normalisation at the end.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which two kinds of layer make up a transformer block, besides normalisation?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Attention and feed-forward&quot;, &quot;Attention and recurrence&quot;, &quot;Embedding and softmax&quot;, &quot;Convolution and pooling&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Attention mixes tokens, and the feed-forward layer works on each token.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The transformer has no recurrent layer.&quot;, &quot;These stand before and after the stack of blocks.&quot;, &quot;These belong to the networks of Module 5.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is a head in multi-head attention?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The first token of a sentence, which leads the others&quot;, &quot;One attention calculation with its own small matrices&quot;, &quot;A copy of the whole network, trained on other data&quot;, &quot;The top block of the stack, which gives the answer&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The heads run in parallel, and their outputs are joined.&quot;, &quot;w&quot;: [&quot;Heads are not tokens.&quot;, &quot;&quot;, &quot;Heads are parts of one layer.&quot;, &quot;Heads work side by side inside every block.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which position method has no parameters and is added to the token vectors?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Rotation of queries and keys&quot;, &quot;A penalty for the distance&quot;, &quot;Sine and cosine waves&quot;, &quot;Learned vectors for each place&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The waves are fixed numbers, worked out from the place and the column.&quot;, &quot;w&quot;: [&quot;Nothing is added to the tokens here.&quot;, &quot;This is added to the scores, not to the tokens.&quot;, &quot;&quot;, &quot;These are parameters.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is special about a decoder block in an encoder-decoder?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It has no mask, since the target is known in training&quot;, &quot;It has no feed-forward layer, since the encoder has one&quot;, &quot;It has only one head, since it writes one token at a time&quot;, &quot;It has a second attention layer for the source&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Cross-attention connects the target with the source.&quot;, &quot;w&quot;: [&quot;The causal mask is needed for exactly this reason.&quot;, &quot;The decoder block has its own.&quot;, &quot;It has several heads as well.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which part holds about two thirds of the parameters of a usual block?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The feed-forward layer&quot;, &quot;The residual paths&quot;, &quot;The attention layer&quot;, &quot;The two normalisations&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The feed-forward layer has 8d\u00b2 of the 12d\u00b2 parameters.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;They have no parameters at all.&quot;, &quot;It holds about one third.&quot;, &quot;They have only 2d numbers each.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Four heads are used with width 30. What happens?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The layer gives the last head only six numbers&quot;, &quot;The layer adds two zeros to each of the token vectors&quot;, &quot;The layer cannot be built, as 30 is not divisible by 4&quot;, &quot;The layer works, but only three of the heads are used&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Every head needs the same whole number of entries.&quot;, &quot;w&quot;: [&quot;No such rule exists. The code stops with an error.&quot;, &quot;Nothing is padded.&quot;, &quot;&quot;, &quot;The code stops before any head is made.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The authors of the first transformer compared learned positions with waves. What did they find?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;No learning at all without waves&quot;, &quot;Far better quality with learned vectors&quot;, &quot;Far better quality with waves&quot;, &quot;Nearly the same quality&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;They chose the waves in the hope of better results on longer texts.&quot;, &quot;w&quot;: [&quot;Learned vectors worked too.&quot;, &quot;The scores were almost equal.&quot;, &quot;The scores were almost equal.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A rotary model keeps the same score when both tokens move 10 places on. What does it therefore NOT know?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Whether one token is farther away than another&quot;, &quot;Whether a token is at the start of the text&quot;, &quot;Whether two tokens stand next to each other&quot;, &quot;Whether a token stands before another one&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Only differences of places enter the scores, not the places themselves.&quot;, &quot;w&quot;: [&quot;Distances can be compared.&quot;, &quot;&quot;, &quot;The size of the distance tells it.&quot;, &quot;The sign of the distance tells it.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A model with a single block was trained with a causal mask. In use, the mask is left out. What happens to the output of the last token?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The last token would lose sight of the earlier ones&quot;, &quot;The last token would read the future and copy it&quot;, &quot;The model would need new weights before it can write&quot;, &quot;Nothing changes, as no token follows the last one&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;For the last token the causal row allows everything that exists. With two or more blocks this fails: earlier tokens change in the first block, and the last token reads them in the next. So the mask is kept in practice.&quot;, &quot;w&quot;: [&quot;Without a mask it still sees them all.&quot;, &quot;While writing, later tokens do not exist yet.&quot;, &quot;The weights do not depend on the mask.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is a gated feed-forward layer often given a hidden width of 8d/3 rather than 4d?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It drops one third of the hidden units at random in training&quot;, &quot;It has three matrices and should cost the same&quot;, &quot;It is only allowed to use two thirds of the training tokens&quot;, &quot;It has three heads, so the width must be divisible by three&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;3 \u00d7 d \u00d7 8d/3 = 8d\u00b2, the same as the plain layer.&quot;, &quot;w&quot;: [&quot;That would be dropout.&quot;, &quot;&quot;, &quot;The width has nothing to do with the data.&quot;, &quot;Feed-forward layers have no heads.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Our network without positions still named the token 3 places back in 27% of cases, not 10%. Why?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The network has learned the test sequences by heart&quot;, &quot;The causal mask tells it the exact distance to each token&quot;, &quot;The right answer is one of the few tokens it can see&quot;, &quot;The output layer adds the missing position information&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Knowing which symbols occur so far narrows the choice. The order remains unknown.&quot;, &quot;w&quot;: [&quot;New random sequences were used for the test.&quot;, &quot;The mask only hides later tokens.&quot;, &quot;&quot;, &quot;It treats each place in the same way.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;For which reason does the block need BOTH residuals and the feed-forward layer?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Residuals keep tokens different, the other is non-linear&quot;, &quot;Residuals add the order of the tokens, the other adds the length&quot;, &quot;Residuals reduce the number of weights, the other raises it again&quot;, &quot;Residuals replace the softmax, the other replaces the causal mask&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;They solve two different weaknesses of attention: averaging and linearity.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Neither gives position or length.&quot;, &quot;Residual paths have no weights and remove none.&quot;, &quot;Both softmax and mask are still needed.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The feed-forward layer of a block is made with hidden width 2d in place of 4d. Which share of the block&#x27;s weights does it hold now?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;About two thirds&quot;, &quot;About one half&quot;, &quot;About one third&quot;, &quot;About one quarter&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The feed-forward layer has 2 \u00d7 2d \u00d7 d = 4d\u00b2 weights, as many as the four attention matrices together.&quot;, &quot;w&quot;: [&quot;This is the share with the usual hidden width of 4d.&quot;, &quot;&quot;, &quot;The two parts are now equally large.&quot;, &quot;This counts only one of the two feed-forward matrices, 2d\u00b2 of 8d\u00b2.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A model with learned positions was trained on 1,024 places and gets 1,500 tokens. Its table was made with 2,048 rows. What happens?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;An error message at the very first token&quot;, &quot;An error message at the token with number 1,025&quot;, &quot;No error and full quality, as the rows exist&quot;, &quot;No error, but poor use of the last 476 places&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Rows 1,025 to 1,500 still hold their random starting values. This failure is silent.&quot;, &quot;w&quot;: [&quot;The first places are fine.&quot;, &quot;The table has a row for it, so the lookup works.&quot;, &quot;These rows were never trained.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A decoder-only model gets a source text followed by a target text. What does it lose compared with an encoder-decoder?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Source tokens cannot look at later source tokens&quot;, &quot;The model cannot be trained on pairs of texts&quot;, &quot;The target tokens would see their own future&quot;, &quot;Target tokens cannot look at the source tokens&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The causal mask also covers the source, so early source tokens see only what came before them.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Pairs can be written as one long text.&quot;, &quot;The causal mask prevents this.&quot;, &quot;They can, since the source comes earlier.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S701</b> Vaswani and others, "Attention Is All You Need", NIPS 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1706.03762">Open the source</a></li><li><b>S707</b> Li and others, "BEHRT: Transformer for Electronic Health Records", 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1907.09538">Open the source</a></li><li><b>S708</b> Xiong and others, "On Layer Normalization in the Transformer Architecture", ICML 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2002.04745">Open the source</a></li><li><b>S709</b> Su and others, "RoFormer: Enhanced Transformer with Rotary Position Embedding", 2021. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2104.09864">Open the source</a></li><li><b>S710</b> Press, Smith and Lewis, "Train Short, Test Long: Attention with Linear Biases Enables Input Length Extrapolation", 2021. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2108.12409">Open the source</a></li><li><b>S711</b> Michel, Levy and Neubig, "Are Sixteen Heads Really Better than One?", NeurIPS 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1905.10650">Open the source</a></li><li><b>S712</b> Shazeer, "GLU Variants Improve Transformer", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2002.05202">Open the source</a></li><li><b>S713</b> <em>Dive into Deep Learning</em>, "Large-Scale Pretraining with Transformers", page as stored in December 2026. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_attention-mechanisms-and-transformers/large-pretraining-transformers.html">Open the source</a></li><li><b>S714</b> Devlin, Chang, Lee and Toutanova, "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding", 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1810.04805">Open the source</a></li><li><b>S715</b> Brown and others, "Language Models are Few-Shot Learners", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2005.14165">Open the source</a></li><li><b>S724</b> PyTorch 2.16, documentation text of torch.nn.MultiheadAttention, torch.nn.TransformerEncoderLayer and torch.nn.LayerNorm (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/generated/torch.nn.MultiheadAttention.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Variational autoencoders · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m8-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>turn an autoencoder into a generator by controlling where its codes lie</li>
+<li>derive the training goal, the ELBO, and say what each of its two terms does</li>
+<li>explain the reparameterisation trick, and measure why it matters</li>
+<li>build a variational autoencoder for digits, draw new digits from it, and estimate how likely it finds real ones</li>
+<li>recognise a collapsed code, blurred samples and other known weaknesses, and name what is still open</li>
+</ul>
+<p><strong>What you need first:</strong> Topic 1, cross-entropy and likelihood from Module 2, Topic 1, and the normal distribution with average 0 and variance 1 from Module 4, Topic 3. A logarithm here is always the natural one, written ln.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>At the end of Topic 1 we tried to generate by decoding random codes. It failed. The encoder had put its codes wherever it liked, and most of the space around them meant nothing to the decoder.</p>
+<p>A <strong>variational autoencoder</strong>, or VAE, adds two rules:</p>
+<ol>
+<li><strong>Every example gets a small cloud, not a point.</strong> The encoder gives a centre and a width, and the code is drawn at random from this cloud. The decoder must therefore cope with all codes near the centre, so neighbouring codes have to mean similar things.</li>
+<li><strong>All clouds must stay close to one standard cloud around zero.</strong> Otherwise the network would make the clouds tiny and push them far apart, and we would be back at a plain autoencoder.</li>
+</ol>
+<p>After training, new examples are easy: draw a code from the standard cloud and decode it.</p>
+<p><strong>An everyday comparison.</strong> Think of a library with one room. Each book may stand anywhere on a small stretch of shelf, not in one exact slot. All books must fit into the room. The librarian then has to place similar books side by side, because their stretches overlap. If you now reach blindly for a place on the shelf, you find something sensible.</p>
+<p><strong>Where the comparison stops being true.</strong> The room of a VAE has no walls, only a rule that makes far places expensive. And between two books of a VAE there is not a gap or a third book, but a mixture that the decoder makes up.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Latent variable model</b><p>A <strong>latent variable model</strong> describes how data arise in two steps: first a hidden code <strong>z</strong> is drawn from a fixed distribution <em>p</em>(<strong>z</strong>), the <strong>prior</strong>, and then <strong>x</strong> is drawn from <em>p</em>θ(<strong>x</strong> | <strong>z</strong>), which a decoder with weights θ computes.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Variational autoencoder</b><p>A <strong>variational autoencoder</strong> is a latent variable model trained together with an encoder <em>q</em>φ(<strong>z</strong> | <strong>x</strong>), a distribution over codes with weights φ that approximates the true distribution <em>p</em>θ(<strong>z</strong> | <strong>x</strong>). Both are trained by maximising the ELBO.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Kullback-Leibler divergence</b><p>The <strong>Kullback-Leibler divergence</strong>, or <strong>KL divergence</strong>, from <em>q</em> to <em>p</em> is KL(<em>q</em> ‖ <em>p</em>) = E_<em>q</em>[ln <em>q</em>(<strong>z</strong>) − ln <em>p</em>(<strong>z</strong>)]. It is never negative, and it is 0 only if <em>q</em> and <em>p</em> are the same.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The ELBO</b><p><strong>ELBO(x) = E_q[ln pθ(x | z)] − KL(qφ(z | x) ‖ p(z)) ≤ ln pθ(x)</strong></p>
+<ul>
+<li><strong>x</strong>: one example, <strong>z</strong>: its code</li>
+<li>E_q: the average over codes drawn from <em>q</em>φ(<strong>z</strong> | <strong>x</strong>)</li>
+<li>first term: how well the decoder explains <strong>x</strong> from its own codes</li>
+<li>second term: how far the cloud of this example lies from the prior</li>
+<li>ln <em>p</em>θ(<strong>x</strong>): the log-likelihood, how probable the whole model finds <strong>x</strong></li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Reparameterisation</b><p>A draw is <strong>reparameterised</strong> if it is written as a function of the parameters and of separate noise that does not depend on them, for example <strong>z</strong> = <strong>μ</strong> + <strong>σ</strong> ⊙ <strong>ε</strong> with <strong>ε</strong> from a standard normal distribution. The sign ⊙ means multiplying entry by entry.</p></div>
+<p>ELBO stands for "evidence lower bound": the log-likelihood is also called the evidence. The model and this way of training it are due to Kingma and Welling <span class="src">[S809], and</span> the definitions follow their later introduction <span class="src">[S810]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>A space you can sample</h3>
+<p>The usual choices are simple. The prior <em>p</em>(<strong>z</strong>) is a standard normal distribution. The encoder gives a normal distribution with its own centre <strong>μ</strong> and standard deviation <strong>σ</strong> for each example, and the code values are independent of each other. The decoder gives the centre <strong>x̂</strong> of a normal distribution over pixels, with a fixed variance σₓ².</p>
+<p>The next picture shows what this does to the codes of test digits. Both networks have the same layers and two code values.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-2-codes.svg" alt="Two scatter plots of test digits, each digit written at the place of its code. In the plain autoencoder the codes spread as far as 3 to 4 from the centre, unevenly. In the variational autoencoder most codes lie within a circle of radius 2 around zero, and groups of equal digits lie side by side." loading="lazy"><figcaption>What to notice: the dashed circles have radius 1 and 2, where most draws from a standard normal distribution fall. Only on the right do the codes fill that area as planned.</figcaption></figure>
+<p>Because the plane is filled, you can decode any point of it:</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-2-grid.svg" alt="Eleven by eleven small pictures of digits decoded from a regular grid of codes. Zeros lie on the right, fours at the bottom right, sevens at the bottom left, ones at the left, threes at the top, and the shapes change gradually from one to the next." loading="lazy"><figcaption>What to notice: neighbours look alike. Between two kinds of digit there are shapes that are neither one nor the other.</figcaption></figure></div><div class="page" hidden><h3>The ELBO</h3>
+<p>We want weights that make the training data probable, so we want to raise ln <em>p</em>θ(<strong>x</strong>). By definition <em>p</em>θ(<strong>x</strong>) = ∫ <em>p</em>θ(<strong>x</strong> | <strong>z</strong>) <em>p</em>(<strong>z</strong>) d<strong>z</strong>. This integral runs over every possible code, and for a neural decoder nobody can compute it.</p>
+<p>The way out starts from Bayes' rule, <em>p</em>(<strong>x</strong>) = <em>p</em>(<strong>x</strong>, <strong>z</strong>) / <em>p</em>(<strong>z</strong> | <strong>x</strong>), which is true for every <strong>z</strong>. Take the logarithm, add and subtract ln <em>q</em>(<strong>z</strong> | <strong>x</strong>), and average over codes drawn from <em>q</em>:</p>
+<p>ln <em>p</em>(<strong>x</strong>) = E_q[ln <em>p</em>(<strong>x</strong>, <strong>z</strong>) − ln <em>q</em>(<strong>z</strong> | <strong>x</strong>)] + E_q[ln <em>q</em>(<strong>z</strong> | <strong>x</strong>) − ln <em>p</em>(<strong>z</strong> | <strong>x</strong>)]</p>
+<p>The left side does not change, because it does not depend on <strong>z</strong>. The first part on the right is the ELBO. The second part is KL(<em>q</em>(<strong>z</strong> | <strong>x</strong>) ‖ <em>p</em>(<strong>z</strong> | <strong>x</strong>)), which is never negative. So:</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The gap is a KL divergence</b><p>ln <em>p</em>θ(<strong>x</strong>) = ELBO(<strong>x</strong>) + KL(<em>q</em>φ(<strong>z</strong> | <strong>x</strong>) ‖ <em>p</em>θ(<strong>z</strong> | <strong>x</strong>)). The ELBO is a lower bound, and the gap is exactly the error of the encoder.</p></div>
+<p>Raising the ELBO therefore does two things at once: it makes the data more probable, and it pulls the encoder towards the true distribution of codes <span class="src">[S810]</span>. Finally, writing ln <em>p</em>(<strong>x</strong>, <strong>z</strong>) = ln <em>p</em>(<strong>x</strong> | <strong>z</strong>) + ln <em>p</em>(<strong>z</strong>) gives the form in the formula box.</p>
+<p><strong>Both terms in numbers.</strong> For the usual choices, both can be written out.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The loss of a variational autoencoder</b><p><strong>loss = ‖x − x̂‖² / (2σₓ²) + ½ Σⱼ (μⱼ² + σⱼ² − 1 − ln σⱼ²)</strong></p>
+<ul>
+<li><strong>x̂</strong>: the decoder's output for a code drawn from the cloud of <strong>x</strong></li>
+<li>σₓ²: the variance of the decoder, a setting; a constant (<em>d</em>/2) ln(2πσₓ²) has been left out</li>
+<li><em>μⱼ</em>, <em>σⱼ</em>: centre and standard deviation of code value <em>j</em></li>
+<li>the second part is KL(<em>q</em> ‖ <em>p</em>) for a standard normal prior</li>
+</ul></div>
+<p>Where does the second part come from? For one code value, <em>z</em> = μ + σε. Then ln <em>q</em> = −½ε² − ln σ − ½ ln 2π, and ln <em>p</em> = −½<em>z</em>² − ½ ln 2π. The average of ε² is 1 and the average of <em>z</em>² is μ² + σ². So the average of ln <em>q</em> − ln <em>p</em> is −½ − ln σ + ½(μ² + σ²), which is the formula.</p>
+<p><strong>The two terms pull in opposite directions.</strong> Rebuilding wants small clouds far apart, so that no two examples are confused. The KL term wants every cloud to be the standard one, which would make all codes alike. The KL term has a useful meaning: averaged over the data it is an upper limit, in nats, on how much a code tells about its example. It equals that information plus the KL divergence from all clouds together to the prior, and the second part is never negative. (A <strong>nat</strong> is the unit of information with natural logarithms; 1 nat is 1.44 bits.)</p>
+<p>The decoder variance σₓ² sets the exchange rate between the terms.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-2-balance.svg" alt="Two line graphs against the decoder variance from 0.003 to 1. The KL term falls from 24 nats to 0. The rebuilding error stays near 0.013 up to 0.02, then rises to 0.074, the error of always answering with the average picture." loading="lazy"><figcaption>What to notice: at the right end both graphs tell the same story. The code carries no information, and the network always draws the average digit.</figcaption></figure>
+<p>This failure is called <strong>posterior collapse</strong>: for some or all code values, <em>q</em>(<em>zⱼ</em> | <strong>x</strong>) becomes the prior whatever the input is <span class="src">[S811]</span>. A widely used variant multiplies the KL term by a weight β. With a normal decoder of fixed variance this is not a new idea: the weights β and σₓ² do the same job, since multiplying the whole loss by a number does not move its minimum.</p>
+<p><strong>Can σₓ² be learned?</strong> Yes. For a given error, setting the slope of ‖<strong>x</strong> − <strong>x̂</strong>‖²/(2σₓ²) + (<em>d</em>/2) ln σₓ² to zero gives σₓ² = ‖<strong>x</strong> − <strong>x̂</strong>‖²/<em>d</em>. The best variance is the mean squared error itself. In this way the two terms find their own balance.</p></div><div class="page" hidden><h3>The reparameterisation trick</h3>
+<p>The first term of the ELBO is an average over random codes. We need its gradient for the encoder weights φ, but φ decides <em>which codes are drawn</em>. A draw is not a calculation with a slope. How should backpropagation pass through it?</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-2-path.svg" alt="Two flow diagrams. On the left the encoder gives μ and σ, then z is drawn, then the decoder computes the loss. The dashed gradient arrow stops at the draw. On the right the noise ε is drawn separately and z is computed as μ plus σ times ε. The gradient arrow continues to the encoder." loading="lazy"><figcaption>What to notice: the randomness has not gone away. It has moved to a place where no gradient is needed.</figcaption></figure>
+<p>With <em>z</em> = μ + σε, the code is an ordinary function of μ and σ. Its slopes are ∂<em>z</em>/∂μ = 1 and ∂<em>z</em>/∂σ = ε. One draw of ε already gives a correct estimate on average, and stochastic gradient descent needs nothing more <span class="src">[S809]</span>.</p>
+<p>There is an older way that works without the trick. It uses</p>
+<p>∇φ E_q[<em>f</em>(<strong>z</strong>)] = E_q[<em>f</em>(<strong>z</strong>) ∇φ ln <em>q</em>φ(<strong>z</strong>)]</p>
+<p>It is also correct on average, and it works for discrete codes too. But it sees only the value of <em>f</em>, not its slope, so its estimates are far noisier <span class="src">[S810]</span>. Let us measure this for <em>f</em>(<strong>z</strong>) = Σ<em>zⱼ</em>², with <strong>z</strong> normal around (1, …, 1) with variance 1. The true derivative for μ₁ is 2.</p>
+<figure class="figure"><img src="/preview/dl/m8/topic-2-gradient.svg" alt="Line graph with logarithmic axes. For 1 to 100 code numbers, the standard deviation of one estimate with the trick stays at 2. Without the trick it grows from 5.6 to about 200." loading="lazy"><figcaption>What to notice: both methods aim at 2. With 100 code values and without the trick, a single estimate is typically wrong by about 200.</figcaption></figure>
+<p>The limit of the trick is clear too: <em>z</em> must change smoothly with its parameters. A code made of choices, such as "word 17", cannot be written as μ + σε.</p></div><div class="page" hidden><h3>Weak points and open problems</h3>
+<p><strong>Blur.</strong> Samples of a simple VAE look soft. One reason is known from Topic 1: a normal decoder answers with an average when it is unsure. A deeper reason is the direction of the training goal. Maximum likelihood punishes a model heavily for finding a real example improbable, and only lightly for finding a strange one probable. A model that cannot fit the data exactly therefore spreads out <span class="src">[S810]</span>.</p>
+<p><strong>A mismatch.</strong> The KL term works on each example. What sampling needs is that the clouds of <em>all</em> examples together look like the prior. Any place that the prior likes but no cloud covers is a hole, and codes from there decode badly.</p>
+<p><strong>A tighter bound.</strong> If <em>K</em> codes are drawn and the weights <em>w</em> = <em>p</em>(<strong>x</strong>, <strong>z</strong>)/<em>q</em>(<strong>z</strong> | <strong>x</strong>) are averaged <em>before</em> the logarithm, the bound gets closer to ln <em>p</em>(<strong>x</strong>) <span class="src">[S815]</span>. We use it below to estimate the likelihood. In large code spaces such estimates become unreliable <span class="src">[S810]</span>.</p>
+<p><strong>Better ingredients.</strong></p>
+<ul>
+<li>A <strong>VQ-VAE</strong> uses a code made of discrete choices from a learned list, and learns the prior in a second step <span class="src">[S814]</span>.</li>
+<li>The diffusion models of Topic 4 can work inside the code space of an autoencoder that was trained beforehand <span class="src">[S808]</span>. The autoencoder then only compresses, and another model does the sampling.</li>
+</ul>
+<p><strong>Open: do code values get a meaning?</strong> It would be useful if one code value were the slant and another the thickness. A large study trained more than <strong>12,000</strong> models on seven datasets. It proves that such a separation cannot be found from data alone, without built-in assumptions, and found that good models could not be recognised without some labels <span class="src">[S812]</span>. Treat pictures of neatly separated factors with care.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. By hand: the KL term</b><p>One code value has μ = 1 and σ = 0.5. Then KL = ½(1² + 0.25 − 1 − ln 0.25) = ½(0.25 + 1.386) = <strong>0.818</strong> nats. With μ = 0 and σ = 1 it is ½(0 + 1 − 1 − 0) = 0: this code value says nothing about the input.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: a bound that can be checked</b><p>Let <em>z</em> have the prior <em>N</em>(0, 1), and let <em>x</em> given <em>z</em> be <em>N</em>(<em>z</em>, 1). Then <em>x</em> has the distribution <em>N</em>(0, 2). For <em>x</em> = 2, ln <em>p</em>(2) = −½ ln(4π) − 4/4 = −1.266 − 1 = <strong>−2.266</strong>. Take the lazy encoder <em>q</em> = <em>N</em>(0, 1). Its KL term is 0. The first term is −½ ln(2π) − ½E[(2 − <em>z</em>)²] = −0.919 − ½(4 + 1) = −3.419. So ELBO = <strong>−3.419</strong>, below −2.266 as promised. The gap is 1.153. The true distribution of <em>z</em> is <em>N</em>(1, ½), and KL(<em>N</em>(0, 1) ‖ <em>N</em>(1, ½)) = ½(2 + 2 − 1 − ln 2) = 1.153. The books balance.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: a loss with the wrong scale</b><p>Someone writes "mean squared error over all pixels, plus KL". For pictures with 64 pixels, the mean is ‖<strong>x</strong> − <strong>x̂</strong>‖²/64. This equals ‖<strong>x</strong> − <strong>x̂</strong>‖²/(2σₓ²) with σₓ² = <strong>32</strong>, for pixels that lie between 0 and 1. The graph above shows collapse already at 1. Many "broken" VAEs have only this error.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: searching for a molecule</b><p>A chemist has a molecule that nearly works. The encoder turns it into a code, and small steps around this code are decoded into related molecules. A second network predicts a property, such as solubility, from the code. Because codes are continuous, gradient steps can climb towards a better predicted value. Each suggestion is only a guess until it has been made and tested.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: codes for molecules</b><p>Gómez-Bombarelli and others trained such a model on hundreds of thousands of chemical structures. It turns a molecule into a continuous vector and back, and a third network predicts properties from the vector. They used it to search among drug-like molecules <span class="src">[S813]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: what will this customer like?</b><p>A VAE can take the list of films or products that a person clicked, and give back a probability for every item. Liang and others report better results than several strong methods on real datasets. They stress that the weight of the KL term had to be tuned <span class="src">[S816]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: codes for pictures and sound</b><p>VQ-VAE turns pictures, video and speech into sequences of discrete codes. A model that predicts the next code, like the language models of Module 7, can then generate them <span class="src">[S814]</span>. This is one way to use a transformer for pictures.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: a made-up stress test</b><p>Imagine an insurer with 4,000 past weeks of claims in 30 regions. A VAE learns how the regions move together, and draws thousands of possible weeks for a stress test. Such samples are smoother than reality and rare extremes are likely to be too mild, so they must not replace a separate study of extreme cases.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><h3>A variational autoencoder in 25 lines</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math, torch
+from torch import nn
+import torch.nn.functional as F
+from torch.distributions import Normal, kl_divergence
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+
+torch.set_num_threads(1)
+X, y = load_digits(return_X_y=True)
+X = torch.tensor(X / 16, dtype=torch.float32)
+Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.25, random_state=0, stratify=y)
+
+class VAE(nn.Module):
+    def __init__(self, k, h=128, d=64):
+        super().__init__()
+        self.enc = nn.Sequential(nn.Linear(d, h), nn.ReLU(), nn.Linear(h, 2 * k))
+        self.dec = nn.Sequential(nn.Linear(k, h), nn.ReLU(), nn.Linear(h, d))
+    def forward(self, x):
+        mu, logvar = self.enc(x).chunk(2, dim=-1)
+        z = mu + (0.5 * logvar).exp() * torch.randn_like(mu)      # reparameterisation
+        return self.dec(z), mu, logvar
+
+def terms(model, x, var):
+    out, mu, logvar = model(x)
+    rebuild = ((out - x)**2).sum(1) / (2 * var)                   # sum over pixels
+    kl = 0.5 * (mu**2 + logvar.exp() - 1 - logvar)                # one value per code number
+    return rebuild, kl
+
+def fit(k=8, var=0.02, beta=1.0, steps=1000):
+    torch.manual_seed(0)
+    model = VAE(k); opt = torch.optim.Adam(model.parameters(), 2e-3)
+    for step in range(steps):
+        x = Xtr[torch.randint(0, len(Xtr), (128,))]
+        rebuild, kl = terms(model, x, var)
+        loss = (rebuild + beta * kl.sum(1)).mean()
+        opt.zero_grad(); loss.backward(); opt.step()
+    return model.requires_grad_(False)
+
+vae = fit()
+rebuild, kl = terms(vae, Xte, 0.02)
+constant = 32 * math.log(2 * math.pi * 0.02)
+print(f&quot;rebuilding {rebuild.mean():.2f}  KL {kl.sum(1).mean():.2f}  ELBO {-(rebuild + constant + kl.sum(1)).mean():.2f} nats&quot;)
+print(&quot;KL for each code value:&quot;, kl.mean(0).numpy().round(2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rebuilding 27.23  KL 13.68  ELBO 25.46 nats
+KL for each code value: [1.58 1.68 1.59 1.89 1.82 1.86 1.43 1.84]</pre>
+<ul>
+<li>The encoder gives 2<em>k</em> numbers: <em>k</em> centres and <em>k</em> values of ln σ². The logarithm may be any number, so no activation is needed to keep σ positive.</li>
+<li><code>(0.5 * logvar).exp()</code> is σ, because σ = exp(½ ln σ²).</li>
+<li>Both terms are <strong>summed</strong> over pixels or code values, and only then averaged over the batch.</li>
+<li>An ELBO above 0 is possible, because the pixel values are continuous and a density may be larger than 1.</li>
+</ul>
+<p><strong>The settings of our VAE</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Here</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>k</code></td>
+<td>Numbers in the code</td>
+<td>8</td>
+<td>Too many do little harm: the KL term switches off those that do not pay</td>
+</tr>
+<tr>
+<td><code>var</code></td>
+<td>Decoder variance σₓ²</td>
+<td>0.02</td>
+<td>Small: sharp rebuilding, clouds that fit the prior less well. Large: blur, then collapse</td>
+</tr>
+<tr>
+<td><code>beta</code></td>
+<td>Weight of the KL term</td>
+<td>1</td>
+<td>1 gives a true lower bound. Other values are a choice, not a likelihood</td>
+</tr>
+<tr>
+<td><code>steps</code>, learning rate</td>
+<td>Length and pace of training</td>
+<td>1,000, 0.002</td>
+<td>As in Module 3</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Checking the formulas</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>mu, sigma = torch.tensor(1.0), torch.tensor(0.5)
+q, p = Normal(mu, sigma), Normal(0.0, 1.0)
+torch.manual_seed(0)
+z = q.sample((200_000,))
+print(&quot;our formula &quot;, round((0.5 * (mu**2 + sigma**2 - 1 - (sigma**2).log())).item(), 4))
+print(&quot;PyTorch     &quot;, round(kl_divergence(q, p).item(), 4))
+print(&quot;by drawing  &quot;, round((q.log_prob(z) - p.log_prob(z)).mean().item(), 3))
+
+x = torch.tensor(2.0)                                             # example 2: z ~ N(0,1), x ~ N(z,1)
+truth = Normal(0.0, 2**0.5).log_prob(x)
+for name, q in ((&quot;lazy encoder   &quot;, Normal(0.0, 1.0)), (&quot;true posterior &quot;, Normal(1.0, 0.5**0.5))):
+    z = q.sample((200_000,))
+    elbo = (Normal(z, 1.0).log_prob(x) + p.log_prob(z) - q.log_prob(z)).mean()
+    print(name, f&quot;ELBO {elbo:.3f}   ln p(x) {truth:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>our formula  0.8181
+PyTorch      0.8181
+by drawing   0.816
+lazy encoder    ELBO -3.427   ln p(x) -2.266
+true posterior  ELBO -2.266   ln p(x) -2.266</pre>
+<p>With the true posterior the bound is met exactly. Every draw then gives the same value, because <em>p</em>(<em>x</em>, <em>z</em>)/<em>q</em>(<em>z</em>) is the constant <em>p</em>(<em>x</em>).</p>
+<p><strong>The settings of <code>Normal</code></strong> <span class="src">[S817]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>loc</code></td>
+<td>The average μ</td>
+<td>Must be given</td>
+<td>Moves the cloud</td>
+</tr>
+<tr>
+<td><code>scale</code></td>
+<td>The standard deviation σ, <strong>not</strong> the variance</td>
+<td>Must be given</td>
+<td>A common slip is to pass σ² or ln σ²</td>
+</tr>
+<tr>
+<td><code>.sample(shape)</code></td>
+<td>Draw without a gradient</td>
+<td>one draw</td>
+<td>No learning through the draw</td>
+</tr>
+<tr>
+<td><code>.rsample(shape)</code></td>
+<td>Reparameterised draw</td>
+<td>one draw</td>
+<td>The gradient reaches <code>loc</code> and <code>scale</code></td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>With and without the trick</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>mu = torch.ones(10, requires_grad=True)
+q = Normal(mu, 1.0)
+torch.manual_seed(0)
+with_trick, without = [], []
+for _ in range(2000):
+    z = q.rsample()
+    with_trick.append(torch.autograd.grad((z**2).sum(), mu)[0][0])
+    z = q.sample()
+    without.append(torch.autograd.grad((z**2).sum() * q.log_prob(z).sum(), mu)[0][0])
+for name, g in ((&quot;with the trick&quot;, with_trick), (&quot;without       &quot;, without)):
+    g = torch.stack(g)
+    print(name, f&quot;average {g.mean():5.2f}  standard deviation {g.std():5.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>with the trick average  2.08  standard deviation  1.96
+without        average  1.79  standard deviation 22.97</pre>
+<p>Both estimate the true derivative, 2. The noise of an average falls with the square root of the number of draws. So to be as exact as the trick, the other method needs about (23/1.96)² ≈ <strong>140 times</strong> as many draws.</p></div><div class="page" hidden><h3>New digits</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def nearest(pictures):
+    return torch.cdist(pictures, Xtr).min(1).values.mean().item()
+
+plain = fit(beta=0.0, var=0.02)
+torch.manual_seed(1)
+codes = torch.randn(1000, 8)
+print(f&quot;real test digits     {nearest(Xte):.2f}&quot;)
+print(f&quot;VAE, random codes    {nearest(vae.dec(codes)):.2f}&quot;)
+print(f&quot;no KL, random codes  {nearest(plain.dec(codes)):.2f}&quot;)
+c = plain.enc(Xte)[:, :8]
+print(f&quot;spread of the codes: VAE {vae.enc(Xte)[:, :8].std():.1f}, no KL {c.std():.1f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>real test digits     1.08
+VAE, random codes    1.49
+no KL, random codes  2.23
+spread of the codes: VAE 1.0, no KL 1.4</pre>
+<p>The number is the average distance to the closest training picture. Without the KL term, nothing makes the clouds cover the area of the prior, so many random codes fall where the decoder was never trained. The VAE is clearly better, but its samples are still further from real digits than new real digits are. Be careful with this measure: a model that copies training pictures would score 0. Topic 5 deals with judging generators.</p></div><div class="page" hidden><h3>Too much weight on the KL term</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for var in (0.003, 0.02, 0.2, 32.0):
+    m = fit(var=var, steps=700)
+    _, kl = terms(m, Xte, var)
+    error = F.mse_loss(m.dec(m.enc(Xte)[:, :8]), Xte)
+    print(f&quot;variance {var:6.3f}  KL {kl.sum(1).mean():5.2f}  active code values {(kl.mean(0) &gt; 0.05).sum().item()}  error {error:.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>variance  0.003  KL 23.88  active code values 8  error 0.0151
+variance  0.020  KL 13.66  active code values 8  error 0.0154
+variance  0.200  KL  2.78  active code values 5  error 0.0308
+variance 32.000  KL  0.00  active code values 0  error 0.0743</pre>
+<p>The last row is the "mean over pixels" mistake from example 3. The loss still falls during training, so nothing warns you, except the KL term at zero.</p>
+<p><strong>KL warm-up</strong> is a common remedy when collapse happens early in training: start with a KL weight of 0 and raise it to 1 over many steps <span class="src">[S810]</span>. It cannot help when the setting itself makes collapse the best solution, as in the last row.</p></div><div class="page" hidden><h3>How likely are real digits?</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def log_likelihood(model, x, var, K):
+    mu, logvar = model.enc(x).chunk(2, -1)
+    q = Normal(mu, (0.5 * logvar).exp())
+    z = q.sample((K,))
+    logw = (Normal(model.dec(z), var**0.5).log_prob(x).sum(-1)
+            + Normal(0.0, 1.0).log_prob(z).sum(-1) - q.log_prob(z).sum(-1))
+    return (torch.logsumexp(logw, 0) - math.log(K)).mean().item()
+
+torch.manual_seed(0)
+for K in (1, 10, 100, 1000):
+    print(f&quot;K = {K:4d}  bound {log_likelihood(vae, Xte, 0.02, K):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>K =    1  bound 25.21
+K =   10  bound 27.42
+K =  100  bound 28.20
+K = 1000  bound 28.62</pre>
+<p><code>logsumexp</code> adds the weights without leaving the log scale, since the weights themselves would be too large or too small to store. With <em>K</em> = 1 this is the ELBO. The bound rises, more and more slowly. The rise of about 3 nats shows how much the simple encoder gives away.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>mu = torch.zeros(3, requires_grad=True)
+Normal(mu, 1.0).sample().sum().backward()  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: element 0 of tensors does not require grad and does not have a grad_fn</pre>
+<p><code>sample</code> cuts the gradient. Use <code>rsample</code>, or write μ + σε yourself.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>sigma = torch.tensor([0.5, -0.2])        # raw network output, used directly as σ
+Normal(torch.zeros(2), sigma)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: Expected parameter scale (Tensor of shape (2,)) of distribution Normal(loc: torch.Size([2]), scale: torch.Size([2])) to satisfy the constraint GreaterThan(lower_bound=0.0), but found invalid values:
+tensor([ 0.5000, -0.2000])</pre>
+<p>A standard deviation must be positive. Let the network give ln σ² and use <code>(0.5 * logvar).exp()</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>vae.dec(vae.enc(Xte))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: addmm: mat1 and mat2 shapes cannot be multiplied (450x16 and 8x128)</pre>
+<p>The encoder returns 16 numbers, the centres and the log variances. Split them with <code>chunk(2, -1)</code> and decode a draw, or the centres alone.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> What is the best decoder variance for our trained model? Use the result from the text.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+out, _, _ = vae(Xtr)
+print(f&quot;mean squared error of draws {((out - Xtr)**2).mean():.4f}   we had set 0.02&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>mean squared error of draws 0.0149   we had set 0.02</pre>
+<p>The best variance for these weights is a little smaller than our setting. Training again with 0.015 would change the error in turn, so in practice σₓ² is trained together with the weights.</p>
+<p><strong>Practice 2.</strong> Do all clouds together look like the prior? Draw one code for each training digit.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+mu, logvar = vae.enc(Xtr).chunk(2, -1)
+z = mu + (0.5 * logvar).exp() * torch.randn_like(mu)
+print(&quot;averages&quot;, z.mean(0).numpy().round(1))
+print(&quot;spreads &quot;, z.std(0).numpy().round(1))
+print(f&quot;largest correlation between two code values {(torch.corrcoef(z.T) - torch.eye(8)).abs().max():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>averages [ 0.1  0.  -0.2  0.1  0.4  0.1  0.   0.2]
+spreads  [1.  1.  1.  1.  0.9 1.  1.  0.9]
+largest correlation between two code values 0.34</pre>
+<p>The spreads are right, but one average is 0.4 away from 0, and two code values are clearly related, which they are not in the prior. This is the mismatch from the text, measured.</p>
+<p><strong>Practice 3.</strong> Compare the smoothness of samples and of real digits by the variance of their pixels.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(2)
+samples = vae.dec(torch.randn(2000, 8))
+print(f&quot;total pixel variance: real {Xtr.var(0).sum():.2f}, decoded centres {samples.var(0).sum():.2f}, &quot;
+      f&quot;with decoder noise {(samples + 0.02**0.5 * torch.randn_like(samples)).var(0).sum():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>total pixel variance: real 4.68, decoded centres 3.52, with decoder noise 4.80</pre>
+<p>People usually show the decoder's centre and leave out its noise. Strictly, this is not a draw from the model. The missing variance is the detail that the code could not hold.</p>
+<p><strong>Practice 4.</strong> Walk from a 0 to a 1, as in Topic 1, Practice 3.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>a, b = vae.enc(Xte[yte == 0][:20])[:, :8], vae.enc(Xte[yte == 1][:20])[:, :8]
+for t in (0.0, 0.5, 1.0):
+    mixed = (1 - t) * Xte[yte == 0][:20] + t * Xte[yte == 1][:20]
+    print(f&quot;t={t}  through the code {nearest(vae.dec((1 - t) * a + t * b)):.2f}   through the pixels {nearest(mixed):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>t=0.0  through the code 0.82   through the pixels 0.96
+t=0.5  through the code 1.47   through the pixels 1.52
+t=1.0  through the code 0.84   through the pixels 0.90</pre>
+<p>The two paths hardly differ halfway. No smooth path leads from the ring of a 0 to the stroke of a 1 without passing shapes that nobody writes. A better code space does not change the data.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Averaging the error over pixels while summing the KL term</b><p>This silently divides the first term by the number of pixels. The code collapses, and every sample is the average picture.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Reading ln σ² as σ</b><p>The sign of the mistake is hard to see, because the code still runs. Name the variable <code>logvar</code> and convert it in one place only.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Watching only the total loss</b><p>Always print both terms, and the KL term for each code value. A code value with KL near 0 is not used.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Comparing ELBO values across settings that change the model's likelihood</b><p>A loss that leaves out the constant with σₓ², or uses β other than 1, is not a bound on the log-likelihood. Compare the complete ELBO.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Saying that a low KL term is good</b><p>It is good for sampling and bad for information. At exactly 0 the code is useless.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Clouds, not points</b><p>The encoder gives a distribution for each example, and a KL term keeps all of them close to one prior. That makes the code space fit for sampling.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>ELBO</b><p>ELBO = rebuilding term − KL term. It is a lower bound on ln <em>p</em>(<strong>x</strong>), and the gap is the KL divergence from the encoder to the true posterior.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Reparameterisation</b><p>Write <strong>z</strong> = <strong>μ</strong> + <strong>σ</strong> ⊙ <strong>ε</strong>. The gradient then reaches the encoder, with little noise.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The balance</b><p>The decoder variance, or β, decides how much the code may say. Too much weight on the KL term gives posterior collapse.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Known limits</b><p>Samples are soft, the clouds may leave holes in the prior, and separate meanings for code values cannot be expected without extra knowledge.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Why can you draw useful samples from a VAE but usually not from a plain autoencoder?</em> (3 marks)</li>
+</ol></summary><p> In a VAE the KL term keeps the code clouds of all examples near a known prior, and the random draw trains the decoder on whole regions, not single points. A code drawn from the prior therefore falls where the decoder has been trained. A plain autoencoder has no rule for the place of its codes.</p>
+<ol start="2">
+<li><em>A code value has μ = 2 and σ = 1. Compute its KL term.</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> ½(4 + 1 − 1 − ln 1) = 2 nats.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>What does the reparameterisation trick change, and what does it not change?</em> (3 marks)</li>
+</ol></summary><p> It writes the draw as <strong>z</strong> = <strong>μ</strong> + <strong>σ</strong> ⊙ <strong>ε</strong>, so that <strong>z</strong> is a differentiable function of <strong>μ</strong> and <strong>σ</strong>. The gradient can then reach the encoder. The distribution of <strong>z</strong> does not change, and the result is as random as before.</p>
+<ol start="4">
+<li><em>During training the KL term of a VAE goes to 0. What has happened, and name one possible cause.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The posterior has collapsed. The encoder gives the prior for every input, so the code holds no information, and the decoder answers with the average. A possible cause is a rebuilding term that is too small compared with the KL term, for example because it was averaged over pixels or because the decoder variance is too large.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Derive the ELBO and show that its gap to ln p(</em><em>x</em><em>) is a KL divergence. When is the gap zero?</em> (10 marks)</li>
+</ol></summary><p> For every <strong>z</strong>, <em>p</em>(<strong>x</strong>) = <em>p</em>(<strong>x</strong>, <strong>z</strong>)/<em>p</em>(<strong>z</strong> | <strong>x</strong>). So ln <em>p</em>(<strong>x</strong>) = ln <em>p</em>(<strong>x</strong>, <strong>z</strong>) − ln <em>p</em>(<strong>z</strong> | <strong>x</strong>). Add and subtract ln <em>q</em>(<strong>z</strong> | <strong>x</strong>): ln <em>p</em>(<strong>x</strong>) = [ln <em>p</em>(<strong>x</strong>, <strong>z</strong>) − ln <em>q</em>(<strong>z</strong> | <strong>x</strong>)] + [ln <em>q</em>(<strong>z</strong> | <strong>x</strong>) − ln <em>p</em>(<strong>z</strong> | <strong>x</strong>)]. Average both sides over <strong>z</strong> drawn from <em>q</em>(<strong>z</strong> | <strong>x</strong>). The left side stays the same because it does not contain <strong>z</strong>. The first bracket gives the ELBO. The second gives KL(<em>q</em>(<strong>z</strong> | <strong>x</strong>) ‖ <em>p</em>(<strong>z</strong> | <strong>x</strong>)), which is at least 0. So ELBO ≤ ln <em>p</em>(<strong>x</strong>). With <em>p</em>(<strong>x</strong>, <strong>z</strong>) = <em>p</em>(<strong>x</strong> | <strong>z</strong>)<em>p</em>(<strong>z</strong>), the ELBO becomes E_q[ln <em>p</em>(<strong>x</strong> | <strong>z</strong>)] − KL(<em>q</em>(<strong>z</strong> | <strong>x</strong>) ‖ <em>p</em>(<strong>z</strong>)). The gap is zero exactly when <em>q</em>(<strong>z</strong> | <strong>x</strong>) equals the true posterior <em>p</em>(<strong>z</strong> | <strong>x</strong>). For a neural decoder the true posterior is usually not a normal distribution with independent entries, so some gap remains.</p>
+<ol start="6">
+<li><em>A team shows blurred samples from a VAE for product photos and wants to set β to 0.01 "to make it sharper". Discuss.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Two things must be kept apart: rebuilt pictures and samples. A small β lets the code carry more information, so rebuilt pictures become sharper. But the clouds then follow the prior less closely. Codes drawn from the prior may fall into places that no training example covers, and samples can get worse. With β = 0 we are back at a plain autoencoder. Also, the loss is no longer a bound on the log-likelihood, and for a normal decoder the change is the same as choosing a smaller decoder variance. The team should print both terms, look at rebuilt pictures and samples separately, and compare the clouds of all examples with the prior. Better steps: learn the decoder variance, use a stronger decoder, keep a small β but train a second model that learns to draw codes, or change to another type of generator. The blur itself has causes that β does not remove: the average answer of a normal decoder, and a training goal that prefers to cover all data.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which two networks does a VAE train together?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A teacher and a student&quot;, &quot;Two decoders with one prior&quot;, &quot;An encoder and a decoder&quot;, &quot;A classifier and a labeller&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The encoder gives distributions over codes, and the decoder turns codes into data.&quot;, &quot;w&quot;: [&quot;These belong to distillation, a different method.&quot;, &quot;One decoder is enough, and an encoder is needed.&quot;, &quot;&quot;, &quot;No labels are used here.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In a VAE, what does \&quot;prior\&quot; mean?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The fixed distribution of codes before seeing any input&quot;, &quot;The weights of the network before training has begun&quot;, &quot;The first layer of the encoder, which sees the input&quot;, &quot;The training examples that were collected at the start&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;New codes are drawn from it when we want to generate.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Those are the starting weights.&quot;, &quot;A layer is not a distribution.&quot;, &quot;These are data, not codes.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What would happen to the clouds of a VAE without the KL term?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;They would each contain one class label&quot;, &quot;They would all move exactly onto zero&quot;, &quot;They would be drawn without the encoder&quot;, &quot;They could become tiny and lie far apart&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Rebuilding is easiest when no two examples can be confused.&quot;, &quot;w&quot;: [&quot;Labels do not appear in this model.&quot;, &quot;This is what a KL term that is too strong does.&quot;, &quot;The encoder still computes them.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;For which task is a VAE a natural choice?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Sorting a list of numbers by their size&quot;, &quot;Drawing new examples similar to the data&quot;, &quot;Finding the shortest road between two towns&quot;, &quot;Counting how many examples a file contains&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;It is a generator with a code space that can be sampled.&quot;, &quot;w&quot;: [&quot;This is an ordinary algorithm, not a learning task.&quot;, &quot;&quot;, &quot;This is a search problem without a generator.&quot;, &quot;This needs no model at all.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does \u03c3 describe in the cloud of an example?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Its colour&quot;, &quot;Its centre&quot;, &quot;Its label&quot;, &quot;Its width&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;\u03c3 is the standard deviation of each code value.&quot;, &quot;w&quot;: [&quot;A cloud of codes has no colour.&quot;, &quot;This is \u03bc.&quot;, &quot;No labels are used.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A code value has \u03bc = 0 and \u03c3 = 1 for every input. What is its KL term, and what does it tell the decoder?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;KL 0, and it tells everything&quot;, &quot;KL \u00bd, and it tells nothing&quot;, &quot;KL 0, and it tells nothing&quot;, &quot;KL 1, and it tells a little&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The cloud equals the prior whatever the input is.&quot;, &quot;w&quot;: [&quot;It is the same cloud for all inputs, so it holds no information.&quot;, &quot;The \u22121 in the formula cancels the \u03c3\u00b2.&quot;, &quot;&quot;, &quot;\u00bd(0 + 1 \u2212 1 \u2212 0) is 0, not 1.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which quantity lies above the ELBO, or is equal to it, for every example?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The log-likelihood ln p(x)&quot;, &quot;The KL divergence to the prior&quot;, &quot;The learning rate of the optimiser&quot;, &quot;The rebuilding error of the example&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;ELBO = ln p(x) minus a KL divergence that is never negative.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The KL term is a part of the ELBO, not its upper limit.&quot;, &quot;The rate has nothing to do with the bound.&quot;, &quot;The ELBO is not a bound on this error.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A programmer calls `chunk(2, -1)` on the output of a VAE encoder. What are the two parts?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The training half and the testing half&quot;, &quot;The centres and the log variances&quot;, &quot;The codes and the rebuilt pictures&quot;, &quot;The noise and the clean input data&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The encoder gives 2k numbers for a code with k values.&quot;, &quot;w&quot;: [&quot;The split runs over code values, not over examples.&quot;, &quot;&quot;, &quot;Pictures come from the decoder.&quot;, &quot;The noise is drawn separately.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The KL term is given in nats. What is 1 nat in bits, about?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;1.44&quot;, &quot;0.69&quot;, &quot;8.00&quot;, &quot;2.72&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;1 nat = 1/ln 2 bits, which is about 1.44.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the number of nats in 1 bit.&quot;, &quot;This is the number of bits in a byte.&quot;, &quot;This is the number e.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;KL warm-up starts training with a small weight on the KL term. Which problem does it help against?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Too few training examples&quot;, &quot;Early collapse of the code&quot;, &quot;Labels that have been mixed up&quot;, &quot;Weights that take too much memory&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;At first the decoder is weak, and the encoder would otherwise settle on the prior.&quot;, &quot;w&quot;: [&quot;The schedule adds no data.&quot;, &quot;&quot;, &quot;The model uses no labels.&quot;, &quot;The number of weights is unchanged.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Samples from the decoder are usually shown without adding the decoder&#x27;s own noise. What does this mean for the statistics of the samples?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Their average becomes the prior&#x27;s&quot;, &quot;They are exact draws of the model&quot;, &quot;Their pixel variance is too large&quot;, &quot;Their pixel variance is too small&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The model&#x27;s variance is that of the centres plus \u03c3\u2093\u00b2 for each pixel.&quot;, &quot;w&quot;: [&quot;The prior is about codes, not about pixels.&quot;, &quot;An exact draw includes the noise with variance \u03c3\u2093\u00b2.&quot;, &quot;Leaving out noise removes variance, it adds none.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Someone replaces the logarithm of the average weight by the average of the logarithms of K weights. What do they get?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The exact log-likelihood when K is at least 2&quot;, &quot;An upper bound on the log-likelihood for large K&quot;, &quot;The ordinary ELBO, whatever K is&quot;, &quot;A tighter bound, just as with the average inside&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The average of ln w over draws from q is the definition of the ELBO. More draws only lower the noise.&quot;, &quot;w&quot;: [&quot;No finite K gives this in general.&quot;, &quot;It stays a lower bound.&quot;, &quot;&quot;, &quot;Only averaging before the logarithm tightens the bound.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does a plain autoencoder correspond to a VAE with a very small decoder variance?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The prior then changes from normal to uniform draws&quot;, &quot;The rebuilding term then outweighs the KL term&quot;, &quot;The KL term then becomes larger than all other terms&quot;, &quot;The code then has the same length as the input vector&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;With S/(2\u03c3\u00b2) and \u03c3\u00b2 near 0, only rebuilding counts, and the clouds shrink towards points.&quot;, &quot;w&quot;: [&quot;The prior stays as it was chosen.&quot;, &quot;&quot;, &quot;Its weight becomes relatively small.&quot;, &quot;The length of the code is a separate setting.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A hospital wants artificial patient records drawn from a VAE. Why is a good ELBO not enough to call them safe to share?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The ELBO is always negative for private patient data&quot;, &quot;The prior contains the names of the patients in it&quot;, &quot;The model may reproduce rare real patients closely&quot;, &quot;The decoder can be used only once for each patient&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The likelihood measures the fit to data, not how much a single person can be recognised.&quot;, &quot;w&quot;: [&quot;For densities it can have either sign, and this says nothing on privacy.&quot;, &quot;A standard normal distribution contains no names.&quot;, &quot;&quot;, &quot;It can be used as often as you like.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A VAE&#x27;s encoder gives a normal cloud with independent code values. Why does a gap to ln p(x) usually remain?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The ELBO leaves the rebuilding term out of its sum&quot;, &quot;The gap closes only when the KL term reaches zero&quot;, &quot;The prior is normal, while the training pictures are not&quot;, &quot;The true posterior is rarely a cloud of that shape&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The gap is KL(q \u2016 true posterior), and it is 0 only when the encoder matches that posterior exactly.&quot;, &quot;w&quot;: [&quot;The ELBO contains both terms.&quot;, &quot;A KL term of zero means a collapsed code, not a tight bound.&quot;, &quot;Neither the prior nor the data fixes the shape of the posterior.&quot;, &quot;&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S808</b> Rombach, Blattmann, Lorenz, Esser and Ommer, "High-Resolution Image Synthesis with Latent Diffusion Models", CVPR 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2112.10752">Open the source</a></li><li><b>S809</b> Kingma and Welling, "Auto-Encoding Variational Bayes", 2013. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1312.6114">Open the source</a></li><li><b>S810</b> Kingma and Welling, "An Introduction to Variational Autoencoders", Foundations and Trends in Machine Learning, 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1906.02691">Open the source</a></li><li><b>S811</b> Lucas, Tucker, Grosse and Norouzi, "Don't Blame the ELBO! A Linear VAE Perspective on Posterior Collapse", 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1911.02469">Open the source</a></li><li><b>S812</b> Locatello and others, "Challenging Common Assumptions in the Unsupervised Learning of Disentangled Representations", 2018, revised 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1811.12359">Open the source</a></li><li><b>S813</b> Gómez-Bombarelli and others, "Automatic chemical design using a data-driven continuous representation of molecules", 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1610.02415">Open the source</a></li><li><b>S814</b> van den Oord, Vinyals and Kavukcuoglu, "Neural Discrete Representation Learning", 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1711.00937">Open the source</a></li><li><b>S815</b> Burda, Grosse and Salakhutdinov, "Importance Weighted Autoencoders", 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1509.00519">Open the source</a></li><li><b>S816</b> Liang, Krishnan, Hoffman and Jebara, "Variational Autoencoders for Collaborative Filtering", WWW 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1802.05814">Open the source</a></li><li><b>S817</b> PyTorch 2.16, documentation text of torch.distributions: Normal, rsample and kl_divergence (read in the installed package). <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.16/distributions.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

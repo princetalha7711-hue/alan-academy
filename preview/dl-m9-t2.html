@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Smaller and quicker models · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m9-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>turn real numbers into 8-bit whole numbers and back, by hand and in code, and predict the error</li>
+<li>say why one large weight or one odd neuron can ruin a quantised layer, and what helps</li>
+<li>prune a network, and explain why zeros alone do not make it faster</li>
+<li>train a small network on the answers of a large one, and choose the temperature</li>
+<li>check a small model for the groups of users who pay for its size</li>
+</ul>
+<p><strong>What you need first:</strong> Topic 1 (number formats), softmax and cross-entropy (Module 2, Topic 1), KL divergence (Module 8, Topic 2), and fine-tuning (Module 5, Topic 4).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A model is trained once and used millions of times. In use it must fit into a phone, a camera or a server with a fixed budget, and it must answer quickly. Trained networks contain more than they need for this. There are three ways to remove the surplus.</p>
+<p><strong>Quantisation</strong> writes the same numbers with fewer digits. <strong>Pruning</strong> throws weights away. <strong>Distillation</strong> trains a smaller network to copy the answers of the large one.</p>
+<p><strong>An everyday comparison.</strong> You want to take a large cookbook on a journey. You can print it in smaller letters, tear out the recipes that you never use, or ask the author to write a short book with the most important advice.</p>
+<p><strong>Where the comparison stops being true.</strong> When you tear out a page, you know which recipe is gone. When you shrink a network, nobody tells you what it has forgotten. The average result can look the same, while rare cases have become worse. You must look for them yourself.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Quantisation</b><p><strong>Quantisation</strong> replaces real numbers by whole numbers from a small range, together with a few real numbers, the <strong>scale</strong> and the <strong>zero point</strong>, that say how to turn them back.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Affine quantisation</b><p><strong>q = clip(round(r/S) + Z, q_min, q_max)  and back: r̂ = S · (q − Z)</strong></p>
+<ul>
+<li><em>r</em>: the real number; <em>r̂</em>: its approximation</li>
+<li><em>q</em>: the stored whole number, between <em>q</em>_min and <em>q</em>_max, for example −128 and 127</li>
+<li><em>S</em>: the scale, a positive real number, the size of one step</li>
+<li><em>Z</em>: the zero point, the whole number that stands for exactly 0</li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Pruning</b><p><strong>Pruning</strong> sets weights to zero or removes whole parts of a network. <strong>Unstructured</strong> pruning removes single weights. <strong>Structured</strong> pruning removes complete neurons, channels, attention heads or layers.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Knowledge distillation</b><p>In <strong>knowledge distillation</strong>, a small network, the <strong>student</strong>, is trained to reproduce the output probabilities of a larger network, the <strong>teacher</strong>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Distillation loss</b><p><strong>L = α · T² · KL(p_T ‖ s_T) + (1 − α) · CE(y, s₁)</strong></p>
+<ul>
+<li><em>p_T</em> = softmax(<em>z</em>/<em>T</em>): the teacher's probabilities at temperature <em>T</em>; <em>s_T</em>: the same for the student</li>
+<li><em>z</em>: the scores before the softmax; <em>T</em>: the temperature, where larger means softer</li>
+<li>KL: the Kullback-Leibler divergence; CE: cross-entropy with the true label <em>y</em></li>
+<li><em>α</em>: the share of the teacher, between 0 and 1</li>
+</ul></div>
+<p>The scheme <em>r</em> = <em>S</em>(<em>q</em> − <em>Z</em>) follows Jacob and others <span class="src">[S912], and</span> the loss follows Hinton and others <span class="src">[S917]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Quantisation</h3>
+<figure class="figure"><img src="/preview/dl/m9/topic-2-grid.svg" alt="Five real numbers between minus 0.8 and 2.2 with arrows to whole numbers from 0 to 15. Minus 0.8 goes to 0, zero goes exactly to 4, 0.55 to 7, 1.33 to 11 and 2.2 to 15. The scale is 0.2 and the zero point is 4." loading="lazy"><figcaption>What to notice: 0 is hit exactly. The arrows of 0.55 and 1.33 lean, and that is the rounding error.</figcaption></figure>
+<p><strong>How large is the error?</strong> Inside the range, a number moves by at most <em>S</em>/2. If the errors are spread evenly over one step, their mean square is <em>S</em>²/12. One bit fewer doubles <em>S</em> and makes the mean squared error <strong>four times</strong> larger.</p>
+<p><strong>Why must 0 be exact?</strong> Zeros from padding and from ReLU are everywhere. If 0 became 0.03, the error would repeat thousands of times and add up <span class="src">[S912]</span>.</p>
+<p><strong>Calculating with whole numbers.</strong> For weights with zero point 0, a matrix product becomes</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Product with whole numbers</b><p><strong>y ≈ S_w · S_x · Σ q_w · (q_x − Z_x)</strong></p>
+<ul>
+<li><em>q_w</em>, <em>S_w</em>: whole numbers and scale of the weights</li>
+<li><em>q_x</em>, <em>S_x</em>, <em>Z_x</em>: whole numbers, scale and zero point of the inputs</li>
+<li>the sum contains whole numbers only and is collected in 32 bits</li>
+</ul></div>
+<p>Products of two 8-bit numbers need 16 bits, and a sum of many needs more, so both the sum and the bias use 32 bits <span class="src">[S912]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Range of the activations</th>
+<th>Extra work</th>
+<th>Typical use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Weights only</td>
+<td>Not needed</td>
+<td>None</td>
+<td>Language models, limited by memory traffic</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Measured for each input</td>
+<td>A little while running</td>
+<td>Linear and recurrent layers on processors</td>
+</tr>
+<tr>
+<td>Static</td>
+<td>Fixed in advance from example data</td>
+<td>A calibration run</td>
+<td>Cameras, phones, special chips</td>
+</tr>
+<tr>
+<td>Quantisation-aware training</td>
+<td>Learned with simulated rounding</td>
+<td>A second training</td>
+<td>Very few bits, or small networks</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>One scale for how many weights?</strong> The largest weight in the group sets the scale. In some networks, the ranges of two channels in one layer differ by a factor of more than <strong>100</strong> <span class="src">[S912]</span>. With a single scale, the channel with small weights is then rounded to almost nothing. We can produce this effect. In a ReLU network you may multiply the incoming weights of a neuron by 5 and divide its outgoing weights by 5. The function stays exactly the same.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-2-bits.svg" alt="Line graph of test accuracy against bits for each weight, from 2 to 8, average of three digit networks. In the original network, one scale for each layer holds 98% down to 3 bits and falls to 18% at 2 bits, and one scale for each neuron still gives 80% at 2 bits. After rescaling the neurons, one scale for each layer gives 96% at 8 bits, 69% at 6 and 14% at 5." loading="lazy"><figcaption>What to notice: the orange network calculates the same function as the blue one. Only its weights are spread less evenly.</figcaption></figure>
+<p><strong>Choosing the whole numbers more cleverly.</strong> Rounding each weight to the nearest step is not the best choice for the layer as a whole. GPTQ asks instead for whole numbers that change the layer's <strong>output</strong> as little as possible: it minimises ‖<strong>WX</strong> − <strong>ŴX</strong>‖², where <strong>X</strong> holds typical inputs. Errors in one weight can then be balanced by its neighbours. For a language model with <strong>175 billion</strong> parameters, 4-bit weights gave a perplexity of <strong>8.37</strong> against 8.34 for 16 bits. Simple rounding gave 10.54. With 3 bits, simple rounding destroyed the model, and GPTQ reached 8.68 <span class="src">[S913]</span>.</p>
+<p><strong>Quantisation-aware training</strong> rounds the weights in the forward pass, but updates unrounded ones. The slope of rounding is 0 almost everywhere, so the backward pass simply pretends that rounding was not there. This trick is called the <strong>straight-through estimator</strong>.</p>
+<p><strong>Why does it get faster?</strong> Three reasons: less memory traffic, more numbers in each instruction, and cheaper arithmetic. For large language models the first counts most. Writing one token for one user is limited by memory <span class="src">[S923],</span> because it needs every weight once. So the memory speed divided by the model size is an upper limit: at 100 GB each second, a 14 GB model writes at most about <strong>7</strong> tokens each second for one user, and a 3.5 GB version at most about <strong>29</strong>.</p></div><div class="page" hidden><h3>Pruning</h3>
+<p><strong>Which weights can go?</strong> The simplest rule removes the smallest ones by absolute value. After training, many weights are close to 0.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-2-prune.svg" alt="Line graph of test accuracy against the share of removed weights, average of three networks. If weights are only removed, accuracy falls from 98% to 92% at 80% removed, 75% at 90% and 41% at 95%. With 200 further training steps it stays at 98% up to 80%, is 97% at 90%, 93% at 95% and falls to 36% at 98%." loading="lazy"><figcaption>What to notice: the first half of the weights goes for free. After that, the second training makes the difference.</figcaption></figure>
+<p>This picture repeats an old finding. Han and others removed weights, trained the rest again, and repeated the two steps. AlexNet shrank from <strong>61 to 6.7 million</strong> weights without losing accuracy. Doing it in rounds allowed nine times fewer weights, against five times in one go <span class="src">[S914]</span>.</p>
+<p><strong>Zeros are not speed.</strong> Most hardware multiplies a 0 as slowly as any other number. A sparse matrix must also store where its values are. With 32 bits for the value and 32 for the position, it saves memory only if more than half of the weights are gone, and speed only much later. <strong>Structured</strong> pruning avoids this: a removed neuron makes the matrices really smaller. But whole neurons are harder to spare than single weights.</p>
+<p><strong>Is pruning better than training a small network?</strong> For equal memory, large sparse models did better than small dense ones in one broad comparison <span class="src">[S915]</span>. For structured pruning, always train a small network from scratch as a comparison. In the code below, the small network is as good at 64 neurons and better at 32 and 16.</p>
+<p><strong>The lottery ticket hypothesis</strong> says that a dense network contains small parts that could have been trained alone to the same quality, if they start from their original first weights <span class="src">[S916]</span>. To find them, however, you must first train the dense network. How to find them in advance is an open question.</p></div><div class="page" hidden><h3>Distillation</h3>
+<p>A label says "this is a 2". The teacher says more: "a 2, but it looks a little like a 3, and even less like a 7". These small probabilities show which classes resemble each other. The temperature makes them visible.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-2-soft.svg" alt="Left: a blurred handwritten 2. Middle: the teacher&#x27;s probabilities at temperature 1 are 0.68 for 2 and 0.31 for 3, and nearly 0 elsewhere. Right: at temperature 4 they are 0.46 for 2, 0.38 for 3 and 0.12 for 7." loading="lazy"><figcaption>What to notice: at temperature 4 the likeness to a 7 appears. It was hidden at temperature 1.</figcaption></figure>
+<p><strong>Why the factor T²?</strong> The gradient of the soft part shrinks with 1/<em>T</em>². Multiplying by <em>T</em>² keeps the balance between teacher and label when you change <em>T</em> <span class="src">[S917]</span>. For very large <em>T</em>, distillation becomes nearly the same as copying the teacher's scores with a squared error.</p>
+<p>In the original experiment with handwritten digits, a small network made <strong>146</strong> errors when trained on labels, <strong>74</strong> when trained by the teacher, and the teacher itself made 67. The student even learned about a digit that it never saw. With all pictures of a 3 removed from its training, and one bias corrected, it recognised <strong>98.6%</strong> of the 3s in the test <span class="src">[S917]</span>.</p>
+<p><strong>When does it help?</strong> Mostly when labelled data are scarce but the teacher is good. The teacher can label any number of unlabelled examples.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-2-distil.svg" alt="Bar chart of the test accuracy of a small network. With 100 labels 85.9%. With the teacher&#x27;s probabilities for the same 100 pictures: 86.2% at temperature 1, 87.9% at 2, 90.2% at 4 and 90.3% at 8. With all 1,197 labels 96.0%." loading="lazy"><figcaption>What to notice: the pictures are the same in the first five bars. Only the richer targets make the difference. They do not replace more data.</figcaption></figure>
+<p><strong>Order of work.</strong> Distil or choose a smaller design first, then prune if the hardware can use it, then quantise. Measure after every step, on the real device.</p>
+<p><strong>The hidden cost.</strong> Compressed models with the same average accuracy can differ on a small part of the data. Rare and unusual examples suffer most <span class="src">[S918]</span>. If rare examples belong to a small patient group, a compressed model can be unfair although its average is unchanged.</p>
+<p><strong>Open problems.</strong> There is no reliable way to predict how many bits a model needs without testing it. The best mix of the three methods is found by trial. And nobody can list in advance what a compressed model has forgotten.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: four weights in 8 bits</b><p>The weights are (0.50, −1.27, 0.02, 0.635). With <em>Z</em> = 0 and whole numbers from −127 to 127, the scale is 1.27/127 = 0.01. The stored numbers are 50, −127, 2 and 64, because 63.5 is rounded. Turned back, the last weight is 0.64, so its error is 0.005, exactly half a step.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: scale and zero point</b><p>The activations lie between −0.8 and 2.2, and you have 4 bits, so 0 to 15. <em>S</em> = 3.0/15 = 0.2 and <em>Z</em> = round(0.8/0.2) = 4. The number 1.33 becomes round(6.65) + 4 = 11, and back 0.2 × (11 − 4) = 1.4. The error is 0.07, less than half a step.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: one outlier</b><p>A layer has weights between −0.1 and 0.1, and a single weight of 12.7. With 8 bits the scale becomes 12.7/127 = 0.1. All normal weights are rounded to −0.1, 0 or 0.1. One weight has taken the precision of all others. Give each neuron its own scale, or clip the outlier and accept one large error.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: a language model on a laptop</b><p>A model with 7 billion parameters needs 28 GB in 32 bits, 14 GB in 16 bits, 7 GB in 8 bits and 3.5 GB in 4 bits. Scales are added. With one 16-bit scale for every 32 weights, 4 bits become 4.5 bits, which gives 3.9 GB. The stored keys and values of attention (Module 7, Topic 1) come on top, and are not made smaller by this.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: phones</b><p>On phone processors, 8-bit detection networks lost less than half a point of quality. The time for one picture fell from 370 to 272 milliseconds in one size, and from 121 to 61 in a smaller one <span class="src">[S912]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: large models on one card</b><p>GPTQ quantised a model with 175 billion parameters in about four hours on one graphics card <span class="src">[S913]</span>. This allowed groups without large computing centres to study such models.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: a model inside a device</b><p>Imagine a hand-held ultrasound device that must work without a network. A quantised model keeps the pictures inside the device, which protects patients' data. Before use, sensitivity must be measured again for each patient group with the quantised model, not with the original.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: the answer that is good enough</b><p>A shop sorts messages into 12 subjects with a large paid model. It lets this model label 200,000 old messages, trains a small student on them, and pays almost nothing for each new message. It should first check that the provider's contract allows this use of the answers.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 on a processor. PyTorch's own quantisation functions are changing at the moment, so we first write a quantiser ourselves.</p></div><div class="page" hidden><h3>A quantiser in five lines</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import copy, io, time, warnings
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+def affine(r, bits=8):
+    lo, hi = min(r.min().item(), 0.0), max(r.max().item(), 0.0)     # the range must contain 0
+    S = (hi - lo) / (2 ** bits - 1); Z = round(-lo / S)
+    q = (r / S).round().add(Z).clamp(0, 2 ** bits - 1)
+    return q, S, Z
+
+r = torch.tensor([-0.8, 0.0, 0.55, 1.33, 2.2])
+q, S, Z = affine(r, bits=4)
+print(&quot;S =&quot;, round(S, 3), &quot; Z =&quot;, Z, &quot; q =&quot;, q.int().tolist())
+print(&quot;back:&quot;, [round(v, 2) for v in (S * (q - Z)).tolist()])
+
+x = torch.rand(100_000)
+for b in (8, 7, 6):
+    q, S, Z = affine(x, b); e = (S * (q - Z) - x).square().mean().item()
+    print(f&quot;{b} bits: mean squared error {e:.2e}, S²/12 = {S * S / 12:.2e}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>S = 0.2  Z = 4  q = [0, 4, 7, 11, 15]
+back: [-0.8, 0.0, 0.6, 1.4, 2.2]
+8 bits: mean squared error 1.28e-06, S²/12 = 1.28e-06
+7 bits: mean squared error 5.17e-06, S²/12 = 5.17e-06
+6 bits: mean squared error 2.10e-05, S²/12 = 2.10e-05</pre>
+<p>These are the numbers from the picture and from Example 2. Each lost bit makes the error four times larger, as the formula says.</p></div><div class="page" hidden><h3>A matrix product with whole numbers</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+W = torch.randn(4, 64); x = torch.rand(64)
+Sw = W.abs().max().item() / 127; qw = (W / Sw).round().to(torch.int32)       # weights: Z = 0
+qx, Sx, Zx = affine(x); qx = qx.to(torch.int32)
+total = qw @ (qx - Zx)
+print(&quot;whole numbers:&quot;, total.tolist())
+print(&quot;rescaled:     &quot;, [round(v, 3) for v in (Sw * Sx * total).tolist()])
+print(&quot;exact:        &quot;, [round(v, 3) for v in (W @ x).tolist()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>whole numbers: [61516, 18642, -27334, 21732]
+rescaled:      [6.08, 1.842, -2.701, 2.148]
+exact:         [6.126, 1.886, -2.714, 2.075]</pre>
+<p>The sums are far larger than 127, so they need 32 bits.</p></div><div class="page" hidden><h3>Bits against accuracy</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+
+d = load_digits()
+X = torch.tensor(d.data / 16, dtype=torch.float32); Y = torch.tensor(d.target)
+Xa, Xt, Ya, Yt = train_test_split(X, Y, test_size=600, random_state=0, stratify=Y)
+
+def net(a): return nn.Sequential(nn.Linear(64, a), nn.ReLU(), nn.Linear(a, a), nn.ReLU(), nn.Linear(a, 10))
+def fit(m, steps, lr=2e-3, loss=None, n=len(Xa)):
+    g = torch.Generator().manual_seed(0); o = torch.optim.AdamW(m.parameters(), lr)
+    for _ in range(steps):
+        j = torch.randint(0, n, (128,), generator=g)
+        l = loss(m, j) if loss else F.cross_entropy(m(Xa[j]), Ya[j])
+        o.zero_grad(); l.backward(); o.step()
+    return m
+def acc(m): return (m(Xt).argmax(1) == Yt).float().mean().item()
+linear = lambda m: [l for l in m if isinstance(l, nn.Linear)]
+
+torch.manual_seed(0); teacher = fit(net(256), 400); print(f&quot;float32: {acc(teacher):.3f}&quot;)
+
+def rounded(w, bits, per_neuron):
+    top = 2 ** (bits - 1) - 1
+    S = (w.abs().amax(1, keepdim=True) if per_neuron else w.abs().max()) / top
+    return (w / S).round().clamp(-top, top) * S
+for per_neuron in (False, True):
+    row = []
+    for bits in (8, 4, 3, 2):
+        m = copy.deepcopy(teacher)
+        with torch.no_grad():
+            for l in linear(m): l.weight.copy_(rounded(l.weight, bits, per_neuron))
+        row.append(f&quot;{bits} bits {acc(m):.3f}&quot;)
+    print(&quot;one scale per neuron:&quot; if per_neuron else &quot;one scale per layer: &quot;, &quot;  &quot;.join(row))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>float32: 0.975
+one scale per layer:  8 bits 0.975  4 bits 0.972  3 bits 0.973  2 bits 0.153
+one scale per neuron: 8 bits 0.975  4 bits 0.973  3 bits 0.972  2 bits 0.858</pre>
+<p>With 2 bits, a weight can only be −<em>S</em>, 0 or <em>S</em>. Here the choice of scale decides everything.</p></div><div class="page" hidden><h3>Training with rounding</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Rounded(nn.Linear):
+    def forward(self, x):
+        w = self.weight
+        w = w + (rounded(w, 2, True) - w).detach()          # forward: rounded, backward: as if not
+        return F.linear(x, w, self.bias)
+
+m = copy.deepcopy(teacher)
+for i, l in enumerate(m):
+    if isinstance(l, nn.Linear):
+        new = Rounded(l.in_features, l.out_features); new.load_state_dict(l.state_dict()); m[i] = new
+print(f&quot;2 bits, before: {acc(m):.3f}&quot;)
+print(f&quot;2 bits, after 200 steps with rounding: {acc(fit(m, 200, 1e-3)):.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>2 bits, before: 0.858
+2 bits, after 200 steps with rounding: 0.982</pre>
+<p>The expression <code>w + (rounded − w).detach()</code> has the value of the rounded weight and the gradient of the unrounded one.</p></div><div class="page" hidden><h3>PyTorch's built-in dynamic quantisation</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>warnings.simplefilter(&quot;ignore&quot;)
+small = torch.ao.quantization.quantize_dynamic(teacher, {nn.Linear}, dtype=torch.qint8)
+def size(m): b = io.BytesIO(); torch.save(m.state_dict(), b); return b.tell() / 1000
+def speed(m, x, n=30):
+    t = []
+    with torch.no_grad():
+        for _ in range(n): s = time.perf_counter(); m(x); t.append(time.perf_counter() - s)
+    return sorted(t)[n // 2] * 1000
+print(f&quot;accuracy {acc(teacher):.3f} -&gt; {acc(small):.3f}, file {size(teacher):.0f} -&gt; {size(small):.0f} KB&quot;)
+wide = nn.Sequential(nn.Linear(1024, 1024), nn.ReLU(), nn.Linear(1024, 1024)); batch = torch.randn(64, 1024)
+fast = torch.ao.quantization.quantize_dynamic(wide, {nn.Linear}, dtype=torch.qint8)
+print(f&quot;larger layers, 64 examples: {speed(wide, batch):.1f} -&gt; {speed(fast, batch):.1f} ms&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>accuracy 0.975 -&gt; 0.975, file 343 -&gt; 91 KB
+larger layers, 64 examples: 4.8 -&gt; 0.6 ms</pre>
+<p>The file is almost four times smaller. The speed depends on the processor: this one has special instructions for 8-bit matrix products, so the gain is large. Measure on your own machine.</p>
+<p><strong>The settings of <code>quantize_dynamic</code></strong> <span class="src">[S920]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>qconfig_spec</code></td>
+<td>Which layer types or names</td>
+<td>Linear and recurrent layers</td>
+<td>Leave out layers that lose too much</td>
+</tr>
+<tr>
+<td><code>dtype</code></td>
+<td><code>torch.qint8</code> or <code>torch.float16</code></td>
+<td><code>qint8</code></td>
+<td>float16 loses less and saves half as much</td>
+</tr>
+<tr>
+<td><code>inplace</code></td>
+<td>Change the model itself</td>
+<td><code>False</code></td>
+<td><code>True</code> saves memory and loses the original</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>This function is on its way out</b><p>In December 2026 it still runs in PyTorch 2.16, but it prints a notice that <code>torch.ao.quantization</code> will be removed, and points to the package <code>torchao</code> <span class="src">[S920]</span>. The <code>torchao</code> project says that new work is in turn moving into other packages <span class="src">[S919]</span>. Write down the versions that you used, and keep your own accuracy test.</p></div>
+<p>The newer form, <strong>not run here</strong>:</p>
+<pre>from torchao.quantization import quantize_, Int4WeightOnlyConfig
+quantize_(model, Int4WeightOnlyConfig(group_size=32))     # changes the model in place</pre>
+<p><code>group_size=32</code> gives every 32 weights their own scale. The makers report 1.73 times the speed and 65% less memory for a 12-billion-parameter model on one type of graphics card <span class="src">[S919]</span>.</p></div><div class="page" hidden><h3>Pruning in practice</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch.nn.utils.prune as prune
+
+def cut(m, amount):
+    m = copy.deepcopy(m)
+    prune.global_unstructured([(l, &quot;weight&quot;) for l in linear(m)], prune.L1Unstructured, amount=amount)
+    return m
+for amount in (0.5, 0.8, 0.9, 0.95):
+    m = cut(teacher, amount); before = acc(m); fit(m, 200, 1e-3)
+    print(f&quot;{amount:.0%} removed: {before:.3f}, after training again: {acc(m):.3f}&quot;)
+
+m = cut(teacher, 0.9)
+print(&quot;zeros in each layer:&quot;, [f&quot;{(l.weight == 0).float().mean():.0%}&quot; for l in linear(m)])
+print(&quot;stored names:&quot;, list(dict(linear(m)[0].named_parameters())), list(dict(linear(m)[0].named_buffers())))
+for l in linear(m): prune.remove(l, &quot;weight&quot;)
+print(f&quot;file with 90% zeros: {size(m):.0f} KB, before: {size(teacher):.0f} KB&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>50% removed: 0.973, after training again: 0.978
+80% removed: 0.903, after training again: 0.982
+90% removed: 0.732, after training again: 0.972
+95% removed: 0.375, after training again: 0.927
+zeros in each layer: [&#x27;75%&#x27;, &#x27;94%&#x27;, &#x27;83%&#x27;]
+stored names: [&#x27;bias&#x27;, &#x27;weight_orig&#x27;] [&#x27;weight_mask&#x27;]
+file with 90% zeros: 343 KB, before: 343 KB</pre>
+<p>The rule compares all layers together. The large middle layer loses the most, and the first and last layers keep more. After <code>prune.remove</code>, the mask becomes permanent, and the file is as large as before: zeros are stored like other numbers.</p>
+<p><strong>The settings of <code>prune.global_unstructured</code></strong> <span class="src">[S920]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>parameters</code></td>
+<td>List of (layer, name) pairs</td>
+<td>Must be given</td>
+<td>Which weights compete with each other</td>
+</tr>
+<tr>
+<td><code>pruning_method</code></td>
+<td>Rule, such as <code>L1Unstructured</code></td>
+<td>Must be given</td>
+<td><code>RandomUnstructured</code> is a useful comparison</td>
+</tr>
+<tr>
+<td><code>amount</code></td>
+<td>A share (0 to 1) or a number</td>
+<td>Must be given to the rule</td>
+<td>More zeros, less accuracy</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Removing whole neurons</h3>
+<p>A neuron is important if its incoming and outgoing weights are large. We keep the best <em>k</em> in each hidden layer, build a really smaller network, and compare it with a new network of the same size.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def slim(m, k):
+    a, b, c = linear(m); n = net(k); A, B, C = linear(n)
+    i = (a.weight.norm(dim=1) * b.weight.norm(dim=0)).topk(k).indices
+    j = (b.weight.norm(dim=1) * c.weight.norm(dim=0)).topk(k).indices
+    with torch.no_grad():
+        A.weight.copy_(a.weight[i]); A.bias.copy_(a.bias[i])
+        B.weight.copy_(b.weight[j][:, i]); B.bias.copy_(b.bias[j])
+        C.weight.copy_(c.weight[:, j]); C.bias.copy_(c.bias)
+    return n
+for k in (64, 32, 16):
+    n = slim(teacher, k); before = acc(n); fit(n, 200, 1e-3)
+    torch.manual_seed(1); fresh = fit(net(k), 600)
+    print(f&quot;{k:2} of 256 neurons, {size(n):3.0f} KB: cut {before:.3f}, trained again {acc(n):.3f}, new network {acc(fresh):.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>64 of 256 neurons,  39 KB: cut 0.653, trained again 0.977, new network 0.977
+32 of 256 neurons,  17 KB: cut 0.393, trained again 0.948, new network 0.967
+16 of 256 neurons,   9 KB: cut 0.332, trained again 0.877, new network 0.953</pre>
+<p>The new network had 600 steps, the pruned one 400 before and 200 after the cut. For very small sizes, the inherited weights are no help. Without this comparison, you would have praised the pruning.</p></div><div class="page" hidden><h3>Distillation</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>target = teacher(Xa).detach()
+def distil(T, alpha=1.0):
+    def loss(m, j):
+        s = m(Xa[j])
+        soft = F.kl_div(F.log_softmax(s / T, 1), F.softmax(target[j] / T, 1), reduction=&quot;batchmean&quot;) * T * T
+        return alpha * soft + (1 - alpha) * F.cross_entropy(s, Ya[j])
+    return loss
+def student(seed): torch.manual_seed(seed); return nn.Sequential(nn.Linear(64, 24), nn.ReLU(), nn.Linear(24, 10))
+def mean(loss, n): return sum(acc(fit(student(s), 500, loss=loss, n=n)) for s in range(3)) / 3
+
+print(f&quot;100 labels: {mean(None, 100):.3f}&quot;)
+for T in (1, 4): print(f&quot;teacher on the same 100 pictures, T = {T}: {mean(distil(T), 100):.3f}&quot;)
+print(f&quot;teacher labels all 1,197 pictures, T = 4: {mean(distil(4), len(Xa)):.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>100 labels: 0.859
+teacher on the same 100 pictures, T = 1: 0.863
+teacher on the same 100 pictures, T = 4: 0.905
+teacher labels all 1,197 pictures, T = 4: 0.944</pre>
+<p>The last line stands for the most common use: few human labels, many unlabelled examples, and a teacher that labels them. Here the teacher had seen the true labels of these pictures, so the result is a little too friendly.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>The order inside <code>kl_div</code></b><p>The first input must be the <strong>logarithm</strong> of the student's probabilities, and the second the teacher's probabilities. With <code>reduction="mean"</code> the sum is divided by the number of classes too, and the loss becomes too small.</p></div></div><div class="page" hidden><h3>Who pays for the small model?</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>per = lambda p: torch.tensor([(p[Yt == k] == k).float().mean() for k in range(10)])
+a = teacher(Xt).argmax(1); m = cut(teacher, 0.8)
+for name in (&quot;80% removed&quot;, &quot;trained again&quot;):
+    b = m(Xt).argmax(1)
+    print(f&quot;{name}: accuracy {acc(teacher):.3f} -&gt; {acc(m):.3f}, answers changed: {(a != b).float().mean():.1%}&quot;)
+    print(&quot;   change in points for digits 0 to 9:&quot;, (100 * (per(b) - per(a))).round().int().tolist())
+    fit(m, 200, 1e-3)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>80% removed: accuracy 0.975 -&gt; 0.903, answers changed: 8.8%
+   change in points for digits 0 to 9: [0, -31, -2, -15, 0, -5, -13, -7, 2, 0]
+trained again: accuracy 0.975 -&gt; 0.982, answers changed: 1.5%
+   change in points for digits 0 to 9: [0, 0, 0, 3, 0, 0, 2, 0, 3, -2]</pre>
+<p>After the cut, the average fell by 7 points, but the digit 1 lost 31. The second training repaired this here. With real data, and with groups that are rare in the training set, it may not. Always print the result for each class and each group.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>prune.remove(nn.Linear(4, 4), &quot;weight&quot;)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: Parameter &#x27;weight&#x27; of module Linear(in_features=4, out_features=4, bias=True) has to be pruned before pruning can be removed</pre>
+<p>This layer was never pruned. Call <code>remove</code> only after a pruning function.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>prune.l1_unstructured(nn.Linear(4, 4), &quot;weight&quot;, amount=1.5)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: amount=1.5 should either be a float in the range [0, 1] or a non-negative integer</pre>
+<p>A decimal <code>amount</code> is a share between 0 and 1. A whole number is a count of weights.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>print(torch.tensor([250.0, 300.0]).to(torch.int32).to(torch.uint8))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([250,  44], dtype=torch.uint8)</pre>
+<p>No error, but a wrong number: 300 does not fit into 8 bits and starts again from 0. Always clip to the allowed range before you convert.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> How large is a model in different formats, with the scales?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def gigabytes(params, bits, group=None): return params * (bits + (16 / group if group else 0)) / 8 / 1e9
+for bits, group in ((16, None), (8, None), (4, 128), (4, 32)):
+    print(f&quot;{bits:2} bits, group {group}: {gigabytes(7e9, bits, group):.2f} GB&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>16 bits, group None: 14.00 GB
+ 8 bits, group None: 7.00 GB
+ 4 bits, group 128: 3.61 GB
+ 4 bits, group 32: 3.94 GB</pre>
+<p><strong>Practice 2.</strong> Is it better to clip an outlier? Compare the mean squared error for several limits.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0); w = torch.cat([torch.randn(10_000) * 0.1, torch.tensor([4.0])])
+for limit in (4.0, 1.0, 0.4, 0.2):
+    S = limit / 7; e = ((w / S).round().clamp(-7, 7) * S - w).square().mean().item()
+    print(f&quot;limit {limit}: {e:.5f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>limit 4.0: 0.00983
+limit 1.0: 0.00260
+limit 0.4: 0.00156
+limit 0.2: 0.00164</pre>
+<p>A 4-bit weight has 7 steps on each side. The best limit lies between rounding all weights badly and cutting many of them.</p>
+<p><strong>Practice 3.</strong> Check the factor <em>T</em>² with autograd.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>s = torch.tensor([[1.0, 0.0, -1.0]], requires_grad=True); t = torch.tensor([[2.0, 0.5, -1.0]])
+for T in (1.0, 4.0, 16.0):
+    l = F.kl_div(F.log_softmax(s / T, 1), F.softmax(t / T, 1), reduction=&quot;sum&quot;)
+    g, = torch.autograd.grad(l, s); print(f&quot;T = {T:4}: size of the gradient {g.norm():.5f}, times T²: {g.norm() * T * T:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>T =  1.0: size of the gradient 0.14799, times T²: 0.148
+T =  4.0: size of the gradient 0.01425, times T²: 0.228
+T = 16.0: size of the gradient 0.00092, times T²: 0.235</pre>
+<p><strong>Practice 4.</strong> When does a sparse format save memory? Store a 32-bit value and a 32-bit position for each weight that is left.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for zeros in (0.3, 0.5, 0.8, 0.95):
+    print(f&quot;{zeros:.0%} zeros: sparse / dense = {(1 - zeros) * (32 + 32) / 32:.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>30% zeros: sparse / dense = 1.40
+50% zeros: sparse / dense = 1.00
+80% zeros: sparse / dense = 0.40
+95% zeros: sparse / dense = 0.10</pre>
+<p><strong>Practice 5.</strong> Rescale a neuron without changing the function, and look at the rounding error.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>m = copy.deepcopy(teacher); l0, l1 = linear(m)[:2]
+with torch.no_grad(): l0.weight[0] *= 50; l0.bias[0] *= 50; l1.weight[:, 0] /= 50
+print(&quot;same answers:&quot;, torch.equal(m(Xt).argmax(1), teacher(Xt).argmax(1)))
+for name, layer in ((&quot;before&quot;, linear(teacher)[0]), (&quot;after&quot;, l0)):
+    w = layer.weight[1:]; r = rounded(layer.weight, 8, False)[1:]
+    print(name, f&quot;relative error of the other neurons: {((r - w).norm() / w.norm()).item():.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>same answers: True
+before relative error of the other neurons: 1.1%
+after relative error of the other neurons: 54.6%</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Reporting the size and calling it speed</b><p>A model four times smaller is not four times faster. Measure the time on the device that will be used, with the real batch size, often 1.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Calibrating with the wrong data</b><p>Static quantisation fixes the ranges from example inputs. If they all come from one hospital or one season, other inputs are clipped. Use a varied sample, and never the test set.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Pruning and stopping there</b><p>Beyond about half of the weights, a network must be trained again. And without a sparse format or removed neurons, it is neither smaller nor faster.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Copying a teacher's mistakes</b><p>A student learns the errors and prejudices of its teacher too. Test it against true labels, not against the teacher.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Quantisation</b><p><em>r</em> ≈ <em>S</em>(<em>q</em> − <em>Z</em>). The error is at most half a step. One bit fewer makes the mean squared error four times larger.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The largest value rules the scale</b><p>Outliers and uneven neurons waste precision. Use one scale for each neuron or small group, or clip.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Pruning</b><p>Remove small weights, train again, repeat. Only removed neurons or a sparse format save memory and time.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Distillation</b><p>Train the student on softened probabilities of the teacher. It helps most with few labels and many unlabelled examples.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Look beyond the average</b><p>Compare the small and the large model for each class and group. Rare cases suffer first.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Weights lie between −2.54 and 1.9. Find the scale for 8 bits with zero point 0 and whole numbers from −127 to 127. What is stored for 0.5?</em> (3 marks)</li>
+</ol></summary><p> <em>S</em> = 2.54/127 = 0.02. The stored number is round(0.5/0.02) = 25. It is turned back into exactly 0.5.</p>
+<ol start="2">
+<li><em>Why must the number 0 be represented without an error?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Padding and ReLU produce a very large number of zeros. A small error in each of them would have the same sign everywhere and would add up in the sums.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>A network has 90% zeros after pruning, but its file and its speed are unchanged. Explain.</em> (3 marks)</li>
+</ol></summary><p> Zeros are stored and multiplied like other numbers in a dense matrix. To gain something, one needs a sparse format with hardware or software that uses it, or structured pruning that makes the matrices smaller.</p>
+<ol start="4">
+<li><em>What does a higher temperature do to the teacher's probabilities, and why is that useful?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> It makes them more even. Small probabilities of wrong classes become visible. They tell the student which classes resemble each other, which a plain label does not.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A quantised model reaches 90% with one scale for each layer and 97% with one for each neuron. The original has 97.5%. Explain the difference, and name two more methods in case the hardware allows only one scale for each layer.</em> (10 marks)</li>
+</ol></summary><p> The scale of a group is set by its largest absolute value. If the neurons of a layer have very different ranges, one large neuron sets a large step for all. Neurons with small weights are then stored with only a few different values, and their relative error is large. With a scale for each neuron, each uses the full range from −127 to 127. If only one scale is possible: first, make the ranges equal before quantising. In a ReLU network, the incoming weights of a neuron can be multiplied by a positive factor and the outgoing ones divided by it, without changing the function. Choose the factors so that all ranges become similar. Second, quantisation-aware training: the network learns weights that survive the rounding. A third method is clipping of single outliers, or choosing the whole numbers so that the output error of the layer is small, as GPTQ does. Each version must be tested on data that were not used for choosing.</p>
+<ol start="6">
+<li><em>A clinic has an accurate model with 400 MB for skin pictures. It must run on a phone with a limit of 40 MB. Describe a plan with all three methods, the comparisons and the safety checks.</em> (12 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The factor is 10. Quantising 32-bit weights to 8 bits gives about 100 MB, so a smaller design is needed as well. First train a student with about 35 million weights, which needs 35 MB in 8 bits. Use the large model as teacher on the labelled pictures and on many unlabelled ones, with a temperature chosen on validation data. As a comparison, train the same student on labels alone. Try structured pruning of the large model down to the same size as a second candidate. Then quantise with one scale for each channel, and calibrate with pictures of all skin tones, cameras and light conditions. If quality falls, use quantisation-aware training. Checks: sensitivity and specificity for each disease, and for each skin tone, age group and camera, with the number of cases. List the pictures on which the small and the large model disagree, and let a specialist look at them. Measure time, memory and heat on the real phone. Test the final quantised file, not the model before the conversion. Decide the lowest acceptable sensitivity for each group before looking at the results.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which method trains a new, smaller network?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Calibration&quot;, &quot;Distillation&quot;, &quot;Quantisation&quot;, &quot;Unstructured pruning&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The student is a network of its own.&quot;, &quot;w&quot;: [&quot;It measures ranges for static quantisation.&quot;, &quot;&quot;, &quot;It keeps the network and shortens its numbers.&quot;, &quot;It sets single weights of the same network to 0.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;How much smaller are weights in 8 bits than in 32 bits?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Four times&quot;, &quot;Two times&quot;, &quot;Sixteen times&quot;, &quot;Eight times&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;32 / 8 = 4.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the step from 32 to 16 bits.&quot;, &quot;This is the step from 32 to 2 bits.&quot;, &quot;This is the step from 32 to 4 bits.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which weights does the simplest pruning rule remove?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Those in the first layer of the network&quot;, &quot;Those that changed most during training&quot;, &quot;Those with the smallest absolute value&quot;, &quot;Those with the smallest signed value&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Weights close to 0 change the output least, as a rule of thumb.&quot;, &quot;w&quot;: [&quot;The place does not decide.&quot;, &quot;The rule looks only at the final size.&quot;, &quot;&quot;, &quot;Large negative weights are important.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does a scale of 0.05 mean?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The accuracy fell by 0.05 after the rounding&quot;, &quot;The largest number that can be stored is 0.05&quot;, &quot;Five percent of the weights have been removed&quot;, &quot;Neighbouring stored numbers lie 0.05 apart&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The scale is the size of one step.&quot;, &quot;w&quot;: [&quot;The scale says nothing about accuracy.&quot;, &quot;The largest is 127 times the scale, for 8 signed bits.&quot;, &quot;That would describe pruning.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is a soft target?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A weight that is allowed to change later&quot;, &quot;A teacher&#x27;s probabilities for all classes&quot;, &quot;A limit for the size of the student model&quot;, &quot;A label that was given by two people&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;It says how likely each class is, not only which one is right.&quot;, &quot;w&quot;: [&quot;Targets are not weights.&quot;, &quot;&quot;, &quot;A size limit is something else.&quot;, &quot;People may disagree, but this is not the meaning here.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Weights lie between \u22120.6 and 0.4. With zero point 0 and whole numbers from \u2212127 to 127, what sets the scale?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;0.4, the largest positive value&quot;, &quot;1.0, the distance between both ends&quot;, &quot;0.6, the largest absolute value&quot;, &quot;0.1, the average of both ends&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;S = 0.6 / 127.&quot;, &quot;w&quot;: [&quot;\u22120.6 would then be cut off.&quot;, &quot;This is used with a zero point other than 0.&quot;, &quot;&quot;, &quot;The average says nothing about the range needed.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does a 4-bit language model often write faster than a 16-bit one?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Less data must be read from memory for each token&quot;, &quot;Less time is spent on training before the first token&quot;, &quot;Fewer tokens are needed for the same text than before&quot;, &quot;Fewer layers are used for each token that is written&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;For one user, reading the weights is usually the limit.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Training is over in both cases.&quot;, &quot;The tokeniser does not change.&quot;, &quot;All layers are still used.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which method needs example inputs before use, but no training?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Weight-only quantisation&quot;, &quot;Dynamic quantisation&quot;, &quot;Quantisation-aware training&quot;, &quot;Static quantisation&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The inputs are used to fix the ranges of the activations.&quot;, &quot;w&quot;: [&quot;The weights are known, so no inputs are needed.&quot;, &quot;It measures the ranges while running.&quot;, &quot;It is a second training.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Pruning 90% in one go loses accuracy, although training follows. What is worth trying first?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Removing the test examples on which the pruned network fails&quot;, &quot;Removing 99% in one go, so that the training has less to do&quot;, &quot;Removing the weights in several rounds, with training between&quot;, &quot;Removing the weights in one go, but choosing them at random&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Rounds gave nine times fewer weights on AlexNet, against five times in one go.&quot;, &quot;w&quot;: [&quot;This only hides the loss.&quot;, &quot;A larger cut makes it harder.&quot;, &quot;&quot;, &quot;Random choice is worse than choosing by size.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A student trained on hard labels and one trained by a teacher reach the same accuracy on a large labelled data set. Is this surprising?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;No, the teacher helps mainly when labels are few&quot;, &quot;Yes, the teacher always adds ten points or more&quot;, &quot;No, a teacher makes every student worse in the end&quot;, &quot;Yes, two networks can never reach equal accuracy&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;With plenty of labels, the extra information in soft targets matters less.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;No such rule exists.&quot;, &quot;It often helps.&quot;, &quot;Equal results are possible.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A layer has 1,000 neurons. Pruning by single weights leaves 10% spread everywhere, pruning by neurons leaves 100 full neurons. Which is true?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Both are equally fast on ordinary hardware, as both keep 10% of the weights&quot;, &quot;The second is faster on ordinary hardware, the first is often more accurate&quot;, &quot;Both are equally accurate, as both keep the same number of weights in total&quot;, &quot;The first is faster on ordinary hardware, the second is often more accurate&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Free choice of weights is gentler, but only smaller matrices save time everywhere.&quot;, &quot;w&quot;: [&quot;Spread zeros are still multiplied.&quot;, &quot;&quot;, &quot;Which weights are free to stay matters.&quot;, &quot;It is the other way round in both halves.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;You clip the largest 0.1% of the weights before quantising. What do you trade?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A smaller file for a longer training of the whole network&quot;, &quot;A larger scale for a smaller number of stored values&quot;, &quot;Small errors in a few weights for large errors in all others&quot;, &quot;Large errors in a few weights for small errors in all others&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;A smaller range gives a finer step for the many normal weights.&quot;, &quot;w&quot;: [&quot;The file size stays the same.&quot;, &quot;The scale becomes smaller.&quot;, &quot;The clipped weights get the large errors.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Simple 3-bit rounding destroyed a large language model, while GPTQ kept it usable. What made the difference?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;GPTQ trained the whole model again on the original training text&quot;, &quot;GPTQ used 16 bits for the weights and 3 bits for the inputs&quot;, &quot;GPTQ removed the layers that could not be stored in 3 bits&quot;, &quot;GPTQ chose the numbers so that the errors balance in the output&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Rounding each weight alone lets errors add up in the output.&quot;, &quot;w&quot;: [&quot;It used only a small sample and no training.&quot;, &quot;The weights had 3 bits.&quot;, &quot;No layers were removed.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why should the final test use the converted file on the real device?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The real device always gives better results than a computer&quot;, &quot;The converted file cannot be opened on any other machine&quot;, &quot;Conversion and device can change the answers and the speed&quot;, &quot;The training data are stored in the converted file as well&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Rounding, other kernels and memory limits only show there.&quot;, &quot;w&quot;: [&quot;It gives the same or slightly different ones.&quot;, &quot;It often can, but this is not the point.&quot;, &quot;&quot;, &quot;A model file holds weights, not data.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A bank distils a teacher that refuses loans to one group too often. What will the student do?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Surely correct the bias, as it has fewer weights to store it&quot;, &quot;Probably repeat the bias, as it copies the teacher&#x27;s answers&quot;, &quot;Surely forget the bias, as soft targets hold no class errors&quot;, &quot;Probably fail to train, as biased answers have no gradient&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Distillation passes on errors and prejudices with the knowledge.&quot;, &quot;w&quot;: [&quot;Size does not remove a bias.&quot;, &quot;&quot;, &quot;Soft targets carry the teacher&#x27;s errors.&quot;, &quot;Every target gives a gradient.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S912</b> Jacob and others, "Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference", 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1712.05877">Open the source</a></li><li><b>S913</b> Frantar, Ashkboos, Hoefler and Alistarh, "GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers", ICLR 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2210.17323">Open the source</a></li><li><b>S914</b> Han, Pool, Tran and Dally, "Learning both Weights and Connections for Efficient Neural Networks", 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1506.02626">Open the source</a></li><li><b>S915</b> Zhu and Gupta, "To prune, or not to prune", 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1710.01878">Open the source</a></li><li><b>S916</b> Frankle and Carbin, "The Lottery Ticket Hypothesis", ICLR 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1803.03635">Open the source</a></li><li><b>S917</b> Hinton, Vinyals and Dean, "Distilling the Knowledge in a Neural Network", 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1503.02531">Open the source</a></li><li><b>S918</b> Hooker, Courville, Clark, Dauphin and Frome, "What Do Compressed Deep Neural Networks Forget?", 2019, revised 2021. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1911.05248">Open the source</a></li><li><b>S919</b> torchao, README of the project. <a target="_blank" rel="noopener" href="https://github.com/pytorch/ao">Open the source</a></li><li><b>S920</b> PyTorch 2.16, documentation text of torch.nn.utils.prune and torch.ao.quantization, with its deprecation notice (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/nn.html">Open the source</a></li><li><b>S923</b> Kwon and others, "Efficient Memory Management for Large Language Model Serving with PagedAttention", SOSP 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2309.06180">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

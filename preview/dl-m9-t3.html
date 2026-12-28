@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Serving and watching a model · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m9-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>export a model to a file that runs without your training code, and test the copy</li>
+<li>build a small service that checks its input and reports its version</li>
+<li>predict waiting times from the load, and use batches without breaking a time limit</li>
+<li>calculate the cost of an answer</li>
+<li>detect that the incoming data have changed, set an alarm limit, and decide whether the change does harm</li>
+</ul>
+<p><strong>What you need first:</strong> Topics 1 and 2, saving and loading (Module 3, Topic 3), precision and recall (Module 3, Topic 6), and the stored keys and values of attention (Module 7, Topic 1).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A trained model is a file. To be useful, it must answer requests from people or programs, day and night, quickly enough and at an acceptable price. This is called <strong>serving</strong>. And it must be watched, because the world changes while the file stays the same.</p>
+<p>A normal program that breaks usually shows an error. A model does not. It receives a picture that is upside down and still answers "it is a 7, 98% sure". This is the main danger of models in use: they fail <strong>silently</strong>.</p>
+<p><strong>An everyday comparison.</strong> Think of a bakery. Baking one perfect loaf is training. Serving means opening every morning, keeping the queue short, and setting a price that covers the oven. Watching means tasting the bread, because one day the mill delivers another flour.</p>
+<p><strong>Where the comparison stops being true.</strong> The baker tastes the bread on the same day. The truth about a model's answers often arrives after months, for example when a loan is not paid back. Until then you must judge from indirect signs.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Serving</b><p><strong>Serving</strong> means making a trained model available, so that it answers new inputs on request. <strong>Latency</strong> is the time from a request to its answer. <strong>Throughput</strong> is the number of answers in a unit of time.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Percentile of the latency</b><p>The <strong>99th percentile</strong>, written <strong>p99</strong>, is the time that 99% of the requests do not exceed. One request in a hundred takes longer.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Data drift</b><p><strong>Data drift</strong> means that the data in use follow another distribution than the training data. In <strong>covariate shift</strong> the inputs change: <em>p</em>(<em>x</em>) is new and <em>p</em>(<em>y</em> | <em>x</em>) stays. In <strong>label shift</strong> the shares of the classes change: <em>p</em>(<em>y</em>) is new and <em>p</em>(<em>x</em> | <em>y</em>) stays. In <strong>concept drift</strong> the relation <em>p</em>(<em>y</em> | <em>x</em>) itself changes.</p></div>
+<p>Covariate shift and label shift are defined here as in Rabanser and others <span class="src">[S925]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Little's law</b><p><strong>L = λ · W</strong></p>
+<ul>
+<li><em>L</em>: average number of requests inside the system, waiting or being answered</li>
+<li><em>λ</em>: requests that arrive in each second</li>
+<li><em>W</em>: average time that a request spends inside, in seconds</li>
+</ul></div>
+<p>The law can be proved in two lines. Watch the system for a long time <em>H</em>. Add up the time that all requests spend inside. Counted by requests, the sum is about <em>λH</em> · <em>W</em>. Counted by moments, it is <em>L</em> · <em>H</em>. Both are the same sum.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>KS distance</b><p><strong>D = maxₓ | F₁(x) − F₂(x) |</strong></p>
+<ul>
+<li><em>F₁</em>(<em>x</em>), <em>F₂</em>(<em>x</em>): the share of values up to <em>x</em> in the old and in the new sample</li>
+<li><em>D</em>: the largest gap between the two curves, from 0 (equal) to 1 (no overlap)</li>
+</ul></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><figure class="figure"><img src="/preview/dl/m9/topic-3-loop.svg" alt="Diagram of a loop. A request goes to a step that checks and prepares the input, then to the model version 7, then to a log of input, answer, version and time. The log feeds the watching of speed, errors, drift and quality, which also receives true labels days or months later. Watching leads to acting: roll back, repair or retrain, which brings a new version." loading="lazy"><figcaption>What to notice: the model is one box of six. Most failures in use happen in the others.</figcaption></figure></div><div class="page" hidden><h3>Export and serving</h3>
+<p>Your training script needs Python, your classes and your folders. A service should need as little of this as possible. <strong>Exporting</strong> runs the model once with example inputs and records the operations as a fixed graph.</p>
+<p><code>torch.export</code> does this in PyTorch. Three facts matter <span class="src">[S921]</span>:</p>
+<ul>
+<li><strong>Shapes are fixed</strong> unless you say otherwise. A batch size that may vary must be declared.</li>
+<li><strong>Python disappears.</strong> An <code>if</code> that depends on the values of a tensor cannot be recorded. <code>torch.where</code> or <code>torch.cond</code> replaces it.</li>
+<li><strong>The file is tied to versions.</strong> The documentation warns that a saved file may not open in newer PyTorch versions. So keep the training code and the weights as well.</li>
+</ul>
+<p><strong>The state of the tools in December 2026.</strong> They change quickly, so check the date of every guide you read.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>State</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>torch.export</code></td>
+<td>The current way to export from PyTorch <span class="src">[S921]</span></td>
+</tr>
+<tr>
+<td><code>torch.onnx.export</code></td>
+<td>Writes the ONNX format for other runtimes; by default it now uses <code>torch.export</code> inside <span class="src">[S921]</span></td>
+</tr>
+<tr>
+<td>TorchScript (<code>torch.jit</code>)</td>
+<td>Marked as deprecated since PyTorch 2.5 <span class="src">[S921]</span></td>
+</tr>
+<tr>
+<td>TorchServe</td>
+<td>No longer maintained, no security patches planned; archived on <strong>7 August 2025</strong> <span class="src">[S922]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Put the preparation inside the model.</strong> The commonest serious error in serving is that training and service prepare the input differently: another order of colours, another scaling, another tokeniser. This is called <strong>training-serving skew</strong>. If scaling is part of <code>forward</code>, it is exported too and cannot be forgotten.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Way of serving</th>
+<th>Good for</th>
+<th>Weak point</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>In batches, for example at night</td>
+<td>Scores for all customers</td>
+<td>Answers can be a day old</td>
+</tr>
+<tr>
+<td>Online, one answer for each request</td>
+<td>Payments, search, chat</td>
+<td>Must be fast at every moment</td>
+</tr>
+<tr>
+<td>On the device</td>
+<td>Cameras, private data</td>
+<td>Small models, slow updates</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Bringing out a new version safely.</strong> First, <strong>shadow mode</strong>: the new model receives real requests, but only the old answers are used. Then a <strong>canary</strong>: a small share of the users get the new model. Then everybody. At every moment it must be possible to go back within minutes, so the old version stays loaded.</p>
+<p>How long must a canary run? To notice a difference <em>δ</em> between two error rates near <em>p</em>, each version needs about:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Requests for a comparison</b><p><strong>n ≈ 16 · p · (1 − p) / δ²</strong></p>
+<ul>
+<li><em>n</em>: requests for each version</li>
+<li><em>p</em>: the error rate, <em>δ</em>: the difference that you want to find</li>
+<li>16 is 2 × (1.96 + 0.84)², rounded: a test at the 5% level that finds a real difference in 80% of cases</li>
+</ul></div></div><div class="page" hidden><h3>Speed and cost</h3>
+<p><strong>Averages hide the problem.</strong> Suppose that 1% of requests are slow. A page that needs 100 such answers is slow in 1 − 0.99¹⁰⁰ = <strong>63%</strong> of cases. So rare delays can dominate a large system <span class="src">[S924]</span>. Set limits for p99, not for the average.</p>
+<p><strong>Why does waiting explode?</strong> Let one request need <em>S</em> seconds of work on average. The <strong>load</strong> is <em>ρ</em> = <em>λS</em>, the share of time in which the server is busy. Take random arrivals and random work times without memory. A new request finds <em>L</em> others on average, and each still needs <em>S</em>. So <em>W</em> = <em>S</em> · (<em>L</em> + 1). With <em>L</em> = <em>λW</em> this gives:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Time in the system for one server</b><p><strong>W = S / (1 − ρ), with ρ = λ · S</strong></p>
+<ul>
+<li><em>S</em>: average work time; <em>ρ</em>: the load, below 1</li>
+<li>at <em>ρ</em> = 0.5 an answer takes 2<em>S</em>, at 0.9 already 10<em>S</em></li>
+</ul></div>
+<figure class="figure"><img src="/preview/dl/m9/topic-3-queue.svg" alt="Line graph of simulated answer times against the load of one server with 20 ms of work. The average is 40 ms at 50% load, 102 at 80% and 218 at 90%, close to the formula. The 99th percentile is 186 ms at 50%, 468 at 80% and 1,081 at 90%." loading="lazy"><figcaption>What to notice: from 80% to 90% load, the time doubles. A server that is always busy is a server with a long queue.</figcaption></figure>
+<p><strong>Batches raise the throughput.</strong> Much of the time for one call is a fixed cost. If a batch of <em>B</em> takes <em>a</em> + <em>bB</em>, the server answers <em>B</em>/(<em>a</em> + <em>bB</em>) requests each second. Larger batches come closer to the limit 1/<em>b</em>. With <em>a</em> = 8 ms and <em>b</em> = 0.5 ms, single requests allow 118 answers each second, batches of 32 allow 1,333.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-3-batching.svg" alt="Line graph of the simulated 99th percentile against requests each second. One request at a time: 19 ms at 20 a second, 138 at 100, and then no longer possible. Up to 8 together: below 30 ms up to about 500 a second and 88 at 640. Up to 32 together: 43 ms at 1,100 a second." loading="lazy"><figcaption>What to notice: here batches also shorten the wait. The server takes whatever is waiting and never waits for a full batch.</figcaption></figure>
+<p><strong>Language models are special.</strong> Each answer needs many steps, one for each token, and answers have very different lengths. If a batch waits for its longest answer, places stand empty. Modern servers let finished answers leave and new requests join <strong>at every step</strong> <span class="src">[S923]</span>. The second limit is memory for the stored keys and values: for a model with 13 billion parameters, up to <strong>1.6 GB</strong> for one request. Older systems wasted much of it: only <strong>20.4% to 38.2%</strong> held real data. Storing it in small blocks, like the pages of an operating system, gave <strong>2 to 4 times</strong> the throughput at the same latency <span class="src">[S923]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Cost of a million answers</b><p><strong>C = 1,000,000 · h / (3,600 · r · u)</strong></p>
+<ul>
+<li><em>h</em>: price of the server for one hour</li>
+<li><em>r</em>: answers each second at full load</li>
+<li><em>u</em>: average use, between 0 and 1, because nights and weekends are quiet</li>
+</ul></div></div><div class="page" hidden><h3>Drift and alarms</h3>
+<p>Watch in four layers. The upper ones react within minutes, the lowest one tells the truth but comes late.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Examples</th>
+<th>Reaction time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Service</td>
+<td>p99, share of errors, memory</td>
+<td>Seconds</td>
+</tr>
+<tr>
+<td>Input</td>
+<td>Missing values, ranges, distribution</td>
+<td>Minutes to hours</td>
+</tr>
+<tr>
+<td>Output</td>
+<td>Shares of the classes, average confidence</td>
+<td>Minutes to hours</td>
+</tr>
+<tr>
+<td>Quality</td>
+<td>Precision, recall, complaints, by group</td>
+<td>Days to months, needs labels</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>What to compare.</strong> A picture has thousands of pixels, and testing each one is hopeless. A large comparison of methods found that testing the <strong>outputs of the trained classifier</strong> works well <span class="src">[S925]</span>. They sum up what matters for the task. Compare today's outputs with those on a fixed reference sample.</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-3-drift.svg" alt="Two graphs over 30 days. The upper one shows the KS distance of the confidence: near 0.07 for ten days, then about 0.48 for ten days and about 0.44 for ten days, above the alarm limit of 0.19. The lower one shows accuracy: 97%, still 97% while the strokes are paler, and 45% when the pictures are moved by one pixel." loading="lazy"><figcaption>What to notice: both changes raise the same alarm. The first is harmless, the second is a disaster. Only labels can tell them apart.</figcaption></figure>
+<p>So an alarm is a reason to look, not a reason to retrain. The usual next step is to have a small sample labelled quickly, chosen from the inputs that look most unlike the old ones <span class="src">[S925]</span>.</p>
+<p><strong>Two statistical traps.</strong> The first is many tests. With 64 tests a day at the 5% level, the chance of at least one false alarm is 1 − 0.95⁶⁴ = <strong>96%</strong>. The <strong>Bonferroni correction</strong> divides the level by the number of tests. The second is size. With enough data, every tiny difference becomes "significant".</p>
+<figure class="figure"><img src="/preview/dl/m9/topic-3-alarms.svg" alt="Two graphs. Left: with a limit of 0.05 for each test, the chance of a false alarm grows from 5% for one test to 99% for 100 tests. With the limit divided by the number of tests it stays near 5%. Right: for a tiny shift, 5% of the tests report drift with samples of 100, 32% with 3,000, 86% with 10,000 and 100% with 30,000." loading="lazy"><figcaption>What to notice: on the right, the shift is the same everywhere: one twentieth of a standard deviation. Only the sample grows.</figcaption></figure>
+<p>Therefore set the limit on the <strong>size</strong> of the change, not on the p-value. Draw many samples from the reference data itself, measure <em>D</em> each time, and take a high percentile as the limit. Then decide from experience which size matters.</p>
+<p><strong>Feedback loops.</strong> A model can change the data that it later learns from. If a bank only sees whether loans that it granted are paid back, it never learns about the refused ones. Such hidden loops, dependence on foreign data and changes in the outside world make learning systems expensive to maintain <span class="src">[S927]</span>. One help is a small random share of decisions made without the model, where this is safe and fair.</p>
+<p><strong>An alarm needs an owner.</strong> For each alarm write down the limit, who is called, and what that person does first. An alarm that rings every day and leads to nothing will be ignored on the day it matters.</p>
+<p><strong>Open problems.</strong> No test can say from inputs alone whether accuracy has fallen: if <em>p</em>(<em>y</em> | <em>x</em>) changes, the inputs can look the same as before. How to watch models whose answers are free text is still unsettled. And retraining by itself, without a person who checks, can learn an error and repeat it.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: Little's law in a clinic</b><p>A service receives 50 requests each second, and each spends 0.2 s inside. On average 50 × 0.2 = <strong>10</strong> requests are inside at the same time. If the memory allows only 8, the service will fail.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: a KS distance</b><p>Old confidence values: 0.6, 0.8, 0.9, 0.95. New ones: 0.5, 0.6, 0.7, 0.9. Up to 0.7, the old sample has 1 of 4 values and the new one 3 of 4. The gap is 0.75 − 0.25 = <strong>0.5</strong>. No other place has a larger gap, so <em>D</em> = 0.5. With only four values each, this proves nothing yet.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: the price of an answer</b><p>A server costs 2 dollars an hour and gives 50 answers each second at full load. The average use is 30%. One million answers cost 1,000,000 × 2 / (3,600 × 50 × 0.3) = <strong>37 dollars</strong>. If batches double <em>r</em> and shared servers raise <em>u</em> to 60%, the price falls to 9 dollars. No model was changed.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: planning a canary</b><p>The error rate is 5%. You want to notice a rise to 6%. <em>n</em> ≈ 16 × 0.05 × 0.95 / 0.01² = <strong>7,600</strong> requests for each version. With 20,000 requests a day and 5% of them for the new version, this takes 7.6 days. If labels come after a month, plan for more than five weeks.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: a warning system that missed two in three</b><p>A widely used model for blood poisoning was tested by independent researchers on <strong>38,455</strong> hospital stays. Its AUC was <strong>0.63</strong>, while the maker's documents spoke of 0.76 to 0.83. It missed <strong>67%</strong> of the patients with the condition, although it raised an alarm in <strong>18%</strong> of all stays <span class="src">[S926]</span>. Test a bought model on your own patients, and count the alarms that your staff must answer.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: tools end too</b><p>TorchServe was a well-known server for PyTorch models. Its makers have stopped the work: the notice in the repository says that no updates and no security patches are planned <span class="src">[S922]</span>. A service often lives longer than its tools. Keep the model behind a simple interface of your own, so that the server can be exchanged.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: the truth comes late</b><p>Imagine a model that judges loan requests. Whether a loan fails is known after a year or more. Meanwhile the bank watches the inputs, the share of refusals for each group, and early signs such as a missed first payment. When interest rates jump, the relation itself changes, and old data mislead.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: a quiet change upstream</b><p>Imagine that a shop's app starts to send prices in cents and not in euros. Every price is 100 times larger. The model still answers. A range check on the input finds this in the first minute, and a monthly accuracy report finds it after the damage.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><h3>A model that prepares its own input</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import io, json, time
+import numpy as np, torch
+from torch import nn
+import torch.nn.functional as F
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+
+d = load_digits()
+X = torch.tensor(d.data, dtype=torch.float32); Y = torch.tensor(d.target)      # raw ink values, 0 to 16
+Xa, Xt, Ya, Yt = train_test_split(X, Y, test_size=700, random_state=0, stratify=Y)
+
+class Digits(nn.Module):
+    def __init__(self):
+        super().__init__(); self.net = nn.Sequential(nn.Linear(64, 128), nn.ReLU(), nn.Linear(128, 10))
+    def forward(self, x): return self.net(x / 16).softmax(1)
+
+torch.manual_seed(0); model = Digits(); o = torch.optim.AdamW(model.parameters(), 3e-3)
+for _ in range(400):
+    j = torch.randint(0, len(Xa), (128,)); l = F.cross_entropy(model.net(Xa[j] / 16), Ya[j])
+    o.zero_grad(); l.backward(); o.step()
+model.eval().requires_grad_(False)
+acc = lambda f, x: (f(x).argmax(1) == Yt).float().mean().item()
+print(f&quot;accuracy {acc(model, Xt):.3f}, average confidence {model(Xt).max(1).values.mean():.3f}&quot;)
+swapped = Xt.reshape(-1, 8, 8).transpose(1, 2).flatten(1)
+p = model(swapped)
+print(f&quot;rows and columns swapped by the caller: accuracy {acc(model, swapped):.3f}, average confidence {p.max(1).values.mean():.3f}&quot;)
+print(&quot;answers 0 to 9:&quot;, torch.bincount(p.argmax(1), minlength=10).tolist())
+sides = [0, 1, 6, 7]                                     # the columns near the left and right edge, in rows 3 to 5
+ink = lambda x: round(x.reshape(-1, 8, 8)[:, 3:6, sides].mean().item(), 1)
+print(&quot;ink there, training digits 0 to 9:&quot;, [ink(Xa[Ya == k]) for k in range(10)], &quot;| swapped:&quot;, ink(swapped))
+four = lambda x: round(model.net(x / 16)[:, 4].mean().item(), 1)
+print(&quot;score of the 4: for real 4s&quot;, four(Xt[Yt == 4]), &quot;| swapped&quot;, four(swapped))
+erased = swapped.reshape(-1, 8, 8).clone(); erased[:, 3:6, sides] = 0; p = model(erased.flatten(1))
+print(f&quot;swapped, this ink erased: called a 4 {(p.argmax(1) == 4).float().mean():.0%}, average confidence {p.max(1).values.mean():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>accuracy 0.976, average confidence 0.960
+rows and columns swapped by the caller: accuracy 0.101, average confidence 0.998
+answers 0 to 9: [0, 0, 0, 0, 700, 0, 0, 0, 0, 0]
+ink there, training digits 0 to 9: [2.8, 0.4, 0.2, 0.8, 2.7, 1.0, 1.7, 1.1, 0.4, 1.4] | swapped: 9.9
+score of the 4: for real 4s 10.6 | swapped 13.5
+swapped, this ink erased: called a 4 80%, average confidence 0.82</pre>
+<p>This is a typical training-serving skew. No error appears. The model calls every picture a 4, and it is even surer than before.</p>
+<p><strong>Why always a 4, and why so sure?</strong> A digit is tall and narrow. When rows and columns change places, it lies on its side, low and wide, and puts ink near the left and right edges. In training, there was little ink in those places. The 0 and the 4 had the most, and the bar of the 4 lies in the same rows. The swapped pictures have more than three times as much ink there as any digit in training. So the score of the 4 becomes even higher than for real 4s. The last line of the output tests this explanation: without this ink, the answers begin to vary and the confidence falls. But most answers are still a 4, so this ink is a large part of the reason and not all of it. The network has learned borders between the ten digits. It has not learned to say "this is no digit".</p>
+<p>So high confidence is no sign of health. The shares of the answers would show the fault at once.</p></div><div class="page" hidden><h3>Export, save, load, compare</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from torch.export import Dim, export, load, save
+
+program = export(model, (Xt[:2],), dynamic_shapes=({0: Dim(&quot;batch&quot;, max=256)},))
+file = io.BytesIO(); save(program, file); print(f&quot;file: {len(file.getvalue()) / 1000:.0f} KB&quot;)
+file.seek(0); served = load(file).module()
+print(&quot;same answers:&quot;, torch.allclose(served(Xt[:200]), model(Xt[:200]), atol=1e-6))
+print(&quot;operations:&quot;, [n.target.__name__ for n in program.graph.nodes if n.op == &quot;call_function&quot;])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>file: 231 KB
+same answers: True
+operations: [&#x27;div.Tensor&#x27;, &#x27;linear.default&#x27;, &#x27;relu.default&#x27;, &#x27;linear.default&#x27;, &#x27;softmax.int&#x27;]</pre>
+<p><strong>The settings of <code>torch.export.export</code></strong> <span class="src">[S921]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>args</code></td>
+<td>Example inputs, as a tuple</td>
+<td>Must be given</td>
+<td>Their shapes and types are recorded</td>
+</tr>
+<tr>
+<td><code>dynamic_shapes</code></td>
+<td>Which sizes may vary, and their limits</td>
+<td><code>None</code>: all fixed</td>
+<td>Without it, only the example's batch size works</td>
+</tr>
+<tr>
+<td><code>strict</code></td>
+<td>Which of two tracing methods is used</td>
+<td><code>False</code></td>
+<td><code>True</code> is stricter with Python code</td>
+</tr>
+</tbody>
+</table></div>
+<p>The next lines show what happens without <code>dynamic_shapes</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>fixed = export(model, (Xt[:2],)).module()
+fixed(Xt[:5])  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AssertionError: Guard failed: x.size()[0] == 2</pre>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>served(Xt[:5, :60])  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AssertionError: Guard failed: x.size()[1] == 64</pre>
+<p>The exported program guards its own limits. That is better than a wrong answer, but a service should find the problem earlier and explain it.</p>
+<p>Export to ONNX needs the extra package <code>onnxscript</code>. <strong>Not run here:</strong></p>
+<pre>onnx_program = torch.onnx.export(model, (Xt[:2],), dynamic_shapes=({0: Dim(&quot;batch&quot;, max=256)},))
+onnx_program.save(&quot;digits.onnx&quot;)            # then load it with onnxruntime and compare the answers</pre></div><div class="page" hidden><h3>A small service</h3>
+<p>The standard library is enough to show the parts: a check, the model, the version and the time.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import http.client, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+VERSION = &quot;digits-7&quot;
+def check(data):
+    x = data.get(&quot;pixels&quot;) if isinstance(data, dict) else None
+    if not isinstance(x, list) or len(x) != 64: return &quot;pixels must be a list of 64 numbers&quot;
+    if not all(type(v) in (int, float) and 0 &lt;= v &lt;= 16 for v in x): return &quot;each pixel must lie between 0 and 16&quot;
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        start = time.perf_counter()
+        try:
+            n = int(self.headers[&quot;Content-Length&quot;])
+            data = json.loads(self.rfile.read(n)) if n &lt; 10_000 else None
+        except (TypeError, ValueError): data = None
+        problem = check(data)
+        if problem: code, out = 400, {&quot;error&quot;: problem}
+        else:
+            p = served(torch.tensor([data[&quot;pixels&quot;]], dtype=torch.float32))[0]
+            code, out = 200, {&quot;digit&quot;: int(p.argmax()), &quot;confidence&quot;: round(p.max().item(), 3)}
+        out |= {&quot;version&quot;: VERSION}; body = json.dumps(out).encode()
+        times.append((time.perf_counter() - start) * 1000)
+        self.send_response(code); self.send_header(&quot;Content-Length&quot;, str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+
+times = []
+server = ThreadingHTTPServer((&quot;127.0.0.1&quot;, 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+def ask(data):
+    c = http.client.HTTPConnection(*server.server_address); c.request(&quot;POST&quot;, &quot;/&quot;, json.dumps(data))
+    r = c.getresponse(); out = r.status, json.loads(r.read()); c.close(); return out
+print(ask({&quot;pixels&quot;: Xt[0].tolist()}), &quot;true digit:&quot;, Yt[0].item())
+print(ask({&quot;pixels&quot;: [0] * 63}))
+print(ask({&quot;pixels&quot;: [255] * 64}))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(200, {&#x27;digit&#x27;: 4, &#x27;confidence&#x27;: 0.97, &#x27;version&#x27;: &#x27;digits-7&#x27;}) true digit: 4
+(400, {&#x27;error&#x27;: &#x27;pixels must be a list of 64 numbers&#x27;, &#x27;version&#x27;: &#x27;digits-7&#x27;})
+(400, {&#x27;error&#x27;: &#x27;each pixel must lie between 0 and 16&#x27;, &#x27;version&#x27;: &#x27;digits-7&#x27;})</pre>
+<p>The last request comes from a caller who uses 0 to 255. The range check stops it. A real service also needs a login, encryption, a limit on requests and a time limit. Use a tested server program for that. Do not put this one on the internet.</p></div><div class="page" hidden><h3>Percentiles</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>times.clear()
+for i in range(300): ask({&quot;pixels&quot;: Xt[i].tolist()})
+t = np.array(times)
+print(f&quot;average {t.mean():.2f} ms, p50 {np.percentile(t, 50):.2f}, p95 {np.percentile(t, 95):.2f}, p99 {np.percentile(t, 99):.2f}&quot;)
+server.shutdown(); server.server_close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>average 0.25 ms, p50 0.24, p95 0.32, p99 0.43</pre>
+<p>Your numbers will differ. The p99 is usually well above the median, because of other work on the machine. These times leave out the network and the wait for a free server.</p></div><div class="page" hidden><h3>Batches against time</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>big = nn.Sequential(nn.Linear(64, 1024), nn.ReLU(), nn.Linear(1024, 1024), nn.ReLU(), nn.Linear(1024, 10)).requires_grad_(False)
+def median_ms(f, n=40):
+    t = []
+    for _ in range(n): s = time.perf_counter(); f(); t.append(time.perf_counter() - s)
+    return sorted(t)[n // 2] * 1000
+for B in (1, 8, 64):
+    x = torch.randn(B, 64); ms = median_ms(lambda: big(x))
+    print(f&quot;batch {B:3}: {ms:6.2f} ms, {1000 * B / ms:8,.0f} answers each second&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>batch   1:   0.18 ms,    5,686 answers each second
+batch   8:   0.54 ms,   14,743 answers each second
+batch  64:   1.18 ms,   54,124 answers each second</pre>
+<p>A batch of 64 takes longer than a single request, but far less than 64 times as long.</p></div><div class="page" hidden><h3>Joining a batch at every step</h3>
+<p>Eight places on the graphics card, 200 answers with random lengths. We count the steps for two rules.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>g = np.random.default_rng(0); lengths = np.minimum(g.geometric(1 / 60, 200), 400)
+together = sum(lengths[i:i + 8].max() for i in range(0, 200, 8))
+places = np.zeros(8, int)
+for n in lengths: places[places.argmin()] += n          # the next request takes the place that is free first
+print(&quot;wait for the longest:&quot;, together, &quot;steps, places in use:&quot;, f&quot;{lengths.sum() / (8 * together):.0%}&quot;)
+print(&quot;join at every step:  &quot;, places.max(), &quot;steps, places in use:&quot;, f&quot;{lengths.sum() / (8 * places.max()):.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>wait for the longest: 4284 steps, places in use: 39%
+join at every step:   1732 steps, places in use: 98%</pre></div><div class="page" hidden><h3>A drift alarm</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from scipy.stats import ks_2samp
+
+conf = lambda x: model(x).max(1).values.numpy()
+ref, new = Xt[:350], Xt[350:]; labels = Yt[350:]
+g = np.random.default_rng(0); r = conf(ref)
+limit = np.quantile([ks_2samp(g.choice(r, 200), g.choice(r, 200)).statistic for _ in range(2000)], 0.999)
+print(f&quot;alarm limit {limit:.2f}&quot;)
+move = lambda x, k: x.reshape(-1, 8, 8).roll(k, 2).flatten(1)
+torch.manual_seed(0)
+for name, x in ((&quot;no change&quot;, new), (&quot;paler strokes&quot;, new * 0.6), (&quot;noise&quot;, (new + 4 * torch.randn_like(new)).clamp(0, 16)), (&quot;moved by 1 pixel&quot;, move(new, 1))):
+    D = ks_2samp(r, conf(x)).statistic; a = (model(x).argmax(1) == labels).float().mean()
+    print(f&quot;{name:17} D = {D:.2f} {&#x27;ALARM&#x27; if D &gt; limit else &#x27;ok   &#x27;} accuracy {a:.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>alarm limit 0.19
+no change         D = 0.04 ok    accuracy 0.99
+paler strokes     D = 0.47 ALARM accuracy 0.98
+noise             D = 0.29 ALARM accuracy 0.88
+moved by 1 pixel  D = 0.47 ALARM accuracy 0.48</pre>
+<p><strong>The settings that matter in a drift alarm</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Here</th>
+<th>If it is larger</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Percentile of the limit</td>
+<td>99.9%</td>
+<td>Fewer false alarms, and small changes are missed</td>
+</tr>
+<tr>
+<td>Size of the window</td>
+<td>200</td>
+<td>Small changes are found, but the alarm comes later</td>
+</tr>
+<tr>
+<td>Reference sample</td>
+<td>350 test examples</td>
+<td>The limit becomes more stable</td>
+</tr>
+</tbody>
+</table></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for n in (30, 100, 300):
+    lim = np.quantile([ks_2samp(g.choice(r, n), g.choice(r, n)).statistic for _ in range(1000)], 0.999)
+    hit = np.mean([ks_2samp(r, g.choice(conf(new * 0.8), n)).statistic &gt; lim for _ in range(300)])
+    print(f&quot;window {n:3}: limit {lim:.2f}, slightly paler strokes found in {hit:.0%} of windows&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>window  30: limit 0.43, slightly paler strokes found in 0% of windows
+window 100: limit 0.25, slightly paler strokes found in 33% of windows
+window 300: limit 0.15, slightly paler strokes found in 100% of windows</pre></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>json.dumps({&quot;digit&quot;: model(Xt[:1]).argmax()})  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>TypeError: Object of type Tensor is not JSON serializable</pre>
+<p>A tensor is not a JSON value. Use <code>int(...)</code> or <code>.item()</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Bad(nn.Module):
+    def forward(self, x): return x if x.sum() &gt; 0 else -x
+class Good(nn.Module):
+    def forward(self, x): return torch.where(x.sum() &gt; 0, x, -x)
+import logging; logging.disable(logging.WARNING)
+for m in (Bad(), Good()):
+    try: export(m, (Xt[:2],)); print(type(m).__name__, &quot;exported&quot;)
+    except Exception as e: print(type(m).__name__, &quot;failed:&quot;, type(e).__name__)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Bad failed: GuardOnDataDependentSymNode
+Good exported</pre>
+<p>The first model chooses its path from the values. <code>torch.where</code> calculates both and picks.</p>
+<p>Other errors: a service that becomes slower every hour usually keeps results in a list or stores gradients, so switch them off with <code>torch.inference_mode()</code>. A first request that is much slower than the rest needs a warm-up call before users arrive.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> How many servers do you need? Each request needs 40 ms of work, 90 requests arrive each second, and the load should stay below 60%.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math
+work = 90 * 0.040
+print(&quot;busy servers:&quot;, work, &quot; servers needed:&quot;, math.ceil(work / 0.6))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>busy servers: 3.6  servers needed: 6</pre>
+<p><strong>Practice 2.</strong> Check <em>W</em> = <em>S</em>/(1 − <em>ρ</em>) and Little's law with a simulation.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>g = np.random.default_rng(0); S, lam, n = 0.02, 35.0, 100_000
+arrive = np.cumsum(g.exponential(1 / lam, n)); work = g.exponential(S, n); free = 0.0; W = np.empty(n)
+for i in range(n): free = max(free, arrive[i]) + work[i]; W[i] = free - arrive[i]
+print(f&quot;measured {W.mean() * 1000:.0f} ms, formula {1000 * S / (1 - lam * S):.0f} ms&quot;)
+print(f&quot;requests inside on average: {W.sum() / free:.2f}, Little: {lam * W.mean():.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>measured 68 ms, formula 67 ms
+requests inside on average: 2.39, Little: 2.39</pre>
+<p><strong>Practice 3.</strong> Test the rule for the length of a canary.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def found(p1, p2, n, runs=4000):
+    a, b = g.binomial(n, p1, runs) / n, g.binomial(n, p2, runs) / n; m = (a + b) / 2
+    return np.mean(np.abs(a - b) / np.sqrt(2 * m * (1 - m) / n) &gt; 1.96)
+for n in (1000, 7600, 20000): print(f&quot;{n:6} requests each: a rise from 5% to 6% is found in {found(0.05, 0.06, n):.0%} of cases&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>  1000 requests each: a rise from 5% to 6% is found in 16% of cases
+  7600 requests each: a rise from 5% to 6% is found in 77% of cases
+ 20000 requests each: a rise from 5% to 6% is found in 99% of cases</pre>
+<p><strong>Practice 4.</strong> The shares of the classes have changed, and <em>p</em>(<em>x</em> | <em>y</em>) has not. Estimate the new shares without labels. If <strong>C</strong> holds the share of answer <em>i</em> among examples of the true class <em>j</em>, then the observed answers are <strong>C</strong> · (new shares).</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>pred_ref = model(ref).argmax(1); C = torch.stack([torch.bincount(pred_ref[Yt[:350] == k], minlength=10) / (Yt[:350] == k).sum() for k in range(10)], 1)
+keep = (labels != 1) | (torch.rand(350, generator=torch.Generator().manual_seed(0)) &lt; 0.2)      # the digit 1 becomes rare
+seen = torch.bincount(model(new[keep]).argmax(1), minlength=10) / keep.sum()
+print(&quot;estimated share of the digit 1:&quot;, round(torch.linalg.solve(C, seen)[1].item(), 3), &quot; true:&quot;, round((labels[keep] == 1).float().mean().item(), 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>estimated share of the digit 1: 0.037  true: 0.04</pre>
+<p><strong>Practice 5.</strong> What does an answer cost?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>cost = lambda h, r, u: 1e6 * h / (3600 * r * u)
+for h, r, u in ((2, 50, 0.3), (2, 100, 0.3), (2, 100, 0.6), (0.4, 8, 0.3)): print(f&quot;{h} dollars an hour, {r} a second, use {u:.0%}: {cost(h, r, u):.0f} dollars a million&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>2 dollars an hour, 50 a second, use 30%: 37 dollars a million
+2 dollars an hour, 100 a second, use 30%: 19 dollars a million
+2 dollars an hour, 100 a second, use 60%: 9 dollars a million
+0.4 dollars an hour, 8 a second, use 30%: 46 dollars a million</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Measuring only the average time</b><p>Users remember the slow answers. Set limits for p95 and p99, and measure from the user's side.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Planning for 100% load</b><p>Near full load, waiting times explode. Plan for the busiest minute, and keep a reserve for the failure of one server.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Retraining at every alarm</b><p>The change may be harmless, or it may be a broken sensor whose data would spoil the new model. First look at examples, then label some.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Logging everything</b><p>Inputs can contain health or payment data. Store only what you need, for a limited time, with access control. Decide this before the first request.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>The copy must be tested</b><p>Compare the exported model with the original on real inputs, and keep the preparation of the input inside the model.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Load decides about waiting</b><p><em>W</em> = <em>S</em>/(1 − <em>ρ</em>). At 90% load, an answer takes ten times the pure work time.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Batches trade a little time for much throughput</b><p>Take what is waiting, up to a limit. Language models let requests join at every step.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Different is not worse</b><p>Drift tests on the outputs show that something changed. Only labels show whether the quality fell.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Every alarm has a limit, an owner and a first step</b><p>And there is always an old version that can return within minutes.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>A service gets 200 requests each second, and each stays 0.15 s inside. How many are inside on average?</em> (2 marks)</li>
+</ol></summary><p> By Little's law <em>L</em> = 200 × 0.15 = 30.</p>
+<ol start="2">
+<li><em>What is training-serving skew? Give one example and one protection.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Input is prepared differently in training and in use. Example: training divides pixels by 255 and the service does not. Protection: put the preparation into the exported model, and compare a fixed set of raw inputs and answers after every release.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>The work time is 30 ms. Compare the average answer time at 50% and at 80% load, in the simple model with one server.</em> (3 marks)</li>
+</ol></summary><p> <em>W</em> = 30/(1 − 0.5) = 60 ms and 30/(1 − 0.8) = 150 ms. The higher load costs 2.5 times the time.</p>
+<ol start="4">
+<li><em>Name the three kinds of drift, and say what changes in each.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Covariate shift: the distribution of the inputs. Label shift: the shares of the classes. Concept drift: the relation between input and answer.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A drift test on 50 input columns raises an alarm almost every day, and the team has stopped reading it. Explain why this happens, and design a better system.</em> (10 marks)</li>
+</ol></summary><p> With 50 tests at the 5% level, the chance of at least one false alarm a day is 1 − 0.95⁵⁰ = 92%, if the tests are independent. Large samples add alarms for tiny changes. Better: first, few signals: the confidence, the shares of the answers, and range checks for the inputs. Second, limits on the size of a change, taken from many samples of the reference data for the real window size, with a correction for the number of signals. Third, two levels: a note for the weekly report, and a call for someone only if the change is large or lasts for several windows. Fourth, an owner and a first step for each alarm: look at 50 examples, check the last changes in the source systems, have 200 examples labelled. Fifth, quality on labelled data for each group, as soon as labels arrive. Test the system by feeding in artificial faults, such as paler pictures or swapped columns, and count what it finds. Review the limits after some weeks.</p>
+<ol start="6">
+<li><em>A hospital wants to serve a model for X-ray pictures. 20 pictures arrive each minute at the busiest time, and one takes 1.5 s on the server. The answer must come within 10 s in 99% of cases. Plan the servers, the release and the watching.</em> (12 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The load is 20/60 × 1.5 = 0.5 busy servers. With one server, the average time in the simple model is 1.5/(1 − 0.5) = 3 s. In that model the times are exponentially distributed, so p99 is 3 × ln 100 = 13.8 s, too long. With two servers that share one queue, the load of each is 25%, and one may fail. Check the p99 with a simulation and with a load test that uses real picture sizes. Release: export with fixed preparation, compare the answers on a fixed set of pictures, test on this hospital's own patients and for each group and machine type, then run in shadow mode for some weeks, then with one department. Keep the old way of working for the case of failure. Watching: speed and errors at once; for the input, machine type, size, brightness and direction; for the output, share of positive findings and confidence for each machine; for quality, comparison with the radiologists' reports each month, with sensitivity for each group. Alarms have limits from reference data, an owner and a first step. Patient data are stored for a short time and with access control. A person makes the final decision.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which number describes how many requests a service can answer in one second?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Latency&quot;, &quot;Throughput&quot;, &quot;Drift&quot;, &quot;Load&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Throughput counts answers in a unit of time.&quot;, &quot;w&quot;: [&quot;This is the time for one request.&quot;, &quot;&quot;, &quot;This is a change of the data.&quot;, &quot;This is the share of time in which the server is busy.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does exporting a model produce?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A report of its accuracy on the test set&quot;, &quot;A list of its training examples and labels&quot;, &quot;A fixed record of its operations and weights&quot;, &quot;A copy of the Python code of the project&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The record can run without the original classes.&quot;, &quot;w&quot;: [&quot;Accuracy must be measured separately.&quot;, &quot;Training data are not part of the export.&quot;, &quot;&quot;, &quot;Python is what the export removes.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why must an old version stay ready after a release?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;To go back quickly if the new one fails&quot;, &quot;To double the speed of every single answer&quot;, &quot;To train the new one again during the night&quot;, &quot;To store the inputs of all of the users&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;A quick way back limits the damage.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Two versions do not make one answer faster.&quot;, &quot;Training does not need the old version in service.&quot;, &quot;This is the job of a log, with limits.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which layer of watching tells the truth but comes latest?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The average confidence of answers&quot;, &quot;The distribution of the inputs&quot;, &quot;The number of errors of the service&quot;, &quot;Quality measured with true labels&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Labels can take days or months.&quot;, &quot;w&quot;: [&quot;It is known within minutes or hours.&quot;, &quot;It is known within minutes or hours.&quot;, &quot;It is known within seconds.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is label shift?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The model has given up one of its classes&quot;, &quot;The labels moved to another column of the table&quot;, &quot;The labels were written by another person&quot;, &quot;The shares of the classes have changed&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;p(y) changes, while p(x | y) stays the same.&quot;, &quot;w&quot;: [&quot;This describes a faulty model.&quot;, &quot;This would be a data error.&quot;, &quot;This is a change in labelling, not label shift.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;At 50% load an answer takes 60 ms on average in the simple model. How long is the work itself?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;60 ms&quot;, &quot;30 ms&quot;, &quot;15 ms&quot;, &quot;120 ms&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;W = S / 0.5, so S = 30 ms.&quot;, &quot;w&quot;: [&quot;This includes the waiting.&quot;, &quot;&quot;, &quot;This divides by 4.&quot;, &quot;This multiplies by 2 instead of dividing.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;When does a larger maximum batch make single answers slower without a gain?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;When the server waits for full batches at low traffic&quot;, &quot;When the server takes whatever is waiting at high traffic&quot;, &quot;When the fixed cost of each call is very high&quot;, &quot;When all requests have about the same length&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The first request in the batch then waits for others that may not come.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the useful case.&quot;, &quot;Then batches help most.&quot;, &quot;This makes batches efficient.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A range check rejects 3% of the requests today, up from 0.1%. What is the best first step?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Remove the check, because the model can handle every input&quot;, &quot;Widen the range until the share of rejected requests is 0.1%&quot;, &quot;Look at rejected examples and at recent changes of the callers&quot;, &quot;Train the model again on all of the rejected examples first&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;A sudden jump usually has a cause outside the model.&quot;, &quot;w&quot;: [&quot;The model would answer wrong inputs without a sign.&quot;, &quot;This lets wrong inputs reach the model.&quot;, &quot;&quot;, &quot;They may simply be wrong units.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which three things should each logged answer contain besides the answer itself?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Full name, address, and password of the user in question&quot;, &quot;Learning rate, batch size, and the name of the optimiser&quot;, &quot;Model version, time, and the input or its summary&quot;, &quot;Price of the server, its colour, and its serial number&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Without the version, nobody can explain later why an answer was given.&quot;, &quot;w&quot;: [&quot;Such data must not be stored here.&quot;, &quot;These belong to training.&quot;, &quot;&quot;, &quot;These do not explain an answer.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Finished answers leave the batch at every step. What does this improve most for a language model?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The quality of the text that is written&quot;, &quot;The number of tokens in each answer&quot;, &quot;The memory needed for the weights&quot;, &quot;The share of places that do useful work&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;No place waits for the longest answer.&quot;, &quot;w&quot;: [&quot;The text does not change.&quot;, &quot;The answers have the same length.&quot;, &quot;The weights stay the same.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Average use of a server is 10%. Which action lowers the cost of an answer most?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Storing the log files in a different format&quot;, &quot;Letting several small services share the server&quot;, &quot;Making the model answer in 45 ms and not in 50 ms&quot;, &quot;Buying a second server of exactly the same kind&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;At low use you pay mostly for idle time.&quot;, &quot;w&quot;: [&quot;Logs are not the main cost here.&quot;, &quot;&quot;, &quot;The server is idle anyway.&quot;, &quot;This halves the use once more.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Accuracy cannot be measured for six weeks. Which plan is the most honest in the meantime?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Watch inputs and outputs, and get a small sample labelled&quot;, &quot;Report the average confidence as if it were the accuracy&quot;, &quot;Wait for six weeks and tell nobody that the value is missing&quot;, &quot;Report the test accuracy from training as the current accuracy&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;A few hundred quick labels say more than any indirect sign.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;A model can be sure and wrong.&quot;, &quot;Users should know what is not known.&quot;, &quot;The data may have changed since then.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Two drift alarms ring together: \&quot;share of class A doubled\&quot; and \&quot;brightness of the pictures fell\&quot;. What do they prove?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;That the reference sample was chosen wrongly in the beginning&quot;, &quot;That the model has lost half of its accuracy since yesterday&quot;, &quot;That the data differ from the reference, but not why&quot;, &quot;That class A has really become twice as frequent in the world&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Several causes fit, and only examples and labels can separate them.&quot;, &quot;w&quot;: [&quot;It may be fine.&quot;, &quot;No labels were used.&quot;, &quot;&quot;, &quot;The darker pictures may cause wrong answers for A.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A canary of 1% of users shows no difference after one hour. Why is this weak evidence?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;With one hour, the old version has not yet been loaded&quot;, &quot;With 1% of users, the new version runs on different weights&quot;, &quot;With equal results, one of the two versions must be broken&quot;, &quot;With few requests, only a very large difference would be visible&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The number of requests needed grows with one over the squared difference.&quot;, &quot;w&quot;: [&quot;The old version serves the other 99%.&quot;, &quot;It runs on its own weights at any share.&quot;, &quot;Equal results are possible and welcome.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A new model changes which news readers see, and is trained on their clicks. Which risk is typical?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It learns nothing, as clicks have no distribution&quot;, &quot;It learns from data that its own choices have shaped&quot;, &quot;It learns more slowly, as clicks cannot be stored&quot;, &quot;It learns from data that nobody has ever clicked on&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;This is a feedback loop: what is not shown cannot be clicked.&quot;, &quot;w&quot;: [&quot;They have one, and it changes.&quot;, &quot;&quot;, &quot;They can be stored.&quot;, &quot;Clicks are the data it receives.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S921</b> PyTorch 2.16, documentation text of torch.export.export, torch.export.save, torch.onnx.export, torch.jit and torch.compile (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/export.html">Open the source</a></li><li><b>S922</b> pytorch/serve (TorchServe), repository notice. <a target="_blank" rel="noopener" href="https://github.com/pytorch/serve">Open the source</a></li><li><b>S923</b> Kwon and others, "Efficient Memory Management for Large Language Model Serving with PagedAttention", SOSP 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2309.06180">Open the source</a></li><li><b>S924</b> Dean and Barroso, "The Tail at Scale", Communications of the ACM 56, 2013. <a target="_blank" rel="noopener" href="https://research.google/pubs/the-tail-at-scale/">Open the source</a></li><li><b>S925</b> Rabanser, Günnemann and Lipton, "Failing Loudly", NeurIPS 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1810.11953">Open the source</a></li><li><b>S926</b> Wong and others, "External Validation of a Widely Implemented Proprietary Sepsis Prediction Model in Hospitalized Patients", JAMA Internal Medicine, 2021. <a target="_blank" rel="noopener" href="https://pmc.ncbi.nlm.nih.gov/articles/PMC8218233">Open the source</a></li><li><b>S927</b> Sculley and others, "Hidden Technical Debt in Machine Learning Systems", NIPS 2015. <a target="_blank" rel="noopener" href="https://papers.nips.cc/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

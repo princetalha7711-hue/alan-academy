@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Scaling and efficient architectures · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m10-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>read and fit a scaling law, and say what it can and cannot predict</li>
+<li>decide how to split a fixed budget between a larger model and more data</li>
+<li>explain why two famous studies gave different advice</li>
+<li>build a mixture of experts, and find experts that never work</li>
+<li>turn a differential equation into a recurrent layer, and say when it is better than attention</li>
+<li>judge claims of "sudden new abilities" with care</li>
+</ul>
+<p><strong>What you need first:</strong> transformers (Module 7, Topics 1 to 3), gates in recurrent networks (Module 6, Topic 3), convolution (Module 5, Topic 1), memory and communication (Module 9, Topic 1). Logarithms and logarithmic axes.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A large training run costs a fortune, and you can pay for it only once. So you want to know the result <strong>before</strong> you start. Many small runs help. Their losses follow surprisingly regular curves, and the curves can be continued. This is the first theme: <strong>scaling laws</strong>.</p>
+<p>The second theme is saving work. In a transformer, every word uses every weight, and every word looks at every earlier word. Both are costly. A <strong>mixture of experts</strong> uses only some weights for each word. A <strong>state space model</strong> replaces the look back at all words by a small memory that is updated at each step.</p>
+<p><strong>An everyday comparison.</strong> Think of a large hospital. A patient does not see all 200 doctors. A reception desk sends each patient to one or two. The hospital knows more than one doctor could, and the visit costs the time of two. That is a mixture of experts. A state space model is like a doctor who keeps one page of notes about you.</p>
+<p><strong>Where the comparison stops being true.</strong> Real doctors have fields such as heart or skin. Artificial experts often do not. And the page of notes has a fixed size: what was not written down is gone.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Scaling law</b><p>A <strong>scaling law</strong> is a formula, fitted to measurements, that says how the loss of a trained model depends on its number of parameters, the amount of training data and the arithmetic used. The most common form is a <strong>power law</strong>, <em>y</em> = <em>c</em> · <em>x</em>^(−<em>α</em>). On two logarithmic axes it is a straight line with slope −<em>α</em>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Mixture of experts</b><p>A <strong>mixture of experts</strong> layer holds several small networks, the <strong>experts</strong>, and a <strong>router</strong>. For each input the router chooses a few experts, and the output is the weighted sum of their outputs. <strong>Active parameters</strong> are those used for one input. <strong>Total parameters</strong> are all that are stored.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>State space model</b><p>A <strong>state space model</strong> keeps a state vector <strong>h</strong> that is updated linearly at each step: <strong>h</strong>ₜ = <strong>Ā h</strong>ₜ₋₁ + <strong>B̄</strong> <em>x</em>ₜ, with the output <em>y</em>ₜ = <strong>C h</strong>ₜ. It is <strong>selective</strong> if the matrices depend on the input <em>x</em>ₜ.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Arithmetic for training a transformer</b><p><strong>C ≈ 6 · N · D</strong></p>
+<ul>
+<li><em>C</em>: number of floating-point operations for the whole training</li>
+<li><em>N</em>: number of (active) parameters</li>
+<li><em>D</em>: number of tokens that are processed in training</li>
+<li>6: about 2 for the forward pass and 4 for the backward pass, for each parameter and token</li>
+</ul></div>
+<p>This estimate is used in the scaling studies <span class="src">[S1020]</span>. It leaves out the part of attention that grows with the length of the text.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Scaling laws</h3>
+<p><strong>A small world with a known answer.</strong> Real language has an unknown floor: even a perfect model cannot predict the next word with certainty. To see the laws clearly, we made up a language with 32 words. The next word depends on the last three through a fixed random network. So we can calculate the lowest possible loss exactly: 1.871 nats. We then trained small networks of seven sizes on five amounts of data, each with the best of three learning rates.</p>
+<figure class="figure"><img src="/preview/dl/m10/topic-3-curves.svg" alt="Two graphs with logarithmic axes. Left: the loss above the floor against 252 to 59,680 parameters. With 1,024 examples it hardly falls, from 1.5 to 1.1. With 262,144 examples it falls from 0.91 to 0.14. Right: the loss against 1,024 to 262,144 examples. With 252 parameters it falls from 1.5 to 0.91, with 59,680 parameters from 1.1 to 0.14." loading="lazy"><figcaption>What to notice: each line bends when the other quantity runs short. More parameters help little without data, and more data help little without parameters.</figcaption></figure>
+<p><strong>What was found for language.</strong> In 2020, a study of transformers with up to 1.5 billion parameters found power laws over many orders of magnitude <span class="src">[S1020]</span>:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Loss against size, data and compute</b><p><strong>L ∝ N^(−0.076),  L ∝ D^(−0.095),  L ∝ C^(−0.050)</strong></p>
+<ul>
+<li><em>L</em>: the test loss in nats for each token</li>
+<li><em>N</em>: parameters, with unlimited data; <em>D</em>: tokens, with a large enough model</li>
+<li><em>C</em>: arithmetic, with the best model size for each budget</li>
+</ul></div>
+<p>The exponents are small. Doubling the parameters lowers the loss by a factor of 2^(−0.076) = 0.949, about <strong>5%</strong>. To halve the loss through compute alone, you would need 2^(1/0.05) = 2²⁰, a <strong>million</strong> times more.</p>
+<p><strong>How to spend a budget.</strong> With <em>C</em> = 6<em>ND</em> fixed, a larger model must see less data. There is a best point in between.</p>
+<figure class="figure"><img src="/preview/dl/m10/topic-3-budget.svg" alt="Line graph for three budgets of parameters times data, on logarithmic axes. Each curve is a valley. The best model has 880 parameters for the small budget with a loss of 0.79, 2,112 for the middle one with 0.48, and 5,728 for the large one with 0.30." loading="lazy"><figcaption>What to notice: with a larger budget the best model grows, and so does the best amount of data. Near the bottom the valley is flat, so a small mistake in size costs little.</figcaption></figure>
+<p>In 2020 the advice was: grow the model as <em>C</em>^0.73, and the data only slowly <span class="src">[S1020]</span>. In 2022 a second study with over 400 models came to a different result: grow both <strong>equally</strong>, about as <em>C</em>^0.5 <span class="src">[S1021]</span>. As a test they trained Chinchilla with 70 billion parameters on 1.4 trillion tokens. It beat Gopher, which had 280 billion parameters, 300 billion tokens and about the same arithmetic <span class="src">[S1021]</span>. This is about <strong>20 tokens for each parameter</strong>.</p>
+<p><strong>Why did the two studies disagree?</strong> The second team gives reasons <span class="src">[S1021]</span>. The first study had used the same learning rate schedule for all runs, however long. A run that is stopped in the middle of its schedule has a loss that is too high, so little data looked worse than it was. And most of its models were small. This holds beyond language models: <strong>an exponent is only as good as the tuning of each point behind it.</strong></p>
+<p><strong>A formula with a floor.</strong> The second study fitted</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Loss as a sum of three parts</b><p><strong>L(N, D) = E + A / N^α + B / D^β</strong></p>
+<ul>
+<li><em>E</em>: the floor, the uncertainty of the language itself; fitted 1.69</li>
+<li><em>A</em> / <em>N</em>^<em>α</em>: the price of a finite model; fitted 406.4 and 0.34</li>
+<li><em>B</em> / <em>D</em>^<em>β</em>: the price of finite data; fitted 410.7 and 0.28 <span class="src">[S1021]</span></li>
+</ul></div>
+<p>Minimise this for fixed <em>N</em> · <em>D</em>. Set log <em>D</em> = constant − log <em>N</em> and take the slope with respect to log <em>N</em>:</p>
+<p>−<em>α A</em>/<em>N</em>^<em>α</em> + <em>β B</em>/<em>D</em>^<em>β</em> = 0</p>
+<p>So at the best point the two prices stand in a fixed ratio, <em>β</em> : <em>α</em>. Since <em>N</em>^<em>α</em> must stay proportional to <em>D</em>^<em>β</em>, the best size grows as <em>N</em> ∝ <em>C</em>^(<em>β</em>/(<em>α</em>+<em>β</em>)). With the fitted numbers the exponent is 0.28/0.62 = <strong>0.45</strong>, close to the 0.46 in the paper.</p>
+<p><strong>A disputed fit.</strong> What is the best model for Chinchilla's budget? The study used three methods. The first two give 63 to 67 billion parameters, near the 70 billion that were trained. For this third method, the formula, the paper itself reads about 40 billion from a graph <span class="src">[S1021]</span>. <strong>Our own calculation</strong> with the rounded numbers printed above gives 32 billion parameters and 3.0 trillion tokens. You find it in the code below. It is not a number from the paper, and part of the distance to 40 may come from rounding. A later preprint reports that this third method of the study does not agree with the other two methods, that it fits the data badly, and that its error bars are far too narrow. After a new fit, the three methods agree <span class="src">[S1022]</span>. So the main advice survived, and one table of numbers did not.</p>
+<p><strong>What the laws do not say.</strong></p>
+<ul>
+<li>They describe the loss on text like the training text. They do not directly predict a skill, or truthfulness.</li>
+<li>"Best" means best for the <strong>training</strong> budget. A model that serves millions of users is often made smaller and trained longer than this rule says, because each answer then costs less.</li>
+<li>They hold for one quality of data and one design, and for text that is seen only once <span class="src">[S1021]</span>.</li>
+<li>There is no full theory. The first authors said so themselves <span class="src">[S1020]</span>.</li>
+</ul>
+<p><strong>Sudden abilities?</strong> Some tasks seem impossible for small models and easy for large ones. One group argues that many such jumps come from the measure. Suppose the chance for each single step to be right rises slowly. A task that counts as solved only when 10 steps are all right has the score <em>p</em>¹⁰, and this stays near 0 and then climbs steeply. With a smooth measure, the jump often disappears <span class="src">[S1023]</span>. This does not prove that real jumps never occur. It tells you to plot a smooth measure before you announce one.</p></div><div class="page" hidden><h3>Mixture of experts</h3>
+<p>In a transformer block, the feed-forward part holds most of the weights. A mixture of experts replaces it with <em>n</em> such parts and a router:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Mixture of experts layer</b><p><strong>y = Σ_{i ∈ top k} wᵢ · Eᵢ(x)  with  p = softmax(W_r x)</strong></p>
+<ul>
+<li><em>Eᵢ</em>: expert number <em>i</em>; <em>n</em>: the number of experts; <em>k</em>: how many are used for each token</li>
+<li><strong>W_r</strong>: the weights of the router; <strong>p</strong>: its probabilities; <em>wᵢ</em>: the weight of the chosen expert, made from <strong>p</strong></li>
+</ul></div>
+<p>Mixtral has 8 experts in each layer and uses 2 for each token. It stores <strong>47 billion</strong> parameters, of which <strong>13 billion</strong> are active. Its makers report results equal to or better than a dense model with 70 billion on most tests <span class="src">[S1025]</span>. Arithmetic falls with the active parameters. <strong>Memory does not</strong>: all 47 billion must be stored, close to the processor.</p>
+<p><strong>The problem of the idle experts.</strong> The choice is a step function, so no gradient says "expert 5 would have been better". Early in training one expert is slightly better, gets more tokens, learns more and gets even more. Others never start.</p>
+<figure class="figure"><img src="/preview/dl/m10/topic-3-experts.svg" alt="Bar chart of the share of examples for 8 experts in a small experiment. Without a balance loss, four experts take 25, 24, 38 and 12 percent, and four take none; the error is 0.100. With a balance loss of weight 0.01, six experts work, with 13, 24, 13, 13, 24 and 12 percent; the error is 0.073." loading="lazy"><figcaption>What to notice: the balance loss woke two more experts, but not all of them. This is one random start. In other runs the balance loss changed nothing.</figcaption></figure>
+<p>The usual remedy is an additional loss <span class="src">[S1024]</span>:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Balance loss</b><p><strong>L_aux = λ · n · Σᵢ fᵢ · Pᵢ</strong></p>
+<ul>
+<li><em>fᵢ</em>: the share of the tokens that were sent to expert <em>i</em> (treated as a constant)</li>
+<li><em>Pᵢ</em>: the average probability that the router gave to expert <em>i</em></li>
+<li><em>n</em>: the number of experts; <em>λ</em>: the weight, 0.01 in the paper</li>
+</ul></div>
+<p>The gradient flows through <em>Pᵢ</em>. An expert with a large share <em>fᵢ</em> gets a large push downwards. If all shares are 1/<em>n</em>, the sum is 1/<em>n</em>, and the loss is <em>λ</em>.</p>
+<p><strong>Capacity.</strong> On real hardware each expert gets a fixed number of places in the batch: capacity = tokens / experts × capacity factor. Tokens beyond this are <strong>dropped</strong>: they skip the layer through the residual connection. A small factor saves time and drops more. The authors of the Switch Transformer used factors from 1.0 to 2.0 and report that typically less than 1% of the tokens were dropped. With one expert per token, their model reached a given quality up to <strong>7 times</strong> faster than a dense model with equal arithmetic for each token <span class="src">[S1024]</span>.</p>
+<p><strong>What do experts learn?</strong> The name suggests fields of knowledge. In Mixtral, no clear pattern by topic was found. The routing followed the form of the text more than its subject <span class="src">[S1025]</span>.</p>
+<p><strong>Trade-offs and open questions.</strong> Routing needs messages between devices. With a capacity limit, a token may be dropped because of the other tokens in the batch, so one user's answer can depend on the requests of others. For the number, size and choice of experts there is no settled theory. And when you read "a model with one trillion parameters", ask: total or active?</p></div><div class="page" hidden><h3>State space models</h3>
+<p><strong>The cost of attention.</strong> With <em>n</em> tokens, attention compares <em>n</em>² pairs. When a text is generated, all earlier keys and values must be kept. An ordinary recurrent network keeps a state of fixed size, but its training goes step by step and its gradients fade (Module 6, Topic 2). A state space model tries to have both advantages: a fixed state and training in parallel.</p>
+<p><strong>From a differential equation to a layer.</strong> Start with a system that changes smoothly in time <span class="src">[S1026]</span>:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Continuous state space model</b><p><strong>h′(t) = A h(t) + B x(t),  y(t) = C h(t)</strong></p>
+<ul>
+<li><strong>h</strong>(<em>t</em>): the state; <strong>h′</strong>(<em>t</em>): how fast it changes; <em>x</em>(<em>t</em>): the input; <em>y</em>(<em>t</em>): the output</li>
+<li><strong>A</strong>: how the state changes by itself; <strong>B</strong>: how the input enters; <strong>C</strong>: how the output is read</li>
+</ul></div>
+<p>Assume that the input stays constant during a step of length <em>Δ</em>. Take one entry of the state with <strong>A</strong> = <em>a</em> &lt; 0. The exact solution after one step is:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>One step with a constant input</b><p><strong>hₜ = ā hₜ₋₁ + b̄ xₜ  with  ā = e^(aΔ)  and  b̄ = (ā − 1)/a · b</strong></p>
+<ul>
+<li><em>a</em>: a negative number, so the memory fades; <em>Δ</em>: the step length</li>
+<li><em>ā</em>: the share of the old state that is kept, between 0 and 1; <em>b̄</em>: how strongly the input enters</li>
+</ul></div>
+<p>Read <em>Δ</em> as attention to the present. If <em>Δ</em> is large, <em>ā</em> is near 0: forget the past, take the new input. If <em>Δ</em> is near 0, <em>ā</em> is near 1 and <em>b̄</em> near 0: keep the memory and ignore the input. This is a gate, as in a GRU.</p>
+<p><strong>Why it can be trained in parallel.</strong> Insert the recurrence into itself: <em>yₜ</em> = Σⱼ <em>c āʲ b̄ x</em>ₜ₋ⱼ. This is a <strong>convolution</strong> with the kernel <em>Kⱼ</em> = <em>c āʲ b̄</em>, which is as long as the text. With the fast Fourier transform, it takes about <em>n</em> log <em>n</em> operations. So the same layer has two forms: a convolution for training, a recurrence for generating.</p>
+<p>And the gradient? The influence of an input <em>j</em> steps back is <em>āʲ</em>. With <em>ā</em> = 0.9 only 0.00003 is left after 100 steps, but with <em>ā</em> = 0.999 it is 0.90. So the values of <strong>A</strong> and <em>Δ</em> decide how far the layer can look.</p>
+<p><strong>Making it selective.</strong> With fixed <em>Δ</em>, <strong>B</strong> and <strong>C</strong>, the layer treats every token in the same way. It cannot decide "this word matters, keep it". <strong>Mamba</strong> calculates <em>Δ</em>, <strong>B</strong> and <strong>C</strong> from each input <span class="src">[S1026]</span>. Then the kernel changes at every step, and the convolution trick is lost. But the recurrence is still linear in <strong>h</strong>, and two steps can be combined into one:</p>
+<p>(<em>ā₂</em>, <em>u₂</em>) after (<em>ā₁</em>, <em>u₁</em>) = (<em>ā₂ā₁</em>, <em>ā₂u₁</em> + <em>u₂</em>), where <em>u</em> = <em>b̄x</em></p>
+<p>This combination is <strong>associative</strong>: the brackets may be moved. So the steps can be combined in pairs, then in pairs of pairs, in about log₂ <em>n</em> rounds. A GRU does not allow this, because its state passes through a tanh at each step.</p>
+<figure class="figure"><img src="/preview/dl/m10/topic-3-memory.svg" alt="Line graph over 40 positions. The target is the last marked value and jumps at five marks. The selective memory follows it closely, with an error of 0.006. The fixed memory jumps at the marks but then drifts away from the value, with an error of 0.135." loading="lazy"><figcaption>What to notice: after position 25 no new mark comes. The selective model holds the value. The fixed model must forget at a fixed rate, because it cannot know when to keep and when to replace.</figcaption></figure>
+<p><strong>What was shown.</strong> The authors report that Mamba models with up to about 3 billion parameters match or beat transformers of the same size, and even transformers of twice the size, with about 5 times faster generation. They also say plainly what was not shown: whether this holds at 7 billion parameters and beyond <span class="src">[S1026]</span>. The paper is a preprint by the inventors, so independent tests count more.</p>
+<p><strong>What a fixed state cannot do.</strong> A state with <em>d</em> numbers cannot hold an exact copy of an arbitrarily long text. Attention can look up any earlier word. For tasks such as "repeat the telephone number from page 3", this matters.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Attention</th>
+<th>Fixed state space model</th>
+<th>Selective</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Training cost for <em>n</em> tokens</td>
+<td><em>n</em>²</td>
+<td><em>n</em> log <em>n</em></td>
+<td><em>n</em></td>
+</tr>
+<tr>
+<td>Memory while generating</td>
+<td>grows with <em>n</em></td>
+<td>fixed</td>
+<td>fixed</td>
+</tr>
+<tr>
+<td>Can choose what to keep</td>
+<td>yes, later</td>
+<td>no</td>
+<td>yes, at once</td>
+</tr>
+<tr>
+<td>Can look up exact old details</td>
+<td>yes</td>
+<td>no</td>
+<td>only what was kept</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Open problems.</strong> Is there a design with the memory of attention and the cost of a recurrence? Do designs differ in their scaling exponents, or only in the constants? A better constant is a fixed saving. A better exponent would win everything in the end.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: what does ten times more data bring?</b><p>With <em>L</em> ∝ <em>D</em>^(−0.095), ten times more data multiplies the loss by 10^(−0.095) = <strong>0.80</strong>. A loss of 3.0 becomes 2.41. Another ten times gives 1.94. Each equal gain costs ten times more than the one before.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: plan a training run</b><p>The budget is <em>C</em> = 10²² operations, with 20 tokens per parameter. Then <em>C</em> = 6 · <em>N</em> · 20<em>N</em> = 120<em>N</em>², and <em>N</em> = √(10²²/120) = √(8.33 × 10¹⁹) = <strong>9.1 billion</strong> parameters. The data are 20<em>N</em> = <strong>183 billion</strong> tokens. Check: 6 × 9.13 × 10⁹ × 1.826 × 10¹¹ = 1.0 × 10²².</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. By hand: one state over three steps</b><p>Let <em>a</em> = −0.5, <em>b</em> = 1, <em>Δ</em> = 1 and the input (1, 0, 0). Then <em>ā</em> = e^(−0.5) = <strong>0.607</strong> and <em>b̄</em> = (0.607 − 1)/(−0.5) = <strong>0.787</strong>. The states are 0.787, then 0.607 × 0.787 = <strong>0.477</strong>, then <strong>0.290</strong>. The input echoes and fades. With <em>Δ</em> = 4, <em>ā</em> = 0.135: the echo is almost gone after one step.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: dense or mixture?</b><p>A company can serve a model with at most 13 billion active parameters, for reasons of speed. It has machines with 100 GB of fast memory. A mixture with 47 billion stored parameters needs 47 GB with 8 bits each, so it fits. If the machines had 24 GB, the mixture would need two of them, and messages between them. Then a dense model with 13 billion might be faster, although it knows less. The bottleneck decides: arithmetic, or memory.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: small runs before the large one</b><p>A team plans a run that costs 5 million euros. It first trains about ten models that cost between 0.1% and 1% of this, with the same data and a tuned schedule for each. It fits a curve, and predicts the loss of the large run <strong>with an interval</strong>. If the large run falls far outside, something is broken, and it is stopped early.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: many languages in one system</b><p>A translation service with 100 languages can use a mixture of experts. Every sentence uses a part of the weights, so the cost for each sentence stays the same while the store of knowledge grows. Rare languages need a separate check of their quality.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine and biology: very long sequences</b><p>A piece of DNA can have a million letters. Attention over all pairs would need 10¹² comparisons. Mamba was trained on the human genome with a context of up to <strong>1 million</strong> letters, and its predictions still improved with longer context <span class="src">[S1026]</span>. Good prediction of letters is not yet a medical finding. That needs its own test.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 on a processor. All data are made up by the code. The complete grids in the graphs took about three minutes. Here we run smaller versions.</p></div><div class="page" hidden><h3>Measuring a scaling curve</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+V = 32; torch.manual_seed(7)
+emb, w1, w2 = torch.randn(V, 16), torch.randn(48, 256) / 48 ** 0.5 * 2, torch.randn(256, V) / 256 ** 0.5 * 3
+freq = 1 / (1 + torch.arange(V).float())                                  # some words are frequent
+teacher = lambda c: (torch.tanh(emb[c].flatten(1) @ w1) @ w2).log_softmax(1)
+words = lambda n, g: torch.multinomial(freq, 3 * n, replacement=True, generator=g).view(n, 3)
+ct = words(20000, torch.Generator().manual_seed(99)); lt = teacher(ct)
+floor = -(lt.exp() * lt).sum(1).mean().item()
+
+def student(w, D, lr=6e-3, bs=64):
+    &quot;&quot;&quot;One pass over D examples with a schedule that fits D. Returns parameters and exact test loss.&quot;&quot;&quot;
+    torch.manual_seed(0); g = torch.Generator().manual_seed(1); d = max(2, w // 4); S = D // bs
+    m = nn.Sequential(nn.Embedding(V, d), nn.Flatten(), nn.Linear(3 * d, w), nn.ReLU(), nn.Linear(w, V))
+    opt = torch.optim.AdamW(m.parameters(), lr, weight_decay=0)
+    c = words(D, g); y = torch.multinomial(teacher(c).exp(), 1, generator=g)[:, 0]
+    sch = torch.optim.lr_scheduler.LambdaLR(opt, lambda i: min(1, (i + 1) / (.05 * S + 1)) * (.05 + .475 * (1 + math.cos(math.pi * i / S))))
+    for i in range(S):
+        loss = F.cross_entropy(m(c[i * bs:i * bs + bs]), y[i * bs:i * bs + bs])
+        opt.zero_grad(); loss.backward(); opt.step(); sch.step()
+    with torch.no_grad(): return sum(p.numel() for p in m.parameters()), -(lt.exp() * m(ct).log_softmax(1)).sum(1).mean().item()
+
+print(f&quot;floor {floor:.3f}, pure guessing {math.log(V):.3f}&quot;)
+runs = [student(w, 2 ** 16) for w in (4, 8, 16, 32, 64, 128, 256)]
+for n, l in runs: print(f&quot;{n:6} parameters: loss {l:.3f}, above the floor {l - floor:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>floor 1.871, pure guessing 3.466
+   252 parameters: loss 2.935, above the floor 1.063
+   408 parameters: loss 2.773, above the floor 0.902
+   880 parameters: loss 2.602, above the floor 0.730
+  2112 parameters: loss 2.355, above the floor 0.484
+  5728 parameters: loss 2.165, above the floor 0.293
+ 17568 parameters: loss 2.097, above the floor 0.225
+ 59680 parameters: loss 2.082, above the floor 0.210</pre></div><div class="page" hidden><h3>Fitting and continuing the curve</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>N, L = np.array(runs).T; small = slice(0, 4)                              # pretend we have only the 4 smallest models
+def power(x, y): s, c = np.polyfit(np.log(x), np.log(y), 1); return s, c
+s1, c1 = power(N[small], L[small]); s2, c2 = power(N[small], L[small] - floor)
+print(f&quot;slope of the loss {s1:.3f}, slope above the floor {s2:.3f}&quot;)
+for i in (4, 5, 6):
+    print(f&quot;{int(N[i]):6} parameters: measured {L[i]:.3f}, predicted without floor {np.exp(c1) * N[i] ** s1:.3f}, with floor {floor + np.exp(c2) * N[i] ** s2:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>slope of the loss -0.101, slope above the floor -0.363
+  5728 parameters: measured 2.165, predicted without floor 2.136, with floor 2.220
+ 17568 parameters: measured 2.097, predicted without floor 1.907, with floor 2.103
+ 59680 parameters: measured 2.082, predicted without floor 1.685, with floor 2.020</pre>
+<p>For the largest model, both predictions are too optimistic. The curve without a floor goes to 1.685, below the floor of 1.871, which is impossible. The curve with the floor is much closer, but also too low, because the data have become the bottleneck. A fit cannot warn you of a limit that the small runs did not feel.</p></div><div class="page" hidden><h3>The same measurement with a poor schedule</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for lr in (6e-4, 6e-3, 6e-2):
+    a, b = student(16, 2 ** 16, lr)[1] - floor, student(256, 2 ** 16, lr)[1] - floor
+    print(f&quot;rate {lr}: 880 parameters {a:.3f}, 59,680 parameters {b:.3f}, apparent exponent {math.log(a / b) / math.log(59680 / 880):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rate 0.0006: 880 parameters 1.229, 59,680 parameters 0.307, apparent exponent 0.33
+rate 0.006: 880 parameters 0.730, 59,680 parameters 0.210, apparent exponent 0.30
+rate 0.06: 880 parameters 0.540, 59,680 parameters 1.222, apparent exponent -0.19</pre>
+<p>The learning rate changes the exponent. If all points use one untuned rate, the "law" describes the rate.</p></div><div class="page" hidden><h3>Splitting a budget with the published formula</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>E, A, a, B, b = 1.69, 406.4, 0.34, 410.7, 0.28                            # fitted values from S1021
+loss = lambda n, d: E + A / n ** a + B / d ** b
+C = 5.76e23; n = np.logspace(9, 12, 10001); l = loss(n, C / 6 / n); i = l.argmin()
+print(f&quot;best by the formula: {n[i] / 1e9:.0f} billion parameters, {C / 6 / n[i] / 1e12:.1f} trillion tokens, loss {l[i]:.3f}&quot;)
+print(f&quot;70 billion and 1.4 trillion: {loss(70e9, 1.4e12):.3f};  280 billion and 0.3 trillion: {loss(280e9, 3e11):.3f}&quot;)
+print(f&quot;growth of the best size: C^{b / (a + b):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>best by the formula: 32 billion parameters, 3.0 trillion tokens, loss 1.931
+70 billion and 1.4 trillion: 1.937;  280 billion and 0.3 trillion: 1.993
+growth of the best size: C^0.45</pre>
+<p>This is our calculation, not a result of the paper. The formula prefers a smaller model than the one that its authors trained, but the difference in loss is only 0.006. A flat valley makes the best size hard to measure and cheap to miss.</p></div><div class="page" hidden><h3>A mixture of experts</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class MoE(nn.Module):
+    def __init__(self, d=16, hidden=16, out=4, n=8, k=1):
+        super().__init__(); self.n, self.k, self.out = n, k, out
+        self.router = nn.Linear(d, n, bias=False)
+        self.experts = nn.ModuleList(nn.Sequential(nn.Linear(d, hidden), nn.ReLU(), nn.Linear(hidden, out)) for _ in range(n))
+    def forward(self, x):
+        p = self.router(x).softmax(1); v, i = p.topk(self.k, dim=1)
+        w = v if self.k == 1 else v / v.sum(1, keepdim=True)
+        y = x.new_zeros(len(x), self.out)
+        for j, f in enumerate(self.experts):
+            row, place = (i == j).nonzero(as_tuple=True)                   # who was sent to expert j?
+            if len(row): y.index_add_(0, row, w[row, place, None] * f(x[row]))
+        self.load = F.one_hot(i, self.n).sum((0, 1)) / i.numel()
+        self.aux = self.n * (self.load * p.mean(0)).sum()                  # balance loss
+        return y
+
+g = torch.Generator().manual_seed(0)                                       # 8 groups, each with its own rule
+centre = torch.randn(8, 16, generator=g) * 2; rule = torch.randn(8, 16, 4, generator=g) / 2
+def groups(n, g):
+    c = torch.randint(0, 8, (n,), generator=g); x = centre[c] + torch.randn(n, 16, generator=g)
+    return x, torch.tanh(torch.einsum(&quot;ni,nij-&gt;nj&quot;, x - centre[c], rule[c]))
+xt, yt = groups(4000, torch.Generator().manual_seed(9))
+
+def fit(make, balance=0.0, steps=1500, seed=2):
+    torch.manual_seed(seed); m = make(); g = torch.Generator().manual_seed(1); opt = torch.optim.AdamW(m.parameters(), 3e-3)
+    for _ in range(steps):
+        x, y = groups(256, g); loss = F.mse_loss(m(x), y)
+        if balance: loss = loss + balance * m.aux
+        opt.zero_grad(); loss.backward(); opt.step()
+    with torch.no_grad(): return m, F.mse_loss(m(xt), yt).item()
+dense = lambda h: nn.Sequential(nn.Linear(16, h), nn.ReLU(), nn.Linear(h, 4))
+size = lambda m: sum(p.numel() for p in m.parameters())
+for name, make, bal in ((&quot;dense, small&quot;, lambda: dense(16), 0), (&quot;dense, large&quot;, lambda: dense(128), 0),
+                        (&quot;8 experts, use 1&quot;, MoE, 0), (&quot;8 experts, use 1, balance&quot;, MoE, 0.01), (&quot;8 experts, use 2, balance&quot;, lambda: MoE(k=2), 0.01)):
+    m, e = fit(make, bal); active = size(m) if not hasattr(m, &quot;k&quot;) else size(m.router) + m.k * size(m.experts[0])
+    print(f&quot;{name:26} stored {size(m):4}, active {active:4}, error {e:.3f}&quot;, &quot;&quot; if not hasattr(m, &quot;k&quot;) else [round(v, 2) for v in m.load.tolist()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>dense, small               stored  340, active  340, error 0.312 
+dense, large               stored 2692, active 2692, error 0.122 
+8 experts, use 1           stored 2848, active  468, error 0.100 [0.25, 0.24, 0.0, 0.0, 0.0, 0.0, 0.38, 0.12]
+8 experts, use 1, balance  stored 2848, active  468, error 0.073 [0.13, 0.24, 0.13, 0.13, 0.01, 0.0, 0.24, 0.12]
+8 experts, use 2, balance  stored 2848, active  808, error 0.069 [0.16, 0.12, 0.15, 0.13, 0.1, 0.14, 0.14, 0.07]</pre>
+<p>The mixture stores as much as the large dense network and calculates about as much as the small one. Here it beats both, because the made-up data really consist of 8 groups. Real data give no such guarantee.</p>
+<p><strong>The settings that matter</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Values in practice</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n</code></td>
+<td>Number of experts</td>
+<td>8 in Mixtral <span class="src">[S1025]</span></td>
+<td>More knowledge stored, more memory, harder to balance</td>
+</tr>
+<tr>
+<td><code>k</code></td>
+<td>Experts for each token</td>
+<td>1 in Switch, 2 in Mixtral</td>
+<td>Arithmetic grows with <em>k</em></td>
+</tr>
+<tr>
+<td><code>balance</code></td>
+<td>Weight of the balance loss</td>
+<td>0.01 in Switch <span class="src">[S1024]</span></td>
+<td>Too small: idle experts. Too large: the router ignores the content</td>
+</tr>
+<tr>
+<td>capacity factor</td>
+<td>Spare places for each expert</td>
+<td>1.0 to 2.0 in Switch</td>
+<td>Small: more dropped tokens. Large: wasted time</td>
+</tr>
+<tr>
+<td><code>torch.topk(k, dim)</code></td>
+<td>Chooses the <em>k</em> largest</td>
+<td><code>dim</code>: last axis <span class="src">[S1027]</span></td>
+<td>A wrong axis chooses tokens in place of experts</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>A state space layer in three forms</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def discretise(a, b, delta):
+    keep = torch.exp(a * delta); return keep, (keep - 1) / a * b
+a, b, c = torch.tensor(-0.5), torch.tensor(1.0), torch.tensor(1.0)
+for delta in (1.0, 4.0, 0.1):
+    k, e = discretise(a, b, delta); print(f&quot;step {delta}: keep {k:.3f}, take in {e:.3f}&quot;)
+
+keep, enter = discretise(a, b, 1.0); torch.manual_seed(0); x = torch.randn(1000)
+h, y1 = 0.0, []
+for v in x: h = keep * h + enter * v; y1.append(c * h)                      # 1. recurrence
+kernel = c * keep ** torch.arange(1000) * enter                             # 2. convolution
+y2 = torch.fft.irfft(torch.fft.rfft(kernel, 2000) * torch.fft.rfft(x, 2000), 2000)[:1000]
+def scan(k, u):                                                             # 3. combine steps in pairs
+    n, s = len(k), 1; rounds = 0
+    while s &lt; n:
+        k, u = torch.cat([k[:s], k[s:] * k[:-s]]), torch.cat([u[:s], k[s:] * u[:-s] + u[s:]]); s *= 2; rounds += 1
+    return u, rounds
+y3, rounds = scan(keep.expand(1000), enter * x)
+print(&quot;largest difference:&quot;, f&quot;{max((torch.stack(y1) - y2).abs().max(), (torch.stack(y1) - y3).abs().max()).item():.0e}&quot;, &quot;| rounds of the scan:&quot;, rounds)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>step 1.0: keep 0.607, take in 0.787
+step 4.0: keep 0.135, take in 1.729
+step 0.1: keep 0.951, take in 0.098
+largest difference: 1e-06 | rounds of the scan: 10</pre>
+<p>All three give the same output, apart from rounding. The recurrence needs 1,000 steps in a row, the scan only 10 rounds. The scan also works when <code>keep</code> differs at every step, and the convolution does not. This simple scan does about <em>n</em> log <em>n</em> operations in total. More careful versions need only about <em>n</em>.</p></div><div class="page" hidden><h3>Fixed against selective memory</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Memory(nn.Module):
+    def __init__(self, selective, d=16):
+        super().__init__(); self.selective = selective
+        self.inp = nn.Sequential(nn.Linear(2, 32), nn.ReLU(), nn.Linear(32, d)); self.out = nn.Sequential(nn.Linear(d, 32), nn.ReLU(), nn.Linear(32, 1))
+        self.rate = nn.Parameter(torch.linspace(-3, 1, d)); self.step = nn.Linear(2, d)
+    def forward(self, x):
+        u, h = self.inp(x), 0
+        delta = F.softplus(self.step(x if self.selective else torch.zeros_like(x)))
+        keep = torch.exp(-self.rate.exp() * delta)
+        for t in range(x.shape[1]): h = keep[:, t] * h + (1 - keep[:, t]) * u[:, t]
+        return self.out(h)[:, 0]
+
+def marked(n, T, g):                                                         # answer: the last marked value
+    v = torch.randn(n, T, generator=g); k = torch.rand(n, T, generator=g) &lt; 0.2; k[:, 0] = True
+    last = torch.where(k, torch.arange(T), 0).max(1).values
+    return torch.stack([v, k.float()], 2), v[torch.arange(n), last]
+
+for selective in (False, True):
+    torch.manual_seed(0); m = Memory(selective); opt = torch.optim.AdamW(m.parameters(), 5e-3); g = torch.Generator().manual_seed(0)
+    for _ in range(1000):
+        x, y = marked(64, 24, g); loss = F.mse_loss(m(x), y)
+        opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step()
+    with torch.no_grad(): r = [F.mse_loss(m(q), z).item() for T in (24, 200) for q, z in [marked(1000, T, torch.Generator().manual_seed(5))]]
+    print(f&quot;{&#x27;selective&#x27; if selective else &#x27;fixed&#x27;:10} error at length 24: {r[0]:.3f}, at length 200: {r[1]:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>fixed      error at length 24: 0.195, at length 200: 0.148
+selective  error at length 24: 0.015, at length 200: 0.016</pre>
+<p>Both have the same layers. Only the selective one lets the mark control the step length. A model that always answers 0 has an error of about 1.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.randn(4, 8).softmax(1).topk(9, dim=1)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: selected index k out of range</pre>
+<p>You cannot choose 9 of 8 experts. Check <em>k</em> ≤ <em>n</em>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>k, e = discretise(torch.tensor(0.5), b, 1.0); h = 0.0
+for _ in range(200): h = k * h + e * 1.0
+print(&quot;state after 200 steps with a positive a:&quot;, h.item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>state after 200 steps with a positive a: inf</pre>
+<p>A positive <em>a</em> makes the state grow without limit. Store the rate as <em>a</em> = −exp(<em>r</em>), so that it can never become positive, as in the class above.</p>
+<p>Other errors:</p>
+<ul>
+<li>The router gets no gradient from the task. With <em>k</em> = 1 and weights divided by their sum, each weight is exactly 1. Multiply by the probability itself.</li>
+<li>The convolution gives wrong values at the start: the Fourier transform treats the sequence as a circle. Fill up with zeros to twice the length, as above.</li>
+</ul></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> A smooth skill and a sudden score.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for p in (0.5, 0.7, 0.8, 0.9, 0.95, 0.99): print(f&quot;one step right {p:.2f}   ten steps right {p ** 10:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>one step right 0.50   ten steps right 0.001
+one step right 0.70   ten steps right 0.028
+one step right 0.80   ten steps right 0.107
+one step right 0.90   ten steps right 0.349
+one step right 0.95   ten steps right 0.599
+one step right 0.99   ten steps right 0.904</pre>
+<p><strong>Practice 2.</strong> How many tokens are dropped if the router spreads them at random?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+for factor in (1.0, 1.25, 2.0):
+    lost = []
+    for _ in range(200):
+        load = torch.bincount(torch.randint(0, 8, (256,)), minlength=8); lost.append((load - int(256 / 8 * factor)).clamp(min=0).sum().item() / 256)
+    print(f&quot;capacity factor {factor}: {np.mean(lost):.2%} dropped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>capacity factor 1.0: 6.46% dropped
+capacity factor 1.25: 0.49% dropped
+capacity factor 2.0: 0.00% dropped</pre>
+<p><strong>Practice 3.</strong> How far can a layer look back? The steps until 1% of the influence is left.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for keep in (0.9, 0.99, 0.999): print(keep, math.ceil(math.log(0.01) / math.log(keep)), &quot;steps&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.9 44 steps
+0.99 459 steps
+0.999 4603 steps</pre>
+<p><strong>Practice 4.</strong> Compare what must be stored while generating: attention against a fixed state.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def cache(n, layers=32, width=4096): return n * layers * 2 * width * 2 / 1e9        # keys and values, 2 bytes each
+state = 32 * (2 * 4096) * 16 * 2 / 1e9                                              # 32 layers, 8,192 channels, 16 numbers each
+for n in (1_000, 100_000): print(f&quot;{n:7,} tokens: attention {cache(n):6.2f} GB, fixed state {state:.3f} GB&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>  1,000 tokens: attention   0.52 GB, fixed state 0.008 GB
+100,000 tokens: attention  52.43 GB, fixed state 0.008 GB</pre>
+<p><strong>Practice 5.</strong> Matrix states use the matrix exponential. Check that two small steps equal one large one.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>A2 = torch.tensor([[-0.1, 1.0], [-1.0, -0.1]])                                      # fades and rotates
+half = torch.linalg.matrix_exp(A2 * 0.5); print(torch.allclose(half @ half, torch.linalg.matrix_exp(A2), atol=1e-6))
+print(&quot;sizes of the eigenvalues:&quot;, [round(v, 3) for v in torch.linalg.eigvals(torch.linalg.matrix_exp(A2)).abs().tolist()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True
+sizes of the eigenvalues: [0.905, 0.905]</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Continuing a line far beyond the data</b><p>A straight line over two orders of magnitude does not promise a third. Give an interval, and name the limits that small runs cannot feel: data, floor, hardware.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Fitting untuned runs</b><p>If the learning rate or the schedule is wrong for some sizes, the exponent is wrong too. Tune at several sizes.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Comparing total parameters</b><p>For speed compare active parameters, for memory compare stored ones. One number is never enough for a mixture.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Taking the 20 tokens rule as a law of nature</b><p>It is the result of one study for one kind of text, one design and the training budget alone. If the model will be used a lot, longer training of a smaller model can be cheaper overall.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Scaling laws</b><p>Loss falls as a power of parameters, data and compute, with small exponents. They are fitted, not derived.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The split of a budget</b><p>At the best point, neither model nor data is the only bottleneck. For language models, one large study found that both should grow equally.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Tuning decides exponents</b><p>The first and the second study differed largely because of learning rate schedules.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Mixture of experts</b><p>Many parameters stored, few used. Watch the load of the experts, the dropped tokens and the memory.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>State space models</b><p>A linear recurrence with a fixed state. It can be calculated as a convolution or as a scan. Selection lets the input decide what is kept.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>A loss follows L ∝ N^(−0.076). By what factor must N grow to lower the loss by 20%?</em> (3 marks)</li>
+</ol></summary><p> We need <em>f</em>^(−0.076) = 0.8, so <em>f</em> = 0.8^(−1/0.076) = e^(0.2231/0.076) = e^2.936 = 18.8. About 19 times.</p>
+<ol start="2">
+<li><em>What are the total and active parameters of a layer with 16 experts of 1 million parameters each, of which 2 are used? Which number decides the memory?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Total: 16 million, plus the router. Active: 2 million, plus the router. The total decides the memory, because any expert may be needed. The active number decides the arithmetic.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Why does a router without a balance loss often leave experts idle?</em> (3 marks)</li>
+</ol></summary><p> An expert that is chosen more often is trained more and becomes better, so it is chosen even more. An expert that is never chosen gets no gradient. The choice itself is a step without a useful gradient.</p>
+<ol start="4">
+<li><em>Compute ā and b̄ for a = −1, b = 1, Δ = 0.5.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> <em>ā</em> = e^(−0.5) = 0.607. <em>b̄</em> = (0.607 − 1)/(−1) = 0.393.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Let L = E + A/N^α + B/D^β with the budget C = 6ND. Derive the condition for the best N and its growth with C. Then explain why two studies could reach different advice, and what this means for your own fits.</em> (10 marks)</li>
+</ol></summary><p> Write <em>D</em> = <em>C</em>/(6<em>N</em>). Then <em>L</em> = <em>E</em> + <em>A N</em>^(−<em>α</em>) + <em>B</em> (6<em>N</em>/<em>C</em>)^<em>β</em>. The slope with respect to log <em>N</em> is −<em>α A N</em>^(−<em>α</em>) + <em>β B D</em>^(−<em>β</em>). Setting it to 0 gives <em>α A</em>/<em>N</em>^<em>α</em> = <em>β B</em>/<em>D</em>^<em>β</em>. So <em>N</em>^<em>α</em> ∝ <em>D</em>^<em>β</em> ∝ (<em>C</em>/<em>N</em>)^<em>β</em>, which gives <em>N</em>^(<em>α</em>+<em>β</em>) ∝ <em>C</em>^<em>β</em> and <em>N</em> ∝ <em>C</em>^(<em>β</em>/(<em>α</em>+<em>β</em>)). If <em>α</em> = <em>β</em>, both grow as <em>C</em>^0.5. The first study found <em>C</em>^0.73. Its runs shared one schedule, so runs with less data were stopped too early in their schedule and looked worse. This biased the advice towards larger models and little data. Also, most of its models were small. For your own fits: tune at each size, match the schedule to the length, estimate the floor, give intervals, and test the prediction with one run outside the range of the fit.</p>
+<ol start="6">
+<li><em>A team must process sensor records with 200,000 steps. Compare attention, a fixed state space model and a selective one. Choose one, and describe two experiments that could prove your choice wrong.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Attention over all pairs needs 4 × 10¹⁰ comparisons for each head and layer, and its memory during use grows with the length. It can look up any old detail. A fixed state space model costs about <em>n</em> log <em>n</em>, runs with a fixed state, and suits smooth signals whose useful time scale is known. It cannot react to rare events. A selective model costs about <em>n</em> and can keep a rare event and ignore noise. It is a good first choice if important events are rare and irregular. For smooth signals such as sound, the fixed one may be better <span class="src">[S1026]</span>. Experiment 1: train all three with equal tuning on records cut to a length that attention can handle. If attention is clearly better there, the state loses details that matter. Experiment 2: test on records in which the important event lies 100, 10,000 and 150,000 steps back. If the accuracy falls with the distance, the memory fails. Also compare with a simple baseline on summary numbers.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What do the letters N and D stand for in L(N, D)?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Neurons and depth of a layer&quot;, &quot;Noise and drift of the input&quot;, &quot;Number of devices and days&quot;, &quot;Parameters and training tokens&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The loss is described by the size of the model and the amount of data.&quot;, &quot;w&quot;: [&quot;The law uses the total size of the model and the data.&quot;, &quot;These words belong to other topics.&quot;, &quot;Hardware and time do not appear in the law.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which part of a transformer block is usually replaced by a mixture of experts?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The tokeniser&quot;, &quot;The position information&quot;, &quot;The feed-forward part&quot;, &quot;The residual connection&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Most of the weights are there, so using only some of them saves the most.&quot;, &quot;w&quot;: [&quot;It stands before the model and has no layers.&quot;, &quot;This is small and needs no experts.&quot;, &quot;&quot;, &quot;It has no weights.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What happens to the state of a layer with \u0101 = 0 at each step?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It is replaced completely&quot;, &quot;It is copied to all other layers&quot;, &quot;It is kept without any change&quot;, &quot;It doubles with each new input&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Nothing of the old state is kept, so only the newest input counts.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;\u0101 has nothing to do with other layers.&quot;, &quot;This happens for \u0101 = 1.&quot;, &quot;This would need \u0101 = 2.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is a floor E part of the loss formula?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Each training run must end at some point&quot;, &quot;Even a perfect model cannot foresee every word&quot;, &quot;Every computer makes some rounding errors&quot;, &quot;The loss is always measured on a small test&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Language is uncertain by itself, and this part never goes away.&quot;, &quot;w&quot;: [&quot;This belongs to the terms for size and data.&quot;, &quot;&quot;, &quot;They are far too small to matter here.&quot;, &quot;The size of the test does not create the floor.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A mixture and a dense model have the same active parameters. Which one needs more memory?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It depends on the text&quot;, &quot;Both need the same&quot;, &quot;The dense model&quot;, &quot;The mixture&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;All experts must be ready, because the next token may need any of them.&quot;, &quot;w&quot;: [&quot;All experts are stored for any text.&quot;, &quot;The mixture also stores the experts that are not in use.&quot;, &quot;It stores only what it uses.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Chinchilla had 70 billion parameters and 1.4 trillion tokens. How many tokens per parameter is that?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;2&quot;, &quot;20&quot;, &quot;200&quot;, &quot;50&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;1,400 / 70 = 20.&quot;, &quot;w&quot;: [&quot;1.4 trillion is 1,400 billion.&quot;, &quot;&quot;, &quot;One zero too many.&quot;, &quot;This divides 70 by 1.4.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The loss falls by 20% for each tenfold growth of the data. What is left after a thousandfold growth?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;51% of the loss&quot;, &quot;80% of the loss&quot;, &quot;20% of the loss&quot;, &quot;40% of the loss&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;0.8\u00b3 = 0.512.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the result of one tenfold step.&quot;, &quot;The fall is far smaller than this.&quot;, &quot;Three times 20% cannot simply be subtracted.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;After a change of the router, one expert receives 90% of the tokens. Which sign appears in the hardware use?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The tokens are shared out again by the softmax&quot;, &quot;All devices finish early, since less work is done&quot;, &quot;Most devices wait for one that is overloaded&quot;, &quot;The memory for the unused experts is set free&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Each layer can finish only when its slowest expert has finished.&quot;, &quot;w&quot;: [&quot;The router itself made this choice.&quot;, &quot;The full expert becomes the bottleneck.&quot;, &quot;&quot;, &quot;They stay stored.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is a small \u0101 bad for long texts, and \u0101 near 1 bad for changing texts?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;One uses too much memory, the other uses too little&quot;, &quot;One makes the layer too wide, the other too narrow&quot;, &quot;One needs the future words, the other the past words&quot;, &quot;One forgets too soon, the other cannot let go&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;A selective layer solves this by choosing \u0101 at each step.&quot;, &quot;w&quot;: [&quot;The state has the same size in both cases.&quot;, &quot;\u0101 does not change the number of channels.&quot;, &quot;Both look only at the past.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A colleague reports a sudden new skill at 10 billion parameters, measured by exact answers with 8 parts. What do you ask for first?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A model with 20 billion parameters to confirm the jump&quot;, &quot;The number of experts that were active in the test&quot;, &quot;The share of right parts, plotted against the size&quot;, &quot;A new test in which all of the 8 parts are harder&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;With a smooth measure the jump may turn into a steady rise.&quot;, &quot;w&quot;: [&quot;This does not show whether the jump comes from the measure.&quot;, &quot;This does not concern the measure.&quot;, &quot;&quot;, &quot;The all-or-nothing problem would remain.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Two studies fit C^0.73 and C^0.5 for the best model size. For a budget 10,000 times larger, how far apart is their advice?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A factor of about 830 in model size&quot;, &quot;A factor of about 8 in model size&quot;, &quot;A factor of about 1.5 in model size&quot;, &quot;A factor of about 100 in model size&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;10,000^0.23 = 8.3. Small differences in exponents become large when continued.&quot;, &quot;w&quot;: [&quot;This is the growth under the first rule alone.&quot;, &quot;&quot;, &quot;This is only the ratio of the exponents.&quot;, &quot;This is the growth under the second rule alone.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Your best model size lies at the edge of the sizes that you tested. What should you do?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Test larger or smaller sizes until the loss rises on both sides&quot;, &quot;Lower the budget until the best size moves to the middle&quot;, &quot;Fit a straight line and report the size where it becomes zero&quot;, &quot;Report it, since the lowest measured loss is always the best size&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;A minimum is shown only when both neighbours are worse.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This answers another question.&quot;, &quot;A valley is not a line, and the loss never reaches zero.&quot;, &quot;The minimum may lie outside.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;When could a fixed state space model beat a selective one?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;For texts in which one rare word decides the whole answer&quot;, &quot;For sequences in which marks say when to start again&quot;, &quot;For smooth signals such as sound, with a steady time scale&quot;, &quot;For tasks that must copy an exact list from far back&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The authors of Mamba note that selection can hurt on continuous data.&quot;, &quot;w&quot;: [&quot;Here the choice of what to keep is needed.&quot;, &quot;This needs a step that depends on the input.&quot;, &quot;&quot;, &quot;Neither has room for this, and selection helps more.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The graph shows one random start. Which statement is justified?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The balance loss always leads to equal work for all experts&quot;, &quot;In this run the balance loss helped, but two experts stayed idle&quot;, &quot;Eight experts are too many for any task with eight groups&quot;, &quot;The balance loss makes the error worse, as fewer experts work&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;A single run shows what can happen, not what happens on average.&quot;, &quot;w&quot;: [&quot;Even here the shares are far from equal.&quot;, &quot;&quot;, &quot;One run cannot show this.&quot;, &quot;The error fell from 0.100 to 0.073.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In the left graph, why is the grey line nearly flat?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;With 1,024 parameters the model is the bottleneck&quot;, &quot;The floor of the made-up language has been reached&quot;, &quot;The learning rate was not tuned for these small runs&quot;, &quot;With 1,024 examples the data are the bottleneck&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;More parameters cannot help when there is too little to learn from.&quot;, &quot;w&quot;: [&quot;The grey line stands for examples, and parameters are on the axis.&quot;, &quot;The line lies more than 1 nat above the floor.&quot;, &quot;The best of three rates was used for each point.&quot;, &quot;&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S1020</b> Kaplan and others, "Scaling Laws for Neural Language Models", 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2001.08361">Open the source</a></li><li><b>S1021</b> Hoffmann and others, "Training Compute-Optimal Large Language Models" (Chinchilla), 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2203.15556">Open the source</a></li><li><b>S1022</b> Besiroglu, Erdil, Barnett and You, "Chinchilla Scaling: A replication attempt", 2024. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2404.10102">Open the source</a></li><li><b>S1023</b> Schaeffer, Miranda and Koyejo, "Are Emergent Abilities of Large Language Models a Mirage?", 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2304.15004">Open the source</a></li><li><b>S1024</b> Fedus, Zoph and Shazeer, "Switch Transformers", Journal of Machine Learning Research 23, 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2101.03961">Open the source</a></li><li><b>S1025</b> Jiang and others, "Mixtral of Experts", 2024. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2401.04088">Open the source</a></li><li><b>S1026</b> Gu and Dao, "Mamba: Linear-Time Sequence Modeling with Selective State Spaces", 2023, revised 2024. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2312.00752">Open the source</a></li><li><b>S1027</b> PyTorch 2.16, documentation text of torch.topk and torch.linalg.matrix_exp (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/torch.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

@@ -87,7 +87,7 @@ def topic(OUT, m, t, S, tpl):
 
 def end(OUT, m, S, tpl):
     M, s = m["n"], m["section"]; d = f"{SRC}/section-{s}/module-{M}/"; last = M % 2 == 0
-    doc = lambda f: [render(re.sub(r"^## ", "### ", p, flags=re.M), M) for p in re.split(r"^(?=## )", re.sub(r"^# .*\n", "", re.sub(r"^\s*---\s*$", "", open(f, encoding="utf8").read(), flags=re.M)), flags=re.M) if p.strip()]
+    doc = lambda f: [render(re.sub(r"^## ", "### ", p, flags=re.M), M) for p in re.split(r"^(?=## )", re.sub(r"^## Sources\s*\n.*", "", re.sub(r"^# .*\n", "", re.sub(r"^\s*---\s*$", "", open(f, encoding="utf8").read(), flags=re.M)), flags=re.S | re.M), flags=re.M) if p.strip()]
     pj = [re.sub(r"(<strong>Hint ladder.*?</strong>.*?<ol>)(.*?)(</ol>)", lambda x: x[1] + re.sub(r"<li>\s*(?:<p>)?<strong>(.*?)</strong>(.*?)</li>", r'<li class="wq"><details class="written"><summary>\1</summary><p>\2</details></li>', x[2], flags=re.S) + x[3], p, flags=re.S) for p in doc(d + "projects.md")]
     secs = [("projects", "Module projects", pj), ("mtest", "Module test", ['<div class="subtest" data-sub="mtest"></div>'])]; banks = dict(mtest=bank(d + "module-test.json", M)); subs = ["mtest"]
     tests = dict(mtest=dict(title=f"Module {M} test", wait="exam", mixed=1, counts=[20], intro="Theory and code together, from every lesson of this module."))
@@ -120,8 +120,11 @@ def build(OUT):
         for t in m["topics"]:
             n += 1; les.append([n, t["title"], f"dl-m{m['n']}-t{t['n']}", on])
             if on: topic(OUT, m, t, S, tpl)
-        n += 1; les.append([n, f"Module {m['n']}: projects and test", f"dl-m{m['n']}-end", on])
-        if on: end(OUT, m, S, tpl); print("dl module", m["n"], len(les), "pages")
+        # the closing page needs its projects and tests; without them it is listed as "Being written"
+        s = f"{SRC}/section-{m['section']}"; fin = on and all(os.path.exists(x) for x in [f"{d}/projects.md", f"{d}/module-test.json"] + ([f"{s}/papers.md", f"{s}/section-test.json"] if m["n"] % 2 == 0 else []))
+        n += 1; les.append([n, f"Module {m['n']}: projects and test", f"dl-m{m['n']}-end", fin])
+        if fin: end(OUT, m, S, tpl)
+        if on: print("dl module", m["n"], len(les), "pages")
         levels.append(dict(name=f"Level {m['n']} · {m['title']}", about=f"Section {m['section']}, {names[m['section']]}. " + ", ".join(t["title"] for t in m["topics"][:3]) + " and more.", lessons=les))
     return dict(name="Deep Learning", desc="10 modules and 54 lessons, from the first neuron to research papers: networks by hand, PyTorch, images, language, generative models and real products.", levels=levels)
 

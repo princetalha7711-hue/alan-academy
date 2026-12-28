@@ -96,3 +96,10 @@ All points marked MUST were fixed: rounding ties in the marking (all courses tha
 **Decide before the course is ever sold:** the solar panel (ELPV) and grape (WGISD) data of Module 5 may not be used commercially. Together with the gas sensor data of Module 4, three projects would need other data.
 
 **Still open:** project data files were not opened, only their pages; some papers were read as abstracts only. Next check: 28 June 2027.
+
+## Deep Learning, Modules 7 to 10 and placement test: reviewed, council has not voted, owner has not reviewed yet
+28 December 2026. Separate reviewers (agents, not people) checked all lessons, module tests, the Section 4 test and the placement test. Details: `review.md` in each module folder of `course/deep/`. Talha asked for them to go live on 28 December.
+
+**Not reviewed by a separate reviewer:** the three example projects of Module 9 (read once by the main agent; marking adds up to 100; the data facts were not checked again).
+**Not live yet:** Module 10 projects and test, the Section 5 test and papers.
+**Still open:** many papers were read as abstracts or summaries; no project data file was opened; the MOSES page (Module 8) gives a licence only for the code; one source of Module 9 (S966) has unconfirmed authors. Next check: 28 June 2027.
