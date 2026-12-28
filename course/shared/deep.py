@@ -100,6 +100,13 @@ def end(OUT, m, S, tpl):
     page(OUT, f"dl-m{M}-end", f"Module {M}: projects and test" + (f", section {s} test" if last else ""), secs, dict(subs=subs, packages=[], run=False, tests=tests,
          learn="About 1 to 3 weeks with practice. Three projects from different fields, then a test on the whole module" + (", research papers to read, and the test for the section." if last else ".")), banks, tpl)
 
+def placement(OUT, tpl, plan):
+    q = bank(f"{SRC}/placement-test.json", 1); assert len(q) == 80
+    secs = [("how", "How it works", ["<p>Do you know some deep learning already? This test finds the right place for you to start. It is <b>optional</b>: a beginner goes straight to the first lesson.</p><ul><li>There are four parts, one for each of Modules 1 to 4, with 20 questions each.</li><li>The pass mark is 80%. If you pass a part, you can skip that module and go on to the next part.</li><li>Stop at the first part that you do not pass. That module is your place to start. This is a starting point and never a failure.</li><li>You have one try for each part.</li><li>Modules you skip stay open to read. Modules 5 to 10 cannot be skipped, because you prove them with projects.</li></ul>"])]
+    secs += [(f"p{k}", f"Part {k}: Module {k}", [f'<div class="subtest" data-sub="p{k}"></div>']) for k in (1, 2, 3, 4)]
+    page(OUT, "dl-start", "Placement test (optional)", secs, dict(subs=["p1", "p2", "p3", "p4"], place=1, packages=[], run=False, learn="About 20 to 100 minutes. Find out which module is the right place for you to start.",
+         tests={f"p{k}": dict(title=f"Part {k}: {plan[k - 1]['title']}", wait="exam", mixed=1, place=k, counts=[20], intro=f"This part covers Module {k}.") for k in (1, 2, 3, 4)}), {f"p{k}": q[20 * k - 20:20 * k] for k in (1, 2, 3, 4)}, tpl)
+
 def build(OUT):
     """returns the course entry for courses.json. A lesson is shown as ready only when release.json lists its module and all its files exist"""
     plan = json.load(open(f"{SRC}/plan.json", encoding="utf8"))["modules"]; ready = json.load(open(f"{SRC}/release.json"))["modules"]; S = sources(); tpl = open("shared/page.html").read(); n = 0; levels = []
@@ -109,6 +116,7 @@ def build(OUT):
         if on:
             os.makedirs(f"{OUT}/dl/m{m['n']}", exist_ok=True)
             for f in glob.glob(f"{d}/images/*.svg"): shutil.copy(f, f"{OUT}/dl/m{m['n']}/")
+        if m["n"] == 1 and os.path.exists(f"{SRC}/placement-test.json"): placement(OUT, tpl, plan); les.append([0, "Placement test (optional)", "dl-start", True])
         for t in m["topics"]:
             n += 1; les.append([n, t["title"], f"dl-m{m['n']}-t{t['n']}", on])
             if on: topic(OUT, m, t, S, tpl)
