@@ -73,7 +73,7 @@ def m_pairs(rng):
     return finish(rng, "m_pairs", f"A table has {k} columns. How many different pairs of columns does a check of all correlations contain?", "", r, w, f"{k} × {k - 1} / 2 = {n:,}. Each pair counts once, and no column is paired with itself.")
 @mcq_t("data")
 def m_physical(rng):
-    c, bad, good = rng.choice([("mass empty (kg), mass full (kg)", (48, 41), (39, 52)), ("lowest pulse, highest pulse", (88, 71), (62, 95)), ("arrival (hour), departure (hour)", (17, 14), (9, 15)), ("radius (mm), diameter (mm)", (12, 12), (11, 22)), ("price without tax, price with tax", (119, 100), (100, 119)), ("mean size, largest size", (15.2, 13.9), (14.1, 17.0))]); a, b = c.split(", "); i = rng.randrange(4); rows = []
+    c, bad, good = rng.choice([("mass empty (kg), mass full (kg)", (48, 41), (39, 52)), ("lowest pulse, highest pulse", (88, 71), (62, 95)), ("arrival (hour), departure (hour of the same day)", (17, 14), (9, 15)), ("radius (mm), diameter (mm)", (12, 12), (11, 22)), ("price without tax, price with tax", (119, 100), (100, 119)), ("mean size, largest size", (15.2, 13.9), (14.1, 17.0))]); a, b = c.split(", "); i = rng.randrange(4); rows = []
     for j in range(4):
         f = rng.randint(1, 5); u, v = bad if j == i else good; d = 0 if a.startswith("radius") else f
         rows.append((round(u + (f if d else 0), 1), round(v + (f if d else 0), 1)) if d else (u + f, 2 * (u + f) if j != i else u + f))
@@ -218,7 +218,7 @@ def cases(rng, n=None):
     p = [round(min(max(.35 * v + rng.uniform(.01, .62), .01), .99), 2) for v in y]; z = list(zip(y, p)); rng.shuffle(z); return [a for a, _ in z], [b for _, b in z]
 @code_t("question")
 def k_cost(rng):
-    y, p = cases(rng); a = rng.choice([5, 10, 20, 50]); m = a * rng.choice([5, 10, 20]); T = sorted(rng.sample([.05, .1, .2, .3, .4, .5], 3)); setup = NP + f"y = np.array({y})      # 1 = serious\np = np.array({p})\nexample = (y, p, 0.2, {a}, {m})"
+    y, p = cases(rng); a = rng.choice([5, 10, 20, 50]); m = a * rng.choice([5, 10, 20]); T = sorted(rng.sample([.05, .1, .2, .3, .4, .5], 2) + [rng.choice(p)]); setup = NP + f"y = np.array({y})      # 1 = serious\np = np.array({p})\nexample = (y, p, 0.2, {a}, {m})"
     sol = "def total(y, p, t, a, m):\n    act = p >= t\n    return a * act.sum() + m * y[~act].sum()"
     return task("k_cost", "The cost of a threshold", "Write `total(y, p, t, a, m)`. Cases with a probability of at least `t` get the action. The action costs `a` for **each** case that gets it, and every serious case without the action costs `m`. Return the total cost of all cases.", setup, "def total(y, p, t, a, m):\n    pass", [[f"[int(total(y, p, t, {a}, {m})) for t in {T}]", after(setup, sol, f"[int(total(y, p, t, {a}, {m})) for t in {T}]"), "total is wrong."]], "act = p >= t; count the actions and the serious cases without one", sol)
 @code_t("question")
@@ -238,12 +238,12 @@ def k_fixcost(rng):
     return task("k_fixcost", "Repair the cost report", f"Each urgent reading costs {a} euros, also when it finds a serious case. A missed serious case costs {m} euros. The program should use the threshold that these costs give, and store the total cost in `cost` and the mean cost for one case in `per_case`. It has three mistakes. Repair it.", setup, bad, [["int(urgent.sum())", after(setup, good, "int(urgent.sum())"), "The number of urgent cases is wrong."], ["int(cost)", after(setup, good, "int(cost)"), "cost is wrong."], ["round(float(per_case), 6)", after(setup, good, "round(float(per_case), 6)"), "per_case is wrong."]], "Look at the threshold, at who pays for a reading, and at the divisor", good)
 
 def frame(rng):
-    n = rng.randint(8, 11); a = [round(rng.uniform(5, 20), 1) for _ in range(n)]; b = [round(2 * v + rng.uniform(-.8, .8), 1) for v in a]; c = [round(rng.uniform(1, 9), 1) for _ in range(n)]; d = [round(-v + 40 + rng.uniform(-9, 9), 1) for v in a]; N = rng.choice([["radius", "width", "colour", "depth"], ["area", "rooms", "age", "noise"], ["load", "fuel", "wind", "speed"]]); return dict(zip(N, [a, b, c, d])), N
+    n = rng.randint(8, 11); a = [round(rng.uniform(5, 20), 1) for _ in range(n)]; b = [round(2 * v + rng.uniform(-.8, .8), 1) for v in a]; c = [round(rng.uniform(1, 9), 1) for _ in range(n)]; d = [round(-v + 40 + rng.uniform(-3, 3), 1) for v in a]; N = rng.choice([["radius", "width", "colour", "depth"], ["area", "rooms", "age", "noise"], ["load", "fuel", "wind", "speed"]]); return dict(zip(N, [a, b, c, d])), N
 @code_t("data")
 def k_audit(rng):
     d, N = frame(rng); n = len(d[N[0]]); i, j = rng.sample(range(n - 1), 2)
     for k in N: d[k][n - 1] = d[k][i]
-    d[N[2]][j] = None if j != i else d[N[2]][j]; d["site"] = [rng.randint(1, 9)] * n; setup = f"import pandas as pd\ndf = pd.DataFrame({d})"
+    d[N[2]][j] = d[N[3]][j] = None; d["site"] = [rng.randint(1, 9)] * n; setup = f"import pandas as pd\ndf = pd.DataFrame({d})"
     sol = "missing = int(df.isna().sum().sum())\nrepeated = int(df.duplicated().sum())\nconstant = [c for c in df.columns if df[c].nunique() <= 1]"
     return task("k_audit", "The first three checks", "Set `missing` to the number of empty cells in the whole table, `repeated` to the number of rows that repeat an earlier row, and `constant` to the list of columns that have only one value.", setup, "missing = \nrepeated = \nconstant = ", [["int(missing)", after(setup, sol, "missing"), "missing is wrong."], ["int(repeated)", after(setup, sol, "repeated"), "repeated is wrong."], ["list(constant)", after(setup, sol, "constant"), "constant is wrong."]], "isna, duplicated and nunique", sol)
 @code_t("data")
@@ -260,7 +260,7 @@ def k_possible(rng):
     return task("k_possible", "Rows that cannot be real", "The table describes cells. Set `bad` to the sorted list of index numbers of the impossible rows. A row is impossible if the largest radius is below the mean radius, or if the perimeter is shorter than 4 times the mean radius.", setup, "bad = ", [["[int(i) for i in bad]", after(setup, sol, "bad"), "bad is wrong."]], "Combine two conditions with | and put each one in brackets", sol)
 @code_t("data")
 def k_fixsplit(rng):
-    sd = rng.randint(1, 9999); c = rng.choice([.2, .25, .3]); setup = f"import numpy as np\nfrom sklearn.model_selection import train_test_split\nrng = np.random.default_rng({sd})\nX = rng.normal(50, 12, (40, 5))\ny = np.array([1] * {rng.choice([8, 10, 12])} + [0] * 40)[:40]\nX[:, 2] += 9 * y"
+    sd = rng.randint(1, 9999); c = rng.choice([.2, .25, .3]); setup = f"import numpy as np\nfrom sklearn.model_selection import train_test_split\nrng = np.random.default_rng({sd})\nX = rng.normal(50, 12, (40, 5))\ny = np.array([1] * {rng.choice([8, 10, 12])} + [0] * 40)[:40]\nX[:, 2] -= 9 * y"
     good = f"A, B, a, b = train_test_split(X, y, test_size={c}, stratify=y, random_state=0)\nr = [abs(np.corrcoef(A[:, j], a)[0, 1]) for j in range(5)]\nbest = int(np.argmax(r))\nmean, sd = A[:, best].mean(), A[:, best].std()\nz = (B[:, best] - mean) / sd"; bad = f"A, B, a, b = train_test_split(X, y, test_size={c}, random_state=0)\nr = [np.corrcoef(X[:, j], y)[0, 1] for j in range(5)]\nbest = int(np.argmax(r))\nmean, sd = X[:, best].mean(), X[:, best].std()\nz = (B[:, best] - mean) / sd"
     return task("k_fixsplit", "Repair the start of a study", "The program should split the rows with the **same share of positives** on both sides (`random_state=0`), choose the column with the strongest correlation to the outcome (positive or negative), and scale this column of the test rows. The test rows must not influence any choice or number. It has several mistakes. Repair it.", setup, bad, [["int(b.sum())", after(setup, good, "int(b.sum())"), "The share of positives differs between the two parts."], ["int(best)", after(setup, good, "best"), "best is wrong."], ["[round(float(v), 5) for v in z]", after(setup, good, "[round(float(v), 5) for v in z]"), "z is wrong: which rows gave the mean, the sd and the column?"]], "stratify=y; then use only A and a, and take abs() of the correlation", good)
 
@@ -270,7 +270,7 @@ def k_choose(rng):
     for _ in range(3):
         while True:
             b = rng.uniform(.1, .5); v = [round(b + x, 3) for x in rng.sample([0, .01, .02, .03, .05, .08, .12], len(N))]; g = rng.choice([.01, .015, .025, .04])
-            if all(abs(x - min(v) - g) > .0015 for x in v): break
+            if all(abs(x - min(v) - g) > .0015 for x in v) and (Q or next(x for x in v if x <= min(v) + g) > min(v)): break
         Q.append((dict(zip(N, v)), g))
     sol = "def choose(losses, margin):\n    limit = min(losses.values()) + margin\n    for name, loss in losses.items():\n        if loss <= limit:\n            return name"
     return task("k_choose", "The simplest model that is good enough", "`losses` is a dictionary from model name to loss, ordered from the simplest to the most complex model. Write `choose(losses, margin)`: the name of the simplest model whose loss is at most `margin` higher than the best loss.", f"example = {Q[0][0]}", "def choose(losses, margin):\n    pass", [[f"[choose(d, g) for d, g in {Q}]", after("", sol, f"[choose(d, g) for d, g in {Q}]"), "choose is wrong."]], "Find the limit first, then return the first name inside it", sol)
@@ -308,7 +308,7 @@ def k_boot(rng):
 def k_groups(rng):
     G = rng.sample(["north", "south", "east", "west"], 3); n = rng.randint(16, 22); g = [G[0]] * 7 + [G[1]] * (n - 9) + [G[2]] * 2; rng.shuffle(g); y = [1 if rng.random() < .55 else 0 for _ in g]
     for x in G: y[g.index(x)] = 1
-    f = [1 if v and rng.random() < .75 else 0 for v in y]; k = rng.choice([3, 4]); setup = f"import pandas as pd\ndf = pd.DataFrame({{'group': {g},\n                   'serious': {y},\n                   'found': {f}}})"
+    f = [1 if v and rng.random() < .75 else 0 for v in y]; k = max(3, min(sum(v for v, x in zip(y, g) if x == G[0]), sum(v for v, x in zip(y, g) if x == G[1]))); setup = f"import pandas as pd\ndf = pd.DataFrame({{'group': {g},\n                   'serious': {y},\n                   'found': {f}}})"
     sol = f"report = {{}}\nfor name, d in df[df['serious'] == 1].groupby('group'):\n    report[name] = [len(d), round(float(d['found'].mean()), 3) if len(d) >= {k} else None]"
     return task("k_groups", "Recall for each group", f"Set `report` to a dictionary from group to `[number of serious cases, recall]`, with the recall rounded to 3. If a group has fewer than {k} serious cases, write `None` in place of the recall.", setup, "report = ", [["{k: [int(v[0]), None if v[1] is None else float(v[1])] for k, v in report.items()}", after(setup, sol, "report"), "report is wrong."]], "Keep only the serious cases, then group them", sol)
 @code_t("decision")
@@ -329,7 +329,8 @@ def k_prior(rng):
 def k_weeks(rng):
     while True:
         u = rng.choice([.2, .3, .4, .5]); W = [(rng.choice([40, 60, 80, 100, 150]), ) for _ in range(7)]; W = [(n, min(n, max(0, round(n * (u + rng.choice([0, 0, 0, .25, -.2]) + rng.uniform(-.05, .05)))))) for n, in W]; z = [abs(k / n - u) / _m.sqrt(u * (1 - u) / n) for n, k in W]
-        if all(abs(x - 3) > .05 for x in z) and 1 <= sum(x > 3 for x in z) <= 4: break
+        hit = [x > 3 for x in z]; low = [k / n < u for n, k in W]; hundred = [abs(k / n - u) > 3 * _m.sqrt(u * (1 - u) / 100) for n, k in W]
+        if all(abs(x - 3) > .05 for x in z) and 1 <= sum(hit) <= 4 and any(2 < x < 3 for x in z) and any(h and l for h, l in zip(hit, low)) and hundred != hit: break
     setup = f"import math\nusual = {u}      # usual share of urgent cases\nweeks = {[list(w) for w in W]}      # [cases, urgent cases] for week 1, 2, ..."; sol = "alarms = []\nfor w, (n, k) in enumerate(weeks, 1):\n    limit = 3 * math.sqrt(usual * (1 - usual) / n)\n    if abs(k / n - usual) > limit:\n        alarms.append(w)"
     return task("k_weeks", "Which weeks need a look?", "A week is unusual if its share of urgent cases differs from `usual` by more than three standard errors, in either direction. The standard error depends on the number of cases in that week. Set `alarms` to the list of unusual weeks (the first week is 1).", setup, "alarms = ", [["[int(w) for w in alarms]", after(setup, sol, "alarms"), "alarms is wrong."]], "The standard error of a share is the root of u(1 − u) / n", sol)
 @code_t("deliver")

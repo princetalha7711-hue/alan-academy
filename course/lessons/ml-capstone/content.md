@@ -1,5 +1,5 @@
 === why | A good model is not yet an answer
-A hospital laboratory looks at cell samples from breast lumps. A thin needle takes some cells, and a machine measures the cell nuclei on a digital picture. The head of the laboratory asks: "Can a model tell us which samples a second specialist should read today?"
+A hospital laboratory looks at cell samples from breast lumps. A thin needle takes some cells, and a machine measures the cell nuclei (the cores of the cells) on a digital picture. **Malignant** means cancer, and **benign** means harmless. The head of the laboratory asks: "Can a model tell us which samples a second specialist should read today?"
 
 This lesson answers with **real, public data**: the Breast Cancer Wisconsin (Diagnostic) table by William Wolberg, Olvi Mangasarian and Nick Street. It is part of scikit-learn.
 
@@ -19,9 +19,9 @@ print("working rows:", len(A), "| accuracy in 5-fold CV:", round(accuracy, 3))
 print("always 'benign':", round(1 - a.mean(), 3))
 ```
 
-98.5% are right, against 62.8% for the rule "always benign". But the head of the laboratory still cannot decide anything. What do the mistakes cost? Would a much simpler rule do the same work? Does the number hold in **her** laboratory? And who stops the model if it fails?
+98.5% are right, against 62.8% for the rule "always benign". But the head of the laboratory still cannot decide anything. What do the mistakes cost? Would a simpler rule do the same? Does the number hold in **her** laboratory? Who stops the model if it fails?
 
-This capstone answers these questions one by one. It uses lessons 1 to 24, and it adds one new method, stacking.
+This capstone uses lessons 1 to 24 and adds one new method, stacking.
 
 !warn Methods, not medicine | This is a teaching example. The table is old and small, and all costs are invented. Nothing here is medical advice, and no model from this lesson may be used for a patient.
 
@@ -150,7 +150,7 @@ print("rows with zeros:", int((X == 0).any(axis=1).sum()), "| in the working row
       int(zero.sum()), "| malignant among these:", int(a[zero].sum()))
 ```
 
-After the usual checks of Data Science lesson 2 come checks that use **knowledge about the real thing**:
+After the usual checks come checks that use **knowledge about the real thing**:
 
 - The "worst" value is a mean of the three largest values, so it can never be below the mean of all.
 - A nucleus is almost round, so its area should be near π × radius². It is, within 8%.
@@ -253,7 +253,7 @@ print(f"one column: log loss {np.mean(loss):.3f} (always the share: {always:.3f}
       f"{cost:.1f} euros per sample")
 ```
 
-All five folds choose the same column, the worst perimeter. One sentence explains the rule: "Read samples with large nuclei first."
+All five folds choose the same column, the worst perimeter. The rule in words: "Read samples with large nuclei first."
 
 It is also strong. The log loss is 0.200, against 0.660 for a constant answer. The cost is 37.9 euros per sample, against 50 for reading everybody. **This is the number to beat.**
 
@@ -288,9 +288,9 @@ scaled = lambda m: Pipeline([("scale", StandardScaler()), ("m", m)])
 models = {
     "line": (scaled(LogisticRegression(max_iter=2000)), {"m__C": [0.01, 0.1, 1, 10]}),
     "neighbours": (scaled(KNeighborsClassifier()), {"m__n_neighbors": [5, 11, 21, 41]}),
-    "forest": (RandomForestClassifier(30, random_state=0), {"min_samples_leaf": [1, 5]}),
-    "boosting": (GradientBoostingClassifier(n_estimators=40, max_depth=2, random_state=0),
-                 {"learning_rate": [0.1, 0.3]})}
+    "forest": (RandomForestClassifier(10, random_state=0), {"min_samples_leaf": [5, 10]}),
+    "boosting": (GradientBoostingClassifier(n_estimators=15, max_depth=2, max_features=3,
+                                            random_state=0), {"learning_rate": [0.1, 0.3]})}
 print("log loss     fold 1  fold 2  fold 3  fold 4  fold 5    mean")
 for name, (model, grid) in models.items():
     search = GridSearchCV(model, grid, cv=inner, scoring="neg_log_loss")
@@ -311,8 +311,8 @@ from scipy import stats
 loss = {"one column": [0.174, 0.167, 0.219, 0.166, 0.275],       # from simple to complex
         "line":       [0.052, 0.051, 0.048, 0.062, 0.234],      # copied from the outputs above
         "neighbours": [0.063, 0.089, 0.153, 0.155, 0.577],
-        "forest":     [0.123, 0.099, 0.094, 0.111, 0.136],
-        "boosting":   [0.133, 0.118, 0.148, 0.134, 0.170]}
+        "forest":     [0.129, 0.114, 0.129, 0.140, 0.152],
+        "boosting":   [0.091, 0.090, 0.147, 0.156, 0.143]}
 margin = 0.02                                                    # written in the plan
 mean = {k: np.mean(v) for k, v in loss.items()}
 limit = min(mean.values()) + margin
@@ -327,12 +327,12 @@ for k in loss:
 ```
 
 - **Against one column**, the line is clearly better. The whole interval lies above the margin of 0.02.
-- **Against the forest and boosting**, the line is better on average, but the intervals contain 0.
+- **Against the other three**, the line is better on average, but the intervals contain 0.
 
 The line is the simplest model within the margin, so we choose it. In this table the complex models bring nothing that we can measure.
 
 ```figure No rival is clearly better than the line
-L = {"one column": [.174, .167, .219, .166, .275], "neighbours": [.063, .089, .153, .155, .577], "forest": [.123, .099, .094, .111, .136], "boosting": [.133, .118, .148, .134, .170]}; b = np.array([.052, .051, .048, .062, .234]); fig, ax = plt.subplots(figsize=(6, 3.2)); ax.axvspan(-.02, .02, color="#EAF0FF"); ax.axvline(0, color="#16171B", lw=1)
+L = {"one column": [.174, .167, .219, .166, .275], "neighbours": [.063, .089, .153, .155, .577], "forest": [.129, .114, .129, .140, .152], "boosting": [.091, .090, .147, .156, .143]}; b = np.array([.052, .051, .048, .062, .234]); fig, ax = plt.subplots(figsize=(6, 3.2)); ax.axvspan(-.02, .02, color="#EAF0FF"); ax.axvline(0, color="#16171B", lw=1)
 for i, (n, v) in enumerate(L.items()):
     d = np.array(v) - b; h = 2.776 * np.sqrt(.45 * d.var(ddof=1)); c = "#B42318" if d.mean() - h > 0 else "#2F5BD3"; ax.plot([d.mean() - h, d.mean() + h], [i, i], color=c, lw=3); ax.scatter([d.mean()], [i], color=c, s=45, zorder=4)
 ax.set_yticks(range(4)); ax.set_yticklabels(list(L), fontsize=11); ax.set_ylim(3.6, -.6); ax.set_xlabel("log loss minus the loss of the line, 95% interval", fontsize=11); ax.tick_params(axis="x", labelsize=10)
@@ -340,7 +340,7 @@ ax.set_yticks(range(4)); ax.set_yticklabels(list(L), fontsize=11); ax.set_ylim(3
 
 The shaded strip is the margin. Only the red interval, one column, lies completely on the right, where the loss is higher.
 
-?check | The forest's interval against the line goes from −0.104 to 0.151. What does this say? | The two models are proved to be equal | The forest is worse by 0.023 for every new sample | The folds are too few and too different to tell which one is better | The forest needs exactly five times as many trees | 2 | A wide interval around 0 means that we do not know.
+?check | The forest's interval against the line goes from −0.088 to 0.175. What does this say? | The two models are proved to be equal | The forest is worse by 0.043 for every new sample | The folds are too few and too different to tell which one is better | The forest needs exactly five times as many trees | 2 | A wide interval around 0 means that we do not know.
 
 ---
 **Stacking: let a model combine the models.** A forest takes the mean of many models of the **same** kind. Stacking combines **different** kinds, and it learns how much to trust each one.
@@ -513,11 +513,11 @@ for name, d in [("one column minus line", one - line),
 The bootstrap (lesson 4) draws the test rows again 5,000 times and keeps the two costs of one sample together.
 
 - Against **reading everybody**, the line saves 19.9 euros per sample, and the whole interval is above 0.
-- Against **one column**, it saves 2.3 euros, and the interval goes from −11.4 to 10.5. The line needs 28 fewer urgent readings, but it missed one malignant sample. The simple rule missed none.
+- Against **one column**, it saves 2.3 euros, and the interval goes from −11.4 to 10.5. In plain words: the data fits a saving of 10 euros, and also a loss of 11. The line needs 28 fewer urgent readings, but it missed one malignant sample. The simple rule missed none.
 
 The plan says: recommend the model only if the whole interval lies above 0. It does not. So the answer to the laboratory is: **keep the simple rule for now**, and compare both on more samples.
 
-In cross-validation the line was clearly better in log loss. But better chances do not always give a saving that 171 samples can prove.
+This is "not proved", not "no saving". The interval covers only the luck of these 171 rows, not of the split. After the study we repeated it with 200 random splits. The mean saving was 9.0 euros, and in 155 splits the whole interval was above 0. So our split was an unlucky one. We keep the answer, because the plan allowed one test, but this is a good reason for a larger trial.
 
 ```figure Only the saving against "read everybody" is clear
 fig, ax = plt.subplots(figsize=(6, 2.5)); ax.axvline(0, color="#16171B", lw=1)
@@ -538,7 +538,7 @@ F("Sample 3 contains it twice: −292.", P("sample 3", s[I[2]], hl=s[I[2]] < 0),
 F("So the interval is wide. Only more samples can make it narrow.", P("the three means", np.array([42, -125, -292])))
 ```
 
-The width shrinks with the square root of the number of rows (Data Science lesson 6). To make this interval 5 times narrower, we need about 25 times as many samples: more than 4,000.
+The width shrinks with the square root of the number of rows. To make this interval 5 times narrower, we need about 25 times as many samples: more than 4,000.
 
 And if a test shows **no** miss at all?
 
@@ -627,7 +627,7 @@ For the head of the laboratory: "The model mostly looks at the size of the nucle
 drill | decision
 
 === deliver | Deliver the study, and know when to stop
-Another person must be able to **use** the study, **check** it and **stop** the model. That needs a report, a model card and a stop rule. The report has the answer first. Here is ours.
+Another person must be able to **use** the study, **check** it and **stop** the model. That needs a report, a model card and a stop rule. Here is our report.
 
 > **Which samples should be read today?** Keep the simple rule for now: read samples with large nuclei first, from a chance of 5%. On 171 new samples it found all 64 malignant ones and needed 111 urgent readings instead of 171.
 >
@@ -655,12 +655,13 @@ card = {
     "test": {"samples": 171, "malignant": 64, "found": 63,
              "found, 95% interval": "91.7% to 99.7%",
              "euros per sample": 30.1, "one-column rule": 32.5},
+    "status": "silent trial, not in use",
     "groups checked": "small, middle and large cells",
     "groups not checked": "age, sex, ethnic group, hospital: not in the table",
     "stop if": ""}
 needed = ["intended use", "not for", "test", "groups not checked", "stop if", "contact"]
 print("empty or missing:", [k for k in needed if not card.get(k)])
-card["stop if"] = "3 or more missed malignant samples in any 100 checked, or a new scanner"
+card["stop if"] = "5 or more missed of 100 malignant samples, or a new scanner"
 card["contact"] = "the team mailbox of the laboratory"
 print("empty or missing:", [k for k in needed if not card.get(k)])
 print(json.dumps(card["test"], indent=1))
@@ -766,7 +767,7 @@ for week in range(1, 9):
 
 The share of urgent samples never leaves its wide limits. The input check finds the change at once, in week 5, but is silent in week 7. So watch the inputs too, over several weeks.
 
-**Write the stop rule before the start**, with a number and a name: "If 3 or more of 100 checked malignant samples were missed, or if the scanner changes, the head of the laboratory switches the model off, and all samples are read in the normal order."
+**Write the stop rule before the start**, with a number and a name: "If 5 or more of 100 malignant samples were missed, or if the scanner changes, the head of the laboratory switches the model off, and the simple rule decides again." With our miss rate of 1 in 64, luck alone gives 5 or more in only 2% of such checks. A limit of 3 would stop a good model in 21%.
 
 !def Stop rule | A condition, fixed before the start, that says at which observed result a model is switched off, who does this, and which procedure replaces it.
 
@@ -790,7 +791,7 @@ Before you publish, start the program in a new, empty folder. Does it print the 
 
 - The table is famous, and we knew that good models exist. We also wrote this lesson after the calculations. So our plan shows the form of a plan, not a dated proof.
 - 171 test samples are few. For medical imaging, Varoquaux and Cheplygina (2022) ask for several hundred at least.
-- We do not know who the patients were. The costs are invented, and the search for the forest and boosting was small.
+- We do not know who the patients were. The costs are invented, and the forest and boosting were small, so that they run in a browser.
 
 ?check | What should a visitor see first in the README of your study? | The list of all packages with their versions | The complete code of the best model, without any comments or explanations | A long introduction to the history of machine learning | The question, the answer with its uncertainty, and the most important limit of the study | 3 | A reader decides in a minute whether to go on.
 
@@ -840,7 +841,7 @@ drill | deliver
 ---
 **Sources and further reading.** The measurements are real; all costs, laboratories and weeks are our own inventions.
 
-- William Wolberg, Olvi Mangasarian, Nick Street and W. Street, *Breast Cancer Wisconsin (Diagnostic)*, data set, UCI Machine Learning Repository, licence CC BY 4.0: [archive.ics.uci.edu](https://archive.ics.uci.edu/dataset/17/breast+cancer+wisconsin+diagnostic). Origin and licence.
+- William Wolberg, Olvi Mangasarian and W. Nick Street, *Breast Cancer Wisconsin (Diagnostic)*, data set, UCI Machine Learning Repository, licence CC BY 4.0: [archive.ics.uci.edu](https://archive.ics.uci.edu/dataset/17/breast+cancer+wisconsin+diagnostic). Origin and licence.
 - scikit-learn developers, *Toy datasets*, user guide: [scikit-learn.org](https://scikit-learn.org/1.6/datasets/toy_dataset.html). Both tables of this lesson.
 - scikit-learn developers, *Ensembles*, user guide: [scikit-learn.org](https://scikit-learn.org/1.6/modules/ensemble.html). Stacking.
 - Margaret Mitchell and others, *Model Cards for Model Reporting*, FAT* 2019: [arxiv.org](https://arxiv.org/abs/1810.03993). Free to read.
@@ -850,7 +851,7 @@ drill | deliver
 
 - **Why it matters:** it explains why many published models do not help in hospitals: data that does not match the patients, weak baselines, and small or worn-out test sets.
 - **Three words to know first:** a *benchmark* is a public data set on which many teams compare models. *Leakage* is information in training that is not there in real use (lesson 4). A *leaderboard* is a public list of the best scores.
-- **How to read it:** read the headings, then the parts about baselines and statistical significance. At the end, ask: which of its recommendations did our study follow, and which one did it not?
+- **How to read it:** read the headings, then the parts about baselines and statistical significance.
 
 === exam | Capstone exam
 You have studied every part of this lesson. To finish the topic, pass both exams with **80% or more**.
@@ -903,7 +904,9 @@ Now you carry out a study yourself, on another real table. `load_diabetes(scaled
 | 9 | The report starts with the answer, in words that need no statistics. |
 | 10 | Limits, a stop rule and a contact are written, and another person can run the program. |
 
-With 8 points or more, put the study on GitHub. With fewer, repair the missing lines first.
+With 8 points or more, put the study on GitHub.
+
+`conclude` compares only two rules. If the columns say nothing, both are useless. So also calculate the error of the constant `y_train.mean()`: if the simple rule does not beat it, use neither.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 
