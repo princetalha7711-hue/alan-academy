@@ -47,6 +47,10 @@ assert choose(_ys, _box(_S, -4.2), _line(_R, _yr, _S)) == 'Keep the simple model
 assert choose([0, 1, 0, 1], [.6, .4, .5, .5], [.7, .3, .5, .5]) == 'Use neither model: box 0.3050, simple model 0.3700, baseline 0.2500.', 'choose: both are worse than the baseline'
 _y0 = np.tile([0.0, 1.0], 10); _p0 = np.where(np.arange(20) < 13, .3 + .4 * _y0, .7 - .4 * _y0)
 assert choose(_y0, np.full(20, .5), _p0) == 'Use neither model: box 0.2500, simple model 0.2300, baseline 0.2500.', 'choose: 13 right answers of 20 can be luck: the simple model must beat the baseline by more than two standard errors'
+assert _plan(smallest_change(lambda Z: np.where((Z[:, 0] != 2) | (Z[:, 1] != 0), .3, .9), [[0, 0], [10, 1]], [2, 0], {0: [5], 1: [1]}, .3)) == {0: 5.0}, 'smallest_change: divide by the standard deviation, and a chance equal to the limit is approved'
+_y1 = np.tile([0.0, 1.0], 20); _k1 = np.where(np.arange(40) < 21, .2, .35)
+assert choose(_y1, np.abs(_y1 - _k1), np.abs(_y1 - .3)) == 'Keep the simple model: Brier 0.0900, box 0.0792, baseline 0.2500.', 'choose: a gain of 1.6 standard errors is not enough for the box'
+assert choose(_y1[:20], np.full(20, .8), np.full(20, .9)) == 'Use neither model: box 0.3400, simple model 0.4100, baseline 0.2500.', 'choose: the box must also be below the baseline'
 _a, _p = shares(_box, _X, _x)
 assert abs(_a + sum(_p) - _box(_x[None])[0]) < .001, "shares: base and shares must add up to the prediction"
 _G = np.array([[1, float("nan")], [2, 3]])

@@ -246,14 +246,18 @@ def k_parts(rng):
     return ask("k_parts", "The parts of a linear prediction", f"A linear model predicts {what}. Set `parts` to a dictionary from feature name to its part for the case `x`, compared with the average training row, rounded to 3. Set `gap` to the distance between the prediction for `x` and the prediction for the average row, rounded to 3.", s, "parts = \ngap = ", [("{k: float(v) for k, v in parts.items()}", "parts is wrong."), ("float(gap)", "gap is wrong.")], "A value has a meaning only compared with the mean of its column.", sol)
 @code_t("ask")
 def k_reasons(rng):
-    what, N, X, w, x = table(rng, 6, 4); m = [round(sum(r[i] for r in X) / 6, 1) for i in range(4)]; k = rng.choice([1, 2]); s = NP + f"names = {N}\nmean = np.array({m})\nw = np.array({w})\nx = np.array({x})"
-    sol = f"p = w * (x - mean)\nup = [names[i] for i in np.argsort(-p) if p[i] > 0][:{k}]\nlargest = names[int(np.argmax(abs(p)))]"
+    while True:      # until the typical mistake gives another result
+        what, N, X, w, x = table(rng, 6, 4); m = [round(sum(r[i] for r in X) / 6, 1) for i in range(4)]; k = rng.choice([1, 2]); s = NP + f"names = {N}\nmean = np.array({m})\nw = np.array({w})\nx = np.array({x})"
+        sol = f"p = w * (x - mean)\nup = [names[i] for i in np.argsort(-p) if p[i] > 0][:{k}]\nlargest = names[int(np.argmax(abs(p)))]"
+        if rng.random() < .15 or ev(s + "\n" + sol, "bool(p.max() > 0 and largest != names[int(np.argmax(p))])"): break
     return ask("k_reasons", "Reasons in the right order", f"A linear model predicts {what}. Set `up` to a list with the names of the features that raise the prediction for `x` above the average case, strongest first, at most {k}. Set `largest` to the feature that moves the prediction most, in either direction.", s, "up = \nlargest = ", [("list(up)", "up is wrong."), ("largest", "largest is wrong.")], "Calculate all parts first; then sort. A part can be negative.", sol)
 @code_t("ask")
 def k_need(rng):
-    n = rng.randint(16, 26); y = [int(rng.random() < .4) for _ in range(n)]; y[0], y[1] = 0, 1; q = rng.choice([.05, .2]); L = [round(min(.95, max(.05, .5 + (v - .5) * .4 + rng.uniform(-.25, .25))), 2) for v in y]; B = [round(min(.97, max(.03, l + (v - .5) * q + rng.uniform(-.12, .12))), 2) for l, v in zip(L, y)]
-    s = NP + f"y = np.array({y})   # real outcomes of new rows\nline = np.array({L})   # chances from a logistic regression\nbox = np.array({B})   # chances from a forest"
-    sol = "d = (line - y) ** 2 - (box - y) ** 2\ngain = round(d.mean(), 4)\nraw = d.std(ddof=1) / np.sqrt(len(d))\nse = round(raw, 4)\nuse_box = bool(d.mean() > 2 * raw)"
+    while True:      # until the typical mistake gives another result
+        n = rng.randint(16, 26); y = [int(rng.random() < .4) for _ in range(n)]; y[0], y[1] = 0, 1; q = rng.choice([.05, .2]); L = [round(min(.95, max(.05, .5 + (v - .5) * .4 + rng.uniform(-.25, .25))), 2) for v in y]; B = [round(min(.97, max(.03, l + (v - .5) * q + rng.uniform(-.12, .12))), 2) for l, v in zip(L, y)]
+        s = NP + f"y = np.array({y})   # real outcomes of new rows\nline = np.array({L})   # chances from a logistic regression\nbox = np.array({B})   # chances from a forest"
+        sol = "d = (line - y) ** 2 - (box - y) ** 2\ngain = round(d.mean(), 4)\nraw = d.std(ddof=1) / np.sqrt(len(d))\nse = round(raw, 4)\nuse_box = bool(d.mean() > 2 * raw)"
+        if rng.random() < .2 or ev(s + "\n" + sol, "bool(d.mean() > 0 and not use_box)"): break
     return ask("k_need", "Is the black box needed?", "Set `gain` to the Brier score of the line minus the Brier score of the box, rounded to 4. Set `se` to the standard error of the mean of the paired differences (standard deviation with `ddof=1`), rounded to 4. Set `use_box` to `True` if the unrounded gain is larger than two unrounded standard errors, otherwise to `False`.", s, "gain = \nse = \nuse_box = ", [("float(gain)", "gain is wrong."), ("float(se)", "se is wrong."), ("bool(use_box)", "use_box is wrong.")], "Take the difference of the two squared errors for each row first.", sol)
 @code_t("ask")
 def k_fixparts(rng):
@@ -325,7 +329,7 @@ def k_search(rng):
     while True:
         s = bank(rng) + f"\nincomes = {[round(2.5 + .5 * i, 1) for i in range(rng.randint(6, 10))]}\ndebts = {list(range(40, -1, -4))}"
         sol = "found = []\nfor j, values in [(0, incomes), (1, debts)]:\n    for v in values:\n        z = x.copy()\n        z[j] = v\n        if chance(z) <= limit:\n            found.append((abs(v - x[j]) / sd[j], j, v))\nbest = list(min(found)[1:]) if found else None"
-        if ev(s, "bool(chance(x) > limit)") and ev(s + "\n" + sol, "bool(len(found) > 1 and sorted(found)[1][0] - sorted(found)[0][0] > 1e-6)"): break
+        if ev(s, "bool(chance(x) > limit)") and ev(s + "\n" + sol, "bool(len(found) > 1 and sorted(found)[1][0] - sorted(found)[0][0] > 1e-6 and min((c * sd[j], j, v) for c, j, v in found)[1:] != min(found)[1:])"): break
     return ask("k_search", "The smallest change", "The loan `x` is refused, because its chance is above `limit`. Try each value in `incomes` for column 0 and each value in `debts` for column 1, one change at a time. Approved means a chance not above `limit`. Set `best` to a list [column number, new value] for the change with the smallest size in standard deviations (`sd`), or to `None` if nothing helps.", s, "best = ", [("None if best is None else [float(v) for v in best]", "best is wrong.")], "Collect all changes that are enough, with their size, and take the minimum.", sol)
 @code_t("local")
 def k_fixcf(rng):

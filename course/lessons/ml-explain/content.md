@@ -463,6 +463,51 @@ Against all patients, the infection is the main reason. Against infected patient
 !warn A share is not an instruction | A share of +0.20 for debt does not mean that the chance falls by 0.20 if the debt disappears. For "what if", change the value and predict again.
 
 ---
+**Back to the refused person.** The boosting model of the first page gave a chance of 0.32. Now we can say why:
+
+```python
+import numpy as np
+from itertools import combinations
+from math import factorial
+from sklearn.ensemble import HistGradientBoostingClassifier
+def loans(n, seed):
+    rng = np.random.default_rng(seed)
+    income = rng.gamma(6, 0.5, n).round(1)
+    debt = rng.integers(0, 61, n)
+    years = rng.integers(0, 21, n)
+    late = np.minimum(rng.geometric(0.6, n) - 1, 5)
+    z = -2.6 - 0.35 * (income - 3) + 0.045 * (debt - 20) - 0.06 * years + 0.6 * late
+    y = (rng.random(n) < 1 / (1 + np.exp(-z))).astype(int)
+    return np.column_stack([income, debt, years, late]).astype(float), y
+X, y = loans(3000, 1)
+box = HistGradientBoostingClassifier(max_iter=60, learning_rate=0.05, max_leaf_nodes=6,
+                                     random_state=0).fit(X, y)
+def shares(f, background, x):
+    d = len(x)
+    v = {}
+    for s in range(d + 1):
+        for S in combinations(range(d), s):
+            Z = background.copy()
+            Z[:, list(S)] = x[list(S)]                # known: the case; unknown: real rows
+            v[S] = f(Z).mean()
+    out = np.zeros(d)
+    for j in range(d):
+        for S in v:
+            if j not in S:
+                weight = factorial(len(S)) * factorial(d - len(S) - 1) / factorial(d)
+                out[j] += weight * (v[tuple(sorted(S + (j,)))] - v[S])
+    return v[()], out
+chance = lambda Z: box.predict_proba(Z)[:, 1]
+person = np.array([2.1, 48, 1, 1])
+base, parts = shares(chance, X[:500], person)          # background: 500 real applicants
+print(f"average chance {base:.2f}, this person {chance(person[None])[0]:.2f}")
+for name, part in zip(["income", "debt", "years in job", "late payments"], parts):
+    print(f"{name:14} {part:+.2f}")
+```
+
+The answer to the person: "Your chance is above the average of our applicants mainly because of your debt and your short time in the present job, and then because of a late payment." Income hardly matters here.
+
+---
 **More features: use random orders.** With d features there are 2 to the power d groups: 256 for 8 features, over a million for 20. Instead, draw random orders. For each one, start with a random background row, switch the features to the case's values one after another, and note each change. The mean of the changes is an estimate.
 
 ```python
