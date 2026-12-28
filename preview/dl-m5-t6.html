@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Segmentation · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m5-t6"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>tell semantic, instance and image segmentation apart, and describe the shapes of input, output and label</li>
+<li>explain why a network must shrink and then enlarge an image, and what U-Net's skip connections add</li>
+<li>calculate Dice and IoU by hand and in code, and change one into the other</li>
+<li>choose a loss when nearly all pixels are background, and test its effect with several seeds</li>
+<li>find the weak points of a segmentation score: small objects, empty images, and averages that hide failures</li>
+</ul>
+<p><strong>What you need first:</strong> Topics 1 to 5 of this module, above all pooling, skip connections and IoU.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A box around a river is of little use. It holds the river, two towns and a forest. To say how much land is under water, you need to know for <strong>every pixel</strong> whether it is water. <strong>Segmentation</strong> gives this answer: a second image of the same size, in which each pixel holds a class. This second image is called a <strong>mask</strong>.</p>
+<p>The difficulty is that two needs pull in opposite directions. To know that a dark pixel is water and not a shadow, the network must see a wide area. To place the edge exactly, it must keep fine detail. Pooling helps with the first and destroys the second. U-Net, the main network of this topic, keeps both.</p>
+<p><strong>An everyday comparison.</strong> Imagine colouring a map. You step back to see what is land and what is sea. Then you step close to follow the coast with your pencil.</p>
+<p><strong>Where the comparison stops being true.</strong> You know that a coast is one unbroken line. The network decides for each pixel separately. Nothing forces it to draw one connected region, so a mask can have holes and loose dots.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Semantic segmentation</b><p><strong>Semantic segmentation</strong> gives every pixel of an image one class from a fixed list. Two touching objects of the same class become one region.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Instance segmentation</b><p><strong>Instance segmentation</strong> finds the pixels of each single object. Two dogs of the same class receive two separate masks <span class="src">[S573]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Transposed convolution</b><p>A <strong>transposed convolution</strong> is a layer with learned weights that enlarges a feature map. Each input value is multiplied by the whole filter, and the results are placed <code>stride</code> pixels apart and added where they overlap.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Dice coefficient</b><p>The <strong>Dice coefficient</strong> of two masks is twice the number of shared pixels divided by the sum of the sizes of both masks. For pixels it equals the <strong>F1 score</strong> <span class="src">[S570]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Labelling every pixel</h3>
+<p>In classification, a batch gives scores with the shape (batch, classes). In segmentation, every pixel gets its own scores, so the shape is <strong>(batch, classes, height, width)</strong>. The label has the shape (batch, height, width) and holds a class number for each pixel. The loss is cross-entropy for each pixel, and then the mean over all of them <span class="src">[S572]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Answer</th>
+<th>Two touching cells</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Classification</td>
+<td>One class for the image</td>
+<td>"Cells"</td>
+</tr>
+<tr>
+<td>Detection</td>
+<td>A box for each object</td>
+<td>Two boxes that overlap</td>
+</tr>
+<tr>
+<td>Semantic segmentation</td>
+<td>A class for each pixel</td>
+<td>One joined region</td>
+</tr>
+<tr>
+<td>Instance segmentation</td>
+<td>A mask for each object</td>
+<td>Two masks</td>
+</tr>
+</tbody>
+</table></div>
+<p>The plain term <strong>image segmentation</strong> is wider. It also covers old methods that cut an image into similar regions without any classes <span class="src">[S573]</span>.</p>
+<p>A first idea is a stack of convolutions without pooling. It keeps every pixel, but each output sees only a small area (Topic 1), and large maps cost much memory. Most networks therefore first shrink the map and then enlarge it again.</p>
+<p>There are two common ways to enlarge. <strong>Interpolation</strong> fills the new pixels from their neighbours, without any weights. A <strong>transposed convolution</strong> learns how to fill them.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Size after a transposed convolution</b><p><strong>out = (in − 1) · stride − 2 · padding + kernel</strong></p>
+<ul>
+<li>in, out: height or width before and after</li>
+<li>stride: how far apart the copies of the filter are placed</li>
+<li>padding: how many pixels are cut from each side of the result</li>
+<li>kernel: the size of the filter (dilation and output padding are left at their defaults)</li>
+</ul></div>
+<p>With kernel 2 and stride 2, a map with a side of 16 becomes (16 − 1) · 2 + 2 = <strong>32</strong>. The side is exactly doubled.</p></div><div class="page" hidden><h3>U-Net</h3>
+<p>U-Net was made in 2015 for images from microscopes <span class="src">[S568]</span>. It has three parts:</p>
+<ul>
+<li><strong>The path down.</strong> Blocks of two 3 × 3 convolutions, each followed by ReLU. After each block, 2 × 2 max pooling halves the side, and the next block doubles the channels.</li>
+<li><strong>The path up.</strong> At each step, a transposed convolution doubles the side and halves the channels. Two more convolutions follow.</li>
+<li><strong>Skip connections.</strong> Before the convolutions on the way up, the map of the same size from the way down is placed beside the enlarged one.</li>
+</ul>
+<p>At the end, a 1 × 1 convolution turns the channels of each pixel into class scores.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-6-unet.svg" alt="A drawing of a small U-Net in the shape of the letter U. On the left, maps of 32, 16 and 8 pixels per side with 12, 24 and 48 channels go down. On the right, maps of 16 and 32 pixels go up. Two horizontal arrows carry the maps from the left to the right side, where they are joined." loading="lazy"><figcaption>What to notice: the lowest map knows what is in the image, and the horizontal arrows bring back where the edges are.</figcaption></figure>
+<p>These skips are not the ones of residual networks. ResNet <strong>adds</strong> the old map to the new one, so both need the same number of channels. U-Net <strong>joins</strong> the channels, and the next convolution decides how to use them.</p>
+<p>The original network took a tile of 572 × 572 pixels and gave a map of 388 × 388, because its convolutions had no padding <span class="src">[S568]</span>. Many later versions, like ours below, use padding, so the output has the same size as the input.</p>
+<p>U-Net became known for learning from few images. In one contest on microscope images it was trained on <strong>35</strong> partly labelled images and reached a mean IoU of <strong>0.92</strong>, against 0.83 for the second best method of 2015 <span class="src">[S568]</span>. The authors name strong augmentation as a main reason, above all bending the images at random like rubber. Another idea of theirs is a weight for each pixel in the loss. It is large in the thin gaps between touching cells, so the network learns to keep cells apart <span class="src">[S568]</span>.</p></div><div class="page" hidden><h3>Dice and IoU</h3>
+<p><strong>Pixel accuracy</strong> is the share of pixels with the right class. It misleads when objects are small. If 2% of the pixels are tumour, a network that always says "healthy" reaches 98%.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Dice and IoU for masks</b><p><strong>Dice = 2I / (A + B)</strong>  <strong>IoU = I / (A + B − I)</strong>  <strong>Dice = 2 · IoU / (1 + IoU)</strong></p>
+<ul>
+<li>I: the number of pixels that are in both masks</li>
+<li>A: the number of pixels in the predicted mask</li>
+<li>B: the number of pixels in the true mask</li>
+</ul></div>
+<p>The third formula shows that the two scores always put two results for the same mask in the same order. Dice is never lower than IoU. So report one of them for the overlap, and say which.</p>
+<p>Neither tells you <strong>where</strong> the errors are, and both are hard on small objects. Move a square mask by one pixel. With a side of 5 pixels the IoU falls to 4/6 = 0.67. With a side of 50 it falls only to 49/51 = 0.96.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-6-size.svg" alt="Line graph of Dice and IoU against the side of a square object, when the mask is one pixel off. For a side of 3 pixels Dice is 0.67 and IoU 0.50. Both rise quickly at first and are above 0.95 at a side of 50 pixels. Dice is always above IoU." loading="lazy"><figcaption>What to notice: the error is the same everywhere, one pixel. Only the size of the object changes.</figcaption></figure>
+<p>A large group of experts on medical images therefore recommends an overlap score <strong>together with</strong> a score for the outline, such as the share of the edge that lies within a tolerated distance. If all objects are very small, counting found objects may be the better question <span class="src">[S570]</span>.</p>
+<p><strong>Dice as a loss.</strong> Counting pixels has no useful gradient. If we replace the predicted 0 or 1 by the probability, Dice becomes smooth and can be trained. Milletari and colleagues proposed this in 2016 for scans in which the organ fills only a small part <span class="src">[S569]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Soft Dice loss for one class</b><p><strong>L = 1 − (2 · Σᵢ pᵢtᵢ + ε) / (Σᵢ pᵢ + Σᵢ tᵢ + ε)</strong></p>
+<ul>
+<li>pᵢ: the predicted probability of the class at pixel i</li>
+<li>tᵢ: 1 if pixel i belongs to the class, otherwise 0</li>
+<li>Σᵢ: the sum over all pixels of the batch</li>
+<li>ε: a small number, here 1, that avoids 0/0 when the class is absent</li>
+</ul></div>
+<p>Background pixels that are rightly predicted as background add almost nothing to this fraction, so they cannot drown the object. Cross-entropy, on the other hand, gives every pixel its own signal. The two are therefore often added together, as in the code below.</p>
+<p>A third way is <strong>weighted cross-entropy</strong>. Each class gets a weight, larger for rare classes, and the loss of each pixel is multiplied by the weight of its true class. The mean is then divided by the sum of these weights and not by the number of pixels. In PyTorch this is the setting <code>weight</code>, with one number for each class <span class="src">[S572]</span>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>One empty image can change the average</b><p>If the true mask and the prediction are both empty, Dice is 0/0. Some programs count this as 1, some as 0, and some leave the image out. Decide on a rule, write it down, and report false alarms on empty images separately.</p></div></div><div class="page" hidden><h3>After training: from masks to answers</h3>
+<p>A mask is rarely the final product. Often one more step is needed: remove regions below a size, fill holes, count connected regions, or turn pixels into square metres. Test this last answer too. A model with a Dice of 0.9 can still count two touching cells as one.</p>
+<p>A newer direction is a model that segments anything you point at. The Segment Anything model was trained on more than <strong>1 billion</strong> masks from 11 million images. Its input is a point, a box or another hint <span class="src">[S571]</span>. It gives shapes and no class names, so you must still test it on your own images.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. By hand: Dice and IoU</b><p>The true mask has 10 pixels, the predicted one has 8, and they share 6. Dice = 2 × 6 / (8 + 10) = 12/18 = <strong>0.67</strong>. IoU = 6 / (8 + 10 − 6) = 6/12 = <strong>0.50</strong>. Check: 2 × 0.5 / (1 + 0.5) = 0.67.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: accuracy against Dice</b><p>A scan has 1,000 pixels, and 20 of them are tumour. A network that marks nothing has 980 right pixels, an accuracy of <strong>98%</strong>. Its Dice is 2 × 0 / (0 + 20) = <strong>0</strong>. Another network marks 25 pixels, and 15 of them are right. It has 10 wrong marks and 5 misses, so its accuracy is 98.5%. Its Dice is 30/45 = <strong>0.67</strong>. Accuracy hardly sees the difference.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. By hand: soft Dice loss</b><p>Four pixels have the true values (1, 1, 0, 0) and the probabilities (0.9, 0.6, 0.2, 0.1). Without ε, the shared part is 0.9 + 0.6 = 1.5. The sums are 1.8 and 2. The loss is 1 − 3/3.8 = <strong>0.21</strong>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: two ways to average</b><p>Image 1 has an object of 900 pixels. The mask has 900 pixels too and shares 855, so Dice is 0.95. Image 2 has an object of 20 pixels, and nothing was found, so Dice is 0. The mean over images is <strong>0.475</strong>. If all pixels are put together first, Dice = 2 × 855 / (900 + 920) = <strong>0.94</strong>. The second way hides a missed patient. The experts of <span class="src">[S570]</span> therefore advise working out the score for each image first.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: counting and measuring cells</b><p>U-Net was built for microscope images of cells and nerve tissue, and won a cell tracking contest in 2015 in two of its categories <span class="src">[S568]</span>. The masks give the number, size and shape of cells over time, which no person could trace by hand for thousands of images.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: flood damage</b><p>Imagine an insurer after a flood. A network marks water on a satellite image, and a map holds the outline of every insured house. The overlap of both tells the insurer which customers to call first. An error of one pixel can be several metres on the ground, so the outline matters.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: a blurred background</b><p>Imagine a video call that hides your room. A small network marks the pixels that belong to a person in every frame. People notice flicker at the hair more than a slightly wrong Dice, so the team also tests how steady the mask is over time.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: following a forest</b><p>Imagine a team that marks forest on aerial images of the same valley over 30 years. The areas come from counting mask pixels. If the model marks 3% too much each year, the trend is still right. If its error changes with the season, the trend is false.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The scenes are like those of Topic 5, but smaller, noisier and with masks instead of boxes. Each has 32 × 32 pixels and one or two real handwritten digits <span class="src">[S9]</span> of the classes 0, 1 and 7. The masks mark the ink, so they are thin and hard to follow. The code ran with PyTorch 2.16 on a CPU.</p></div><div class="page" hidden><h3>Images and masks</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+from torch import nn
+import torch.nn.functional as F
+from sklearn.datasets import load_digits
+
+digits = load_digits()
+D = torch.tensor(digits.images, dtype=torch.float32) / 16
+Y = torch.tensor(digits.target)
+names, S = [&quot;background&quot;, &quot;0&quot;, &quot;1&quot;, &quot;7&quot;], 32
+ids = [torch.where(Y == d)[0] for d in (0, 1, 7)]
+
+def scene(g, part):
+    img, mask = torch.zeros(S, S), torch.zeros(S, S, dtype=torch.long)
+    for _ in range(torch.randint(1, 3, (1,), generator=g).item()):
+        c = torch.randint(0, 3, (1,), generator=g).item()
+        own = ids[c][:130] if part == &quot;train&quot; else ids[c][130:]
+        d = D[own[torch.randint(0, len(own), (1,), generator=g)]]
+        s = torch.randint(8, 17, (1,), generator=g).item()
+        d = F.interpolate(d[None], size=(s, s), mode=&quot;bilinear&quot;)[0, 0]
+        y, x = torch.randint(0, S - s + 1, (2,), generator=g).tolist()
+        ink = d &gt; 0.4
+        img[y:y+s, x:x+s][ink] = d[ink]
+        mask[y:y+s, x:x+s][ink] = c + 1
+    return (img + 0.25 * torch.randn(S, S, generator=g))[None], mask
+
+def make(n, seed, part):
+    g = torch.Generator().manual_seed(seed)
+    images, masks = zip(*[scene(g, part) for _ in range(n)])
+    return torch.stack(images), torch.stack(masks)
+
+X, M = make(800, 0, &quot;train&quot;)
+Xt, Mt = make(200, 1, &quot;test&quot;)
+print(&quot;images:&quot;, X.shape, &quot; masks:&quot;, M.shape, M.dtype)
+print(&quot;share of pixels:&quot;, {n: round((M == c).float().mean().item(), 3) for c, n in enumerate(names)})</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>images: torch.Size([800, 1, 32, 32])  masks: torch.Size([800, 32, 32]) torch.int64
+share of pixels: {&#x27;background&#x27;: 0.925, &#x27;0&#x27;: 0.025, &#x27;1&#x27;: 0.024, &#x27;7&#x27;: 0.026}</pre>
+<p>The mask has no channel axis, and its numbers are whole (<code>int64</code>), because cross-entropy needs class numbers. More than <strong>92%</strong> of the pixels are background. A network that finds nothing would reach that accuracy.</p></div><div class="page" hidden><h3>Enlarging a map</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.tensor([[[[1.0, 2.0], [3.0, 4.0]]]])
+up = nn.ConvTranspose2d(1, 1, kernel_size=2, stride=2, bias=False)
+nn.init.ones_(up.weight)
+print(up(x)[0, 0].detach())
+print(F.interpolate(x, scale_factor=2, mode=&quot;bilinear&quot;)[0, 0])
+for k, s, p in ((2, 2, 0), (3, 2, 1), (4, 2, 1)):
+    layer = nn.ConvTranspose2d(1, 1, k, stride=s, padding=p)
+    print(f&quot;kernel {k}, stride {s}, padding {p}: side 16 becomes&quot;, layer(torch.zeros(1, 1, 16, 16)).shape[-1])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([[1., 1., 2., 2.],
+        [1., 1., 2., 2.],
+        [3., 3., 4., 4.],
+        [3., 3., 4., 4.]])
+tensor([[1.0000, 1.2500, 1.7500, 2.0000],
+        [1.5000, 1.7500, 2.2500, 2.5000],
+        [2.5000, 2.7500, 3.2500, 3.5000],
+        [3.0000, 3.2500, 3.7500, 4.0000]])
+kernel 2, stride 2, padding 0: side 16 becomes 32
+kernel 3, stride 2, padding 1: side 16 becomes 31
+kernel 4, stride 2, padding 1: side 16 becomes 32</pre>
+<p>With a filter of ones, every value is copied into a 2 × 2 block. A trained filter would learn other weights.</p>
+<p><strong>The settings of <code>nn.ConvTranspose2d</code></strong> <span class="src">[S572]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>in_channels</code>, <code>out_channels</code></td>
+<td>Channels before and after</td>
+<td>Must be given</td>
+<td>As in <code>Conv2d</code></td>
+</tr>
+<tr>
+<td><code>kernel_size</code></td>
+<td>Side of the filter</td>
+<td>Must be given</td>
+<td>If it is not a multiple of the stride, overlaps are uneven and can leave a pattern of squares</td>
+</tr>
+<tr>
+<td><code>stride</code></td>
+<td>Distance between the copies</td>
+<td>1</td>
+<td>2 roughly doubles the side</td>
+</tr>
+<tr>
+<td><code>padding</code></td>
+<td>Pixels cut from each side</td>
+<td>0</td>
+<td>Larger gives a smaller output</td>
+</tr>
+<tr>
+<td><code>output_padding</code></td>
+<td>Rows and columns added at one side</td>
+<td>0</td>
+<td>Repairs a size that is one too small</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>A small U-Net</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def double(a, b):
+    return nn.Sequential(
+        nn.Conv2d(a, b, 3, padding=1, bias=False), nn.BatchNorm2d(b), nn.ReLU(),
+        nn.Conv2d(b, b, 3, padding=1, bias=False), nn.BatchNorm2d(b), nn.ReLU())
+
+class UNet(nn.Module):
+    def __init__(self, classes, w=12, skip=True):
+        super().__init__()
+        self.skip = skip
+        k = 2 if skip else 1
+        self.down1, self.down2, self.bottom = double(1, w), double(w, 2 * w), double(2 * w, 4 * w)
+        self.up2, self.join2 = nn.ConvTranspose2d(4 * w, 2 * w, 2, 2), double(k * 2 * w, 2 * w)
+        self.up1, self.join1 = nn.ConvTranspose2d(2 * w, w, 2, 2), double(k * w, w)
+        self.out = nn.Conv2d(w, classes, 1)
+
+    def forward(self, x):
+        a = self.down1(x)                                  # side 32
+        b = self.down2(F.max_pool2d(a, 2))                 # side 16
+        y = self.up2(self.bottom(F.max_pool2d(b, 2)))      # side 8, then back to 16
+        y = self.join2(torch.cat([b, y], 1) if self.skip else y)
+        y = self.up1(y)                                    # back to 32
+        y = self.join1(torch.cat([a, y], 1) if self.skip else y)
+        return self.out(y)
+
+net = UNet(4)
+print(&quot;scores:&quot;, net(X[:2]).shape)
+print(&quot;parameters with skips:&quot;, sum(p.numel() for p in net.parameters()),
+      &quot; without:&quot;, sum(p.numel() for p in UNet(4, skip=False).parameters()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>scores: torch.Size([2, 4, 32, 32])
+parameters with skips: 66052  without: 59572</pre>
+<p><code>torch.cat([b, y], 1)</code> joins the two maps along the channel axis. This is the skip connection. We add batch norm, which the first U-Net did not have, and a switch that turns the skips off for a test.</p></div><div class="page" hidden><h3>Dice, IoU and two losses</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>@torch.no_grad()
+def masks_of(model, x):
+    model.eval()
+    return model(x).argmax(1)
+
+def overlap(pred, true, c):
+    p, t = pred == c, true == c
+    shared = (p &amp; t).sum().item()
+    return 2 * shared / (p.sum() + t.sum()).item(), shared / (p | t).sum().item()
+
+def dice_loss(scores, true, eps=1.0):
+    p = scores.softmax(1)[:, 1:]                           # leave out the background
+    t = F.one_hot(true, scores.shape[1]).permute(0, 3, 1, 2)[:, 1:]
+    shared = (p * t).sum((0, 2, 3))
+    return 1 - ((2 * shared + eps) / (p.sum((0, 2, 3)) + t.sum((0, 2, 3)) + eps)).mean()
+
+def ce_dice(scores, true):
+    return F.cross_entropy(scores, true) + dice_loss(scores, true)
+
+pred, true = torch.zeros(4, 5, dtype=torch.long), torch.zeros(4, 5, dtype=torch.long)
+true[:2] = 1
+pred[0, 1:] = 1
+pred[1, :2] = 1
+pred[3, :2] = 1
+print(&quot;example 1 again: Dice {:.2f}, IoU {:.2f}&quot;.format(*overlap(pred, true, 1)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>example 1 again: Dice 0.67, IoU 0.50</pre>
+<p><code>one_hot</code> puts the classes on the last axis, so <code>permute</code> moves them to second place, where the scores have them. <code>sum((0, 2, 3))</code> adds over images, rows and columns, and leaves one number for each class.</p></div><div class="page" hidden><h3>Which loss, and do the skips help?</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def fit(loss_fn, skip=True, epochs=6, seed=0):
+    torch.manual_seed(seed)
+    model = UNet(4, skip=skip)
+    steps = epochs * len(X.split(16))
+    opt = torch.optim.AdamW(model.parameters(), lr=5e-3)
+    plan = torch.optim.lr_scheduler.OneCycleLR(opt, 5e-3, total_steps=steps)
+    for _ in range(epochs):
+        for i in torch.randperm(len(X)).split(16):
+            loss = loss_fn(model(X[i]), M[i])
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            plan.step()
+    return model
+
+def report(name, model):
+    p = masks_of(model, Xt)
+    d = [overlap(p, Mt, c)[0] for c in (1, 2, 3)]
+    print(f&quot;{name:22} accuracy {(p == Mt).float().mean():.3f}  Dice&quot;, [round(v, 2) for v in d], f&quot;mean {sum(d)/3:.3f}&quot;)
+
+nothing = torch.zeros_like(Mt)
+print(f&quot;all background         accuracy {(nothing == Mt).float().mean():.3f}  Dice 0&quot;)
+unet = fit(ce_dice)
+report(&quot;cross-entropy&quot;, fit(F.cross_entropy))
+report(&quot;cross-entropy + Dice&quot;, unet)
+report(&quot;the same, no skips&quot;, fit(ce_dice, skip=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>all background         accuracy 0.928  Dice 0
+cross-entropy          accuracy 0.981  Dice [0.81, 0.84, 0.7] mean 0.788
+cross-entropy + Dice   accuracy 0.988  Dice [0.89, 0.89, 0.88] mean 0.886
+the same, no skips     accuracy 0.978  Dice [0.79, 0.86, 0.8] mean 0.817</pre>
+<p>All accuracies lie close together and look excellent. Dice shows larger differences. Here the Dice term seems to give ten points more, and removing the skips costs seven. But this is one run of each. Before you believe it, look at three.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-6-losses.svg" alt="Bar chart of mean Dice for five ways of training, with a dot for each of three seeds. The means are 0.85 for cross-entropy, 0.85 for weighted cross-entropy, 0.88 for Dice, 0.89 for cross-entropy plus Dice and 0.83 for the same without skips. The dots of plain cross-entropy are 0.79, 0.88 and 0.89, far apart. Those of the sum lie close together." loading="lazy"><figcaption>What to notice: two of the three runs with plain cross-entropy are nearly as good as the sum. The first was unlucky, and it was the one that we printed above.</figcaption></figure>
+<p>So the honest summary is this. The skips helped in all three runs. The Dice term helped a little on average, and its three runs were much closer together. Three seeds are still few, but they already corrected a wrong impression.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-6-masks.svg" alt="Three test scenes in rows. The columns show the noisy image, the true mask, the mask of the network without skips and the mask of the full U-Net. In the second and third row the full U-Net follows the true strokes almost exactly, while the network without skips draws them too thick. In the first row both make errors: the small 0 is broken, and the full U-Net gives the lower part of a 1 to the class 7." loading="lazy"><figcaption>What to notice: with skips the outlines are sharper. But in the first row, one digit gets two classes. Nothing tells the network that a digit has only one.</figcaption></figure></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>F.cross_entropy(net(X[:2]), M[:2].unsqueeze(1))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: only batches of spatial targets supported (3D tensors) but got targets of dimension: 4</pre>
+<p>The mask must not have a channel axis. Leave out <code>unsqueeze</code>, or remove the axis with <code>squeeze(1)</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>F.cross_entropy(net(X[:2]), M[:2].float())  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: expected target dtype to be Long or Byte, but got Float</pre>
+<p>Class numbers must be whole. Use <code>.long()</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>net(torch.zeros(1, 1, 30, 30))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Sizes of tensors must match except in dimension 1. Expected size 15 but got size 14 for tensor number 1 in the list.</pre>
+<p>A side of 30 becomes 15 and then 7. Enlarged again, 7 gives 14, which does not fit 15. The side must be divisible by 4, because we pool twice. Pad the image, and cut the result:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>image = torch.zeros(1, 1, 30, 30)
+padded = F.pad(image, (0, 2, 0, 2), mode=&quot;reflect&quot;)
+print(padded.shape, &quot;-&gt;&quot;, net(padded)[..., :30, :30].shape)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>torch.Size([1, 1, 32, 32]) -&gt; torch.Size([1, 4, 30, 30])</pre>
+<p>A silent error is worse than these three. If you resize a mask with bilinear interpolation, class 0 and class 2 mix to 1 at the edges, which is a different class. Resize masks with <code>mode="nearest"</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>small = torch.tensor([[[[0.0, 2.0]]]])
+print(&quot;bilinear:&quot;, F.interpolate(small, size=(1, 4), mode=&quot;bilinear&quot;).tolist())
+print(&quot;nearest: &quot;, F.interpolate(small, size=(1, 4), mode=&quot;nearest&quot;).tolist())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>bilinear: [[[[0.0, 0.5, 1.5, 2.0]]]]
+nearest:  [[[[0.0, 0.0, 2.0, 2.0]]]]</pre></div><div class="page" hidden><h3>Pixels without a label</h3>
+<p>Experts cannot always say what a pixel shows, or have time for only a part of the image. Such pixels get a number of their own in the mask, often 255. The loss must leave them out. The setting <code>ignore_index</code> does this <span class="src">[S572]</span>. Here we pretend that the upper half of two masks was never labelled:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>scores, partly = net(X[:2]), M[:2].clone()
+partly[:, :16] = 255
+print(f&quot;255 left out:    {F.cross_entropy(scores, partly, ignore_index=255):.4f}&quot;)
+print(f&quot;lower half only: {F.cross_entropy(scores[:, :, 16:], M[:2, 16:]):.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>255 left out:    1.6885
+lower half only: 1.6885</pre>
+<p>Both lines give the same loss. Leave the same pixels out of Dice and IoU too, and say in the report that your scores hold for labelled pixels only.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Change IoU into Dice and back.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for j in (0.2, 0.5, 0.8, 0.9):
+    d = 2 * j / (1 + j)
+    print(f&quot;IoU {j:.2f}  Dice {d:.3f}  back {d / (2 - d):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>IoU 0.20  Dice 0.333  back 0.20
+IoU 0.50  Dice 0.667  back 0.50
+IoU 0.80  Dice 0.889  back 0.80
+IoU 0.90  Dice 0.947  back 0.90</pre>
+<p><strong>Practice 2.</strong> What does a mask that is one pixel off cost at different sizes?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for side in (5, 10, 50):
+    t = torch.zeros(60, 60, dtype=torch.long)
+    t[2:2+side, 2:2+side] = 1
+    print(side, &quot;Dice {:.3f}  IoU {:.3f}&quot;.format(*overlap(t.roll(1, dims=1), t, 1)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>5 Dice 0.800  IoU 0.667
+10 Dice 0.900  IoU 0.818
+50 Dice 0.980  IoU 0.961</pre>
+<p><strong>Practice 3.</strong> Compare the two ways to average for the class "7".</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>p = masks_of(unet, Xt)
+present = [i for i in range(len(Mt)) if (Mt[i] == 3).any()]
+each = torch.tensor([overlap(p[i], Mt[i], 3)[0] for i in present])
+print(f&quot;all pixels together {overlap(p, Mt, 3)[0]:.3f}  mean over images {each.mean():.3f}  worst image {each.min():.3f}&quot;)
+absent = [i for i in range(len(Mt)) if not (Mt[i] == 3).any()]
+print(&quot;images without a 7:&quot;, len(absent), &quot; with a false 7:&quot;, sum((p[i] == 3).any().item() for i in absent))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>all pixels together 0.881  mean over images 0.849  worst image 0.000
+images without a 7: 106  with a false 7: 8</pre>
+<p><strong>Practice 4.</strong> Remove small loose regions. Does it help, and when does it begin to harm?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from scipy.ndimage import label
+def clean(mask, least):
+    out = mask.clone()
+    for c in (1, 2, 3):
+        regions, n = label((mask == c).numpy(), structure=[[1, 1, 1]] * 3)
+        for r in range(1, n + 1):
+            here = torch.tensor(regions == r)
+            if here.sum() &lt; least:
+                out[here] = 0
+    return out
+
+for least in (1, 5, 10, 20):
+    q = torch.stack([clean(m, least) for m in p])
+    print(least, &quot;mean Dice&quot;, round(sum(overlap(q, Mt, c)[0] for c in (1, 2, 3)) / 3, 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1 mean Dice 0.886
+5 mean Dice 0.886
+10 mean Dice 0.886
+20 mean Dice 0.875</pre>
+<p>Here it brings nothing, because the masks have few loose dots, and at 20 pixels real digits begin to disappear. Choose such a size on validation images, not on the test images as in this short exercise.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Reporting pixel accuracy alone</b><p>With 92% background, 92% accuracy means nothing. Report Dice or IoU for each class, without the background.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Averaging the background into the score</b><p>The background is easy and has a Dice near 1. In a mean over two classes it lifts a poor 0.5 to about 0.75.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Changing the image but not the mask</b><p>Turn, flip and crop both in the same way. Change brightness and noise in the image only.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Comparing Dice with IoU</b><p>A Dice of 0.80 is an IoU of 0.67. Check which one a paper reports before you compare.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Splitting by tile or slice</b><p>Neighbouring slices of one patient, or tiles of one photo, look alike. Split by patient or place, as in Topic 4.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>One class for each pixel</b><p>Scores have the shape (batch, classes, height, width), and masks (batch, height, width) with whole numbers.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>U-Net</b><p>A path down for meaning, a path up for size, and skips that join the fine detail from the left to the right.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Dice and IoU</b><p>Dice = 2I/(A + B), IoU = I/(A + B − I). They order results in the same way, and Dice is never the lower one.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The loss for rare objects</b><p>Cross-entropy gives every pixel a signal, but the background rules it. Dice looks at the object. Their sum is a good first choice. Compare losses with several seeds.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Look behind the mean</b><p>Report each class, the worst images, the empty images, and a score for the outline if edges matter.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>A predicted mask has 40 pixels, the true mask 60, and they share 30. Find Dice and IoU.</em> (3 marks)</li>
+</ol></summary><p> Dice = 2 × 30 / (40 + 60) = 0.60. IoU = 30 / (40 + 60 − 30) = 30/70 = 0.43.</p>
+<ol start="2">
+<li><em>What do the skip connections of U-Net carry, and how do they differ from those of ResNet?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> They carry fine feature maps from the path down to the layer of the same size on the path up, which helps to place edges. U-Net joins the channels of both maps, while ResNet adds the two maps.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>A transposed convolution has kernel 4, stride 2 and padding 1. What is the output side for an input side of 20?</em> (2 marks)</li>
+</ol></summary><p> (20 − 1) × 2 − 2 × 1 + 4 = 38 − 2 + 4 = 40.</p>
+<ol start="4">
+<li><em>Give the difference between semantic and instance segmentation, with an example where it matters.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Semantic segmentation gives each pixel a class. Instance segmentation also separates objects of the same class. When cells are counted, two touching cells must be two objects. A semantic mask would join them.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A network finds small tumours in scans. Its pixel accuracy is 99.6%, and its mean Dice is 0.31. Explain both numbers, and propose changes to training and testing.</em> (10 marks)</li>
+</ol></summary><p> Nearly all pixels are healthy, so a network that marks almost nothing is right almost everywhere. Accuracy counts all these easy pixels. Dice ignores healthy pixels that were rightly left out, and compares only the marked and true tumour pixels, so 0.31 shows that the overlap is poor. In training, use the sum of cross-entropy and Dice, or a higher weight for tumour pixels. Show tiles with tumours more often, use a higher resolution so that small tumours keep enough pixels, augment image and mask together, and consider a pretrained path down. In testing, split by patient and report Dice for each patient with the worst cases, not one pooled value. Add the share of tumours found, the false alarms on healthy scans, and a score for the outline. For very small tumours one pixel changes Dice a lot, so the share found is the more useful number.</p>
+<ol start="6">
+<li><em>Describe the path of a 64 × 64 grey image through a U-Net with two poolings, 16 channels in the first block and 3 classes. Give the shape after each main step, and explain why the skips are needed.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> With padding, the first block gives (16, 64, 64). Pooling halves the side, and the second block gives (32, 32, 32). Pooling and the lowest block give (64, 16, 16). The first transposed convolution gives (32, 32, 32). Joined with the map of the second block this is (64, 32, 32), and two convolutions reduce it to (32, 32, 32). The next transposed convolution gives (16, 64, 64). Joined with the map of the first block it is (32, 64, 64), and two convolutions give (16, 64, 64). A 1 × 1 convolution gives (3, 64, 64), one score for each class and pixel. In the lowest map, one position stands for a block of 4 × 4 pixels, so the exact place of an edge is no longer clear. The enlarging layers can only guess it. The skips bring maps that were never shrunk to this size, so the network can combine the meaning from below with the exact edges from the side.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is a mask in segmentation?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A filter that slides across the input image&quot;, &quot;A list of the layers that were left frozen&quot;, &quot;A picture that holds a class for each pixel&quot;, &quot;A box that covers the object to be hidden&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Its height and width match the image, and its numbers are classes.&quot;, &quot;w&quot;: [&quot;This is a kernel of a convolution.&quot;, &quot;Freezing has nothing to do with it.&quot;, &quot;&quot;, &quot;Boxes belong to detection.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does IoU of two masks divide?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The covered pixels by the shared pixels&quot;, &quot;The shared pixels by the pixels of the image&quot;, &quot;The wrong pixels by the right pixels&quot;, &quot;The shared pixels by all the covered pixels&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Pixels that are in at least one of the two masks form the lower part.&quot;, &quot;w&quot;: [&quot;This is the fraction upside down.&quot;, &quot;Uncovered background does not enter.&quot;, &quot;This is not a common measure.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which score is never lower than the other for the same pair of masks?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;IoU is never lower than Dice&quot;, &quot;Dice is never lower than IoU&quot;, &quot;Accuracy is never lower than Dice by 0.5&quot;, &quot;Neither, as it changes with the image&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Dice = 2\u00b7IoU / (1 + IoU), and this is at least IoU between 0 and 1.&quot;, &quot;w&quot;: [&quot;For partial overlap Dice is higher.&quot;, &quot;&quot;, &quot;There is no such rule.&quot;, &quot;The order of the two is fixed.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which operation on the way down gives each later layer a wider view of the image?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Pooling&quot;, &quot;Softmax&quot;, &quot;One-hot encoding&quot;, &quot;Padding&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;After pooling, one step on the map covers twice as many pixels of the image.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;It turns scores into probabilities.&quot;, &quot;It changes the form of the labels.&quot;, &quot;It adds pixels at the edge, but no wider view.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does the Segment Anything model need besides the image?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A list of 1,000 class names&quot;, &quot;A full mask drawn by hand&quot;, &quot;A new head for each image&quot;, &quot;A hint such as a point or a box&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The user points at something, and the model gives its mask.&quot;, &quot;w&quot;: [&quot;It gives shapes, not names.&quot;, &quot;This would make the model useless.&quot;, &quot;It is used without new training.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;The true mask is a square of 10 \u00d7 10 pixels. Mask A is one pixel too wide on every side, and mask B one pixel too narrow on every side. Which has the higher IoU?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Both have the same, with 0.67 each&quot;, &quot;Mask B, with 0.80 against 0.69&quot;, &quot;Mask A, with 0.69 against 0.64&quot;, &quot;Mask B, as it marks no wrong pixel&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;A covers 12 \u00d7 12 = 144 pixels, so its IoU is 100/144 = 0.69. B covers 8 \u00d7 8 = 64, so its IoU is 64/100 = 0.64.&quot;, &quot;w&quot;: [&quot;The two areas change by different amounts, 44 and 36.&quot;, &quot;0.80 is the ratio of the sides. The areas give 64/100.&quot;, &quot;&quot;, &quot;The missed pixels count in the union as well.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is the shape after joining maps of (24, 16, 16) and (24, 16, 16) along the channels?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;(48, 16, 16)&quot;, &quot;(24, 16, 16)&quot;, &quot;(24, 32, 32)&quot;, &quot;(48, 32, 32)&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The channels of both maps are placed one after the other.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This would come from adding, as in ResNet.&quot;, &quot;Joining channels does not change height and width.&quot;, &quot;Only the number of channels grows.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is \u03b5 added above and below in the Dice loss?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;To lower the learning rate slowly&quot;, &quot;To avoid 0/0 when a class is absent&quot;, &quot;To give the background more weight&quot;, &quot;To make the loss larger than 1&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;With both masks empty, the fraction becomes \u03b5/\u03b5 = 1, and the loss is 0.&quot;, &quot;w&quot;: [&quot;The learning rate is set elsewhere.&quot;, &quot;&quot;, &quot;The background is left out of the sums.&quot;, &quot;The loss stays between 0 and 1.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which image change should be made to the image but not to its mask?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Cutting out a square part&quot;, &quot;Turning it by 10 degrees&quot;, &quot;Stretching it to the side&quot;, &quot;Making it a little darker&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Brightness moves no pixel, so the classes stay where they are.&quot;, &quot;w&quot;: [&quot;The same part must be cut from the mask.&quot;, &quot;The mask must turn too.&quot;, &quot;The mask must be stretched in the same way.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is the advantage of plain interpolation over a transposed convolution for enlarging?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It brings back the details that pooling lost&quot;, &quot;It has no weights to learn&quot;, &quot;It doubles the number of channels as well&quot;, &quot;It works on masks with class numbers only&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;It simply fills new pixels from their neighbours, and a convolution can follow to refine them.&quot;, &quot;w&quot;: [&quot;Neither method alone can do this.&quot;, &quot;&quot;, &quot;Channels stay the same.&quot;, &quot;It is used on feature maps too.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A model has a mean Dice of 0.76 over \&quot;background\&quot; (0.99) and \&quot;crack\&quot; (0.53). What should be reported?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;0.53 for the crack, as it is the class of interest&quot;, &quot;0.76 for both, as the mean is the fairest number here&quot;, &quot;0.23 for both, as the distance shows the real skill&quot;, &quot;0.99 for the background, as it has the most pixels&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;A mean that includes an easy background makes the model look much better than it is.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The easy background hides the weak result.&quot;, &quot;Such a difference is not a usual score.&quot;, &quot;It says nothing about cracks.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Tiles were cut from 12 large aerial photos and split at random into training and test. The Dice is 0.94. Why should you doubt it?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Tiles are always too small for segmentation&quot;, &quot;Dice may not be used for aerial photos&quot;, &quot;Tiles of the same photo are in both parts&quot;, &quot;Twelve photos cannot be cut into tiles&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Neighbouring tiles share light, season and objects. Split by photo, or better by region.&quot;, &quot;w&quot;: [&quot;Tiles are common and work well.&quot;, &quot;It can be used for any masks.&quot;, &quot;&quot;, &quot;Any large photo can be cut.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A clinic needs to know whether any tumour is present. A model has a Dice of 0.85 on scans with tumours. What is missing?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;How often it marks healthy scans&quot;, &quot;How many layers it has on the way down&quot;, &quot;How high its IoU is on the same scans&quot;, &quot;How high its Dice is on training scans&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Dice on ill patients is blind to false alarms on healthy ones.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This does not tell the clinic about errors.&quot;, &quot;IoU follows from Dice and adds nothing.&quot;, &quot;Training scores do not show use on new patients.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The mask of a U-Net has single wrong pixels spread over the background. Which quick repair fits best?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Resize the mask with bilinear interpolation to blur it&quot;, &quot;Remove the skip connections and train the network again&quot;, &quot;Raise the number of classes so that dots get their own&quot;, &quot;Remove regions below a size chosen on validation data&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;True objects are larger than single dots, so a smallest size removes the dots. Too large a size removes real objects.&quot;, &quot;w&quot;: [&quot;This invents classes at the edges.&quot;, &quot;This makes the outlines worse.&quot;, &quot;The dots are errors and not a class.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does a high-resolution skip alone not solve segmentation, without the path down?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It knows names but has lost the place of all the edges&quot;, &quot;It knows edges but sees too little to name them&quot;, &quot;It has more channels than the graphics card can hold&quot;, &quot;It has been trained on the mask and not on the image&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;A few 3 \u00d7 3 filters see a small patch. Whether it is water or shadow depends on a wider area.&quot;, &quot;w&quot;: [&quot;This describes the lowest map.&quot;, &quot;&quot;, &quot;The first maps have the fewest channels.&quot;, &quot;All parts are trained together.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S568</b> Ronneberger, Fischer and Brox, "U-Net: Convolutional Networks for Biomedical Image Segmentation", arXiv, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1505.04597">Open the source</a></li><li><b>S569</b> Milletari, Navab and Ahmadi, "V-Net: Fully Convolutional Neural Networks for Volumetric Medical Image Segmentation", arXiv, 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1606.04797">Open the source</a></li><li><b>S570</b> Maier-Hein, Reinke and colleagues, "Metrics Reloaded: Recommendations for image analysis validation", arXiv 2206.01653. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2206.01653">Open the source</a></li><li><b>S571</b> Kirillov and colleagues, "Segment Anything", arXiv, 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2304.02643">Open the source</a></li><li><b>S572</b> PyTorch 2.16, documentation text of torch.nn.ConvTranspose2d and torch.nn.CrossEntropyLoss (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.ConvTranspose2d.html">Open the source</a></li><li><b>S573</b> <em>Dive into Deep Learning</em>, section 14.9, "Semantic Segmentation and the Dataset". <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_computer-vision/semantic-segmentation-and-dataset.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

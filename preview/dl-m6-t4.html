@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Time series forecasting · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m6-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>turn one long series into input windows and targets, for any horizon</li>
+<li>split a series over time so that no future value reaches the model</li>
+<li>build naive, seasonal naive and drift forecasts, and judge a network against them with MASE</li>
+<li>train a GRU that predicts several steps at once, and compare it with a linear model</li>
+<li>run a rolling test with several forecast origins</li>
+<li>explain why a network with low error in the notebook may fail next month</li>
+</ul>
+<p><strong>What you need first:</strong> GRU layers from Topic 3, training with validation data from Module 3, and overfitting from Module 4.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A <strong>time series</strong> is a list of values in time order: sales per day, patients per hour, carbon dioxide per month. Forecasting means saying what the next values will be, using only the values you have today.</p>
+<p><strong>An everyday comparison.</strong> You want to know how full the bus will be next Tuesday at 8. The laziest answer is "as full as it is now". A better lazy answer is "as full as last Tuesday at 8". It costs nothing, and it is often hard to beat. A network must earn its place by doing better than that.</p>
+<p><strong>Where the comparison stops being true.</strong> You would notice roadworks or a holiday and change your guess. A model that sees only past values cannot. It assumes that the patterns of the past continue.</p>
+<p>Two things make forecasting different from the tasks so far. The examples are <strong>not independent</strong>, because today is similar to yesterday. And the model is always used on a <strong>later</strong> period than the one it learned from, so the data may have moved on.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Time series</b><p>A <strong>time series</strong> is a sequence of values y₁, y₂, …, y_T recorded in time order, usually at equal intervals.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Forecast origin and horizon</b><p>The <strong>forecast origin</strong> is the last moment whose value is known when the forecast is made. The <strong>horizon</strong> <em>H</em> is the number of steps that must be predicted after it. The forecast for step <em>h</em>, made with data up to time <em>t</em>, is written ŷₜ₊ₕ|ₜ.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Input window</b><p>The <strong>input window</strong> (or lookback window) of length <em>L</em> is the block of the last <em>L</em> known values, yₜ₋ₗ₊₁ to yₜ, that the model receives.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The four simple forecasts <span class="src">[S651]</span></b><ul>
+<li><strong>Mean:</strong> ŷₜ₊ₕ|ₜ = (y₁ + … + yₜ) / t</li>
+<li><strong>Naive:</strong> ŷₜ₊ₕ|ₜ = yₜ</li>
+<li><strong>Seasonal naive:</strong> ŷₜ₊ₕ|ₜ = the last known value from the same season</li>
+<li><strong>Drift:</strong> ŷₜ₊ₕ|ₜ = yₜ + h · (yₜ − y₁) / (t − 1)</li>
+</ul>
+<p><em>t</em> is the forecast origin, <em>h</em> the step ahead, and <em>m</em> the <strong>seasonal period</strong>: how many steps one full cycle takes. For daily data with a weekly pattern, m = 7.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>MAE and seasonal MASE <span class="src">[S652]</span></b><p><strong>MAE = mean of |y − ŷ|</strong> over all forecasts</p>
+<p><strong>MASE = MAE / Q</strong>, with <strong>Q = mean of |yₜ − yₜ₋ₘ|</strong> over the training data</p>
+<ul>
+<li>y, ŷ: true value and forecast</li>
+<li>Q: the average error of the one-season-back forecast inside the training data</li>
+<li><em>m</em>: the seasonal period</li>
+</ul></div>
+<p>A MASE below 1 means that the forecasts are better than the average seasonal naive forecast on the <strong>training</strong> data. Above 1 they are worse <span class="src">[S652]</span>. MASE has no unit, so you can compare series of different sizes.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Windows and horizons</h3>
+<p>A network needs many examples, but you have only one series. The solution is to cut it into overlapping pieces. Each piece has an input window of <em>L</em> values and a target of <em>H</em> values.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-4-windows.svg" alt="Four rows of eleven squares, one row for each window. In row one, squares 1 to 5 are the input and squares 6 and 7 the target. In each lower row both blocks move one square to the right. A dashed line marks the forecast origin between input and target." loading="lazy"><figcaption>What to notice: each new window moves one step to the right, so neighbouring windows share almost all their values.</figcaption></figure>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Number of windows</b><p><strong>n = T − L − H + 1</strong></p>
+<ul>
+<li><em>T</em>: length of the series, <em>L</em>: input length, <em>H</em>: horizon</li>
+<li>One window starts at each step, and the last target must still fit</li>
+</ul></div>
+<p>A series of 1,100 days with L = 28 and H = 7 gives 1,100 − 28 − 7 + 1 = <strong>1,066</strong> windows. They are far from 1,066 independent examples. Two neighbours share 27 of 28 inputs and 6 of 7 targets.</p>
+<p><strong>Choosing L.</strong> The window should cover at least one full season, or the model cannot see the pattern. Longer windows bring more information, but also more parameters or longer training through time.</p>
+<p><strong>Choosing H.</strong> The horizon comes from the decision, not from the data. If a nurse rota is made two weeks ahead, a forecast for tomorrow is of little use.</p>
+<p><strong>Predicting several steps.</strong> There are two basic ways:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Strategy</th>
+<th>How it works</th>
+<th>Strength</th>
+<th>Weakness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Recursive</td>
+<td>Predict one step, put it into the window, repeat</td>
+<td>One small model for any horizon</td>
+<td>From step 2 on, it reads its own forecasts as if they were facts</td>
+</tr>
+<tr>
+<td>Multiple output (direct)</td>
+<td>One output for each of the <em>H</em> steps</td>
+<td>Never reads its own forecasts</td>
+<td>The horizon is fixed before training</td>
+</tr>
+</tbody>
+</table></div>
+<p>In a comparison on the series of the NN5 competition, strategies with multiple outputs did best <span class="src">[S654]</span>. That is one benchmark, not a law. You will compare both ways in the code.</p></div><div class="page" hidden><h3>Honest testing over time</h3>
+<p>In Module 3 you shuffled the data before splitting it. For a time series this is a serious mistake. A shuffled test window from Wednesday sits between training windows from Tuesday and Thursday. Its answers are already in their targets.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-4-splits.svg" alt="Three bands with time on the horizontal axis. In the first, blue training blocks and orange test blocks are mixed at random. In the second, training comes first, then a small grey gap, then the test part. In the third, four rows show a training part that grows from row to row, each followed by a test block that lies later." loading="lazy"><figcaption>What to notice: in the lower two schemes, every test block lies to the right of its training data. In the first, they are mixed.</figcaption></figure>
+<p>The rules of an honest test:</p>
+<ol>
+<li><strong>Order.</strong> Train on the oldest part, choose settings on a later part, test on the newest part.</li>
+<li><strong>Gap.</strong> A training target may not reach into the test period. With one window per step, H − 1 windows at each border must go.</li>
+<li><strong>Every calculation counts.</strong> Means, scales and filled-in values must come from the training period only.</li>
+<li><strong>Known at the origin.</strong> An input may be used only if you would really have it at that moment. Tomorrow's measured temperature is not available today. Tomorrow's weekday is.</li>
+</ol>
+<p>How much does shuffling flatter a model? The next graph shows ten made-up series of bike hires. For each, a random forest was judged twice: with a random split and with a split over time. Each estimate was then compared with the error of the same model on a later period.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-4-leak.svg" alt="Dot plot for ten made-up series. The horizontal axis is the estimated error and the vertical axis the real error later. The orange dots of the random split all promise an error of 12 to 15, but the real errors range from 13 to 129, and eight of ten lie above the diagonal. The blue squares of the time split promise 13 to 82, and five of ten lie above the diagonal." loading="lazy"><figcaption>What to notice: a point above the line means that reality was worse than the promise. The random split promises 12 to 15 every time, whatever happens later. The time split gives a warning for some of the hard series, though not for all.</figcaption></figure>
+<p>The time split is honest, but it is not a crystal ball. In some of the series, the level later moved to values never seen before. A forest cannot predict beyond the values it was trained on <span class="src">[S674], and</span> one test period may not reveal this.</p>
+<p><strong>One test period is one opinion.</strong> A model may be lucky in a quiet month. A <strong>rolling origin</strong> repeats the test: train up to one date, forecast, move the date forward, and repeat. Every training set contains only values from before its test values, and the errors are averaged <span class="src">[S653]</span>. In practice this is called a <strong>backtest</strong>.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Rolling-origin evaluation</b><p><strong>Rolling-origin evaluation</strong> (time series cross-validation) tests a method on several test sets in time order. For each one, the model is trained only on data that comes before it, and the errors are averaged over all of them.</p></div></div><div class="page" hidden><h3>Strong simple baselines</h3>
+<p>A textbook on forecasting is strict on this point: a new method that does not beat the simple ones is not worth considering <span class="src">[S651]</span>. History shows why the rule is needed.</p>
+<ul>
+<li>In the M4 competition, six pure machine learning methods took part. None beat the benchmark that combined simple statistical methods, and only one beat the seasonally adjusted naive forecast. The winner was a <strong>hybrid</strong> of statistics and machine learning <span class="src">[S655]</span>.</li>
+<li>In 2022, a study compared very simple one-layer linear models with a family of large modern networks on nine real datasets. The linear models won in every case <span class="src">[S656]</span>.</li>
+</ul>
+<p>So test in this order: naive, seasonal naive, a linear model on the window, and only then a recurrent network. Every level must pay for its extra work.</p>
+<p><strong>When can a network win?</strong> Mostly when many related series share one model, when many extra inputs matter, or when the pattern is clearly not linear. DeepAR, a recurrent network from Amazon, was trained on large groups of related series at once, up to about 500,000, instead of one at a time <span class="src">[S657]</span>.</p>
+<p><strong>Work with changes, not levels.</strong> A network trained on values from 300 to 350 has never seen 370. Its output for such inputs can be far off. A simple cure is to subtract the last value of each window from its input and target, and to add it back to the forecast. A linear model with this step did clearly better on data whose level had moved <span class="src">[S656]</span>. The model then learns "how much more or less than now".</p>
+<p><strong>The right error measure.</strong> MAE keeps the unit of the data. RMSE punishes large misses more. The percentage error MAPE looks friendly, but it breaks when true values are zero or near zero, and it makes no sense for units without a true zero, such as degrees Celsius <span class="src">[S652]</span>.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: counting windows</b><p>A shop has 52 weekly values. With L = 8 and H = 4 there are 52 − 8 − 4 + 1 = <strong>41</strong> windows. With L = 26 and H = 26 there is only 1. A yearly pattern cannot be learned from one year of data.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: which baseline wins?</b><p>Quarterly sales for two years (made up): 10, 14, 8, 20, 12, 16, 10, 22. The next four quarters turn out to be 15, 17, 12, 25.</p>
+<ul>
+<li><strong>Naive</strong> says 22 four times. Errors: 7, 5, 10, 3. MAE = 25 / 4 = <strong>6.25</strong>.</li>
+<li><strong>Seasonal naive</strong> repeats 12, 16, 10, 22. Errors: 3, 1, 2, 3. MAE = 9 / 4 = <strong>2.25</strong>.</li>
+<li><strong>Drift</strong> adds (22 − 10) / 7 = 1.71 at every step: 23.7, 25.4, 27.1, 28.9. Errors: 8.7, 8.4, 15.1, 3.9. MAE ≈ <strong>9.0</strong>.</li>
+<li><strong>Seasonal naive plus yearly growth.</strong> Every quarter grew by 2, so it says 14, 18, 12, 24. Errors: 1, 1, 0, 1. MAE = 3 / 4 = <strong>0.75</strong>.</li>
+</ul>
+<p>The scale Q is the mean of |12 − 10|, |16 − 14|, |10 − 8|, |22 − 20|, which is 2. So the MASE is 3.13 for naive, 1.13 for seasonal naive and 0.38 for the last one. Drift does worst, because it takes the step from a weak quarter to a strong one for growth.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. Realistic: the leaking scaler</b><p>A team predicts power use. Before splitting, it scales the whole series with the mean and maximum of all the data. The maximum happened in the test period. The scaled training data now carry a hint about how high the values will climb. In real use this hint does not exist. The fix is one line: compute the scale on the training part.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: when is a value really known?</b><p>A clinic wants to forecast visits for tomorrow, every day at noon. The table says that yesterday's total is final. In truth, late entries arrive for three days. In the notebook the model uses the corrected totals. In the clinic it would receive incomplete ones. An honest test must use the values as they stood at each origin.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: patients in the emergency department</b><p>Researchers forecast daily arrivals at two London hospitals 1, 3 and 7 days ahead, with data from 2011 to 2018. They tested with a rolling origin over the last 730 days. Linear models often did as well as the machine learning methods or better. For one day ahead, a typical error was about 14 patients, or 7%, at the larger department <span class="src">[S658]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: stock in a warehouse</b><p>A large seller must have the right number of each product in the right place. DeepAR was made for this case. It gives a range of possible demands instead of one number, because running out and overstocking have different costs <span class="src">[S657]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: the naive forecast is hard to beat</b><p>For many economic and financial series the naive forecast works remarkably well. If prices move as a random walk, it is even the best possible forecast <span class="src">[S651]</span>. Be suspicious when a network seems to predict prices: a graph that hugs the true curve one step late is just the naive forecast.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: carbon dioxide in the air</b><p>Air samples from Mauna Loa in Hawaii show carbon dioxide since 1958 <span class="src">[S659]</span>. The series has a steady rise and a yearly wave. In the small project you will forecast it.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16, scikit-learn 1.9 and statsmodels 0.15 on a normal processor. The bike hires are <strong>made up</strong>: a level that wanders at random, a weekly pattern and noise.</p></div><div class="page" hidden><h3>A made-up series and its windows</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import numpy as np
+
+def bike_hires(days=1100, seed=2):
+    rng = np.random.default_rng(seed)
+    weekday = 1.5 * np.array([0, 5, 8, 6, 12, -14, -24])
+    level = 400 + np.cumsum(rng.normal(0, 6, days))
+    return level + weekday[np.arange(days) % 7] + rng.normal(0, 6, days)
+
+y = bike_hires()
+print(&quot;days:&quot;, len(y), &quot; lowest:&quot;, y.min().round(), &quot; highest:&quot;, y.max().round())
+print(&quot;first week:&quot;, y[:7].round())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>days: 1100  lowest: 121.0  highest: 451.0
+first week: [407. 414. 405. 393. 407. 369. 358.]</pre>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def make_windows(y, L, H):
+    origins = np.arange(L, len(y) - H + 1)
+    X = np.stack([y[o - L:o] for o in origins])
+    Y = np.stack([y[o:o + H] for o in origins])
+    return X, Y, origins
+
+X, Y, origins = make_windows(np.arange(8), L=3, H=2)
+print(X.shape, Y.shape)
+for a, b, o in zip(X, Y, origins):
+    print(&quot;start of target:&quot;, o, &quot; input&quot;, a, &quot; target&quot;, b)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(4, 3) (4, 2)
+start of target: 3  input [0 1 2]  target [3 4]
+start of target: 4  input [1 2 3]  target [4 5]
+start of target: 5  input [2 3 4]  target [5 6]
+start of target: 6  input [3 4 5]  target [6 7]</pre>
+<ul>
+<li><code>origins</code> holds the position of the first target value. The input ends just before it.</li>
+<li><code>y[o - L:o]</code> leaves out position <code>o</code>, so input and target never overlap.</li>
+</ul>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>L</code></td>
+<td>Input length</td>
+<td>must be given</td>
+<td>More history for each forecast, but fewer windows</td>
+</tr>
+<tr>
+<td><code>H</code></td>
+<td>Horizon</td>
+<td>must be given</td>
+<td>More steps predicted, and later steps are harder</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Splitting over time</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>H, m = 7, 7
+first_val, first_test = 750, 900
+X, Y, origins = make_windows(y, L=28, H=H)
+train = origins + H &lt;= first_val
+val = (origins &gt;= first_val) &amp; (origins + H &lt;= first_test)
+test = origins &gt;= first_test
+print(&quot;windows:&quot;, train.sum(), val.sum(), test.sum(),
+      &quot; dropped:&quot;, len(X) - (train | val | test).sum())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>windows: 716 144 194  dropped: 12</pre>
+<p>Two borders with H − 1 = 6 windows each make 12 dropped windows. Their targets lie partly on both sides. The <strong>inputs</strong> of the first test windows may reach back into earlier days. That is allowed, because those days are known at the origin.</p></div><div class="page" hidden><h3>The baselines</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def naive(X, H):
+    return np.repeat(X[:, -1:], H, axis=1)
+
+def seasonal_naive(X, H, m):
+    return X[:, -m:][:, np.arange(H) % m]
+
+def drift(X, H):
+    slope = (X[:, -1:] - X[:, :1]) / (X.shape[1] - 1)
+    return X[:, -1:] + slope * np.arange(1, H + 1)
+
+def mae(Y, P):
+    return np.abs(Y - P).mean()
+
+scale = np.abs(y[m:first_val] - y[:first_val - m]).mean()
+print(f&quot;scale for MASE: {scale:.2f}&quot;)
+base = {&quot;mean of window&quot;: np.repeat(X.mean(1, keepdims=True), H, axis=1), &quot;naive&quot;: naive(X, H),
+        &quot;drift&quot;: drift(X, H), &quot;seasonal naive&quot;: seasonal_naive(X, H, m)}
+for name, P in base.items():
+    e = mae(Y[val], P[val])
+    rmse = np.sqrt(((Y[val] - P[val]) ** 2).mean())
+    print(f&quot;{name:15s} MAE {e:5.1f}  RMSE {rmse:5.1f}  MASE {e / scale:.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>scale for MASE: 13.72
+mean of window  MAE  20.7  RMSE  25.5  MASE 1.51
+naive           MAE  23.2  RMSE  28.8  MASE 1.69
+drift           MAE  24.7  RMSE  30.5  MASE 1.80
+seasonal naive  MAE  13.6  RMSE  17.0  MASE 0.99</pre>
+<ul>
+<li><code>X[:, -1:]</code> keeps two axes. <code>X[:, -1]</code> would have shape (n,) and could broadcast in the wrong way.</li>
+<li><code>np.arange(H) % m</code> starts the week again if the horizon is longer than one season.</li>
+<li>Here the mean and the drift are computed inside the 28-day window, not from the whole past.</li>
+</ul>
+<p>The weekly pattern matters most: seasonal naive cuts the error of the plain naive forecast from 23.2 to <strong>13.6</strong> hires. This is the number to beat.</p></div><div class="page" hidden><h3>What a random split hides</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.ensemble import RandomForestRegressor
+
+dev = origins + H &lt;= first_test
+Xd, Yd = X[dev], Y[dev]
+n = len(Xd)
+cut = int(0.8 * n)
+order = np.random.default_rng(1).permutation(n)
+splits = {&quot;random split&quot;: (order[:cut], order[cut:]),
+          &quot;split by time&quot;: (np.arange(cut - (H - 1)), np.arange(cut, n))}
+for name, (a, b) in splits.items():
+    forest = RandomForestRegressor(60, max_features=0.4, random_state=0).fit(Xd[a], Yd[a])
+    print(f&quot;{name:14s} estimated MAE {mae(Yd[b], forest.predict(Xd[b])):5.1f}&quot;
+          f&quot;   real MAE later {mae(Y[test], forest.predict(X[test])):5.1f}&quot;)
+print(f&quot;seasonal naive later: {mae(Y[test], base[&#x27;seasonal naive&#x27;][test]):.1f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>random split   estimated MAE  12.4   real MAE later  15.4
+split by time  estimated MAE  15.7   real MAE later  14.8
+seasonal naive later: 14.1</pre>
+<p>The random split promises 12.4, which would beat the seasonal naive forecast. Later, the same model makes an error of 15.4 and loses to it. The split by time warned us with 15.7. We looked at the test period here only to show the effect. From now on it stays closed until the end.</p></div><div class="page" hidden><h3>A GRU that predicts seven days</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+from torch import nn
+torch.set_num_threads(1)
+
+class Forecaster(nn.Module):
+    def __init__(self, hidden, H):
+        super().__init__()
+        self.rnn = nn.GRU(input_size=1, hidden_size=hidden, batch_first=True)
+        self.out = nn.Linear(hidden, H)
+
+    def forward(self, x):                      # x: (batch, L)
+        _, last = self.rnn(x.unsqueeze(-1))    # last: (1, batch, hidden)
+        return self.out(last[-1])              # (batch, H)
+
+def fit(Xa, Ya, Xv, Yv, hidden=32, epochs=25, lr=0.01, relative=True, seed=0):
+    torch.manual_seed(seed)
+    ref = (lambda X: X[:, -1:]) if relative else (lambda X: Xa.mean())
+    s = (Xa - ref(Xa)).std()
+    ten = lambda A: torch.tensor(A / s, dtype=torch.float32)
+    model = Forecaster(hidden, Ya.shape[1])
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+    xa, ya, xv, yv = ten(Xa - ref(Xa)), ten(Ya - ref(Xa)), ten(Xv - ref(Xv)), ten(Yv - ref(Xv))
+    best = float(&quot;inf&quot;)
+    for epoch in range(epochs):
+        for i in torch.randperm(len(xa)).split(64):
+            loss = nn.functional.mse_loss(model(xa[i]), ya[i])
+            opt.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+        with torch.no_grad():
+            v = nn.functional.l1_loss(model(xv), yv).item()
+        if v &lt; best:
+            best, keep = v, {k: t.clone() for k, t in model.state_dict().items()}
+    model.load_state_dict(keep)
+
+    def predict(X):
+        with torch.no_grad():
+            return model(ten(X - ref(X))).numpy() * s + ref(X)
+    return predict
+
+gru = fit(X[train], Y[train], X[val], Y[val])
+print(f&quot;GRU, validation: {mae(Y[val], gru(X[val])):.1f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>GRU, validation: 10.6</pre>
+<ul>
+<li><code>unsqueeze(-1)</code> adds the feature axis. A GRU expects (batch, steps, features) when <code>batch_first=True</code> <span class="src">[S627]</span>.</li>
+<li>The linear layer has <em>H</em> outputs, so all seven days come out at once.</li>
+<li><code>ref</code> is subtracted before the network and added back after it. The scale <code>s</code> comes from the training windows only.</li>
+<li>Shuffling the <strong>training</strong> windows inside an epoch is fine. The split over time already happened.</li>
+<li>The state with the best validation error is kept, as in Module 4.</li>
+</ul>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hidden</code></td>
+<td>Size of the GRU state</td>
+<td>32</td>
+<td>More capacity, slower, more overfitting</td>
+</tr>
+<tr>
+<td><code>epochs</code></td>
+<td>Passes over the training windows</td>
+<td>25</td>
+<td>The best one is kept, so too many mostly cost time</td>
+</tr>
+<tr>
+<td><code>lr</code></td>
+<td>Learning rate</td>
+<td>0.01</td>
+<td>Too high is unstable, too low is slow</td>
+</tr>
+<tr>
+<td><code>relative</code></td>
+<td>Subtract the last value of each window</td>
+<td>True</td>
+<td>False uses the raw level; the project shows the danger</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>A linear model as a rival, and the effect of L</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.linear_model import Ridge
+
+def fit_ridge(Xa, Ya, alpha=1.0):
+    r = Ridge(alpha=alpha).fit(Xa - Xa[:, -1:], Ya - Xa[:, -1:])
+    return lambda X: r.predict(X - X[:, -1:]).reshape(len(X), -1) + X[:, -1:]
+
+for L in (3, 7, 14, 28, 56):
+    x, t, o = make_windows(y, L, H)
+    a, b = (o &gt;= 56) &amp; (o + H &lt;= first_val), (o &gt;= first_val) &amp; (o + H &lt;= first_test)
+    e_ridge = mae(t[b], fit_ridge(x[a], t[a])(x[b]))
+    e_gru = mae(t[b], fit(x[a], t[a], x[b], t[b])(x[b]))
+    print(f&quot;L = {L:2d}   ridge {e_ridge:5.1f}   GRU {e_gru:5.1f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>L =  3   ridge  18.1   GRU  14.5
+L =  7   ridge  13.2   GRU  11.1
+L = 14   ridge  12.2   GRU  10.8
+L = 28   ridge  11.5   GRU  10.8
+L = 56   ridge  11.4   GRU  10.8</pre>
+<p><strong>Ridge</strong> is linear regression with an L2 penalty of strength <code>alpha</code>. The condition <code>o &gt;= 56</code> gives all window lengths the same training targets, so the comparison is fair.</p>
+<p>With L = 3 the models cannot see a full week, and both do worse than seasonal naive. From L = 7 on they beat it. After L = 14 the GRU gains nothing more, while ridge still improves a little.</p></div><div class="page" hidden><h3>Recursive or direct?</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>one_step = fit_ridge(X[train], Y[train][:, :1])
+direct = fit_ridge(X[train], Y[train])
+
+def recursive(X, H):
+    w = X.copy()
+    for _ in range(H):
+        w = np.hstack([w, one_step(w[:, -28:])])
+    return w[:, -H:]
+
+for name, P in ((&quot;recursive&quot;, recursive(X[val], H)), (&quot;direct&quot;, direct(X[val]))):
+    print(f&quot;{name:10s} MAE {mae(Y[val], P):.2f}   by day:&quot;, np.abs(Y[val] - P).mean(0).round(1))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>recursive  MAE 11.48   by day: [ 8.9 10.4 11.  11.8 12.3 12.9 13. ]
+direct     MAE 11.33   by day: [ 8.9 10.3 10.8 11.6 12.  12.7 13. ]</pre>
+<p>On day 1 both are the same model. Later the direct one is slightly better here. The gap is small, so do not expect it on every series. Both show the usual picture: the error grows with the distance.</p></div><div class="page" hidden><h3>A rolling test with <code>TimeSeriesSplit</code></h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.model_selection import TimeSeriesSplit
+
+for s in (TimeSeriesSplit(n_splits=3), TimeSeriesSplit(n_splits=3, gap=2),
+          TimeSeriesSplit(n_splits=3, max_train_size=4, test_size=2)):
+    print(s)
+    for a, b in s.split(np.arange(16)):
+        print(&quot;   train&quot;, a[0], &quot;to&quot;, a[-1], &quot;  test&quot;, b[0], &quot;to&quot;, b[-1])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>TimeSeriesSplit(gap=0, max_train_size=None, n_splits=3, test_size=None)
+   train 0 to 3   test 4 to 7
+   train 0 to 7   test 8 to 11
+   train 0 to 11   test 12 to 15
+TimeSeriesSplit(gap=2, max_train_size=None, n_splits=3, test_size=None)
+   train 0 to 1   test 4 to 7
+   train 0 to 5   test 8 to 11
+   train 0 to 9   test 12 to 15
+TimeSeriesSplit(gap=0, max_train_size=4, n_splits=3, test_size=2)
+   train 6 to 9   test 10 to 11
+   train 8 to 11   test 12 to 13
+   train 10 to 13   test 14 to 15</pre>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n_splits</code></td>
+<td>Number of test blocks</td>
+<td>5</td>
+<td>More origins, more training runs</td>
+</tr>
+<tr>
+<td><code>gap</code></td>
+<td>Samples left out before each test block</td>
+<td>0</td>
+<td>For overlapping windows use H − 1</td>
+</tr>
+<tr>
+<td><code>test_size</code></td>
+<td>Samples in each test block</td>
+<td>n // (n_splits + 1)</td>
+<td>Shorter or longer test blocks</td>
+</tr>
+<tr>
+<td><code>max_train_size</code></td>
+<td>Largest training set</td>
+<td>None: no limit</td>
+<td>With a number, old data drop out, as for a series that changes its behaviour</td>
+</tr>
+</tbody>
+</table></div>
+<p>These meanings come from the documentation of the class <span class="src">[S661]</span>. Now a backtest on our windows, without the test period:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>cv = TimeSeriesSplit(n_splits=5, gap=H - 1, test_size=100)
+for a, b in cv.split(Xd):
+    r = mae(Yd[b], fit_ridge(Xd[a], Yd[a])(Xd[b]))
+    s = mae(Yd[b], seasonal_naive(Xd[b], H, m))
+    print(f&quot;train on {len(a)} windows   ridge {r:.1f}   seasonal naive {s:.1f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>train on 360 windows   ridge 12.7   seasonal naive 15.5
+train on 460 windows   ridge 10.9   seasonal naive 13.6
+train on 560 windows   ridge 11.6   seasonal naive 13.1
+train on 660 windows   ridge 11.8   seasonal naive 15.1
+train on 760 windows   ridge 11.3   seasonal naive 13.6</pre>
+<p>Ridge wins in all five periods. That is much stronger evidence than one win. Notice also how much the numbers move from period to period, although the method is the same.</p></div><div class="page" hidden><h3>The final test, opened once</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for name, P in ((&quot;naive&quot;, base[&quot;naive&quot;]), (&quot;seasonal naive&quot;, base[&quot;seasonal naive&quot;]),
+                (&quot;ridge&quot;, direct(X)), (&quot;GRU&quot;, gru(X))):
+    e = np.abs(Y[test] - P[test])
+    print(f&quot;{name:15s} MAE {e.mean():.1f}  MASE {e.mean() / scale:.2f}  by day:&quot;, e.mean(0).round(1))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>naive           MAE 24.1  MASE 1.75  by day: [18.6 27.5 29.4 29.2 28.  21.8 14. ]
+seasonal naive  MAE 14.1  MASE 1.03  by day: [14.2 14.2 14.1 14.  14.  13.9 14. ]
+ridge           MAE 11.6  MASE 0.84  by day: [ 8.8 10.1 10.9 11.6 12.4 13.4 13.9]
+GRU             MAE 11.4  MASE 0.83  by day: [ 8.4  9.6 11.1 11.7 12.1 13.4 13.7]</pre>
+<figure class="figure"><img src="/preview/dl/m6/topic-4-horizon.svg" alt="Line graph of the mean absolute error for each of the seven days ahead. The naive forecast rises to about 29 and falls back to 14 on day 7. Seasonal naive stays flat at about 14. Ridge and GRU lie close together, rise from under 9 on day 1 to almost 14 on day 7, and stay below seasonal naive." loading="lazy"><figcaption>What to notice: the learned models help most for tomorrow. Seven days ahead, almost nothing of their lead is left.</figcaption></figure>
+<p>On day 7 the naive forecast is suddenly good, because seven days ago was the same weekday. GRU and ridge differ by 0.2 hires. With one test period of a noisy series, that is no reason to prefer the GRU. Ridge trains in a fraction of a second and is easier to check.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>rnn = nn.GRU(input_size=1, hidden_size=4, batch_first=True)
+rnn(torch.randn(16, 28))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: input.size(-1) must be equal to input_size. Expected 1, got 28</pre>
+<p>A tensor with two axes is read as <strong>one</strong> sequence with 28 features. Add the feature axis:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>out, last = rnn(torch.randn(16, 28).unsqueeze(-1))
+print(out.shape, last.shape)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>torch.Size([16, 28, 4]) torch.Size([1, 16, 4])</pre>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>TimeSeriesSplit(n_splits=5, test_size=4).split(np.arange(20)).__next__()  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: Too many splits=5 for number of samples=20 with test_size=4 and gap=0.</pre>
+<p>Five test blocks of 4 need all 20 samples, and nothing is left for training. Use fewer splits or smaller blocks.</p>
+<p>The third error gives <strong>no message</strong>: a wrong shape that broadcasts.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>truth = np.array([10.0, 20.0, 30.0])            # shape (3,)
+model_output = np.array([[10.0], [20.0], [30.0]])  # shape (3, 1)
+print(&quot;wrong:&quot;, np.abs(truth - model_output).mean().round(2), &quot; shape:&quot;, (truth - model_output).shape)
+print(&quot;right:&quot;, np.abs(truth - model_output[:, 0]).mean())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>wrong: 8.89  shape: (3, 3)
+right: 0.0</pre>
+<p>The forecast is perfect, but the first line reports an error of 8.89. Check that both shapes are equal before you compute an error.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> How many windows has a series of 365 days with L = 30 and H = 14? Check the formula with code.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x, t, o = make_windows(np.zeros(365), 30, 14)
+print(len(x), 365 - 30 - 14 + 1)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>322 322</pre>
+<p><strong>Practice 2.</strong> Redo Example 2 in code.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>q = np.array([[10, 14, 8, 20, 12, 16, 10, 22.0]])
+truth = np.array([[15, 17, 12, 25.0]])
+grown = seasonal_naive(q, 4, 4) + (q[:, -4:].mean() - q[:, :4].mean())
+for name, P in ((&quot;naive&quot;, naive(q, 4)), (&quot;seasonal&quot;, seasonal_naive(q, 4, 4)),
+                (&quot;drift&quot;, drift(q, 4)), (&quot;seasonal + growth&quot;, grown)):
+    print(f&quot;{name:18s} {mae(truth, P):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>naive              6.25
+seasonal           2.25
+drift              9.04
+seasonal + growth  0.75</pre>
+<p><strong>Practice 3.</strong> Which baseline wins on a random walk?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>walk = np.cumsum(np.random.default_rng(5).normal(size=5000))
+wx, wt, _ = make_windows(walk, 28, 7)
+for name, P in ((&quot;naive&quot;, naive(wx, 7)), (&quot;seasonal&quot;, seasonal_naive(wx, 7, 7)), (&quot;drift&quot;, drift(wx, 7))):
+    print(f&quot;{name:9s} {mae(wt, P):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>naive     1.58
+seasonal  2.17
+drift     1.71</pre>
+<p>A random walk has no pattern to find. The last value is the best forecast.</p>
+<p><strong>Practice 4.</strong> Show that MAPE misleads when values come close to zero.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>truth = np.array([100.0, 100.0, 0.5])
+guess = np.array([90.0, 110.0, 5.0])
+print(&quot;MAE :&quot;, np.abs(truth - guess).mean().round(2))
+print(&quot;MAPE:&quot;, (np.abs(truth - guess) / truth * 100).round(0), &quot;mean&quot;, (np.abs(truth - guess) / truth * 100).mean().round(0))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>MAE : 8.17
+MAPE: [ 10.  10. 900.] mean 307.0</pre>
+<p>The smallest miss, 4.5 units, gives an error of 900% and rules the mean.</p>
+<p><strong>Practice 5.</strong> Give a range instead of one number. Take the errors on the validation period and use their 10% and 90% points.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>err = Y[val] - direct(X[val])
+low, high = np.quantile(err, [0.1, 0.9], axis=0)
+P = direct(X[test])
+inside = ((Y[test] &gt;= P + low) &amp; (Y[test] &lt;= P + high)).mean(0)
+print(&quot;width by day:&quot;, (high - low).round(0))
+print(&quot;share inside:&quot;, inside.round(2), &quot; mean&quot;, inside.mean().round(2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>width by day: [30. 30. 36. 36. 37. 38. 40.]
+share inside: [0.85 0.75 0.82 0.78 0.76 0.73 0.73]  mean 0.78</pre>
+<p>The range should hold about 80% of the values. It gets wider with the distance. Module 9 treats such ranges properly.</p></div><div class="page" hidden><h3>Small project: a forecast that must beat a naive baseline</h3>
+<p><strong>The task.</strong> Forecast the monthly carbon dioxide at Mauna Loa for the next 12 months. The data are <strong>real</strong> and in the public domain, and they come with the package <code>statsmodels</code> <span class="src">[S659]</span>. Your model must beat the seasonal naive forecast on the last ten years, which you may use only once.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import statsmodels.datasets.co2 as co2_data
+
+series = co2_data.load_pandas().data[&quot;co2&quot;].resample(&quot;MS&quot;).mean()
+print(&quot;months:&quot;, len(series), &quot; from&quot;, series.index[0].date(), &quot;to&quot;, series.index[-1].date())
+print(&quot;missing:&quot;, [d.strftime(&quot;%Y-%m&quot;) for d in series.index[series.isna()]])
+z = series.interpolate().to_numpy()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>months: 526  from 1958-03-01 to 2001-12-01
+missing: [&#x27;1958-06&#x27;, &#x27;1958-10&#x27;, &#x27;1964-02&#x27;, &#x27;1964-03&#x27;, &#x27;1964-04&#x27;]</pre>
+<p><code>resample("MS").mean()</code> turns weekly values into monthly means. <code>interpolate()</code> fills a gap with a straight line between its neighbours. That uses a later value, but all five gaps lie before 1965, deep in the training part.</p>
+<p><strong>Steps</strong></p>
+<ol>
+<li>Keep the last 120 months for the test and the 60 months before them for validation.</li>
+<li>Make windows with L = 36 and H = 12, and drop those that cross a border.</li>
+<li>Compute three baselines: naive, seasonal naive, and seasonal naive plus last year's growth.</li>
+<li>Train a linear model and a GRU. Choose with the validation error only.</li>
+<li>Open the test once, and report MAE and MASE for everything, including what lost.</li>
+</ol>
+<p><strong>Hints</strong></p>
+<ul>
+<li>Growth: the mean of the last 12 months minus the mean of the 12 months before.</li>
+<li>The series rises all the time, so the test values lie above everything seen in training. Which setting of <code>fit</code> takes care of that? Try it both ways.</li>
+<li>Train the GRU with three seeds. One lucky run proves nothing.</li>
+</ul>
+<p><strong>Solution</strong></p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>H, m = 12, 12
+first_val, first_test = len(z) - 180, len(z) - 120
+X, Y, o = make_windows(z, 36, H)
+train, val, test = o + H &lt;= first_val, (o &gt;= first_val) &amp; (o + H &lt;= first_test), o &gt;= first_test
+scale = np.abs(z[m:first_val] - z[:first_val - m]).mean()
+growth = (X[:, -m:].mean(1) - X[:, -2 * m:-m].mean(1))[:, None]
+
+data = X[train], Y[train], X[val], Y[val]
+forecasts = {&quot;naive&quot;: naive(X, H), &quot;seasonal naive&quot;: seasonal_naive(X, H, m),
+             &quot;seasonal + growth&quot;: seasonal_naive(X, H, m) + growth,
+             &quot;ridge&quot;: fit_ridge(*data[:2])(X)}
+for seed in range(3):
+    forecasts[f&quot;GRU, seed {seed}&quot;] = fit(*data, epochs=60, seed=seed)(X)
+forecasts[&quot;GRU on raw levels&quot;] = fit(*data, epochs=60, relative=False)(X)
+
+print(&quot;windows:&quot;, train.sum(), val.sum(), test.sum())
+print(f&quot;{&#x27;&#x27;:18s} validation   test   MASE&quot;)
+for name, P in forecasts.items():
+    v, t = mae(Y[val], P[val]), mae(Y[test], P[test])
+    print(f&quot;{name:18s} {v:9.2f} {t:7.2f} {t / scale:6.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>windows: 299 49 109
+                   validation   test   MASE
+naive                   2.56    2.64   2.31
+seasonal naive          1.74    1.57   1.37
+seasonal + growth       0.63    0.77   0.68
+ridge                   0.46    0.48   0.42
+GRU, seed 0             0.46    0.50   0.44
+GRU, seed 1             0.46    0.50   0.44
+GRU, seed 2             0.45    0.50   0.44
+GRU on raw levels       2.24    9.64   8.42</pre>
+<p><strong>Check.</strong> These lines stop with an error if the task is not met, or if a test value has leaked into training.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>best_simple = mae(Y[test], forecasts[&quot;seasonal naive&quot;][test])
+for name in (&quot;ridge&quot;, &quot;GRU, seed 0&quot;, &quot;GRU, seed 1&quot;, &quot;GRU, seed 2&quot;):
+    assert mae(Y[test], forecasts[name][test]) &lt; best_simple
+assert (o[train] + H - 1).max() &lt; first_val and (o[val] + H - 1).max() &lt; first_test
+print(&quot;task met, no target crosses a border&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>task met, no target crosses a border</pre>
+<figure class="figure"><img src="/preview/dl/m6/topic-4-co2.svg" alt="Two panels about carbon dioxide at Mauna Loa. On the left, monthly values from the last test year with a rise and a yearly wave. The ridge and GRU forecasts follow the wave closely, while seasonal naive runs parallel below it. On the right, bars for the mean absolute error on the test: naive 2.64, seasonal naive 1.57, seasonal plus growth 0.77, ridge 0.48 and GRU 0.50." loading="lazy"><figcaption>What to notice: one line of arithmetic, adding last year's growth, already halves the error of seasonal naive. The learned models cut the rest by more than a third.</figcaption></figure>
+<p><strong>What the project shows.</strong></p>
+<ul>
+<li>The task is met: the GRU has an error of about <strong>0.50</strong> ppm (parts per million) against 1.57 for seasonal naive.</li>
+<li>That baseline was weak, however, because it ignores the rise. The fair rival is "seasonal + growth" with 0.77. Always ask whether a better simple method exists.</li>
+<li>On validation, GRU and ridge were level. On the test, ridge is slightly ahead. An honest report recommends <strong>ridge</strong>: same quality, far simpler.</li>
+<li>The GRU on raw levels fails with an error of 9.64, worse than any baseline. The test values were higher than all training values, and the network could not go beyond what it had seen.</li>
+</ul></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Shuffling before splitting</b><p>Overlapping windows put the test answers into the training set. Split over time first, then shuffle only inside the training part.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting the gap</b><p>If the target covers H steps, the last H − 1 training windows before the border already contain values of the test period.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Comparing with the wrong baseline</b><p>Beating the plain naive forecast on a seasonal series is easy. Compare with the seasonal one, and add growth if the series has a trend.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Being fooled by a nice graph</b><p>A curve one step behind the truth looks excellent. Compute the MASE, for each step of the horizon.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using inputs from the future</b><p>Measured weather, corrected totals and centred moving averages contain later information. Ask for every column: did I have this value at the origin?</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Windows</b><p>T values give T − L − H + 1 windows of input L and target H. They overlap, so they are not independent examples.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Honest testing</b><p>Train on the past, test on the future, leave out H − 1 windows at each border, and compute scales on training data only.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Rolling origin</b><p>Repeat the test from several origins. One good period can be luck.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Baselines first</b><p>Naive, seasonal naive (with growth if needed), linear model, then a network. MASE below 1 means better than the seasonal naive error on the training data.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Changes, not levels</b><p>Subtract the last value of each window. Otherwise the network fails as soon as the series leaves the known range.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>A series has 200 values, L = 24 and H = 6. How many windows are there, and how many must be dropped at the border between training and test?</em> (3 marks)</li>
+</ol></summary><p> 200 − 24 − 6 + 1 = 171 windows. At the border, H − 1 = 5 windows have targets on both sides and must be dropped.</p>
+<ol start="2">
+<li><em>Define the seasonal naive forecast, and give it for tomorrow, a Monday, with daily data and a weekly season.</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> It repeats the last known value of the same season. For tomorrow it says the value of last Monday.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>A model has a MAE of 4.2. The mean absolute seasonal difference in the training data is 6. Find the MASE and interpret it.</em> (3 marks)</li>
+</ol></summary><p> 4.2 / 6 = 0.7. On average, the errors are 30% smaller than those of the one-season-back forecast on the training data. This does not yet prove that it beats seasonal naive on the test period, so that must be computed as well.</p>
+<ol start="4">
+<li><em>Why is MAPE a poor choice for temperatures in degrees Celsius?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Zero degrees Celsius is not "no temperature", so a percentage of the value has no meaning. In addition, values near zero make the percentage error huge, or impossible to compute.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A colleague shuffles windows of daily sales (L = 28, H = 14), trains a network and reports an error 40% below seasonal naive. In use, it is worse than seasonal naive. Explain what probably happened and describe a correct evaluation.</em> (10 marks)</li>
+</ol></summary><p> Neighbouring windows share most of their values: with a shift of one day, 27 of 28 inputs and 13 of 14 targets. After shuffling, nearly every test window has close neighbours in the training set, and their targets contain the test answers. A flexible model can remember them, so the reported error is far too low. The random test also asks for values between known days, while real use asks for values after them, perhaps at a new level. A correct evaluation: split over time into training, validation and test. Drop H − 1 = 13 windows at each border. Compute scales on the training part. Choose settings on validation. Better, repeat with several origins, for example with <code>TimeSeriesSplit</code> and <code>gap=13</code>. Report MAE and MASE for each step, together with seasonal naive and a linear model on the same windows, and use the test period only once.</p>
+<ol start="6">
+<li><em>Compare the recursive and the multiple-output strategy for a horizon of 24 hours. Discuss training, errors and flexibility, and say how you would decide.</em> (8 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The recursive strategy trains a model for one step and feeds its forecasts back 24 times. It is flexible, because any horizon is possible, and it needs one output. But it was trained on true values, and in use it reads its own forecasts, so errors can build up. The multiple-output strategy trains one model with 24 outputs. It never reads its own forecasts, and training directly minimises the error for all 24 steps. Its horizon is fixed, and the output layer is larger. In one published comparison, multiple-output strategies did best, but this may differ for other data. Decide with a rolling-origin test on your own series: both strategies on the same origins, with the error shown for each step, next to seasonal naive.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which simple method adds the average past change to the last value?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Seasonal naive&quot;, &quot;Naive&quot;, &quot;Drift&quot;, &quot;Mean&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Drift extends the line between the first and the last known value.&quot;, &quot;w&quot;: [&quot;It repeats the value of the last season.&quot;, &quot;It repeats the last value without any change.&quot;, &quot;&quot;, &quot;It averages all values of the past.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Monthly data have a yearly pattern. Which value does seasonal naive use to forecast next March?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The value of last September&quot;, &quot;The value of last March&quot;, &quot;The value of the last month&quot;, &quot;The mean of the last 12 months&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The same season one cycle ago, so m = 12 steps back.&quot;, &quot;w&quot;: [&quot;This is half a year away, in another season.&quot;, &quot;&quot;, &quot;This is the plain naive forecast.&quot;, &quot;This removes the season.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In what order do the three parts of a time series lie in an honest split?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Test, validation, training&quot;, &quot;Any order, once they are shuffled&quot;, &quot;Validation, training, test&quot;, &quot;Training, validation, test&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Each part lies later than the one before, as in real use.&quot;, &quot;w&quot;: [&quot;This would train on the newest data and test on the oldest.&quot;, &quot;Shuffling destroys the order that the test needs.&quot;, &quot;Settings would be chosen on data older than the training data.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does it mean that two windows overlap?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;They share some of the same values&quot;, &quot;They come from two different series&quot;, &quot;They have been predicted by one model&quot;, &quot;They have the same mean and the same scale&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;A shift of one step changes only one value in the input block.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Then they would share nothing.&quot;, &quot;The word concerns the data, not the model.&quot;, &quot;They may, but this is not what overlap means.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which error measure fails when a true value is exactly zero?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;MAPE&quot;, &quot;MASE&quot;, &quot;MAE&quot;, &quot;RMSE&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;MAPE divides each error by the true value, and division by zero is impossible.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;It divides by a training average, not by each true value.&quot;, &quot;It only takes absolute differences.&quot;, &quot;It only squares differences.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A year of daily data (365 values) is cut with L = 60 and H = 30. How many windows are there?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;305&quot;, &quot;12&quot;, &quot;276&quot;, &quot;275&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;365 \u2212 60 \u2212 30 + 1 = 276.&quot;, &quot;w&quot;: [&quot;Here the horizon was forgotten.&quot;, &quot;This would be separate months, not windows with a step of 1.&quot;, &quot;&quot;, &quot;The + 1 is missing.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Model MAE is 9. The mean seasonal difference in training is 12. What is the MASE?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;3.00&quot;, &quot;0.25&quot;, &quot;1.33&quot;, &quot;0.75&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;9 / 12 = 0.75.&quot;, &quot;w&quot;: [&quot;This subtracts instead of dividing.&quot;, &quot;This is the saving, 1 \u2212 0.75.&quot;, &quot;This divides the wrong way round.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which input leaks the future into a forecast for tomorrow?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The average of the last 7 days&quot;, &quot;A 7-day average centred on today&quot;, &quot;The number of the month tomorrow&quot;, &quot;The same weekday one week ago&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;A centred average uses three days after today.&quot;, &quot;w&quot;: [&quot;All its values are known tonight.&quot;, &quot;&quot;, &quot;The calendar is known in advance.&quot;, &quot;This value has been known for days.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What do the orange dots in the graph show about the random split?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Its promise is close to the real error every time&quot;, &quot;Its promise is always low, whatever happens later&quot;, &quot;Its promise is higher than the real error in most cases&quot;, &quot;Its promise changes strongly from series to series&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The random split cannot warn, because its test windows sit between training windows.&quot;, &quot;w&quot;: [&quot;Some real errors are many times larger than promised.&quot;, &quot;&quot;, &quot;Eight of ten real errors were higher than promised.&quot;, &quot;All promises lie between about 12 and 15.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why should the horizon be chosen before the model?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It is always equal to the seasonal period of the series&quot;, &quot;It decides how many layers a recurrent network must have&quot;, &quot;It follows from the decision that the forecast must support&quot;, &quot;It cannot be longer than the hidden size of the network&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;A forecast is useful only if it reaches as far as the plan it is made for.&quot;, &quot;w&quot;: [&quot;A two-week rota needs two weeks, whatever the season.&quot;, &quot;The horizon sets the number of outputs, not of layers.&quot;, &quot;&quot;, &quot;The two numbers have nothing to do with each other.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A model with input L = 5 is trained on daily data with a weekly pattern. What should you expect?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It cannot see last week&#x27;s value for the same weekday&quot;, &quot;It gives the same result as a window with L = 28&quot;, &quot;It cannot be trained, since L must be a multiple of 7&quot;, &quot;It learns the weekly pattern faster, with less to read&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The window should cover at least one full season.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The longer window shows four full weeks.&quot;, &quot;Training runs with any L.&quot;, &quot;The pattern is not visible within the window.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;You replace 5 test blocks by 1 block of the same total length. What do you lose?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The option to report the error for each forecast step&quot;, &quot;The need to leave a gap between training and test&quot;, &quot;The rule that training data must come before the test&quot;, &quot;The view of how much the result varies between origins&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Several origins show whether a win is stable or luck.&quot;, &quot;w&quot;: [&quot;This is possible with one block as well.&quot;, &quot;The gap is still needed.&quot;, &quot;One block can still respect the order.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A network trained on raw values from 310 to 350 must forecast values near 370. What is the likely problem?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It must forecast more steps than it has output units&quot;, &quot;It must work outside the range that it has seen&quot;, &quot;It must relearn its weights before every new forecast&quot;, &quot;It must read more steps than its input window holds&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Networks are unreliable beyond their training range. Subtracting the last value of the window avoids this.&quot;, &quot;w&quot;: [&quot;The horizon has not changed.&quot;, &quot;&quot;, &quot;It can run without retraining, only badly.&quot;, &quot;The window length has not changed.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A direct model and a recursive model both predict one step ahead with the same method. How do they differ at step 1?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The two cannot be compared before the last step&quot;, &quot;The recursive model is better, as it reads its forecast&quot;, &quot;The direct model is better, as it knows later steps&quot;, &quot;Not at all, both read only true values there&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Differences start at step 2, when the recursive model begins to read its own output.&quot;, &quot;w&quot;: [&quot;Errors can be compared at every step.&quot;, &quot;It has made no forecast yet at step 1.&quot;, &quot;At step 1 it reads the same window.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Ridge and a GRU have test errors of 11.6 and 11.4 on one noisy period. What is the best decision?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Prefer the GRU, because networks improve by themselves&quot;, &quot;Prefer neither, because both values are above ten&quot;, &quot;Prefer ridge unless more origins show a clear gain&quot;, &quot;Prefer the GRU, because its number is the lower one&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;A small gap on one period can be chance, and the simpler model is easier to run and check.&quot;, &quot;w&quot;: [&quot;They improve only with new training.&quot;, &quot;The size alone says nothing without a baseline.&quot;, &quot;&quot;, &quot;The gap is tiny and rests on one period.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S627</b> PyTorch 2.16, documentation text of torch.nn.GRU (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.GRU.html">Open the source</a></li><li><b>S651</b> Hyndman and Athanasopoulos, <em>Forecasting: Principles and Practice</em>, 3rd edition, OTexts, section 5.2, Some simple forecasting methods. <a target="_blank" rel="noopener" href="https://otexts.com/fpp3/simple-methods.html">Open the source</a></li><li><b>S652</b> The same book, section 5.8, Evaluating point forecast accuracy. <a target="_blank" rel="noopener" href="https://otexts.com/fpp3/accuracy.html">Open the source</a></li><li><b>S653</b> The same book, section 5.10, Time series cross-validation. <a target="_blank" rel="noopener" href="https://otexts.com/fpp3/tscv.html">Open the source</a></li><li><b>S654</b> Ben Taieb, Bontempi, Atiya and Sorjamaa, A review and comparison of strategies for multi-step ahead time series forecasting based on the NN5 forecasting competition, arXiv, 2011. <a target="_blank" rel="noopener" href="https://www.arxiv.org/abs/1108.3259">Open the source</a></li><li><b>S655</b> Makridakis, Spiliotis and Assimakopoulos, The M4 Competition: Results, findings, conclusion and way forward, International Journal of Forecasting 34(4), 802-808, 2018. <a target="_blank" rel="noopener" href="https://ideas.repec.org/a/eee/intfor/v34y2018i4p802-808.html">Open the source</a></li><li><b>S656</b> Zeng, Chen, Zhang and Xu, Are Transformers Effective for Time Series Forecasting?, arXiv, 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2205.13504">Open the source</a></li><li><b>S657</b> Salinas, Flunkert and Gasthaus, DeepAR: Probabilistic Forecasting with Autoregressive Recurrent Networks, arXiv, 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1704.04110">Open the source</a></li><li><b>S658</b> Vollmer and others, A unified machine learning approach to time series forecasting applied to demand at emergency departments, arXiv, 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2007.06566">Open the source</a></li><li><b>S659</b> Keeling and Whorf, Atmospheric CO2 concentrations derived from flask air samples at sites in the SIO network, Oak Ridge National Laboratory, 2004; as supplied with statsmodels 0.15. <a target="_blank" rel="noopener" href="http://cdiac.ornl.gov/trends/co2/sio-keel-flask/sio-keel-flaskmlo_c.html">Open the source</a></li><li><b>S661</b> scikit-learn 1.9, documentation text of sklearn.model_selection.TimeSeriesSplit (read in the installed package). <a target="_blank" rel="noopener" href="https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html">Open the source</a></li><li><b>S674</b> scikit-learn, user guide, section 1.10, Decision Trees. <a target="_blank" rel="noopener" href="https://scikit-learn.org/stable/modules/tree.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

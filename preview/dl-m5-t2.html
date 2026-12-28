@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Pooling and classic designs · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m5-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>do maximum and average pooling by hand, and choose between pooling and a strided convolution</li>
+<li>say how much a network really tolerates shifted pictures, and test it</li>
+<li>describe LeNet, AlexNet and VGG, and explain why each change was made</li>
+<li>count the parameters, multiplications and stored outputs of any network with a few lines of code</li>
+<li>find out where the cost of a network sits before you try to reduce it</li>
+</ul>
+<p><strong>What you need first:</strong> Topic 1 of this module, activation functions (Module 1, Topic 4), dropout (Module 4, Topic 2) and starting weights (Module 4, Topic 3).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A classifier starts with a large picture and must end with a few scores. On the way it has to throw away detail in a sensible order: first the exact place of each line, later the exact place of each eye or wheel. <strong>Pooling</strong> is the simplest tool for this. It replaces each small patch of a feature map by one number.</p>
+<p><strong>An everyday comparison.</strong> Think of a weather map. Instead of every measurement, it shows the highest temperature in each district. You lose the exact street, but you see at once where it is hot.</p>
+<p><strong>Where the comparison stops being true.</strong> The districts of a real map follow real borders. Pooling windows are fixed squares that know nothing about the picture. If a hot street lies just on the other side of the line, it counts for the neighbour, and the map changes. This small detail causes a real weakness, which we will measure.</p>
+<p>The second half of this topic looks at three famous designs. They are more than history. Each one answered the question "where should I spend my parameters and my computing time?", and you will ask it for every network you build.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Pooling layer</b><p>A <strong>pooling layer</strong> slides a window over each channel separately and replaces the entries in the window by one fixed summary. <strong>Maximum pooling</strong> takes the largest entry, and <strong>average pooling</strong> takes the mean. A pooling layer has no parameters.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Maximum and average pooling with window k and stride s</b><p><strong>max: Y[i, j] = max of X[s·i + a, s·j + b] over a, b = 0 … k − 1</strong></p>
+<p><strong>average: Y[i, j] = (1 / k²) · Σₐ Σ_b X[s·i + a, s·j + b]</strong></p>
+<ul>
+<li><strong>X</strong>: one channel of the input; <strong>Y</strong>: the same channel of the output</li>
+<li><em>k</em>: window size; <em>s</em>: stride, usually equal to <em>k</em></li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Global pooling</b><p><strong>Global pooling</strong> uses a window as large as the whole feature map. Each channel becomes one number.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Multiply-accumulate operation (MAC)</b><p>A <strong>MAC</strong> is one multiplication followed by one addition to a running sum. The number of MACs in one forward pass is a common measure of the computing work of a network.</p></div>
+<p>The pooling definitions follow <em>Dive into Deep Learning</em>, section 6.5 <span class="src">[S512]</span>. The output size follows the same formula as for convolution <span class="src">[S512]</span>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>MACs and FLOPs</b><p>Papers often write "FLOPs", floating point operations. Some count a multiply-add as one operation, and others as two. The ResNet paper gives 19.6 × 10⁹ FLOPs for VGG-19 <span class="src">[S520]</span>. Our own count of multiply-adds gives the same number, so that paper counts one for each pair. Always check the convention before you compare two papers.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Pooling</h3>
+<figure class="figure"><img src="/preview/dl/m5/topic-2-pool.svg" alt="A four by four table and two results of two by two pooling. Maximum pooling gives 5, 4, 6 and 7. Average pooling gives 2.75, 1.75, 2.25 and 3.25. The four windows have four different colours." loading="lazy"><figcaption>What to notice: the 5 stays 5 after maximum pooling, but it is watered down to 2.75 by its smaller neighbours in the average.</figcaption></figure>
+<p>By hand, for the top left window: the largest of 1, 3, 5 and 2 is 5, and the mean is 11 / 4 = 2.75.</p>
+<p><strong>What pooling gives you</strong></p>
+<ol>
+<li><em>Less work later.</em> Window 2 and stride 2 leave a quarter of the entries.</li>
+<li><em>A larger receptive field.</em> The stride counts in the formula of Topic 1, just as for a convolution.</li>
+<li><em>Some tolerance to small shifts.</em> If the largest entry moves by one pixel <strong>inside</strong> its window, the output stays the same.</li>
+</ol>
+<p><strong>Maximum or average?</strong> A feature map says how strongly a pattern is present at each place. The maximum answers "is it here at all?". The average answers "how much of it is here?". The gradient differs too. With the maximum, only the winning entry in each window receives a gradient. With the average, all entries share it equally.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Way to shrink</th>
+<th>Parameters</th>
+<th>Keeps</th>
+<th>Weak point</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Maximum pooling</td>
+<td>none</td>
+<td>The strongest reaction</td>
+<td>One noisy pixel can win the window</td>
+</tr>
+<tr>
+<td>Average pooling</td>
+<td>none</td>
+<td>The overall level</td>
+<td>Weakens small, sharp signals</td>
+</tr>
+<tr>
+<td>Convolution with stride 2</td>
+<td>yes</td>
+<td>What training finds useful</td>
+<td>Costs weights and work</td>
+</tr>
+<tr>
+<td>Global average pooling</td>
+<td>none</td>
+<td>One number for each channel</td>
+<td>All positions are lost</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>How much shift does a network really tolerate?</strong> You often read that pooling makes a network shift-invariant. Section 6.5 of <span class="src">[S512]</span> is more careful: small windows give only some tolerance, and with strides the behaviour is exact only for shifts by a multiple of all strides multiplied together. Zhang showed that modern networks can change their output a lot after a small shift, because pooling and strides skip positions without smoothing first <span class="src">[S516]</span>.</p>
+<p>We tested this ourselves. Three small networks were trained on digits in the middle of a 16 × 16 frame, and then tested on digits that were moved to the right.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-2-shift.svg" alt="Line graph of test accuracy against shift in pixels from 0 to 4. The network without shrinking stays at about 94 per cent. The networks with maximum pooling and with stride 2 start near 90 per cent, fall to about 39 and 14 per cent at a shift of 2, and rise again to about 80 and 72 per cent at a shift of 4." loading="lazy"><figcaption>What to notice: the two shrinking networks have a total stride of 4. They are worst at a shift of 2, half a step, and recover for the most part at 4, a full step. The bars show the spread over three seeds.</figcaption></figure>
+<p>At a shift of 4 the digits touch the edge of the frame, so the recovery is not complete. This is a small and strict test: the training data never contained a moved digit. With shifted copies in the training data (Module 4, Topic 5) the fall would be smaller. The point stands: do not assume tolerance, measure it.</p></div><div class="page" hidden><h3>From LeNet to VGG</h3>
+<figure class="figure"><img src="/preview/dl/m5/topic-2-nets.svg" alt="Three rows of blocks for LeNet, AlexNet and VGG-16. Blue blocks are convolutions, orange blocks are pooling layers and grey blocks are dense layers. The blocks get shorter from left to right while the numbers of channels grow. LeNet has 2 convolutions, AlexNet 5 and VGG-16 has 13." loading="lazy"><figcaption>What to notice: all three follow one pattern. Rows and columns shrink, channels grow, and dense layers come last. The layer sizes are those of our LeNet version and of the AlexNet and VGG-16 in torchvision <span class="src">[S519]</span>.</figcaption></figure>
+<p><strong>LeNet (1990s).</strong> Built by Yann LeCun and colleagues at AT&amp;T Bell Labs to read handwritten digits. Two rounds of 5 × 5 convolution and pooling, then three dense layers <span class="src">[S513]</span>. In the version we use here, a 28 × 28 picture becomes 6 maps, then 16 maps of 5 × 5, then 400 numbers for the dense part. The original used average pooling with trainable factors and a form of tanh. Our version uses plain average pooling and the sigmoid, as the textbook does <span class="src">[S513]</span>.</p>
+<p><strong>AlexNet (2012).</strong> The same pattern, but much larger: five convolutions and three dense layers, trained on <strong>1.2 million</strong> pictures in <strong>1,000</strong> classes. It used ReLU in place of the sigmoid, maximum pooling, dropout in the dense part, and data augmentation <span class="src">[S514]</span>. An ensemble of these networks brought the top-5 error on ImageNet from <strong>26.2%</strong> down to <strong>15.3%</strong> <span class="src">[S3][S514]</span>. (An answer counts as right in the <em>top-5</em> measure if the true class is among the five highest scores.) The textbook names three causes: a large labelled dataset, graphics cards, and better training methods <span class="src">[S514]</span>.</p>
+<p><strong>VGG (2014).</strong> Simonyan and Zisserman asked one clear question: what does depth alone do? They kept everything else simple. All convolutions are 3 × 3 with padding 1, all pooling is 2 × 2 with stride 2, and the number of channels doubles after most pooling steps, from 64 up to 512. Then they compared networks with 11 to 19 weight layers <span class="src">[S515]</span>.</p>
+<p>Why only 3 × 3? Three such layers see a 7 × 7 area, just like one 7 × 7 layer. Count the weights for <em>C</em> channels in and out, without biases:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Three small layers against one large one</b><p><strong>three 3 × 3 layers: 3 · (3² · C²) = 27 · C²</strong></p>
+<p><strong>one 7 × 7 layer: 7² · C² = 49 · C²</strong></p>
+<ul>
+<li><em>C</em>: number of input and output channels of each layer</li>
+</ul></div>
+<p>The large layer needs <strong>81%</strong> more weights. The stack also has three activations in place of one, so it can bend its function more often. This argument comes from section 2.3 of the paper <span class="src">[S515]</span>.</p>
+<p><strong>What did depth bring?</strong> With the same training setting, the top-5 error on the validation pictures fell from <strong>10.4%</strong> with 11 layers to <strong>8.8%</strong> with 16 layers. With 19 layers it was <strong>9.0%</strong>, no better <span class="src">[S515]</span>. Depth helped, and then the gain stopped. The authors also report that bad starting weights could stop the training of the deep versions. At first they trained the small network and used its layers to start the larger ones. Topic 3 takes up this problem.</p></div><div class="page" hidden><h3>Counting cost</h3>
+<p>"How large is it?" has at least three answers:</p>
+<ul>
+<li><strong>Parameters</strong> decide the size of the file and the memory for the weights.</li>
+<li><strong>MACs</strong> are a rough guide to the computing time.</li>
+<li><strong>Stored outputs</strong> (all entries of all feature maps) must be kept during training for the backward pass. They often decide how large a batch can be.</li>
+</ul>
+<p>For a convolution, MACs = weights × output positions. For a dense layer, MACs = weights, because each weight is used once. So the two kinds of layer cost you in different places.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-2-cost.svg" alt="Three bar charts over the 16 weight layers of VGG-16. Parameters: one very tall bar of 103 million at the first dense layer, small bars elsewhere. Multiplications: tall bars for the convolutions and almost nothing for the dense layers. Stored outputs: highest at the first two convolutions, then falling." loading="lazy"><figcaption>What to notice: the three charts have their peaks in three different places. The first dense layer holds 74% of all parameters, but does less than 1% of the work.</figcaption></figure>
+<p><strong>A worked example by hand: the first dense layer of VGG-16.</strong> Its input is 512 maps of 7 × 7, so 512 × 49 = 25,088 numbers. It has 4,096 outputs. Weights: 25,088 × 4,096 = 102,760,448. With 4,096 biases: <strong>102,764,544</strong>. If you replace the three dense layers by global average pooling and one dense layer from 512 to 1,000, that part needs only 512 × 1,000 + 1,000 = <strong>513,000</strong> parameters. Later networks such as ResNet use this kind of ending <span class="src">[S521]</span>.</p>
+<p><strong>The limit of counting.</strong> MACs are not time. Ma and others call them an indirect measure: real speed also depends on how often memory must be read and on the device, so they advise measuring speed on the device where the network will run <span class="src">[S517]</span>. Use MACs to compare similar designs, and a stopwatch to decide.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: pooling by hand</b><p>The window holds 0, 6, 2 and 1. Maximum: 6. Average: 9 / 4 = 2.25. If the 6 moves to another place in the same window, both results stay the same. If it moves into the next window, both outputs change.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: the shapes of LeNet</b><p>Input 1 × 28 × 28. Convolution 5 × 5 with padding 2: 6 × 28 × 28. Pooling: 6 × 14 × 14. Convolution 5 × 5 without padding: 16 × 10 × 10. Pooling: 16 × 5 × 5. Flattened: 400 numbers. Dense layers: 120, 84 and 10.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: the receptive field of VGG-16 before its dense layers</b><p>In each block, every 3 × 3 layer adds 2 × step and the pooling adds 1 × step. The step doubles after each block: 1, 2, 4, 8, 16. Blocks 1 and 2 have two convolutions: (4 + 1) × 1 + (4 + 1) × 2 = 15. Blocks 3 to 5 have three: (6 + 1) × (4 + 8 + 16) = 196. So r = 1 + 15 + 196 = <strong>212</strong> pixels, the number also given in <span class="src">[S505]</span>. The input is 224 × 224, so one entry can see almost the whole picture.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: choosing what to cut</b><p>A VGG-style network must fit into a phone app of 100 MB. VGG-16 has 138 million parameters. With 4 bytes each, that is about 553 MB. Cutting convolution filters helps little, since the dense part holds 89% of the parameters. Global average pooling removes most of that at once: 14.7 million parameters are left in the convolutions, plus 0.5 million, about 61 MB. But the time per picture hardly changes, because the convolutions do 99% of the work. The network must be trained again, and its accuracy checked.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: reading cheques</b><p>Versions of LeNet were used to read handwritten amounts on bank cheques and in cash machines <span class="src">[S513]</span>. So this design did practical work in banks long before AlexNet.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: one contest, clear comparisons</b><p>AlexNet and VGG became known through the same yearly ImageNet contest, with fixed data and fixed measures. In 2014 the VGG team came second in classification with <strong>7.3%</strong> top-5 error and first in localisation <span class="src">[S515]</span>. Fixed rules made it possible to see which design ideas really helped.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: speed is measured, not counted</b><p>The authors of ShuffleNet V2 tested designs directly on the devices they were meant for. Their advice for efficient networks comes from these timings, not only from counted operations <span class="src">[S517]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 and torchvision 0.29 on a CPU.</p></div><div class="page" hidden><h3>Pooling layers</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+X = torch.tensor([[1., 3, 2, 0], [5, 2, 1, 4], [0, 6, 3, 1], [2, 1, 7, 2]])[None, None]
+print(&quot;max:&quot;, nn.MaxPool2d(2)(X)[0, 0].tolist())
+print(&quot;average:&quot;, nn.AvgPool2d(2)(X)[0, 0].tolist())
+print(&quot;max, stride 1:&quot;, nn.MaxPool2d(2, stride=1)(X)[0, 0].tolist())
+print(&quot;global average:&quot;, nn.AdaptiveAvgPool2d(1)(X).item())
+print(&quot;parameters:&quot;, len(list(nn.MaxPool2d(2).parameters())))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>max: [[5.0, 4.0], [6.0, 7.0]]
+average: [[2.75, 1.75], [2.25, 3.25]]
+max, stride 1: [[5.0, 3.0, 4.0], [6.0, 6.0, 4.0], [6.0, 7.0, 7.0]]
+global average: 2.5
+parameters: 0</pre>
+<p><strong>The settings</strong> <span class="src">[S518]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kernel_size</code></td>
+<td>Size of the window</td>
+<td>must be given</td>
+<td>Larger: more detail is lost</td>
+</tr>
+<tr>
+<td><code>stride</code></td>
+<td>Steps between windows</td>
+<td>equal to <code>kernel_size</code></td>
+<td>1: windows overlap, and the size hardly shrinks</td>
+</tr>
+<tr>
+<td><code>padding</code></td>
+<td>Entries added on each side, at most half the window</td>
+<td>0</td>
+<td>Maximum pooling adds minus infinity, average pooling adds zeros</td>
+</tr>
+<tr>
+<td><code>ceil_mode</code></td>
+<td>Round the output size up</td>
+<td><code>False</code></td>
+<td><code>True</code> keeps a last, incomplete window</td>
+</tr>
+<tr>
+<td><code>count_include_pad</code> (average only)</td>
+<td>Do added zeros count in the mean?</td>
+<td><code>True</code></td>
+<td><code>False</code> divides by the real entries only</td>
+</tr>
+<tr>
+<td><code>output_size</code> (<code>AdaptiveAvgPool2d</code>)</td>
+<td>The size you want to get</td>
+<td>must be given</td>
+<td>1 gives global average pooling for any input size</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>The default stride is not 1</b><p>For a convolution, <code>stride</code> is 1 unless you say otherwise. For pooling, it is the window size.</p></div>
+<p>Two settings that change results at the border:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>ones = torch.ones(1, 1, 5, 5)
+print(&quot;floor:&quot;, tuple(nn.MaxPool2d(2)(ones).shape), &quot; ceil:&quot;, tuple(nn.MaxPool2d(2, ceil_mode=True)(ones).shape))
+print(&quot;zeros counted:    &quot;, nn.AvgPool2d(3, 2, padding=1)(ones)[0, 0, 0].numpy().round(2))
+print(&quot;zeros not counted:&quot;, nn.AvgPool2d(3, 2, padding=1, count_include_pad=False)(ones)[0, 0, 0].numpy().round(2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>floor: (1, 1, 2, 2)  ceil: (1, 1, 3, 3)
+zeros counted:     [0.44 0.67 0.44]
+zeros not counted: [1. 1. 1.]</pre>
+<p>The input is 1 everywhere, so a fair average is 1 everywhere. With counted zeros, the border comes out too low.</p></div><div class="page" hidden><h3>LeNet, layer by layer</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def lenet(act=nn.Sigmoid, pool=nn.AvgPool2d):
+    return nn.Sequential(
+        nn.Conv2d(1, 6, 5, padding=2), act(), pool(2),
+        nn.Conv2d(6, 16, 5), act(), pool(2),
+        nn.Flatten(), nn.Linear(400, 120), act(), nn.Linear(120, 84), act(), nn.Linear(84, 10))
+
+x = torch.zeros(1, 1, 28, 28)
+for layer in lenet():
+    x = layer(x)
+    n = sum(p.numel() for p in layer.parameters())
+    print(f&quot;{type(layer).__name__:10s} {str(tuple(x.shape)):16s} {n if n else &#x27;&#x27;}&quot;)
+print(&quot;total:&quot;, sum(p.numel() for p in lenet().parameters()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Conv2d     (1, 6, 28, 28)   156
+Sigmoid    (1, 6, 28, 28)   
+AvgPool2d  (1, 6, 14, 14)   
+Conv2d     (1, 16, 10, 10)  2416
+Sigmoid    (1, 16, 10, 10)  
+AvgPool2d  (1, 16, 5, 5)    
+Flatten    (1, 400)         
+Linear     (1, 120)         48120
+Sigmoid    (1, 120)         
+Linear     (1, 84)          10164
+Sigmoid    (1, 84)          
+Linear     (1, 10)          850
+total: 61706</pre>
+<p>Even in this small network, the first dense layer holds more parameters (48,120) than all other layers together.</p></div><div class="page" hidden><h3>What changed in 2012: activation and pooling</h3>
+<p>We train the same layout twice for the same number of steps, once with the older choices and once with the newer ones. The digits are enlarged from 8 × 8 to 28 × 28.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.datasets import load_digits
+
+d = load_digits()
+small = torch.tensor(d.images, dtype=torch.float32)[:, None] / 16
+data = F.interpolate(small, size=28, mode=&quot;bilinear&quot;)
+label = torch.tensor(d.target)
+Xtr, ytr, Xte, yte = data[:1200], label[:1200], data[1200:], label[1200:]
+
+def fit(net, report, lr=3e-3):
+    opt, acc = torch.optim.Adam(net.parameters(), lr=lr), []
+    for epoch in range(1, max(report) + 1):
+        for b in torch.randperm(len(Xtr)).split(64):
+            opt.zero_grad(); loss = F.cross_entropy(net(Xtr[b]), ytr[b]); loss.backward(); opt.step()
+        if epoch in report:
+            with torch.no_grad():
+                acc.append((net(Xte).argmax(1) == yte).float().mean().item())
+    return acc
+
+for name, act, pool in [(&quot;sigmoid, average&quot;, nn.Sigmoid, nn.AvgPool2d), (&quot;ReLU, average&quot;, nn.ReLU, nn.AvgPool2d),
+                        (&quot;sigmoid, max&quot;, nn.Sigmoid, nn.MaxPool2d), (&quot;ReLU, max&quot;, nn.ReLU, nn.MaxPool2d)]:
+    torch.manual_seed(0)
+    a, b = fit(lenet(act, pool), report=(3, 8))
+    print(f&quot;{name:17s} after 3 epochs {a:6.1%}   after 8 epochs {b:6.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>sigmoid, average  after 3 epochs   9.9%   after 8 epochs  72.7%
+ReLU, average     after 3 epochs  86.3%   after 8 epochs  90.1%
+sigmoid, max      after 3 epochs   9.9%   after 8 epochs  73.2%
+ReLU, max         after 3 epochs  88.1%   after 8 epochs  92.1%</pre>
+<p>Changing one thing at a time shows which change matters. Here the activation decides the speed of learning. The kind of pooling matters much less. This is one small dataset and one seed, so read it as an illustration, not as a ranking.</p></div><div class="page" hidden><h3>Counting the cost of any network</h3>
+<p>A <strong>hook</strong> is a function that PyTorch calls whenever a layer has finished. We use hooks to note the numbers of every layer. The device <code>"meta"</code> holds shapes but no values, so even a large network is counted at once without computing anything.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torchvision.models as models
+
+def cost(make, size, channels=3):
+    with torch.device(&quot;meta&quot;):
+        net = make()
+        x = torch.zeros(1, channels, size, size)
+    rows = []
+    def note(layer, inputs, out):
+        w = layer.weight.numel()
+        places = out.shape[2] * out.shape[3] if isinstance(layer, nn.Conv2d) else 1
+        rows.append((isinstance(layer, nn.Linear), sum(p.numel() for p in layer.parameters()), w * places, out.numel()))
+    for m in net.modules():
+        if isinstance(m, (nn.Conv2d, nn.Linear)):
+            m.register_forward_hook(note)
+    net.eval()(x)
+    return rows
+
+print(&quot;network    params (M)  MACs (M)  outputs (M)  dense: params  MACs&quot;)
+for name, make, size, ch in [(&quot;LeNet&quot;, lenet, 28, 1), (&quot;AlexNet&quot;, models.alexnet, 224, 3), (&quot;VGG-16&quot;, models.vgg16, 224, 3)]:
+    r = cost(make, size, ch)
+    p, m, o = (sum(row[i] for row in r) for i in (1, 2, 3))
+    dp, dm = (sum(row[i] for row in r if row[0]) for i in (1, 2))
+    print(f&quot;{name:9s} {p/1e6:10.2f} {m/1e6:10.1f} {o/1e6:10.2f} {dp/p:14.0%} {dm/m:7.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>network    params (M)  MACs (M)  outputs (M)  dense: params  MACs
+LeNet           0.06        0.4       0.01            96%   14.1%
+AlexNet        61.10      714.2       0.49            96%    8.2%
+VGG-16        138.36    15470.3      13.56            89%    0.8%</pre>
+<p>This version counts convolutions and dense layers, which hold nearly all the cost here. In all three networks the dense layers hold most of the parameters but do little of the work. The numbers belong to the versions in torchvision, whose AlexNet differs a little from the one in the 2012 paper <span class="src">[S519]</span>.</p></div><div class="page" hidden><h3>Three small kernels against one large one</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>C = 64
+stack = nn.Sequential(*[m for _ in range(3) for m in (nn.Conv2d(C, C, 3, padding=1, bias=False), nn.ReLU())])
+large = nn.Sequential(nn.Conv2d(C, C, 7, padding=3, bias=False), nn.ReLU())
+n = lambda net: sum(p.numel() for p in net.parameters())
+print(n(stack), n(large), f&quot;the large one needs {n(large) / n(stack) - 1:.0%} more&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>110592 200704 the large one needs 81% more</pre></div><div class="page" hidden><h3>One ending for every picture size</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+body = nn.Sequential(nn.Conv2d(1, 32, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+                     nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2))
+flat = nn.Sequential(body, nn.Flatten(), nn.Linear(64 * 7 * 7, 10))
+glob = nn.Sequential(body, nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(64, 10))
+print(&quot;ending parameters:&quot;, n(flat[2]), &quot;and&quot;, n(glob[3]))
+print(&quot;28 x 28:&quot;, tuple(flat(data[:1]).shape), tuple(glob(data[:1]).shape))
+print(&quot;40 x 40:&quot;, tuple(glob(torch.zeros(1, 1, 40, 40)).shape))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ending parameters: 31370 and 650
+28 x 28: (1, 10) (1, 10)
+40 x 40: (1, 10)</pre>
+<p>With global average pooling the ending needs 48 times fewer parameters, and it accepts pictures of other sizes. The price: the dense layer no longer knows where a pattern was found.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>flat(torch.zeros(1, 1, 40, 40))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: addmm: mat1 and mat2 shapes cannot be multiplied (1x6400 and 3136x10)</pre>
+<p>After flattening there are 64 × 10 × 10 = 6,400 numbers, but the dense layer expects 3,136. Resize the picture, or use global average pooling.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.MaxPool2d(2)(torch.zeros(1, 8, 1, 1))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Given input size: (8x1x1). Calculated output size: (8x0x0). Output size is too small</pre>
+<p>The map has only one pixel left, so there is nothing to shrink. You have too many pooling steps for this picture size. Each step halves the size, so a 28 × 28 picture allows four at most.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.MaxPool2d(2, padding=2)(torch.zeros(1, 1, 8, 8))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: pad should be at most half of effective kernel size, but got pad=2, kernel_size=2 and dilation=1</pre>
+<p>The padding may be at most half the window. Otherwise, a window could lie completely outside the picture.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Which entries receive a gradient?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for pool in (nn.MaxPool2d(2), nn.AvgPool2d(2)):
+    x = X.clone().requires_grad_()
+    pool(x).sum().backward()
+    print(type(pool).__name__, x.grad[0, 0].tolist())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>MaxPool2d [[0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+AvgPool2d [[0.25, 0.25, 0.25, 0.25], [0.25, 0.25, 0.25, 0.25], [0.25, 0.25, 0.25, 0.25], [0.25, 0.25, 0.25, 0.25]]</pre>
+<p><strong>Practice 2.</strong> Average pooling is a depthwise convolution with fixed weights.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.randn(1, 5, 8, 8)
+k = torch.full((5, 1, 2, 2), 1 / 4)
+print(torch.allclose(nn.AvgPool2d(2)(x), F.conv2d(x, k, stride=2, groups=5), atol=1e-6))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True</pre>
+<p><strong>Practice 3.</strong> Check the receptive field of VGG-16 (13 convolutions, 5 pooling layers).</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def field(layers):
+    r, step = 1, 1
+    for k, s in layers:
+        r += (k - 1) * step
+        step *= s
+    return r
+
+with torch.device(&quot;meta&quot;):
+    vgg_net = models.vgg16()
+vgg = [(m.kernel_size if isinstance(m.kernel_size, int) else m.kernel_size[0],
+        m.stride if isinstance(m.stride, int) else m.stride[0])
+       for m in vgg_net.features if hasattr(m, &quot;kernel_size&quot;)]
+print(len(vgg), &quot;layers, field&quot;, field(vgg))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>18 layers, field 212</pre>
+<p><strong>Practice 4.</strong> How does the work grow with the size of the picture?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for size in (112, 224, 448):
+    r = cost(models.vgg16, size)
+    conv = sum(m for dense, _, m, _ in r if not dense)
+    print(size, f&quot;convolutions {conv / 1e9:.2f} billion MACs&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>112 convolutions 3.84 billion MACs
+224 convolutions 15.35 billion MACs
+448 convolutions 61.39 billion MACs</pre>
+<p>Twice the side length means four times the work. This is why the input size is one of the first settings to look at when a network is too slow.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>"Pooling makes the network shift-invariant"</b><p>It gives some tolerance to small shifts inside a window. A total stride of 4 can still turn a shift of 2 pixels into a different answer. Test with moved pictures.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Pooling too early or too often</b><p>Small objects can vanish. After a total stride of 32, an object of 20 pixels is smaller than one entry of the map.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Cutting cost in the wrong place</b><p>Dense layers hold the parameters, and convolutions do the work. Fewer dense weights give a smaller file, not a much faster network. Count first.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Treating few MACs as proof of speed</b><p>Memory access and the device matter as well. Measure the time where the network will run.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Copying VGG today because it is simple</b><p>Its idea of small kernels lived on, but its three dense layers cost 124 million parameters. Topic 3 shows designs that need far less.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Pooling</b><p>A fixed summary of each window in each channel, with no parameters. The default stride equals the window size.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The classic pattern</b><p>Rows and columns shrink, channels grow. LeNet showed it, AlexNet made it large and fast to train, VGG made it deep and regular.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Why small kernels</b><p>Three 3 × 3 layers see as much as one 7 × 7 layer, with 27C² in place of 49C² weights and three activations in place of one.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Three kinds of cost</b><p>Parameters (file size), MACs (work) and stored outputs (training memory) usually peak in different layers.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Global average pooling</b><p>One number for each channel. It removes most dense parameters and accepts any picture size.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Apply 2 × 2 maximum and average pooling with stride 2 to [[4, 0], [1, 3]].</em> (2 marks)</li>
+</ol></summary><p> There is one window. The maximum is 4. The average is (4 + 0 + 1 + 3) / 4 = 2.</p>
+<ol start="2">
+<li><em>Name three changes from LeNet to AlexNet.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> ReLU in place of sigmoid or tanh, maximum pooling in place of average pooling, and dropout in the dense layers. (Also right: more layers and channels, data augmentation, training on graphics cards.)</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Two 3 × 3 layers replace one 5 × 5 layer with C channels in and out. Compare the weights without biases.</em> (3 marks)</li>
+</ol></summary><p> Two small layers: 2 × 9 × C² = 18C². One large layer: 25C². The small ones need 28% fewer weights, see the same 5 × 5 area, and have two activations in place of one.</p>
+<ol start="4">
+<li><em>Why does a network with total stride 4 react worst to a shift of 2 pixels?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> A shift by 4 pixels moves every map by one whole step, so away from the borders the same values appear at the next place. A shift of 2 is half a step. The windows then read other groups of pixels, and the values change most.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A network takes a 32 × 32 colour picture. It has a 3 × 3 convolution with 16 filters and padding 1, 2 × 2 pooling, a 3 × 3 convolution with 32 filters and padding 1, 2 × 2 pooling, and a dense layer with 10 outputs. Give shapes, parameters and MACs, and say where to save parameters and where to save work.</em> (10 marks)</li>
+</ol></summary><p> First convolution: output 16 × 32 × 32. Weights 16 × 3 × 9 = 432, with biases 448. MACs 432 × 1,024 = 442,368. Pooling: 16 × 16 × 16. Second convolution: output 32 × 16 × 16. Weights 32 × 16 × 9 = 4,608, with biases 4,640. MACs 4,608 × 256 = 1,179,648. Pooling: 32 × 8 × 8 = 2,048 numbers. Dense: 20,480 weights, with biases 20,490. MACs 20,480. In total 25,578 parameters and 1,642,496 MACs. The dense layer holds 80% of the parameters. Global average pooling would reduce it to 32 × 10 + 10 = 330. The second convolution does 72% of the work. To save time, use fewer filters there, a depthwise separable layer, or a smaller picture.</p>
+<ol start="6">
+<li><em>"VGG proved that deeper networks are always better." Discuss this statement.</em> (8 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> VGG was a careful comparison: only 3 × 3 kernels, the same overall layout, and 11 to 19 layers. It showed that depth can help: the top-5 error fell from 10.4% with 11 layers to 8.8% with 16 layers. But with 19 layers and the same setting it was 9.0%, so the gain had stopped. The deeper networks were also hard to start, and the authors first used layers of a trained smaller network. More depth also means more work. So VGG supports the claim "more depth helped up to about 16 layers, on this dataset, with this kind of network and training". It does not support "always". Whether the stop came from the data, the training or the design cannot be decided from these numbers alone. The study of residual networks looked at exactly this question.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which of these layers learns nothing during training?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Depthwise convolution&quot;, &quot;Convolution with stride 2&quot;, &quot;Maximum pooling with stride 2&quot;, &quot;A dense layer with 10 outputs&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Pooling applies a fixed rule.&quot;, &quot;w&quot;: [&quot;It has one learned filter for each channel.&quot;, &quot;Its filters are learned.&quot;, &quot;&quot;, &quot;Its weights and biases are learned.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A 12 \u00d7 12 map goes through 3 \u00d7 3 pooling with the default stride. What size comes out?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;9 \u00d7 9&quot;, &quot;4 \u00d7 4&quot;, &quot;10 \u00d7 10&quot;, &quot;6 \u00d7 6&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The default stride equals the window size: 12 / 3 = 4.&quot;, &quot;w&quot;: [&quot;Sizes are not subtracted here.&quot;, &quot;&quot;, &quot;This needs stride 1.&quot;, &quot;This needs stride 2 and padding.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which network is the oldest?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;VGG&quot;, &quot;AlexNet&quot;, &quot;ResNet&quot;, &quot;LeNet&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;LeNet was built in the 1990s.&quot;, &quot;w&quot;: [&quot;VGG is from 2014.&quot;, &quot;AlexNet is from 2012.&quot;, &quot;ResNet is from 2015.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which network used a stack of 3 \u00d7 3 kernels to study the effect of depth?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;VGG&quot;, &quot;AlexNet&quot;, &quot;MobileNet&quot;, &quot;LeNet&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Simonyan and Zisserman compared 11 to 19 weight layers with 3 \u00d7 3 kernels.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;It starts with an 11 \u00d7 11 kernel.&quot;, &quot;Its goal was small and fast networks.&quot;, &quot;It uses 5 \u00d7 5 kernels.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;For which layer is the number of MACs equal to the number of weights?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A convolution with padding&quot;, &quot;A pooling layer&quot;, &quot;A depthwise convolution&quot;, &quot;A dense layer&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;In a dense layer each weight is used exactly once for each example.&quot;, &quot;w&quot;: [&quot;Each weight is used at many places.&quot;, &quot;It has no weights at all.&quot;, &quot;Its filters slide as well.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A dense layer takes 256 maps of 6 \u00d7 6 and has 4,096 outputs. About how many weights has it?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;37.7 million&quot;, &quot;6.3 million&quot;, &quot;1.0 million&quot;, &quot;0.3 million&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;256 \u00d7 36 \u00d7 4,096 = 37,748,736.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This counts only one of the two sides.&quot;, &quot;This forgets the 36 places of each map.&quot;, &quot;This multiplies the maps with 36 squared.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;When is average pooling likely to be the better choice?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;When weights must be learned&quot;, &quot;When the overall level matters&quot;, &quot;When one sharp peak matters&quot;, &quot;When the size must stay equal&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The average describes how much of a pattern is present, not only its strongest place.&quot;, &quot;w&quot;: [&quot;No pooling layer learns weights.&quot;, &quot;&quot;, &quot;The average would water it down.&quot;, &quot;Pooling with stride 2 shrinks either way.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which numbers decide how much memory the backward pass needs for feature maps?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The learning rate and momentum&quot;, &quot;The number of classes and labels&quot;, &quot;The stored outputs of the layers&quot;, &quot;The kernel sizes of the pooling&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The outputs of the forward pass are kept until the gradients have been computed.&quot;, &quot;w&quot;: [&quot;These are settings of the optimiser.&quot;, &quot;These are tiny in comparison.&quot;, &quot;&quot;, &quot;They matter only through the size of the outputs.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Pooling with stride 2 stands between two convolutions. How does it change what the second one sees?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Its window covers twice the distance in the input&quot;, &quot;Its window covers the same distance in the input&quot;, &quot;Its window covers half the distance in the input&quot;, &quot;Its window covers more channels than it did before&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The step doubles, so each later kernel reaches twice as far.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Neighbours in the pooled map are two steps apart in the map before it.&quot;, &quot;The stride makes the view larger, not smaller.&quot;, &quot;Channels are not changed by pooling.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which result did AlexNet reach in the ImageNet contest of 2012?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Top-5 error of 7.3%&quot;, &quot;Top-5 error of 3.57%&quot;, &quot;Top-5 error of 26.2%&quot;, &quot;Top-5 error of 15.3%&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The best other entry had 26.2%.&quot;, &quot;w&quot;: [&quot;This is the VGG result of 2014.&quot;, &quot;This is the ResNet result of 2015.&quot;, &quot;This was the best result without it.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is a fair way to compare the speed of two networks for a phone?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Count their weight layers&quot;, &quot;Compare their top-5 error&quot;, &quot;Time both of them on this phone&quot;, &quot;Compare their file sizes&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Counted operations are only an indirect measure.&quot;, &quot;w&quot;: [&quot;Layers can be cheap or expensive.&quot;, &quot;This measures quality, not speed.&quot;, &quot;&quot;, &quot;File size follows the parameters, not the time.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Someone removes the ReLUs between three stacked 3 \u00d7 3 layers. What is left of the advantage over one 7 \u00d7 7 layer?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;More bending of the function, but no fewer weights&quot;, &quot;Fewer weights, but no more bending of the function&quot;, &quot;Both advantages, as the stack still has three layers&quot;, &quot;Neither, as the stack now sees only 3 \u00d7 3 pixels&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The stack still has 27C\u00b2 in place of 49C\u00b2 weights. But without activations it is one linear map.&quot;, &quot;w&quot;: [&quot;Without activations nothing is bent, and the weights still number 27C\u00b2.&quot;, &quot;&quot;, &quot;Three linear steps in a row are one linear step.&quot;, &quot;Activations do not change the receptive field, which stays 7 \u00d7 7.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A detector must find objects of 12 pixels. Its last map has total stride 32. What is the risk?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The object is larger than the receptive field there&quot;, &quot;The object covers less than one entry of the map&quot;, &quot;The object gets a gradient from too many of the filters&quot;, &quot;The object is counted twice by every pooling window&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;12 / 32 is less than half an entry, so its details may be lost.&quot;, &quot;w&quot;: [&quot;After so many strides the receptive field is large.&quot;, &quot;&quot;, &quot;This is not a problem of the stride.&quot;, &quot;Windows with stride equal to size do not overlap.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A network has 5 million parameters in its dense part and 5 million in its convolutions. Which part does more MACs on 224 \u00d7 224 pictures?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The convolutions, since weights are used at many places&quot;, &quot;Neither, since MACs depend on the size of the batch only&quot;, &quot;The dense part, since each output reads all the inputs&quot;, &quot;Both the same, since they have the same number of weights&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;MACs = weights \u00d7 positions for a convolution, and MACs = weights for a dense layer.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;They also depend on the layers.&quot;, &quot;Each of its weights is still used only once.&quot;, &quot;The number of uses differs.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;You replace maximum pooling by a convolution with stride 2. What should you expect for shifts of one pixel?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The output no longer has a gradient&quot;, &quot;The output is now shifted by a half&quot;, &quot;The output is now exactly the same&quot;, &quot;The output can still change a lot&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Pooling and strided convolutions both skip positions without smoothing first.&quot;, &quot;w&quot;: [&quot;Convolutions have gradients.&quot;, &quot;Maps cannot be shifted by half an entry.&quot;, &quot;Skipping positions is the problem, and the stride still does it.&quot;, &quot;&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S3</b> Krizhevsky, Sutskever and Hinton, ImageNet paper, NIPS 2012. <a target="_blank" rel="noopener" href="https://proceedings.neurips.cc/paper/2012/hash/c399862d3b9d6b76c8436e924a68c45b-Abstract.html">Open the source</a></li><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S505</b> Araujo, Norris and Sim, Computing Receptive Fields of Convolutional Neural Networks, Distill, 2019. <a target="_blank" rel="noopener" href="https://distill.pub/2019/computing-receptive-fields/">Open the source</a></li><li><b>S512</b> <em>Dive into Deep Learning</em>, section 6.5, Pooling. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_convolutional-neural-networks/pooling.html">Open the source</a></li><li><b>S513</b> <em>Dive into Deep Learning</em>, section 6.6, LeNet. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_convolutional-neural-networks/lenet.html">Open the source</a></li><li><b>S514</b> <em>Dive into Deep Learning</em>, section 7.1, AlexNet. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_convolutional-modern/alexnet.html">Open the source</a></li><li><b>S515</b> Simonyan and Zisserman, Very Deep Convolutional Networks for Large-Scale Image Recognition, ICLR 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1409.1556">Open the source</a></li><li><b>S516</b> Zhang, Making Convolutional Networks Shift-Invariant Again, arXiv, 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1904.11486">Open the source</a></li><li><b>S517</b> Ma, Zhang, Zheng and Sun, ShuffleNet V2, arXiv, 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1807.11164">Open the source</a></li><li><b>S518</b> PyTorch 2.16, documentation texts of torch.nn.MaxPool2d, AvgPool2d and AdaptiveAvgPool2d (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.MaxPool2d.html">Open the source</a></li><li><b>S519</b> torchvision 0.29, source code of torchvision.models (read in the installed package). <a target="_blank" rel="noopener" href="https://github.com/pytorch/vision/tree/main/torchvision/models">Open the source</a></li><li><b>S520</b> He, Zhang, Ren and Sun, Deep Residual Learning for Image Recognition, arXiv, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1512.03385">Open the source</a></li><li><b>S521</b> <em>Dive into Deep Learning</em>, section 7.4, Residual Networks (ResNet). <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_convolutional-modern/resnet.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

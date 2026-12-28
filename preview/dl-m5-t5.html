@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Finding objects · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m5-t5"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>describe a box in three formats, and measure the overlap of two boxes by hand and in code</li>
+<li>explain how a detector turns one image into a list of boxes, classes and scores</li>
+<li>compare one-stage and two-stage detectors, and say what non-maximum suppression does</li>
+<li>calculate average precision by hand, and read mAP, AP50 and AP75 correctly</li>
+<li>build, train and test a small detector of your own</li>
+</ul>
+<p><strong>What you need first:</strong> Topics 1 to 4 of this module, and precision and recall (Module 3, Topic 6).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A classifier answers one question: "What is in this picture?" Often that is not enough. A car must know <strong>where</strong> the people are and <strong>how many</strong>. <strong>Object detection</strong> answers with a list. Each entry holds a box, a class and a score that says how sure the model is.</p>
+<p>The list makes detection harder than classification in two ways. Its length changes from image to image. And there is no single right answer for each output, so we must first decide which prediction belongs to which object.</p>
+<p><strong>An everyday comparison.</strong> Imagine a team of guards who watch a square, each with a small area to look after. Each guard reports: "There is a person near my spot, this wide and this tall, and I am 90% sure." Two guards may report the same person, so a chief reads the reports and removes the repeats.</p>
+<p><strong>Where the comparison stops being true.</strong> Guards can talk to each other and ask again. In the basic detector below, the reports are made all at once, and the chief sees only boxes and scores, never the picture.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Object detection</b><p><strong>Object detection</strong> is the task of finding every object of a chosen set of classes in an image. The answer is a list of entries, each with a bounding box, a class and a confidence score.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Bounding box</b><p>A <strong>bounding box</strong> is the smallest upright rectangle that contains an object. It can be written as two corners (x₁, y₁, x₂, y₂), as one corner with width and height, or as a centre with width and height.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Intersection over union</b><p>The <strong>intersection over union</strong> (IoU) of two boxes is the area that they share divided by the area that they cover together. It runs from 0 for no overlap to 1 for equal boxes <span class="src">[S565]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Non-maximum suppression</b><p><strong>Non-maximum suppression</strong> (NMS) keeps the box with the highest score, removes every other box whose IoU with it is above a threshold, and repeats this with the next box that is left <span class="src">[S565]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Average precision</b><p>The <strong>average precision</strong> (AP) of one class is the area under its precision-recall curve, for detections sorted by score and a fixed IoU threshold. <strong>Mean average precision</strong> (mAP) is the mean of AP over the classes. In the COCO rules it is also a mean over ten IoU thresholds <span class="src">[S566]</span>.</p></div>
+<p>Results in this field are usually reported on public collections of photos in which people have marked the objects. Two of them appear below: <strong>PASCAL VOC</strong> with 20 classes <span class="src">[S561], and</span> <strong>COCO</strong>, whose paper reports 2.5 million marked objects in 328,000 photos <span class="src">[S576]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Boxes and overlap</h3>
+<p>In images, x runs to the right and <strong>y runs down</strong>. The corner (0, 0) is at the top left. So (x₁, y₁) is the top left corner of a box and (x₂, y₂) the bottom right one.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Intersection over union</b><p><strong>IoU = I / (A + B − I)</strong>, with <strong>I = max(0, min(x₂, x₂′) − max(x₁, x₁′)) · max(0, min(y₂, y₂′) − max(y₁, y₁′))</strong></p>
+<ul>
+<li>I: the area that the two boxes share</li>
+<li>A, B: the areas of the two boxes</li>
+<li>(x₁, y₁, x₂, y₂) and (x₁′, y₁′, x₂′, y₂′): the corners of the two boxes</li>
+<li>max(0, …): boxes that do not meet share an area of 0, not a negative one</li>
+</ul></div>
+<figure class="figure"><img src="/preview/dl/m5/topic-5-iou.svg" alt="Three pairs of equal squares, each pair with its IoU. A shift by half a side to the right and down gives 0.14. A shift by a quarter of a side in both directions gives 0.39. A shift by a tenth in both directions gives 0.68." loading="lazy"><figcaption>What to notice: IoU falls quickly. A box that looks nearly right, moved by a tenth of its side in both directions, reaches only 0.68.</figcaption></figure>
+<p>IoU is strict with small and thin objects. Move a box by one pixel sideways. If it is 12 pixels wide, the IoU is 11/13 = <strong>0.85</strong>. If it is 4 pixels wide, it is 3/5 = <strong>0.60</strong>.</p></div><div class="page" hidden><h3>One-stage and two-stage detectors</h3>
+<p>A detector starts with a convolutional body, as in Topic 4. The body gives a map of features, one vector for each region of the image. What follows differs.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-5-stages.svg" alt="Two flow diagrams. One-stage: image, body, a grid in which each cell predicts score, class and box, then NMS, then the final boxes. Two-stage: image, body, a proposal network that suggests regions, a step that cuts out the features of each region, a second head that classifies and corrects each region, then NMS, then the final boxes." loading="lazy"><figcaption>What to notice: the two-stage detector looks at each suggested region a second time.</figcaption></figure>
+<p><strong>One-stage detectors</strong> predict class and box directly for every place on a dense grid. The first YOLO model of 2015 cut the image into a <strong>7 × 7</strong> grid. Each cell predicted 2 boxes with 5 numbers each, and 20 class scores, which gives an output of 7 × 7 × 30 <span class="src">[S561]</span>. During training, the cell that holds the centre of an object is responsible for it <span class="src">[S561]</span>.</p>
+<p><strong>Two-stage detectors</strong> first ask "is there anything here?" and then "what is it, and where exactly?" In Faster R-CNN a small <strong>region proposal network</strong> suggests regions. It shares the convolutional features with the second stage, so suggestions are cheap. The original system used about <strong>300</strong> suggestions for each image <span class="src">[S562]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>One-stage</th>
+<th>Two-stage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Looks at a place</td>
+<td>Once</td>
+<td>Twice, if it is suggested</td>
+</tr>
+<tr>
+<td>Early speed on a GPU</td>
+<td>YOLO: 45 images a second <span class="src">[S561]</span></td>
+<td>Faster R-CNN with VGG-16: 7 a second <span class="src">[S561]</span></td>
+</tr>
+<tr>
+<td>Early mAP on VOC 2007</td>
+<td>YOLO: 63.4 <span class="src">[S561]</span></td>
+<td>Faster R-CNN with VGG-16: 73.2 <span class="src">[S561]</span></td>
+</tr>
+<tr>
+<td>Main difficulty</td>
+<td>Nearly every place is background</td>
+<td>More parts and settings, less speed</td>
+</tr>
+</tbody>
+</table></div>
+<p>Those numbers are from 2016 and one paper. The gap in quality has since closed to a large part. In torchvision, two models with the same kind of body, trained and tested on COCO, reach <strong>37.0</strong> (Faster R-CNN, two-stage) and <strong>36.4</strong> (RetinaNet, one-stage) <span class="src">[S567]</span>.</p>
+<p><strong>Why was the one-stage detector behind?</strong> Lin and colleagues found the main cause: extreme imbalance <span class="src">[S563]</span>. A few places hold an object, and thousands hold background. Each background place adds only a small loss, but together they drown the few that matter. Their answer is <strong>focal loss</strong>, which turns down the loss of examples that are already easy.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Focal loss</b><p><strong>FL = −(1 − p_t)^γ · log(p_t)</strong></p>
+<ul>
+<li>p_t: the probability that the model gives to the true answer for this place</li>
+<li>γ: the focus, 0 or more; γ = 0 is ordinary cross-entropy, and 2 is the default in torchvision <span class="src">[S567]</span></li>
+<li>(1 − p_t)^γ: near 0 for easy examples and near 1 for hard ones</li>
+</ul></div>
+<p>An extra weight for the two classes is often added <span class="src">[S567]</span>.</p>
+<p><strong>Where do the boxes come from?</strong> Many detectors start from <strong>anchors</strong>: fixed boxes of several sizes and shapes at every place. The network predicts how to move and stretch the anchor that fits best <span class="src">[S565]</span>. Others have no anchors, and predict the distances from the place to the four sides of the box. Our detector below does this.</p>
+<p><strong>Why is NMS needed?</strong> Neighbouring places see the same object, so they report it several times. NMS removes the repeats. It has a price: when two real objects overlap strongly, one of them is removed. DETR, from 2020, avoids both anchors and NMS. A transformer produces a fixed set of predictions, and training pairs each object with exactly one of them <span class="src">[S564]</span>. Transformers come in Module 7.</p></div><div class="page" hidden><h3>Mean average precision</h3>
+<p>Is a detection right? Four steps decide it:</p>
+<ol>
+<li>Choose an IoU threshold, for example 0.5, and take one class.</li>
+<li>Sort all detections of this class, from all test images, by score.</li>
+<li>Go down the list. A detection is a <strong>true positive</strong> if it overlaps an object of its image by at least the threshold, and that object has not been taken yet. Otherwise it is a <strong>false positive</strong>. A second box on the same object is therefore an error.</li>
+<li>After each entry, note precision (right ones so far / entries so far) and recall (right ones so far / all objects).</li>
+</ol>
+<p>This gives a precision-recall curve. The curve goes up and down in small teeth, so we first replace each precision by the highest precision at the same or a higher recall. We call the result the <strong>corrected curve</strong>. The area below it is AP.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Average precision with 101 points</b><p><strong>AP = (1/101) · Σᵣ P(r)</strong>, for r = 0, 0.01, 0.02, …, 1</p>
+<ul>
+<li>P(r): the highest precision at any recall of r or more, and 0 if this recall is never reached</li>
+<li>Σᵣ: the sum over the 101 values of r</li>
+</ul></div>
+<p>This is how the COCO evaluation code works. It uses at most 100 detections for each image <span class="src">[S566]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Name</th>
+<th>IoU threshold</th>
+<th>What it tells you</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AP50</td>
+<td>0.50</td>
+<td>Are the objects found, roughly?</td>
+</tr>
+<tr>
+<td>AP75</td>
+<td>0.75</td>
+<td>Are the boxes good?</td>
+</tr>
+<tr>
+<td>AP, or mAP@[.50:.95]</td>
+<td>Mean of 0.50, 0.55, …, 0.95</td>
+<td>Both at once; the main number on COCO</td>
+</tr>
+<tr>
+<td>AP small, medium, large</td>
+<td>The same ten</td>
+<td>Below 32², between 32² and 96², and above 96² pixels of area</td>
+</tr>
+</tbody>
+</table></div>
+<p>The thresholds and size limits are from the evaluation code <span class="src">[S566]</span>. An "mAP" without its IoU threshold cannot be compared with anything.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>mAP does not choose your threshold</b><p>AP looks at all scores. A product needs one cut: "show boxes with a score above 0.6". Choose it on validation images, from the cost of a missed object and of a false alarm.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. By hand: IoU</b><p>Box A is (0, 0, 4, 4) and box B is (2, 1, 6, 5). The shared part runs from x = 2 to 4 and from y = 1 to 4, so I = 2 × 3 = <strong>6</strong>. Both areas are 16. The union is 16 + 16 − 6 = 26, and IoU = 6/26 = <strong>0.23</strong>. At a threshold of 0.5 this is a miss.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: NMS</b><p>Three boxes of class "dog" have scores 0.9, 0.8 and 0.7. The IoU of the first and second is 0.6, of the first and third 0.1, and of the second and third 0.55. The threshold is 0.5. Keep the first. Remove the second, since 0.6 &gt; 0.5. Keep the third, since 0.1 is below 0.5. Its overlap with the second no longer counts, because the second has gone. Two boxes are left.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. By hand: average precision</b><p>There are 4 cats in the test images. The detector gives 5 detections. Sorted by score they are right, wrong, right, right, wrong.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Entry</th>
+<th>Right?</th>
+<th>Precision</th>
+<th>Recall</th>
+<th>Highest precision from here on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>yes</td>
+<td>1/1 = 1.00</td>
+<td>0.25</td>
+<td>1.00</td>
+</tr>
+<tr>
+<td>2</td>
+<td>no</td>
+<td>1/2 = 0.50</td>
+<td>0.25</td>
+<td>0.75</td>
+</tr>
+<tr>
+<td>3</td>
+<td>yes</td>
+<td>2/3 = 0.67</td>
+<td>0.50</td>
+<td>0.75</td>
+</tr>
+<tr>
+<td>4</td>
+<td>yes</td>
+<td>3/4 = 0.75</td>
+<td>0.75</td>
+<td>0.75</td>
+</tr>
+<tr>
+<td>5</td>
+<td>no</td>
+<td>3/5 = 0.60</td>
+<td>0.75</td>
+<td>0.60</td>
+</tr>
+</tbody>
+</table></div>
+<p>The area is 0.25 × 1.00 + 0.50 × 0.75 + 0.25 × 0 = <strong>0.625</strong>. With 101 points, 26 of them (0 to 0.25) have precision 1 and 50 (0.26 to 0.75) have 0.75, which gives (26 + 37.5)/101 = <strong>0.629</strong>. The missed cat costs the last quarter.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: background everywhere</b><p>Our detector below has 100 places and about 2 objects in each image. A place in empty background that already gives 0.99 to the true answer has a cross-entropy of −log 0.99 = 0.01. A hard place that gives 0.3 to the true answer has 1.20. With focal loss and γ = 2 they become 0.01² × 0.01 = 0.000001 and 0.7² × 1.20 = 0.59. The hard place mattered 120 times as much before, and matters about 590,000 times as much now.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: a second pair of eyes</b><p>Imagine a system that marks possible fractures on X-rays. A missed fracture is worse than a false alarm that a doctor rejects in two seconds. The team therefore chooses a low score threshold, and reports the recall at a fixed number of false alarms per image instead of mAP alone.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: driver assistance</b><p>A camera in a car gives a new image many times a second. A detector that is slightly better but needs half a second is useless there. This is why speed was a main point of YOLO, which ran at <strong>45</strong> images a second in its first version <span class="src">[S561]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: reading forms</b><p>Imagine a bank that receives scanned forms. A detector first finds the boxes for the date, the amount and the signature. Only these parts go on to a reading model. Boxes must be tight here, because a cut-off digit changes the amount, so AP75 says more than AP50.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: shelves in a shop</b><p>Imagine a shop that counts packets on a shelf from a photo. The packets stand close together, and a low NMS threshold would delete real ones. Such a team sets the threshold on photos of full shelves.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>We build a one-stage detector for made-up scenes. Each scene is 40 × 40 pixels and holds one to three real handwritten digits <span class="src">[S9]</span> of three classes: 0, 1 and 7. Their sizes and places are random. The code ran with PyTorch 2.16 and torchvision 0.29 on a CPU.</p></div><div class="page" hidden><h3>Overlap and NMS by hand and with torchvision</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+from torch import nn
+import torch.nn.functional as F
+from torchvision.ops import box_iou, nms, batched_nms, box_convert, sigmoid_focal_loss
+
+def iou(a, b):
+    w = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    h = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    area = lambda r: (r[2] - r[0]) * (r[3] - r[1])
+    return w * h / (area(a) + area(b) - w * h)
+
+A, B = (0, 0, 4, 4), (2, 1, 6, 5)
+print(f&quot;by hand: {iou(A, B):.4f}&quot;)
+print(&quot;torchvision:&quot;, box_iou(torch.tensor([A]).float(), torch.tensor([B, (10, 10, 12, 12)]).float()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>by hand: 0.2308
+torchvision: tensor([[0.2308, 0.0000]])</pre>
+<p><code>box_iou</code> compares every box of the first list with every box of the second, and returns a matrix.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>boxes = torch.tensor([[0, 0, 10, 10], [0, 2, 10, 12], [0, 5, 10, 15], [20, 20, 30, 30]]).float()
+scores = torch.tensor([0.9, 0.8, 0.7, 0.6])
+print(box_iou(boxes, boxes)[0])
+for t in (0.2, 0.5, 0.7):
+    print(f&quot;threshold {t}: keep&quot;, nms(boxes, scores, t).tolist())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([1.0000, 0.6667, 0.3333, 0.0000])
+threshold 0.2: keep [0, 3]
+threshold 0.5: keep [0, 2, 3]
+threshold 0.7: keep [0, 1, 2, 3]</pre>
+<p><strong>The settings of <code>nms</code></strong> <span class="src">[S567]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>boxes</code></td>
+<td>One row (x₁, y₁, x₂, y₂) for each box</td>
+<td>Must be given</td>
+<td>Other formats give wrong overlaps</td>
+</tr>
+<tr>
+<td><code>scores</code></td>
+<td>One score for each box</td>
+<td>Must be given</td>
+<td>They decide which box wins</td>
+</tr>
+<tr>
+<td><code>iou_threshold</code></td>
+<td>Boxes with a larger IoU are removed</td>
+<td>Must be given</td>
+<td>Low: close objects vanish. High: repeats stay</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>batched_nms</code> has one more input, the class of each box. Boxes of different classes never remove each other <span class="src">[S567]</span>.</p></div><div class="page" hidden><h3>Made-up scenes</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.datasets import load_digits
+digits = load_digits()
+D = torch.tensor(digits.images, dtype=torch.float32) / 16
+Y = torch.tensor(digits.target)
+names, S = [&quot;0&quot;, &quot;1&quot;, &quot;7&quot;], 40
+ids = [torch.where(Y == d)[0] for d in (0, 1, 7)]
+
+def scene(g, part):
+    img, boxes, labels = torch.zeros(S, S), [], []
+    for _ in range(torch.randint(1, 4, (1,), generator=g).item()):
+        c = torch.randint(0, 3, (1,), generator=g).item()
+        own = ids[c][:130] if part == &quot;train&quot; else ids[c][130:]
+        d = D[own[torch.randint(0, len(own), (1,), generator=g)]]
+        s = torch.randint(8, 17, (1,), generator=g).item()
+        d = F.interpolate(d[None], size=(s, s), mode=&quot;bilinear&quot;)[0, 0]
+        rows, cols = torch.where((d &gt; 0.25).any(1))[0], torch.where((d &gt; 0.25).any(0))[0]
+        d = d[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]          # cut to the ink
+        h, w = d.shape
+        for _ in range(20):                                        # look for a free place
+            y, x = (torch.rand(2, generator=g) * torch.tensor([S - h, S - w])).int().tolist()
+            b = torch.tensor([x, y, x + w, y + h]).float()
+            if not boxes or box_iou(b[None], torch.stack(boxes)).max() &lt; 0.1:
+                img[y:y+h, x:x+w] = torch.maximum(img[y:y+h, x:x+w], d)
+                boxes.append(b)
+                labels.append(c)
+                break
+    img = img + 0.1 * torch.randn(S, S, generator=g)
+    return img[None], torch.stack(boxes), torch.tensor(labels)
+
+def make(n, seed, part):
+    g = torch.Generator().manual_seed(seed)
+    return [scene(g, part) for _ in range(n)]
+
+train, test = make(1200, 0, &quot;train&quot;), make(200, 1, &quot;test&quot;)
+image, true_boxes, true_labels = train[0]
+print(image.shape, true_boxes.tolist(), [names[c] for c in true_labels])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>torch.Size([1, 40, 40]) [[19.0, 7.0, 29.0, 21.0], [11.0, 19.0, 18.0, 28.0], [25.0, 20.0, 33.0, 31.0]] [&#x27;0&#x27;, &#x27;1&#x27;, &#x27;7&#x27;]</pre>
+<p>The test scenes use digits that never appear in the training scenes.</p></div><div class="page" hidden><h3>Targets: which place is responsible?</h3>
+<p>The network will give a map with 10 × 10 places, one for every 4 × 4 pixels. A place is <strong>positive</strong> if it lies within 3 pixels of an object's centre, in both directions. It must then predict the class and its distances to the four sides.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>line = (torch.arange(10) + 0.5) * 4
+P = torch.stack([line.repeat(10), line.repeat_interleave(10)], 1)     # 100 places as (x, y)
+
+def targets(boxes, labels):
+    centre = (boxes[:, :2] + boxes[:, 2:]) / 2
+    distance, which = (P[:, None] - centre).abs().amax(2).min(1)      # nearest object
+    b = boxes[which]
+    sides = torch.cat([P - b[:, :2], b[:, 2:] - P], 1) / 8            # left, top, right, bottom
+    return (distance &lt;= 3).float(), labels[which], sides
+
+X = torch.stack([s[0] for s in train])
+T = [torch.stack(t) for t in zip(*[targets(b, l) for _, b, l in train])]
+print(&quot;shapes:&quot;, [tuple(t.shape) for t in T])
+print(f&quot;share of positive places: {T[0].mean():.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shapes: [(1200, 100), (1200, 100), (1200, 100, 4)]
+share of positive places: 0.054</pre>
+<p>Only about 5 places in a hundred are positive. This is the imbalance that focal loss was made for.</p></div><div class="page" hidden><h3>The network, the loss and the training</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Detector(nn.Module):
+    def __init__(self, classes):
+        super().__init__()
+        def block(i, o, stride=1):
+            return nn.Sequential(nn.Conv2d(i, o, 3, stride, 1, bias=False), nn.BatchNorm2d(o), nn.ReLU())
+        self.body = nn.Sequential(block(1, 16), block(16, 32, 2), block(32, 32),
+                                  block(32, 64, 2), block(64, 64), block(64, 64))
+        self.head = nn.Conv2d(64, 1 + classes + 4, 1)
+
+    def forward(self, x):
+        out = self.head(self.body(x)).flatten(2).transpose(1, 2)      # (batch, 100, 8)
+        return out[..., 0], out[..., 1:-4], out[..., -4:]
+
+def loss_fn(out, target):
+    (obj, cls, box), (is_obj, label, sides) = out, target
+    m = is_obj &gt; 0
+    return (5 * F.binary_cross_entropy_with_logits(obj, is_obj)
+            + F.cross_entropy(cls[m], label[m]) + 2 * F.l1_loss(box[m], sides[m]))
+
+torch.manual_seed(0)
+model = Detector(3)
+epochs, batches = 8, len(X.split(32))
+opt = torch.optim.AdamW(model.parameters(), lr=6e-3)
+plan = torch.optim.lr_scheduler.OneCycleLR(opt, 6e-3, total_steps=epochs * batches)
+for epoch in range(epochs):
+    total = 0
+    for i in torch.randperm(len(X)).split(32):
+        loss = loss_fn(model(X[i]), [t[i] for t in T])
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        plan.step()
+        total += loss.item() * len(i)
+    if epoch % 2 == 1:
+        print(f&quot;epoch {epoch + 1}: loss {total / len(X):.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>epoch 2: loss 1.273
+epoch 4: loss 0.401
+epoch 6: loss 0.234
+epoch 8: loss 0.173</pre>
+<ul>
+<li>The head is a 1 × 1 convolution. It gives 8 numbers for each place: 1 for "object here?", 3 class scores and 4 distances.</li>
+<li>The loss has three parts. The first counts every place. The class and box parts count positive places only, because background has no class and no box.</li>
+<li>The weights 5 and 2 bring the three parts to a similar size. They are settings that we chose, and other values may work better.</li>
+<li><code>OneCycleLR</code> raises the learning rate and then lowers it, as in Module 3, Topic 5.</li>
+</ul></div><div class="page" hidden><h3>From numbers to boxes</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>@torch.no_grad()
+def detect(model, image, score_min=0.05, iou_max=0.5):
+    model.eval()
+    obj, cls, sides = [o[0] for o in model(image[None])]
+    p, label = cls.softmax(1).max(1)
+    score = p * obj.sigmoid()
+    boxes = torch.cat([P - sides[:, :2] * 8, P + sides[:, 2:] * 8], 1).clamp(0, S)
+    k = score &gt; score_min
+    boxes, score, label = boxes[k], score[k], label[k]
+    k = batched_nms(boxes, score, label, iou_max)
+    return boxes[k], score[k], label[k]
+
+image, true_boxes, true_labels = test[0]
+b, s, l = detect(model, image)
+print(&quot;true:&quot;, [names[c] for c in true_labels], true_boxes.tolist())
+for box, score, c in zip(b, s, l):
+    print(f&quot;found {names[c]} with score {score:.2f}&quot;, [round(v, 1) for v in box.tolist()])
+print(&quot;boxes before NMS:&quot;, len(detect(model, image, iou_max=1.0)[0]))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>true: [&#x27;7&#x27;, &#x27;7&#x27;] [[23.0, 0.0, 34.0, 13.0], [18.0, 10.0, 29.0, 26.0]]
+found 7 with score 0.98 [25.1, 0.2, 33.6, 13.0]
+found 7 with score 0.88 [18.2, 8.6, 29.1, 25.5]
+found 1 with score 0.37 [18.4, 8.4, 29.2, 24.5]
+boxes before NMS: 8</pre>
+<p>Two sevens stand close together here, and the detector finds both. It also reports a 1 with a score of 0.37 on top of the second seven. <code>batched_nms</code> does not remove it, because its class is different. A score cut of 0.5 would. The next picture shows an easier scene.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-5-nms.svg" alt="The same test scene twice. On the left, before NMS, several nearly equal boxes lie around each digit. On the right, after NMS, one box is left for each digit, with its class and score, close to the dotted true box." loading="lazy"><figcaption>What to notice: the network finds each digit several times, from neighbouring places. NMS keeps the best report of each.</figcaption></figure></div><div class="page" hidden><h3>Average precision from scratch</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def match(found, scenes, c, iou_min):
+    scores, right, objects = [], [], 0
+    for (b, s, l), (_, tb, tl) in zip(found, scenes):
+        b, s, tb = b[l == c], s[l == c], tb[tl == c]
+        objects += len(tb)
+        free = torch.ones(len(tb), dtype=torch.bool)
+        for j in s.argsort(descending=True):
+            scores.append(s[j].item())
+            hit = False
+            if len(tb):
+                best, k = (box_iou(b[j][None], tb)[0] * free).max(0)
+                hit = best.item() &gt;= iou_min
+                if hit:
+                    free[k] = False                       # each object can be taken once
+            right.append(hit)
+    return torch.tensor(scores), torch.tensor(right), objects
+
+def average_precision(scores, right, objects):
+    hits = right[scores.argsort(descending=True)].double().cumsum(0)
+    recall = hits / objects
+    precision = hits / torch.arange(1, len(hits) + 1)
+    precision = precision.flip(0).cummax(0).values.flip(0)
+    k = torch.searchsorted(recall, torch.linspace(0, 1, 101, dtype=torch.double))
+    return torch.cat([precision, torch.zeros(1)])[k].mean().item()
+
+example = average_precision(torch.tensor([.9, .8, .7, .6, .5]), torch.tensor([True, False, True, True, False]), 4)
+print(f&quot;the cats from example 3: {example:.3f}&quot;)
+
+found = [detect(model, s[0]) for s in test]
+for t in (0.5, 0.75, 0.9):
+    ap = [average_precision(*match(found, test, c, t)) for c in range(3)]
+    print(f&quot;AP{int(t * 100)}&quot;, {n: round(a, 2) for n, a in zip(names, ap)}, f&quot;mean {sum(ap) / 3:.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>the cats from example 3: 0.629
+AP50 {&#x27;0&#x27;: 0.98, &#x27;1&#x27;: 0.95, &#x27;7&#x27;: 0.99} mean 0.97
+AP75 {&#x27;0&#x27;: 0.93, &#x27;1&#x27;: 0.69, &#x27;7&#x27;: 0.89} mean 0.84
+AP90 {&#x27;0&#x27;: 0.16, &#x27;1&#x27;: 0.04, &#x27;7&#x27;: 0.11} mean 0.10</pre>
+<p>Our function gives the value that we found by hand. The detector finds nearly every digit, but few of its boxes are nearly perfect. The digit 1 loses most at the stricter threshold. It is thin, so a small error costs a lot of IoU.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-5-pr.svg" alt="Precision-recall curves for the digit 1 at three IoU thresholds. At 0.5 precision stays above 0.95 until a recall of about 0.9, and the curve ends at 0.96. At 0.75 it falls slowly from the start and ends at a recall of 0.76. At 0.9 it starts at 0.5 and ends at a recall of 0.14." loading="lazy"><figcaption>What to notice: the detections are the same in all three curves. Only the rule for "right" has changed.</figcaption></figure></div><div class="page" hidden><h3>The effect of the NMS threshold</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>total = sum(len(s[1]) for s in test)
+print(&quot;true objects:&quot;, total)
+for t in (0.1, 0.3, 0.5, 0.7, 0.9, 1.0):
+    f = [detect(model, s[0], iou_max=t) for s in test]
+    ap = sum(average_precision(*match(f, test, c, 0.5)) for c in range(3)) / 3
+    print(f&quot;NMS threshold {t}: {sum(len(x[0]) for x in f):5d} boxes, AP50 {ap:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>true objects: 401
+NMS threshold 0.1:   410 boxes, AP50 0.968
+NMS threshold 0.3:   418 boxes, AP50 0.968
+NMS threshold 0.5:   435 boxes, AP50 0.974
+NMS threshold 0.7:   546 boxes, AP50 0.970
+NMS threshold 0.9:  1109 boxes, AP50 0.911
+NMS threshold 1.0:  1433 boxes, AP50 0.850</pre>
+<p>A threshold of 1.0 removes nothing, and every repeat counts as an error. Between 0.1 and 0.7 the result hardly changes here, because our scenes were made with little overlap. In a crowd, a low threshold would delete real objects.</p></div><div class="page" hidden><h3>Looking inside a two-stage detector</h3>
+<p>torchvision holds ready-made detectors. We can build Faster R-CNN <strong>without</strong> weights to see how it is made. An untrained model finds nothing useful, but its losses show the two stages.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from torchvision.models.detection import fasterrcnn_resnet50_fpn
+torch.manual_seed(0)
+big = fasterrcnn_resnet50_fpn(weights=None, weights_backbone=None, num_classes=4, min_size=160, max_size=160)
+answer = [{&quot;boxes&quot;: true_boxes, &quot;labels&quot;: true_labels + 1}]          # 0 is kept for background
+losses = big([image.repeat(3, 1, 1)], answer)
+print({k: round(v.item(), 2) for k, v in losses.items()})
+print(f&quot;parameters: {sum(p.numel() for p in big.parameters()):,}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>{&#x27;loss_classifier&#x27;: 1.51, &#x27;loss_box_reg&#x27;: 0.13, &#x27;loss_objectness&#x27;: 0.71, &#x27;loss_rpn_box_reg&#x27;: 0.04}
+parameters: 41,362,531</pre>
+<p><code>loss_objectness</code> and <code>loss_rpn_box_reg</code> belong to the first stage. <code>loss_classifier</code> and <code>loss_box_reg</code> belong to the second.</p>
+<p><strong>Settings of <code>fasterrcnn_resnet50_fpn</code></strong> <span class="src">[S567]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_classes</code></td>
+<td>Classes <strong>plus one</strong> for background</td>
+<td>91 with the COCO weights</td>
+<td>Forgetting the +1 gives an error or wrong labels</td>
+</tr>
+<tr>
+<td><code>min_size</code>, <code>max_size</code></td>
+<td>Images are resized to fit these</td>
+<td>800, 1333</td>
+<td>Smaller is quicker and loses small objects</td>
+</tr>
+<tr>
+<td><code>box_score_thresh</code></td>
+<td>Lowest score that is returned</td>
+<td>0.05</td>
+<td>Higher gives fewer false alarms and lower recall</td>
+</tr>
+<tr>
+<td><code>box_nms_thresh</code></td>
+<td>IoU threshold of NMS</td>
+<td>0.5</td>
+<td>As in the test above</td>
+</tr>
+<tr>
+<td><code>box_detections_per_img</code></td>
+<td>Most boxes for one image</td>
+<td>100</td>
+<td>Too low misses objects in crowds</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Small objects in large photos.</strong> Resizing makes them even smaller. A common answer is to cut the photo into tiles that overlap a little, run the detector on each tile, and join the boxes with NMS. In one study this raised the AP of three detectors on photos with small objects <span class="src">[S577]</span>. The price is one run for each tile.</p>
+<p>For a real project, load the pretrained weights and replace the last part. This was <strong>not run here, because it needs internet</strong>:</p>
+<pre>from torchvision.models.detection import fasterrcnn_resnet50_fpn, FasterRCNN_ResNet50_FPN_Weights
+from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+
+net = fasterrcnn_resnet50_fpn(weights=FasterRCNN_ResNet50_FPN_Weights.DEFAULT)
+n = net.roi_heads.box_predictor.cls_score.in_features
+net.roi_heads.box_predictor = FastRCNNPredictor(n, num_classes=4)    # 3 classes + background</pre></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>box_as_width = torch.tensor([[30.0, 30.0, 8.0, 8.0]])                # x, y, width, height
+print(box_iou(box_as_width, box_as_width))
+print(box_iou(*[box_convert(box_as_width, &quot;xywh&quot;, &quot;xyxy&quot;)] * 2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([[0.]])
+tensor([[1.]])</pre>
+<p>A box compared with itself must give 1. Here it did not, because <code>box_iou</code> read the width and height as a corner. There was no error message. Convert the format first.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nms(torch.tensor([[0, 0, 4, 4]]), torch.tensor([0.9]), 0.5)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: operator(), /__w/vision/vision/pytorch/vision/torchvision/csrc/ops/cpu/nms_kernel.cpp:122, &quot;nms_kernel&quot; not implemented for &#x27;Long&#x27;</pre>
+<p>The boxes are whole numbers and the scores are decimals. Add <code>.float()</code> to the boxes.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>big([image.repeat(3, 1, 1)])  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AssertionError: targets should not be none when in training mode</pre>
+<p>In training mode this model needs the true boxes. Call <code>big.eval()</code> before you ask for detections.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Turn a centre box into corners and back.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>c = torch.tensor([[20.0, 10.0, 8.0, 4.0]])
+corners = box_convert(c, &quot;cxcywh&quot;, &quot;xyxy&quot;)
+print(corners.tolist(), box_convert(corners, &quot;xyxy&quot;, &quot;cxcywh&quot;).tolist())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[[16.0, 8.0, 24.0, 12.0]] [[20.0, 10.0, 8.0, 4.0]]</pre>
+<p><strong>Practice 2.</strong> A cup stands in front of a plate. What do <code>nms</code> and <code>batched_nms</code> do with two overlapping boxes of different classes?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>b = torch.tensor([[0, 0, 10, 10], [1, 1, 10, 10]]).float()
+s = torch.tensor([0.9, 0.8])
+print(nms(b, s, 0.5).tolist(), batched_nms(b, s, torch.tensor([0, 1]), 0.5).tolist())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[0] [0, 1]</pre>
+<p><strong>Practice 3.</strong> Check the focal loss numbers of example 4.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>p = torch.tensor([0.99, 0.30])                       # probability of the true answer
+logit = torch.logit(p)
+for gamma in (0, 2):
+    print(gamma, sigmoid_focal_loss(logit, torch.ones(2), alpha=-1, gamma=gamma))      # alpha=-1: no class weight</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0 tensor([0.0101, 1.2040])
+2 tensor([1.0050e-06, 5.8995e-01])</pre>
+<p><strong>Practice 4.</strong> Choose a score threshold for a product: precision and recall at three cuts.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for cut in (0.1, 0.5, 0.8):
+    right = shown = 0
+    for c in range(3):
+        sc, ok, _ = match(found, test, c, 0.5)
+        right += (ok &amp; (sc &gt; cut)).sum().item()
+        shown += (sc &gt; cut).sum().item()
+    print(f&quot;score &gt; {cut}: precision {right / shown:.3f}, recall {right / total:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>score &gt; 0.1: precision 0.931, recall 0.978
+score &gt; 0.5: precision 0.980, recall 0.973
+score &gt; 0.8: precision 0.992, recall 0.955</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mixing box formats</b><p>Datasets and libraries use corners, corner with size, or centre with size. Draw a few boxes on their images before you train.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Comparing mAP values with different rules</b><p>AP50 is normally much higher than AP75 and than the mean over ten thresholds. State the thresholds and the dataset.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Changing the image but not the boxes</b><p>If augmentation flips or cuts the image, the boxes must be flipped or cut too.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting images without objects</b><p>A detector that never sees empty scenes in testing may give many false alarms in real use. Include them.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Cutting low scores before you calculate AP</b><p>A high score cut removes the right-hand end of the curve, and AP falls. Use a very low cut for testing and a chosen cut for the product.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>IoU</b><p>Shared area divided by covered area. It decides which detections are right, and it is strict with small and thin objects.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>One stage or two</b><p>One-stage detectors predict on a dense grid at once. Two-stage detectors suggest regions and look again.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>NMS</b><p>Keep the best box, remove those that overlap it too much, repeat. Repeats left over count as errors.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Average precision</b><p>Sort by score, match each object at most once, and take the area under the precision-recall curve. mAP is the mean over classes, and on COCO also over ten IoU thresholds.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Imbalance</b><p>Nearly all places are background. Focal loss turns down the easy ones.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Find the IoU of (0, 0, 6, 4) and (3, 0, 9, 4).</em> (3 marks)</li>
+</ol></summary><p> The shared part is 3 wide and 4 high, so I = 12. Both areas are 24. The union is 24 + 24 − 12 = 36, and IoU = 12/36 = 0.33.</p>
+<ol start="2">
+<li><em>Why does a detector need NMS, and what goes wrong if its threshold is too low?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Several neighbouring places report the same object, and each extra report counts as a false positive. NMS keeps only the best. If the threshold is too low, boxes of real neighbouring objects are removed too, and recall falls.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>A model has AP50 = 0.80 and AP75 = 0.25. What does this tell you?</em> (2 marks)</li>
+</ol></summary><p> It finds most objects and names them correctly, but its boxes are not tight. The place or size of the boxes should be improved.</p>
+<ol start="4">
+<li><em>A cell predicts 3 boxes with 5 numbers each, and 10 class scores, on a 13 × 13 grid. Give the shape of the output and the number of values.</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Each cell has 3 × 5 + 10 = 25 numbers. The shape is 13 × 13 × 25, which is 4,225 values.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A class has 5 objects. Sorted by score, the detections are right, right, wrong, right, wrong, wrong. Work out precision and recall after each one, and the area under the corrected curve.</em> (10 marks)</li>
+</ol></summary><p> Precision: 1, 1, 2/3, 3/4, 3/5, 1/2. Recall: 0.2, 0.4, 0.4, 0.6, 0.6, 0.6. Each precision is replaced by the highest one at the same or a higher recall. That is 1 up to a recall of 0.4, then 0.75 up to 0.6, and 0 after that, because two objects are never found. The area is 0.4 × 1 + 0.2 × 0.75 + 0.4 × 0 = 0.55. The two wrong detections at the end do not lower the area, because they come after the last right one. Finding the two missing objects would help most.</p>
+<ol start="6">
+<li><em>Compare one-stage and two-stage detectors: how they work, their main difficulty, and which you would choose for a drone that must avoid birds.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> A one-stage detector predicts class, score and box for every place of a dense grid in one pass. A two-stage detector first suggests regions with a small network that shares features with the rest, and then classifies and corrects each region. The main difficulty of the first is imbalance: nearly all places are background, and their many small losses drown the few objects. Focal loss reduces the weight of easy examples and so closes much of the gap in quality. The second has a balanced second stage, but more parts and settings, and the work grows with the number of regions. A drone needs answers within a few hundredths of a second on a small computer, so a one-stage detector is the natural first choice. Birds are small and may fly in groups, which is hard for a coarse grid. So the detector needs a fine feature map, high-resolution images and an NMS threshold tested on flocks. The choice must be tested by recall on small birds and by the real time per image on the drone, not by mAP on a public dataset alone.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which task tells you both what is in a picture and where it is?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Weight decay&quot;, &quot;Image classification&quot;, &quot;Object detection&quot;, &quot;Data augmentation&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;A detector returns boxes together with classes.&quot;, &quot;w&quot;: [&quot;It is a way to limit the size of weights.&quot;, &quot;It names the picture but gives no place.&quot;, &quot;&quot;, &quot;It changes training images and answers no question.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is the highest value that IoU can take?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;2, when both boxes are counted&quot;, &quot;100, when the boxes are large&quot;, &quot;0.5, when one box covers the other&quot;, &quot;1, when the two boxes are equal&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;For equal boxes the shared area and the union are the same.&quot;, &quot;w&quot;: [&quot;The union is never smaller than the shared part.&quot;, &quot;IoU does not depend on size in this way.&quot;, &quot;This depends on their areas and is not a limit.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In NMS, which box is looked at first?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The one nearest to the centre&quot;, &quot;The one with the highest score&quot;, &quot;The one with the largest area&quot;, &quot;The one that was found last&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The surest box is kept, and weaker boxes that overlap it are removed.&quot;, &quot;w&quot;: [&quot;The place in the image is not important.&quot;, &quot;&quot;, &quot;Area is used only inside IoU.&quot;, &quot;The order of finding does not matter.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does the \&quot;mean\&quot; in mAP refer to first of all?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The mean over the classes&quot;, &quot;The mean over the layers&quot;, &quot;The mean over the pixels&quot;, &quot;The mean over the colours&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;AP is worked out for each class, and mAP is the mean of these values.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Layers of the network have no AP.&quot;, &quot;Pixels are not used in AP.&quot;, &quot;Colours are not measured.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is a region proposal?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A final box that has passed the test&quot;, &quot;A place where an object might be&quot;, &quot;A part of the image with no objects&quot;, &quot;A request for more training images&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The first stage of Faster R-CNN suggests such regions for the second stage.&quot;, &quot;w&quot;: [&quot;Proposals are examined again before they become final.&quot;, &quot;&quot;, &quot;The aim is to find likely objects.&quot;, &quot;The word stands for a part of an image.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Box P is (2, 2, 6, 5). Which is the same box as centre, width and height?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;(3, 4, 3.5, 4)&quot;, &quot;(4, 3.5, 6, 5)&quot;, &quot;(4, 3.5, 4, 3)&quot;, &quot;(2, 2, 4, 3)&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The centre is ((2+6)/2, (2+5)/2) = (4, 3.5), the width is 6 \u2212 2 = 4 and the height 5 \u2212 2 = 3.&quot;, &quot;w&quot;: [&quot;The order is x of the centre, y of the centre, width, height.&quot;, &quot;The last two should be width and height, 4 and 3.&quot;, &quot;&quot;, &quot;This is corner with width and height.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does a one-stage detector count the box loss at positive places only?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Positive places need no loss for the class&quot;, &quot;Background boxes are always predicted perfectly&quot;, &quot;Box losses are too slow to compute everywhere&quot;, &quot;Background has no true box to aim for&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Without an object there is no right answer for the four sides.&quot;, &quot;w&quot;: [&quot;They have a class loss as well.&quot;, &quot;There is nothing to compare them with.&quot;, &quot;Speed is not the reason.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A score cut is raised from 0.3 to 0.8. What usually happens?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Precision rises and recall falls&quot;, &quot;Both rise, as only good boxes stay&quot;, &quot;Precision falls and recall rises&quot;, &quot;Neither changes, as IoU is the same&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Fewer boxes remain. More of them are right, but some objects are no longer reported.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Some right boxes with low scores are lost.&quot;, &quot;This happens when the cut is lowered.&quot;, &quot;Fewer boxes are shown, so both can change.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What problem of one-stage detectors did focal loss address?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Too many easy background examples&quot;, &quot;Too little memory for large boxes&quot;, &quot;Too many classes in the head&quot;, &quot;Too few layers in the body&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Lin and colleagues named this imbalance as the main reason for the gap to two-stage detectors.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The paper is about the loss, not memory.&quot;, &quot;The imbalance is between object and background.&quot;, &quot;The number of layers was not the cause.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A person rides a horse, and the two boxes overlap by 0.6. NMS runs with threshold 0.5 for each class alone. What is kept?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Only the larger box, as it holds the smaller&quot;, &quot;Only the surer box, as 0.6 is above 0.5&quot;, &quot;Neither box, as they disturb each other&quot;, &quot;Both boxes, as their classes differ&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;NMS for each class compares a person only with other persons.&quot;, &quot;w&quot;: [&quot;Size does not decide.&quot;, &quot;Boxes of different classes do not remove each other here.&quot;, &quot;The best box of each class always stays.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A test set has 10 cars. A detector finds 6 of them with no false alarm, and nothing else. What is the AP?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;About 0.4&quot;, &quot;About 1.0&quot;, &quot;About 0.6&quot;, &quot;About 0.3&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Precision is 1 up to recall 0.6 and 0 after it, so the area is about 0.6.&quot;, &quot;w&quot;: [&quot;This is the share of missed cars.&quot;, &quot;Precision is 1, but four cars are never found.&quot;, &quot;&quot;, &quot;Precision stays at 1 until recall 0.6.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Training images are flipped from left to right, but AP on the test images becomes very low. What is the most likely bug?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The y values of the boxes were not flipped&quot;, &quot;The x values of the boxes were not flipped&quot;, &quot;The scores of the boxes were not flipped&quot;, &quot;The classes of the boxes were not flipped&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The network learned from boxes that lay on the wrong side of the image.&quot;, &quot;w&quot;: [&quot;A left-right flip does not change y.&quot;, &quot;&quot;, &quot;True boxes have no scores.&quot;, &quot;Most classes stay the same in a mirror.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In an image 640 wide, a box runs from x\u2081 = 100 to x\u2082 = 180. The image is flipped left to right. What is the new x range?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;540 to 460&quot;, &quot;420 to 500&quot;, &quot;460 to 540&quot;, &quot;100 to 180&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;New x\u2081 = 640 \u2212 180 = 460 and new x\u2082 = 640 \u2212 100 = 540.&quot;, &quot;w&quot;: [&quot;The smaller value must come first.&quot;, &quot;Take each value away from 640: 640 \u2212 180 = 460.&quot;, &quot;&quot;, &quot;The box moves to the other side.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which change can raise recall at a fixed IoU threshold for matching?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Raising the score cut&quot;, &quot;Lowering the score cut&quot;, &quot;Removing hard test images&quot;, &quot;Using a stricter NMS&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;More boxes are shown, and some of them may match objects that were missed before.&quot;, &quot;w&quot;: [&quot;This hides boxes, so recall can only fall or stay.&quot;, &quot;&quot;, &quot;This changes the test and not the detector.&quot;, &quot;Removing more boxes never finds more objects.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Two detectors have the same mAP on COCO. For reading exact amounts on forms, which extra number should decide?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Images per second&quot;, &quot;Number of parameters&quot;, &quot;AP50&quot;, &quot;AP75&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Tight boxes matter here, so the stricter overlap is closer to the need.&quot;, &quot;w&quot;: [&quot;Speed does not protect against cut-off digits.&quot;, &quot;This says nothing about how tight the boxes are.&quot;, &quot;This accepts boxes that may cut off a digit.&quot;, &quot;&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S561</b> Redmon, Divvala, Girshick and Farhadi, "You Only Look Once: Unified, Real-Time Object Detection", arXiv, 2015 (version of 2016). <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1506.02640">Open the source</a></li><li><b>S562</b> Ren, He, Girshick and Sun, "Faster R-CNN: Towards Real-Time Object Detection with Region Proposal Networks", arXiv, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1506.01497">Open the source</a></li><li><b>S563</b> Lin, Goyal, Girshick, He and Dollár, "Focal Loss for Dense Object Detection", arXiv, 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1708.02002">Open the source</a></li><li><b>S564</b> Carion, Massa, Synnaeve, Usunier, Kirillov and Zagoruyko, "End-to-End Object Detection with Transformers", arXiv, 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2005.12872">Open the source</a></li><li><b>S565</b> <em>Dive into Deep Learning</em>, section 14.4, "Anchor Boxes". <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_computer-vision/anchor.html">Open the source</a></li><li><b>S566</b> COCO API, file cocoeval.py. <a target="_blank" rel="noopener" href="https://raw.githubusercontent.com/cocodataset/cocoapi/master/PythonAPI/pycocotools/cocoeval.py">Open the source</a></li><li><b>S567</b> torchvision 0.29, documentation text and data of torchvision.ops (nms, batched_nms, box_iou, sigmoid_focal_loss) and torchvision.models.detection (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/vision/stable/ops.html">Open the source</a></li><li><b>S576</b> Lin and others, "Microsoft COCO: Common Objects in Context", arXiv 1405.0312, 2014. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1405.0312">Open the source</a></li><li><b>S577</b> Akyon, Altinuc and Temizel, "Slicing Aided Hyper Inference and Fine-tuning for Small Object Detection", arXiv 2202.06934, 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2202.06934">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

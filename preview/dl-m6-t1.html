@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Text as numbers · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m6-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>cut a text into tokens, build a vocabulary, and handle words you have never seen</li>
+<li>explain an embedding layer as a table look-up, and as a matrix product</li>
+<li>train word vectors from raw text with the skip-gram model</li>
+<li>compare vectors with cosine similarity, and say what "similar" does and does not mean</li>
+<li>spot three traps: unknown words, lost word order and unfair patterns in the text</li>
+</ul>
+<p><strong>What you need first:</strong> one-hot encoding and the dot product (Module 1, Topic 2), softmax and cross-entropy (Modules 1 and 2), and training with PyTorch (Module 3).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A picture is already a table of numbers. A text is not. You must first decide what the pieces are, and then which numbers stand for each piece.</p>
+<p>The simplest way is to number the words. But the numbers 17 for "cat" and 18 for "train" would tell the network that these two are neighbours. One-hot vectors remove that false order, but now every word is equally far from every other word. "Cat" is as strange to "dog" as it is to "train".</p>
+<p>An <strong>embedding</strong> solves this. Each word gets a short list of numbers, and the numbers are <strong>learned</strong>. Words that are used in the same way end up with similar lists.</p>
+<p><strong>An everyday comparison.</strong> Think of a large market where every trader may choose a place. Traders who serve the same customers move close together. After a while, you can guess what somebody sells from the stalls next to them.</p>
+<p><strong>Where the comparison stops being true.</strong> A market has two directions. Embeddings often have hundreds, and single directions usually have no name. Also, traders know what they sell. The network never learns what a cat <em>is</em>. It only learns which words appear near "cat".</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Token and vocabulary</b><p>A <strong>token</strong> is one piece of text that the model treats as a single unit. The <strong>vocabulary</strong> is the fixed list of all tokens the model knows, with one whole number, the <strong>index</strong>, for each.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Embedding</b><p>An <strong>embedding</strong> is a function that gives each index of a vocabulary a vector of <em>d</em> learned numbers. The vectors are the rows of the <strong>embedding matrix E</strong> with shape (V, d), where V is the size of the vocabulary.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Looking up is multiplying</b><p><strong>e = oᵀ E = E[i]</strong></p>
+<ul>
+<li><strong>o</strong>: the one-hot vector of the token, with a 1 at place <em>i</em></li>
+<li><strong>E</strong>: the embedding matrix, shape (V, d)</li>
+<li>E[i]: row <em>i</em> of <strong>E</strong></li>
+<li><strong>e</strong>: the embedding of the token, with <em>d</em> entries</li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Cosine similarity</b><p>The <strong>cosine similarity</strong> of two vectors is their dot product divided by the product of their lengths. It lies between −1 and 1.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Cosine similarity</b><p><strong>cos(a, b) = a · b / (‖a‖ ‖b‖)</strong></p>
+<ul>
+<li><strong>a</strong>, <strong>b</strong>: two vectors with the same number of entries, neither of them all zeros</li>
+<li>‖a‖: the length of <strong>a</strong>, the square root of the sum of its squared entries</li>
+<li>1: same direction; 0: at a right angle; −1: opposite directions</li>
+</ul></div>
+<p>The definitions follow <em>Dive into Deep Learning</em>, sections 8.2 <span class="src">[S601] and</span> 18.1 <span class="src">[S602]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Tokens</h3>
+<p>The way from text to numbers has four steps.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-1-pipeline.svg" alt="Four rows of boxes for the sentence &quot;The cat drinks milk.&quot; Row 1 holds the raw text. Row 2 holds the tokens the, cat, drinks, milk and the full stop. Row 3 holds their indices 2, 5, 9, 1 and 3, where milk is unknown and gets index 1. Row 4 holds one column of four coloured numbers for each token." loading="lazy"><figcaption>What to notice: "milk" is not in the vocabulary, so it becomes index 1, the unknown token. From there on, the network cannot know that the word was "milk".</figcaption></figure>
+<p>Where should you cut? There are three common answers.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Unit</th>
+<th>Vocabulary</th>
+<th>Length of the text in tokens</th>
+<th>Weak point</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Characters</td>
+<td>Very small</td>
+<td>Very long</td>
+<td>Links between far-apart words span many steps</td>
+</tr>
+<tr>
+<td>Words</td>
+<td>Very large, with many rare words</td>
+<td>Short</td>
+<td>A new word is unknown</td>
+</tr>
+<tr>
+<td>Pieces of words (<strong>subwords</strong>)</td>
+<td>A size you choose</td>
+<td>In between</td>
+<td>The pieces must be learned first</td>
+</tr>
+</tbody>
+</table></div>
+<p>For one short novel, the same text gives about <strong>173,000</strong> character tokens from only <strong>27</strong> symbols, or about <strong>33,000</strong> word tokens of about <strong>4,600</strong> kinds <span class="src">[S601]</span>. Google's translation system of 2016, for example, used subwords to deal with rare words <span class="src">[S625]</span>. Module 7, Topic 3 shows how such pieces are found. In this module we use words and characters, because they are easy to read.</p>
+<p>Two special tokens are nearly always needed:</p>
+<ul>
+<li><code>&lt;unk&gt;</code> stands for every token that is not in the vocabulary <span class="src">[S601]</span>.</li>
+<li><code>&lt;pad&gt;</code> fills short sentences, so that all sentences in a batch have the same length.</li>
+</ul>
+<p><strong>A decision with a price.</strong> If you make all letters small, "Apple" the company and "apple" the fruit become one token. If you drop punctuation, "Stop!" and "stop" become one. Each such step makes the vocabulary smaller and throws information away. There is no choice that is right for every task.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Build the vocabulary from the training part only</b><p>If the vocabulary also holds words from the test part, you will never see how your model deals with unknown words. This is a form of data leakage (Module 4, Topic 1).</p></div></div><div class="page" hidden><h3>Embeddings</h3>
+<p>A one-hot vector for a vocabulary of 50,000 tokens has 50,000 entries, and 49,999 of them are 0. Multiplying it by <strong>E</strong> only picks one row. So a program does not multiply. It reads the row directly, which costs the same however large the vocabulary is.</p>
+<p><strong>The size.</strong> With V = 50,000 and d = 300, the matrix has 50,000 × 300 = <strong>15,000,000</strong> numbers. In one small recurrent language model with 222,915 parameters, the embedding and the output layer together hold about <strong>89%</strong> of them <span class="src">[S610]</span>.</p>
+<p><strong>How it learns.</strong> The row is an ordinary parameter, so backpropagation gives it a gradient. Only rows whose tokens appear in the batch get one. A word that appears three times in the training text gets very few updates, and its vector stays close to its random start. Rare words therefore have poor vectors.</p>
+<p><strong>Where the vectors come from.</strong> You have two choices:</p>
+<ul>
+<li><strong>Learn them with the task.</strong> The vectors serve exactly your goal, but they need much labelled data.</li>
+<li><strong>Learn them first from raw text, then reuse them.</strong> This is transfer learning (Module 5, Topic 4). Raw text needs no labels.</li>
+</ul></div><div class="page" hidden><h3>Similar words, similar vectors</h3>
+<p>How can raw text teach anything? Look at this gap: "the ▢ sleeps in the barn". Cat, dog or horse could fill it. Train could not. Words that fill the same gaps are used alike. <strong>Skip-gram</strong> turns this thought into a training goal: from one word, the <strong>centre</strong>, predict each word nearby, the <strong>context</strong> <span class="src">[S602]</span>.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-1-window.svg" alt="The sentence &quot;a hungry cat runs to the farmer&quot;. The word cat is marked as the centre. A bracket with window 2 covers a, hungry, runs and to. Arrows go from cat to these four words, and they are listed as four training pairs. The words the and farmer lie outside the window." loading="lazy"><figcaption>What to notice: one position gives four training examples, and nobody had to label anything.</figcaption></figure>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The skip-gram model</b><p><strong>P(o | c) = exp(uₒ · v_c) / Σᵢ exp(uᵢ · v_c)</strong></p>
+<p><strong>loss = − average of ln P(o | c) over all pairs (c, o)</strong></p>
+<ul>
+<li>c: the centre word; o: a context word inside the window</li>
+<li><strong>v_c</strong>: the vector of the word as a centre, row <em>c</em> of <strong>E</strong></li>
+<li><strong>uₒ</strong>: the vector of the word as a context, from a second matrix</li>
+<li><em>i</em>: runs over the whole vocabulary</li>
+</ul></div>
+<p>You know this formula: it is softmax with cross-entropy, and the scores are dot products. The gradient is worth reading:</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Gradient for the centre vector</b><p><strong>∂ ln P(o | c) / ∂v_c = uₒ − Σᵢ P(i | c) uᵢ</strong></p>
+<ul>
+<li>uₒ: the context that was really seen</li>
+<li>Σᵢ P(i | c) uᵢ: the average context vector the model <strong>expected</strong></li>
+</ul></div>
+<p>So <strong>v_c</strong> moves towards what it saw and away from what it expected <span class="src">[S602]</span>. If "cat" and "dog" see the same contexts, both are pulled in the same directions, and they end up close together. That is where the similarity comes from.</p>
+<p><strong>The cost.</strong> The sum in the softmax runs over the whole vocabulary for every single pair. With a large vocabulary this is slow. <strong>Negative sampling</strong> avoids it: the model only has to tell the true context word from a few random ones <span class="src">[S604]</span>. The first word2vec paper reports learning good vectors from <strong>1.6 billion</strong> words in less than a day <span class="src">[S603]</span>. The reverse design, <strong>CBOW</strong>, predicts the centre from the average of its context vectors <span class="src">[S602]</span>.</p>
+<p><strong>The window is a real choice.</strong> A narrow window sees the direct neighbours, so it learns which words can stand in the same place. A wide window sees more of the subject of the sentence. You will compare them in the code.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-1-map.svg" alt="A scatter plot of word vectors in two dimensions after training on made-up sentences. The four animals lie together, the four foods lie together and the four vehicles lie together, in three clearly separate areas." loading="lazy"><figcaption>What to notice: nobody told the network which words are animals. The three groups come only from the neighbours of each word. The 16 entries of each vector are flattened to the two directions with the largest spread, which hold 81% of it. So distances are not exact.</figcaption></figure>
+<p><strong>What "similar" really means.</strong> The vectors say "used in the same places". This is not the same as "means the same". <em>Hot</em> and <em>cold</em> fit the same gaps, so their vectors become similar, although they are opposites. Practice 3 shows it.</p>
+<p><strong>One word, one vector.</strong> "Bank" gets a single vector, whether the text is about money or about a river. The vector is a mixture of both uses. Recurrent networks (Topic 2) and self-attention (Module 7) compute a new vector for each place in a sentence, which solves this.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: from text to indices</b><p>Vocabulary: <code>&lt;pad&gt;</code> 0, <code>&lt;unk&gt;</code> 1, the 2, cat 3, sleeps 4. The sentence "The dog sleeps" becomes "the", "dog", "sleeps", and then 2, 1, 4. In a batch of sentences with 5 tokens it becomes 2, 1, 4, 0, 0.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: cosine by hand</b><p><strong>a</strong> = (3, 4), <strong>b</strong> = (4, 3), <strong>c</strong> = (−4, 3). All have the length 5. cos(a, b) = (12 + 12) / 25 = <strong>0.96</strong>. cos(a, c) = (−12 + 12) / 25 = <strong>0</strong>. Now double <strong>a</strong> to (6, 8). The dot product with <strong>b</strong> doubles from 24 to 48, but the cosine is still 48 / (10 × 5) = 0.96. Cosine looks only at the direction.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: one skip-gram step by hand</b><p>The centre "cat" has <strong>v</strong> = (1, 1). The context vectors are milk (2, 0), road (0, 1), the (0, 0). The scores are 2, 1, 0. The softmax gives <strong>0.665</strong>, <strong>0.245</strong> and <strong>0.090</strong>. The word seen was "milk", so the loss is −ln 0.665 = <strong>0.408</strong>. The expected context is 0.665 × (2, 0) + 0.245 × (0, 1) = (1.330, 0.245). The gradient of ln P is (2, 0) − (1.330, 0.245) = (<strong>0.670</strong>, <strong>−0.245</strong>). So "cat" moves towards milk and away from road.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: how large should the vocabulary be?</b><p>A support team has 200,000 messages with 80,000 different words. Suppose the 10,000 most frequent words cover 97% of all the text. With d = 100, the full table has 8,000,000 numbers, and the small one 1,000,000. The small one loses 3% of the words to <code>&lt;unk&gt;</code>. If those 3% are product names and error codes, they may be the most useful words of all. Look at the lost words before you decide.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: vectors for diagnosis codes</b><p>Hospitals store a visit as a set of codes for illnesses, medicines and treatments. Med2Vec learns a vector for each code and each visit from more than <strong>3 million</strong> visits. It uses the codes that appear together in one visit and the order of the visits. Medical experts confirmed that its vectors could be interpreted <span class="src">[S607]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: products as words</b><p>Item2vec treats the items that belong together, such as those in one basket, like the words of a sentence, and trains skip-gram with negative sampling on them. It finds related items even when nothing is known about the user <span class="src">[S606]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: a hundred years of stereotypes</b><p>Researchers trained embeddings on <strong>100 years</strong> of text. Changes in the vectors for women and ethnic minorities followed changes in the jobs and population recorded by the US census <span class="src">[S608]</span>. The same effect is a danger in products: vectors trained on news articles contained gender stereotypes, and a system that uses such vectors can make them stronger <span class="src">[S605]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 on a CPU. All texts are made up for this lesson.</p></div><div class="page" hidden><h3>From text to indices</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import re, random
+from collections import Counter
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+def tokenise(text):
+    return re.findall(r&quot;[a-z&#x27;]+|[.,!?]&quot;, text.lower())
+
+text = &quot;The cat sleeps. The dog runs, and the cat drinks milk!&quot;
+words = tokenise(text)
+print(words)
+print(&quot;words:&quot;, len(words), &quot;kinds:&quot;, len(set(words)))
+print(&quot;characters:&quot;, len(text), &quot;kinds:&quot;, len(set(text.lower())))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;the&#x27;, &#x27;cat&#x27;, &#x27;sleeps&#x27;, &#x27;.&#x27;, &#x27;the&#x27;, &#x27;dog&#x27;, &#x27;runs&#x27;, &#x27;,&#x27;, &#x27;and&#x27;, &#x27;the&#x27;, &#x27;cat&#x27;, &#x27;drinks&#x27;, &#x27;milk&#x27;, &#x27;!&#x27;]
+words: 14 kinds: 11
+characters: 54 kinds: 21</pre>
+<p>The pattern keeps a run of letters as one token, and each punctuation mark as its own. Now the vocabulary:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Vocab:
+    def __init__(self, sentences, min_count=1):
+        count = Counter(w for s in sentences for w in s)
+        self.words = [&quot;&lt;pad&gt;&quot;, &quot;&lt;unk&gt;&quot;] + [w for w, n in count.most_common() if n &gt;= min_count]
+        self.index = {w: i for i, w in enumerate(self.words)}
+    def __len__(self):
+        return len(self.words)
+    def encode(self, sentence, length=None):
+        ids = [self.index.get(w, 1) for w in sentence]
+        return ids if length is None else (ids + [0] * length)[:length]
+    def decode(self, ids):
+        return &quot; &quot;.join(self.words[i] for i in ids)
+
+vocab = Vocab([words])
+ids = vocab.encode(tokenise(&quot;The horse drinks milk&quot;), length=6)
+print(ids)
+print(vocab.decode(ids))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[2, 1, 10, 11, 0, 0]
+the &lt;unk&gt; drinks milk &lt;pad&gt; &lt;pad&gt;</pre>
+<ul>
+<li>Frequent words get small indices. Places 0 and 1 are reserved.</li>
+<li><code>.get(w, 1)</code> returns 1 if the word is missing. The horse is gone for good.</li>
+</ul></div><div class="page" hidden><h3>The effect of the smallest allowed count</h3>
+<p><code>min_count</code> is the setting that decides the size of the vocabulary. We need more text, so we generate made-up sentences about animals, food and vehicles.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>groups = {&quot;animal&quot;: &quot;cat dog horse rabbit&quot;.split(), &quot;food&quot;: &quot;bread cheese apple soup&quot;.split(),
+          &quot;vehicle&quot;: &quot;car bus train lorry&quot;.split()}
+frames = {&quot;animal&quot;: [&quot;the {} sleeps in the barn&quot;, &quot;a hungry {} runs to the farmer&quot;,
+                     &quot;the {} drinks water and sleeps&quot;, &quot;the farmer feeds the {}&quot;],
+          &quot;food&quot;: [&quot;we eat {} for lunch&quot;, &quot;she cooks {} in the kitchen&quot;,
+                   &quot;fresh {} tastes good at lunch&quot;, &quot;he buys {} and eats in the kitchen&quot;],
+          &quot;vehicle&quot;: [&quot;the {} stops at the station&quot;, &quot;the driver parks the {} near the road&quot;,
+                      &quot;the {} needs fuel on the road&quot;, &quot;a fast {} leaves the station&quot;]}
+
+random.seed(0)
+sentences = []
+for _ in range(1500):
+    g = random.choice(list(groups))
+    sentences.append(random.choice(frames[g]).format(random.choice(groups[g])).split())
+
+total = sum(len(s) for s in sentences)
+for m in (1, 150, 300):
+    v = Vocab(sentences, min_count=m)
+    lost = sum(w not in v.index for s in sentences for w in s)
+    print(f&quot;min_count {m:3d}: vocabulary {len(v):2d}, unknown {lost / total:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>min_count   1: vocabulary 52, unknown 0.0%
+min_count 150: vocabulary 13, unknown 51.4%
+min_count 300: vocabulary  4, unknown 75.4%</pre>
+<p>A higher limit makes the table smaller, and more of the text turns into <code>&lt;unk&gt;</code>. Our tiny language has no rare words, so the loss is very large here. In real text, a large part of the vocabulary appears only once or twice <span class="src">[S601],</span> so even a limit of 2 or 3 can shrink the table a lot.</p></div><div class="page" hidden><h3>An embedding layer is a table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+emb = nn.Embedding(5, 3)
+i = torch.tensor([4, 1, 4])
+one_hot = F.one_hot(i, 5).float()
+print(emb(i))
+print(&quot;same as one-hot times matrix:&quot;, torch.equal(emb(i), one_hot @ emb.weight))
+
+emb(i).sum().backward()
+print(emb.weight.grad)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([[-0.8567,  1.1006, -1.0712],
+        [ 0.5684, -1.0845, -1.3986],
+        [-0.8567,  1.1006, -1.0712]], grad_fn=&lt;EmbeddingBackward0&gt;)
+same as one-hot times matrix: True
+tensor([[0., 0., 0.],
+        [1., 1., 1.],
+        [0., 0., 0.],
+        [0., 0., 0.],
+        [2., 2., 2.]])</pre>
+<p>Rows 0, 2 and 3 were not used, and their gradient is zero. Row 4 was used twice, so its gradient is the sum of two contributions.</p>
+<p><strong>The settings of <code>nn.Embedding</code></strong> <span class="src">[S609]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_embeddings</code></td>
+<td>Size of the vocabulary V</td>
+<td>must be given</td>
+<td>An index of V or more gives an error</td>
+</tr>
+<tr>
+<td><code>embedding_dim</code></td>
+<td>Entries per vector d</td>
+<td>must be given</td>
+<td>Larger: can hold more, needs more data and memory</td>
+</tr>
+<tr>
+<td><code>padding_idx</code></td>
+<td>Index of the padding token</td>
+<td><code>None</code></td>
+<td>Its row starts at zero and gets no gradient</td>
+</tr>
+<tr>
+<td><code>max_norm</code></td>
+<td>Largest allowed length of a row</td>
+<td><code>None</code></td>
+<td>Longer rows are cut to this length when they are used</td>
+</tr>
+<tr>
+<td><code>scale_grad_by_freq</code></td>
+<td>Divide gradients by how often a token is in the batch</td>
+<td><code>False</code></td>
+<td>Frequent words take smaller steps</td>
+</tr>
+<tr>
+<td><code>sparse</code></td>
+<td>Store only the used rows of the gradient</td>
+<td><code>False</code></td>
+<td>Saves work for a huge V, but only a few optimisers support it</td>
+</tr>
+</tbody>
+</table></div>
+<p>The starting values come from a normal distribution with mean 0 and variance 1 <span class="src">[S609]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+batch = torch.tensor([[2, 3, 0, 0]])
+for kw in ({}, {&quot;padding_idx&quot;: 0}, {&quot;max_norm&quot;: 1.0}):
+    e = nn.Embedding(5, 3, **kw)
+    out = e(batch)
+    out.pow(2).sum().backward()
+    print(kw, &quot;lengths:&quot;, out[0].norm(dim=1).detach().numpy().round(2),
+          &quot;| gradient of row 0:&quot;, round(e.weight.grad[0].norm().item(), 2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>{} lengths: [1.18 0.74 2.68 2.68] | gradient of row 0: 10.74
+{&#x27;padding_idx&#x27;: 0} lengths: [1.9  1.82 0.   0.  ] | gradient of row 0: 0.0
+{&#x27;max_norm&#x27;: 1.0} lengths: [1.   0.96 1.   1.  ] | gradient of row 0: 4.0</pre>
+<p>Without <code>padding_idx</code>, the padding token is trained like a word, although it means nothing.</p></div><div class="page" hidden><h3>Train skip-gram from raw text</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>vocab = Vocab(sentences)
+
+def make_pairs(window):
+    out = []
+    for s in sentences:
+        ids = vocab.encode(s)
+        for i, c in enumerate(ids):
+            out += [(c, o) for j, o in enumerate(ids[max(0, i - window):i + window + 1], max(0, i - window)) if j != i]
+    return torch.tensor(out)
+
+def skipgram(pairs, d=16, epochs=6, lr=0.01):
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Embedding(len(vocab), d), nn.Linear(d, len(vocab), bias=False))
+    opt = torch.optim.Adam(net.parameters(), lr=lr)
+    for epoch in range(epochs):
+        total = 0
+        for b in torch.randperm(len(pairs)).split(256):
+            loss = F.cross_entropy(net(pairs[b, 0]), pairs[b, 1])
+            opt.zero_grad(); loss.backward(); opt.step()
+            total += loss.item() * len(b)
+    return net, total / len(pairs)
+
+pairs = make_pairs(2)
+net, loss = skipgram(pairs)
+print(&quot;vocabulary&quot;, len(vocab), &quot;pairs&quot;, len(pairs))
+print(f&quot;loss {loss:.2f}, guessing would give {torch.log(torch.tensor(float(len(vocab)))):.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>vocabulary 52 pairs 28884
+loss 2.10, guessing would give 3.95</pre>
+<ul>
+<li>The embedding holds the centre vectors <strong>v</strong>. The weights of the linear layer are the context vectors <strong>u</strong>.</li>
+<li>The loss cannot reach 0. After "the" many words can follow, and no model can know which.</li>
+</ul></div><div class="page" hidden><h3>Find the nearest words</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def nearest(net, word, k=4):
+    E = F.normalize(net[0].weight.detach(), dim=1)
+    s = E @ E[vocab.index[word]]
+    top = s.topk(k + 1).indices[1:].tolist()
+    return &quot;, &quot;.join(f&quot;{vocab.words[i]} {s[i]:.2f}&quot; for i in top)
+
+for w in (&quot;cat&quot;, &quot;bread&quot;, &quot;bus&quot;):
+    print(f&quot;{w:6s}&quot;, nearest(net, w))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>cat    rabbit 0.78, dog 0.77, horse 0.72, farmer 0.50
+bread  apple 0.70, cheese 0.70, soup 0.55, farmer 0.45
+bus    car 0.92, lorry 0.79, train 0.77, station 0.55</pre>
+<p><code>F.normalize</code> gives every row the length 1. After that, the dot product <strong>is</strong> the cosine. The first three neighbours of each word come from its own group. The fourth is a word from the same kind of sentence, or simply a weak match.</p>
+<p>Now change the window:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def group_gap(net):
+    E = F.normalize(net[0].weight.detach(), dim=1)
+    names = [(w, g) for g in groups for w in groups[g]]
+    same, other = [], []
+    for a, ga in names:
+        for b, gb in names:
+            if a != b:
+                (same if ga == gb else other).append((E[vocab.index[a]] @ E[vocab.index[b]]).item())
+    return sum(same) / len(same), sum(other) / len(other)
+
+for m in (1, 2, 4):
+    n, _ = skipgram(make_pairs(m))
+    s, o = group_gap(n)
+    print(f&quot;window {m}: same group {s:.2f}, other groups {o:.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>window 1: same group 0.63, other groups -0.03
+window 2: same group 0.77, other groups -0.01
+window 4: same group 0.82, other groups 0.02</pre>
+<p>In this tiny language, wider windows help, because the words that reveal the group often stand several places away. In real text a very wide window also collects words that have little to do with the centre. Treat the window as a setting to tune.</p></div><div class="page" hidden><h3>Classify a text by the average of its vectors</h3>
+<p>The simplest text classifier looks up all vectors, takes their average, and feeds it to a linear layer. The texts are made-up restaurant reviews.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>good, bad = [&quot;good&quot;, &quot;great&quot;, &quot;tasty&quot;, &quot;friendly&quot;], [&quot;bad&quot;, &quot;awful&quot;, &quot;cold&quot;, &quot;slow&quot;]
+random.seed(1)
+def review():
+    y = random.randint(0, 1)
+    a = random.choice(good if y else bad)
+    return random.choice([&quot;the food was {}&quot;, &quot;a {} place&quot;, &quot;we had {} service&quot;, &quot;it was {} again&quot;]).format(a), y
+
+data = [review() for _ in range(400)]
+rv = Vocab([t.split() for t, _ in data])
+
+class Average(nn.Module):
+    def __init__(self, v, d=8):
+        super().__init__()
+        self.emb = nn.Embedding(v, d, padding_idx=0)
+        self.out = nn.Linear(d, 2)
+    def forward(self, x):
+        mask = (x != 0).unsqueeze(-1)
+        return self.out((self.emb(x) * mask).sum(1) / mask.sum(1).clamp(min=1))
+
+encode = lambda texts: torch.tensor([rv.encode(t.split(), 8) for t in texts])
+X, y = encode([t for t, _ in data]), torch.tensor([y for _, y in data])
+torch.manual_seed(0)
+model = Average(len(rv))
+opt = torch.optim.Adam(model.parameters(), lr=0.02)
+for _ in range(100):
+    loss = F.cross_entropy(model(X), y)
+    opt.zero_grad(); loss.backward(); opt.step()
+print(&quot;training accuracy:&quot;, (model(X).argmax(1) == y).float().mean().item())
+
+pair = encode([&quot;good food was bad again&quot;, &quot;bad food was good again&quot;])
+print(&quot;two opposite reviews:&quot;, model(pair).softmax(1)[:, 1].detach().numpy().round(4))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>training accuracy: 1.0
+two opposite reviews: [0.3814 0.3814]</pre>
+<ul>
+<li><code>mask</code> removes the padding, so that short texts are not pulled towards zero.</li>
+<li>The two last reviews hold the same words in another order. Their average is the same, so the answer <strong>must</strong> be the same. More data or more layers after the average cannot help, because the order is already lost.</li>
+</ul>
+<p>This is the reason for the next topic: we need a network that reads in order.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.Embedding(10, 4)(torch.tensor([3, 10]))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>IndexError: index out of range in self</pre>
+<p>With V = 10, the largest index is 9. This often means that the vocabulary was built again after the layer was made, or that the special tokens were not counted.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.Embedding(10, 4)(torch.tensor([3.0, 1.0]))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Expected tensor for argument #1 &#x27;indices&#x27; to have one of the following scalar types: Long, Int; but got torch.FloatTensor instead (while checking arguments for embedding)</pre>
+<p>Indices must be whole numbers. Use <code>torch.tensor([3, 1])</code>, or <code>.long()</code> on an existing tensor.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>texts = [&quot;we eat bread&quot;.split(), &quot;the cat sleeps in the barn&quot;.split()]
+torch.tensor([vocab.encode(s) for s in texts])  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: expected sequence of length 3 at dim 1 (got 6)</pre>
+<p>The sentences have different lengths. Give <code>encode</code> a <code>length</code>, so that it pads the short ones and cuts the long ones.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Check the worked example of a skip-gram step with autograd.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>v = torch.tensor([1., 1.], requires_grad=True)
+U = torch.tensor([[2., 0.], [0., 1.], [0., 0.]])
+logp = F.log_softmax(U @ v, dim=0)
+logp[0].backward()
+print(&quot;P:&quot;, logp.exp().detach().numpy().round(3), &quot;loss:&quot;, round(-logp[0].item(), 3))
+print(&quot;gradient:&quot;, v.grad.numpy().round(3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>P: [0.665 0.245 0.09 ] loss: 0.408
+gradient: [ 0.67  -0.245]</pre>
+<p><strong>Practice 2.</strong> Tokens and memory: how large is the table for three choices, with 4 bytes for each number?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for name, V, d in [(&quot;characters&quot;, 100, 32), (&quot;subwords&quot;, 30_000, 300), (&quot;words&quot;, 400_000, 300)]:
+    print(f&quot;{name:10s} {V * d:&gt;11,} numbers, {V * d * 4 / 1e6:,.2f} MB&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>characters       3,200 numbers, 0.01 MB
+subwords     9,000,000 numbers, 36.00 MB
+words      120,000,000 numbers, 480.00 MB</pre>
+<p><strong>Practice 3.</strong> Do opposites get similar vectors? We train on made-up sentences in which <em>hot</em> and <em>cold</em> fill the same gaps.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>random.seed(2)
+keep = sentences, vocab
+sentences = [random.choice([&quot;the soup is {} today&quot;, &quot;a {} drink please&quot;, &quot;this room feels {} now&quot;]).format(
+    random.choice([&quot;hot&quot;, &quot;cold&quot;])).split() for _ in range(600)] + sentences[:600]
+vocab = Vocab(sentences)
+net3, _ = skipgram(make_pairs(2))
+print(&quot;hot :&quot;, nearest(net3, &quot;hot&quot;, 3))
+sentences, vocab = keep</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>hot : cold 0.65, is 0.47, now 0.40</pre>
+<p>The nearest word to <em>hot</em> is <em>cold</em>. A system that searches by similar vectors can therefore return the opposite of what was asked.</p>
+<p><strong>Practice 4.</strong> Unfair text gives unfair vectors. In this made-up text, <em>nurse</em> mostly appears with <em>she</em> and <em>pilot</em> mostly with <em>he</em>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>random.seed(3)
+def job_text(p):
+    out = []
+    for _ in range(1500):
+        job = random.choice([&quot;nurse&quot;, &quot;pilot&quot;])
+        usual = random.random() &lt; p
+        who = (&quot;she&quot; if usual else &quot;he&quot;) if job == &quot;nurse&quot; else (&quot;he&quot; if usual else &quot;she&quot;)
+        out.append(f&quot;{who} works as a {job}&quot;.split())
+    return out
+
+for p in (0.5, 0.9):
+    sentences = job_text(p); vocab = Vocab(sentences)
+    n, _ = skipgram(make_pairs(4))
+    v, u = n[0].weight.detach(), n[1].weight.detach()
+    for job in (&quot;nurse&quot;, &quot;pilot&quot;):
+        s = u[[vocab.index[&quot;she&quot;], vocab.index[&quot;he&quot;]]] @ v[vocab.index[job]]
+        print(f&quot;text bias {p}: {job}  she {s.softmax(0)[0]:.2f}  he {s.softmax(0)[1]:.2f}&quot;)
+sentences, vocab = keep</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>text bias 0.5: nurse  she 0.62  he 0.38
+text bias 0.5: pilot  she 0.53  he 0.47
+text bias 0.9: nurse  she 0.91  he 0.09
+text bias 0.9: pilot  she 0.10  he 0.90</pre>
+<p>The model roughly copies the balance of its text, fair or not. It is not exact: in the fair text, <em>she</em> stands in 53% of the sentences about a nurse, and the model says 62%. Small trainings are noisy, so do not read a small gap as unfairness. No line of the code mentions gender as a goal. So look at the text and measure the vectors before you use them for decisions about people.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Feeding the index as a number</b><p>An index is a name, not an amount. Token 40 is not twice token 20. Always send indices through an embedding or a one-hot vector.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Comparing vectors from two different trainings</b><p>Each training starts at random, so the same word gets different vectors each time. Only compare vectors from the same table.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Reading similar as same meaning</b><p>Opposites are used in the same places and get similar vectors. Test similarity on examples from your own task.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mixing vocabularies</b><p>Save the vocabulary together with the weights. With another order of words, every index points to the wrong row, and no error appears.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Averaging the padding too</b><p>If padding rows are counted in the average, short texts get a different scale from long ones. Use a mask.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>From text to vectors</b><p>Text → tokens → indices → rows of the embedding matrix. Unknown tokens become <code>&lt;unk&gt;</code>, and short texts are filled with <code>&lt;pad&gt;</code>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>An embedding is a look-up</b><p>It equals a one-hot vector times a matrix with shape (V, d). Only the rows that are used get a gradient.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Skip-gram</b><p>Predict the context from the centre word. Words with the same contexts receive the same pulls, so their vectors become similar.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Cosine similarity</b><p>It compares directions and ignores length. It measures "used alike", not "means the same".</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>What is lost</b><p>An average of vectors knows which words are present, but not their order. One table row per word also cannot separate two meanings of a word.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Explain why looking up a row equals multiplying by a one-hot vector, and why programs do the look-up.</em> (3 marks)</li>
+</ol></summary><p> The one-hot vector is 1 at place <em>i</em> and 0 elsewhere. In the product, all rows are multiplied by 0 except row <em>i</em>, so the result is row <em>i</em>. The look-up gives the same answer without V × d multiplications.</p>
+<ol start="2">
+<li><em>Find the cosine similarity of (1, 2, 2) and (2, 0, 0).</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The dot product is 2. The lengths are √9 = 3 and 2. The cosine is 2 / 6 = 0.33.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Name one advantage and one weakness of character tokens compared with word tokens.</em> (2 marks)</li>
+</ol></summary><p> Advantage: the vocabulary is very small and nearly no text is unknown. Weakness: the sequences are much longer, so links between distant words span many steps.</p>
+<ol start="4">
+<li><em>How many training pairs does skip-gram get from the sentence "we eat bread for lunch" with window 1?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The three inner words have 2 neighbours each, and the two outer words 1 each. That gives 3 × 2 + 2 × 1 = 8 pairs.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Write down the skip-gram probability and the gradient for the centre vector. Use the gradient to explain why "cat" and "dog" get similar vectors, and why "hot" and "cold" do as well.</em> (10 marks)</li>
+</ol></summary><p> P(o | c) = exp(uₒ · v_c) / Σᵢ exp(uᵢ · v_c). The gradient of ln P(o | c) for v_c is uₒ − Σᵢ P(i | c) uᵢ: the context that was seen minus the context that was expected. Gradient steps therefore move v_c until the expected contexts agree with the contexts really seen. If "cat" and "dog" appear with the same context words equally often, their targets are the same, so they are pulled in the same directions and end in similar places. Nothing in the formula knows meaning. "Hot" and "cold" also stand in the same places, such as "the soup is …", so they get similar pulls and similar vectors although they are opposites. The vectors describe use, not meaning.</p>
+<ol start="6">
+<li><em>A clinic wants to sort patient messages into "urgent" and "not urgent". It plans to average word vectors that were trained on news articles. Discuss four problems and give a remedy for each.</em> (12 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> First, unknown words: names of medicines and spelling mistakes are rare in news and become <code>&lt;unk&gt;</code>. Remedy: use subwords, or train the vectors further on clinic messages, and count the unknown rate. Second, lost order: "pain gone, no fever" and "fever, no pain gone" have the same average. Remedy: use a model that reads in order, such as a recurrent network. Third, similarity is use, not meaning: "better" and "worse" can have similar vectors. Remedy: train the vectors further with the labels, and test pairs of opposites. Fourth, unfair patterns in the news can enter the vectors, so messages by some groups may be judged differently. Remedy: compare the error rates between groups. In addition, a missed urgent message costs more than a false alarm, so recall for "urgent" should be measured, and a person should check the results.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;In which order does a text become vectors?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Tokens, text, indices, vectors&quot;, &quot;Text, tokens, indices, vectors&quot;, &quot;Text, vectors, tokens, indices&quot;, &quot;Text, indices, vectors, tokens&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The text is cut, each token is numbered, and each number picks a row.&quot;, &quot;w&quot;: [&quot;The text comes first and is cut into tokens.&quot;, &quot;&quot;, &quot;Vectors come last, since they are looked up by index.&quot;, &quot;Tokens are needed before they can be numbered.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is learned during training in an embedding layer?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The number of tokens in the vocabulary&quot;, &quot;The order of the words in the vocabulary&quot;, &quot;The rule that cuts a text into tokens&quot;, &quot;The numbers in the rows of the table&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The table is a parameter like any other weight matrix.&quot;, &quot;w&quot;: [&quot;This is fixed when the layer is made.&quot;, &quot;The order is fixed before training.&quot;, &quot;The tokeniser is a separate step.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does a tokeniser often keep the full stop as a token?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It shows where a sentence ends&quot;, &quot;It makes every sentence equally long&quot;, &quot;It stands for all the unknown words&quot;, &quot;It makes the vocabulary much smaller&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Dropping punctuation makes the vocabulary a little smaller, but throws information away.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Padding does this. A full stop adds one token to each sentence.&quot;, &quot;Unknown words get the token `&lt;unk&gt;`.&quot;, &quot;It adds one entry and removes none.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In skip-gram with window 2, how many context words has a word in the middle of a long sentence?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;5&quot;, &quot;1&quot;, &quot;4&quot;, &quot;2&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Two words to the left and two to the right.&quot;, &quot;w&quot;: [&quot;This counts the centre word as well.&quot;, &quot;This would not even fill one side.&quot;, &quot;&quot;, &quot;The window reaches 2 words to each side.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which token is most likely missing from a word vocabulary?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The word \&quot;the\&quot;&quot;, &quot;A new product name&quot;, &quot;A full stop&quot;, &quot;The word \&quot;and\&quot;&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Rare and new words fall outside a fixed list.&quot;, &quot;w&quot;: [&quot;It is among the most frequent words.&quot;, &quot;&quot;, &quot;Punctuation is very frequent.&quot;, &quot;It is among the most frequent words.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is the number 17 for \&quot;cat\&quot; not a good direct input for a network?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It invents an order between the words&quot;, &quot;It is too large for a network to work with&quot;, &quot;It changes each time the sentence is read&quot;, &quot;It needs more memory than a vector does&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The index is only a name. As an amount it would put \&quot;cat\&quot; between words 16 and 18.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Size alone is not the problem and could be scaled.&quot;, &quot;The index stays fixed.&quot;, &quot;One number needs less memory.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What do you gain when you train vectors on raw text before the real task?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;You no longer need any data for the real task&quot;, &quot;You can skip building a vocabulary for the task&quot;, &quot;You are sure that the vectors contain no bias&quot;, &quot;You need fewer labelled examples for the task&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;This is transfer learning: the raw text already teaches how the words are used.&quot;, &quot;w&quot;: [&quot;The classifier must still learn from labels.&quot;, &quot;The vectors belong to a vocabulary.&quot;, &quot;The vectors copy the patterns of the raw text.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;CBOW and skip-gram differ in one main point. Which?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The need for labels from people&quot;, &quot;The use of one vector per word&quot;, &quot;The direction of the prediction&quot;, &quot;The language they can be used for&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Skip-gram predicts the context from the centre, and CBOW the centre from the context.&quot;, &quot;w&quot;: [&quot;Neither needs labels.&quot;, &quot;Both learn vectors for words.&quot;, &quot;&quot;, &quot;Both work for any text.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A model averages word vectors. Which task is it least suited to?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Telling \&quot;dog bites man\&quot; from \&quot;man bites dog\&quot;&quot;, &quot;Telling a long recipe from a weather report&quot;, &quot;Telling a sports text from a cooking text&quot;, &quot;Telling English from French sentences&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Both sentences hold the same words, and an average ignores their order.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The words alone are enough here too.&quot;, &quot;The words alone usually give this away.&quot;, &quot;The words of the two languages differ.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does `padding_idx` do in `nn.Embedding`?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Sorts the short sentences first&quot;, &quot;Removes one full row from the matrix&quot;, &quot;Adds one column to every vector&quot;, &quot;Keeps one row out of the training&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The row of the padding token starts at zero and gets no gradient.&quot;, &quot;w&quot;: [&quot;The layer does not change the order of the data.&quot;, &quot;The row stays, with zeros at the start.&quot;, &quot;The size of the vectors does not change.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;In Med2Vec, what plays the part of the words?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Pixels of X-ray pictures&quot;, &quot;Codes for illnesses&quot;, &quot;Names of the patients&quot;, &quot;Pages of medical books&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Codes that appear in the same visit are treated like words that appear together.&quot;, &quot;w&quot;: [&quot;Med2Vec works with codes, not with pictures.&quot;, &quot;&quot;, &quot;Names say nothing about an illness and must be protected.&quot;, &quot;It learns from visit records, not from books.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Every vector in a table is multiplied by 3. What changes?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Neither dot products nor cosines&quot;, &quot;Both dot products and cosines&quot;, &quot;Dot products, but not cosines&quot;, &quot;Cosines, but not dot products&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The dot product becomes 9 times as large, and so does the product of the lengths.&quot;, &quot;w&quot;: [&quot;Dot products grow by the factor 9.&quot;, &quot;The factor cancels in the cosine.&quot;, &quot;&quot;, &quot;The cosine ignores the length.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A one-hot model and an embedding model both meet \&quot;horse\&quot; only once in training, but the raw text holds \&quot;horse\&quot; often. Who gains from the raw text?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Both of the models, by the same amount&quot;, &quot;Only the model with vectors from that text&quot;, &quot;Only the model with the one-hot vectors&quot;, &quot;Neither, since raw text has no labels&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Learned vectors place \&quot;horse\&quot; near \&quot;dog\&quot; and \&quot;cat\&quot;, so what is known about these helps.&quot;, &quot;w&quot;: [&quot;One-hot vectors stay equally far from each other.&quot;, &quot;&quot;, &quot;One-hot vectors are fixed and learn nothing from raw text.&quot;, &quot;Skip-gram learns from raw text.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Vectors from news articles are used to rank job applications. What is the main danger?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The ranking takes too long to calculate&quot;, &quot;News articles contain too few words&quot;, &quot;Stereotypes in the news enter the ranking&quot;, &quot;Vectors cannot be used again for other texts&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Studies found gender stereotypes in such vectors, and a system built on them can make them stronger.&quot;, &quot;w&quot;: [&quot;Looking up vectors is fast.&quot;, &quot;They contain a very large number of words.&quot;, &quot;&quot;, &quot;They can be reused, which is why the danger exists.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;You have 500 labelled messages and wonder whether vectors from raw text help. Which test answers this best?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Count how many entries the vectors have and take the longest&quot;, &quot;Check that the loss of skip-gram on the raw text is near zero&quot;, &quot;Look up the neighbours of ten words and judge if they fit&quot;, &quot;Train with these vectors and with random ones, then compare&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The vectors serve a task, so measure the task. Both versions need the same labelled messages and the same test part.&quot;, &quot;w&quot;: [&quot;More entries need more data and prove nothing.&quot;, &quot;This loss cannot reach zero, and it is not the loss of your task.&quot;, &quot;Good neighbours are a hint. They do not show that the task gets better.&quot;, &quot;&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S601</b> <em>Dive into Deep Learning</em>, section 8.2, From Text to Tokens. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_recurrent-neural-networks/text-sequence.html">Open the source</a></li><li><b>S602</b> <em>Dive into Deep Learning</em>, section 18.1, Word Embedding (word2vec). <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_natural-language-processing-pretraining/word2vec.html">Open the source</a></li><li><b>S603</b> Mikolov, Chen, Corrado and Dean, Efficient Estimation of Word Representations in Vector Space, arXiv, 2013. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1301.3781">Open the source</a></li><li><b>S604</b> Mikolov, Sutskever, Chen, Corrado and Dean, Distributed Representations of Words and Phrases and their Compositionality, arXiv, 2013. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1310.4546">Open the source</a></li><li><b>S605</b> Bolukbasi, Chang, Zou, Saligrama and Kalai, Man is to Computer Programmer as Woman is to Homemaker?, arXiv, 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1607.06520">Open the source</a></li><li><b>S606</b> Barkan and Koenigstein, Item2Vec, arXiv, 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1603.04259">Open the source</a></li><li><b>S607</b> Choi and others, Multi-layer Representation Learning for Medical Concepts (Med2Vec), arXiv, 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1602.05568">Open the source</a></li><li><b>S608</b> Garg, Schiebinger, Jurafsky and Zou, Word Embeddings Quantify 100 Years of Gender and Ethnic Stereotypes, arXiv, 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1711.08412">Open the source</a></li><li><b>S609</b> PyTorch 2.16, documentation text of torch.nn.Embedding and torch.nn.EmbeddingBag (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.Embedding.html">Open the source</a></li><li><b>S610</b> <em>Dive into Deep Learning</em>, section 8.4, Recurrent Neural Networks. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_recurrent-neural-networks/rnn.html">Open the source</a></li><li><b>S625</b> Wu and others, Google's Neural Machine Translation System, arXiv, 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1609.08144">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

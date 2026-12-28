@@ -69,3 +69,10 @@ Next check of versions and links: 27 June 2027.
 **Decide:** the gas sensor data in Module 4, project 2, says both "CC BY 4.0" and "research only" on its page. Students are told to follow the stricter rule. If the course is ever sold, ask the authors of the data or use another data set.
 
 **Still open:** the data files of the projects were not opened, only their pages. The authors of source S462 are not confirmed. Next check: 27 June 2027.
+
+## Deep Learning, Section 3 (Modules 5 and 6): reviewed, council has not voted, owner has not reviewed yet
+28 December 2026. Two separate reviewers (agents, not people) repaired about 60 problems. Details: `course/deep/section-3/module-5/review.md` and `module-6/review.md`.
+
+**Decide before the course is ever sold:** the solar panel (ELPV) and grape (WGISD) data of Module 5 may not be used commercially. Together with the gas sensor data of Module 4, three projects would need other data.
+
+**Still open:** project data files were not opened, only their pages; some papers were read as abstracts only. Next check: 28 June 2027.

@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Recurrent networks · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m6-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>calculate a hidden state by hand, step by step, and build a recurrent layer in code</li>
+<li>train a small language model and judge it with perplexity and with a targeted test</li>
+<li>derive the gradient through time for a small network, and explain truncation</li>
+<li>show with one line of mathematics why gradients through time vanish or explode</li>
+<li>use gradient clipping correctly, and say what it cannot repair</li>
+</ul>
+<p><strong>What you need first:</strong> embeddings (Topic 1), the chain rule and backpropagation (Module 2, Topics 2 and 4), and vanishing and exploding signals (Module 4, Topic 3).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>The classifier in Topic 1 averaged its word vectors, so "good, not bad" and "bad, not good" looked the same. Order was lost. Another idea would be to join all word vectors into one long input. But then the network accepts only one length, and it must learn the word "not" again at every position.</p>
+<p>A <strong>recurrent network</strong> reads one token at a time and keeps a memory, a vector called the <strong>hidden state</strong>. At each step it combines the new token with the memory and writes a new memory. The same weights do this at every step, so the network can read 5 tokens or 5,000.</p>
+<p><strong>An everyday comparison.</strong> Think of a night nurse who writes one short handover note. Each hour the nurse reads the old note, looks at the patient, and writes a new note of the same size. The morning team sees only the last note.</p>
+<p><strong>Where the comparison stops being true.</strong> A nurse decides what is important. A plain recurrent network rewrites its whole note at every step, by the same fixed rule. So old facts fade a little each time, even when they matter. That weakness is the main subject of this topic, and Topic 3 repairs it.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Recurrent layer</b><p>A <strong>recurrent layer</strong> computes a sequence of hidden states. Each hidden state is a function of the current input and the previous hidden state, and the function has the same parameters at every step.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Plain recurrent layer</b><p><strong>hₜ = tanh(W xₜ + U hₜ₋₁ + b)</strong></p>
+<p><strong>oₜ = V hₜ + c</strong></p>
+<ul>
+<li><strong>xₜ</strong>: the input at step <em>t</em>, with <em>d</em> entries</li>
+<li><strong>hₜ</strong>: the hidden state after step <em>t</em>, with <em>H</em> entries; <strong>h₀</strong> is usually all zeros</li>
+<li><strong>W</strong> (H × d), <strong>U</strong> (H × H), <strong>b</strong>: weights and bias of the recurrence</li>
+<li><strong>V</strong>, <strong>c</strong>: weights and bias that turn a hidden state into an output <strong>oₜ</strong></li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Backpropagation through time</b><p><strong>Backpropagation through time</strong> is ordinary backpropagation on the recurrent network written out as one layer for each step. As the layers share their weights, the gradient of a weight is the sum of its gradients over all steps.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Language model and perplexity</b><p>A <strong>language model</strong> gives a probability to each possible next token, given the tokens before it. Its <strong>perplexity</strong> is e raised to the average cross-entropy per token.</p></div>
+<p>These definitions follow <em>Dive into Deep Learning</em>, sections 8.4 <span class="src">[S610] and</span> 8.5 <span class="src">[S611]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Memory from step to step</h3>
+<figure class="figure"><img src="/preview/dl/m6/topic-2-unrolled.svg" alt="On the left, one block with an arrow from its output back to its input. On the right, the same network written out over four steps. Each step takes an input x and passes a hidden state h to the next block. The weights W and U are the same in every block. Orange arrows below run backwards from the loss at step 4 to step 1." loading="lazy"><figcaption>What to notice: the four blocks on the right are the same block used four times. The gradient in orange must pass through every one of them.</figcaption></figure>
+<p>Follow one number through. Take H = d = 1, w = 1, u = 0.5, b = 0, and the inputs 1, 0, 0:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Input</th>
+<th>w·x + u·h</th>
+<th>Hidden state</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>1</td>
+<td>1 + 0 = 1</td>
+<td>tanh(1) = 0.762</td>
+</tr>
+<tr>
+<td>2</td>
+<td>0</td>
+<td>0 + 0.381 = 0.381</td>
+<td>tanh(0.381) = 0.363</td>
+</tr>
+<tr>
+<td>3</td>
+<td>0</td>
+<td>0 + 0.182 = 0.182</td>
+<td>tanh(0.182) = 0.180</td>
+</tr>
+</tbody>
+</table></div>
+<p>After two empty steps the memory of the 1 has shrunk to less than a quarter. With u = 2 it would stay, but then the network could hardly forget it. One fixed number has to serve all purposes.</p>
+<p><strong>Parameters.</strong> The layer has H·d + H·H + H numbers. The length of the sequence does not appear. PyTorch stores two bias vectors where one would do, so it counts H·d + H·H + 2H <span class="src">[S615]</span>.</p>
+<p><strong>Common ways to use the outputs:</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Input</th>
+<th>Which output you use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Classify a whole text</td>
+<td>many tokens</td>
+<td>only the last hidden state</td>
+</tr>
+<tr>
+<td>Mark each word, for example as a name</td>
+<td>many tokens</td>
+<td>one output at every step</td>
+</tr>
+<tr>
+<td>Language model</td>
+<td>tokens so far</td>
+<td>the next token, at every step</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Perplexity as a number.</strong> If a model always spreads its belief evenly over 20 tokens, its loss is ln 20 and its perplexity is 20. So you can read it as "the model is as unsure as if it had to choose among this many equal options". Lower is better, and 1 is perfect. Only compare models with the same vocabulary and the same test text.</p>
+<p><strong>Two directions and several layers.</strong> A <strong>bidirectional</strong> layer runs a second network from right to left and joins both states. Each of its outputs has also read the tokens that come later. So it must not be used to predict the next token at each step, because the answer is already in its input. It is allowed when the whole input is known before the answer is needed, as in Topic 5. <strong>Stacked</strong> layers pass their hidden states upwards as the input of the next layer.</p></div><div class="page" hidden><h3>Training through time</h3>
+<p>Take away the tanh to see the structure: hₜ = u·hₜ₋₁ + xₜ, with h₀ = 0. The loss is L = ½(h₃ − y)². The weight <em>u</em> is used at steps 2 and 3. (At step 1 it multiplies h₀ = 0.) So its gradient has one part for each use.</p>
+<p><strong>By hand.</strong> Let u = 0.5, the inputs be 1, 1, 0, and y = 1.</p>
+<ol>
+<li>Forward: h₁ = 1, h₂ = 0.5 + 1 = 1.5, h₃ = 0.75. The error is h₃ − y = −0.25.</li>
+<li>Use at step 3: <em>u</em> multiplied h₂, so this part is h₂ = 1.5.</li>
+<li>Use at step 2: <em>u</em> multiplied h₁, and the result still passed through step 3. This part is u · h₁ = 0.5.</li>
+<li>Together: ∂L/∂u = −0.25 × (1.5 + 0.5) = <strong>−0.5</strong>.</li>
+</ol>
+<p>Notice step 3. The older use of the weight is multiplied by one extra <em>u</em>. A use that lies <em>k</em> steps further back gets the factor uᵏ. Keep this in mind for the next subtopic.</p>
+<p><strong>The cost.</strong> To run backwards, the program must store every hidden state. The memory grows with the length. A text with a million tokens cannot be handled in one piece.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Truncated backpropagation through time</b><p>The sequence is cut into segments. The <strong>value</strong> of the hidden state passes from one segment to the next, but the <strong>gradient</strong> stops at the cut.</p></div>
+<figure class="figure"><img src="/preview/dl/m6/topic-2-truncated.svg" alt="Three segments of four steps. Blue arrows carry the hidden state forward through all twelve steps. Orange gradient arrows run backwards inside each segment only. At each cut the gradient is blocked, marked detach." loading="lazy"><figcaption>What to notice: information flows forwards across a cut, but learning does not flow back across it.</figcaption></figure>
+<p>With segments of length T₀, the network cannot learn a link that is longer than T₀ steps <span class="src">[S611]</span>. It may still carry something useful across the cut, but only by luck, because no gradient asks for it.</p></div><div class="page" hidden><h3>Why long memory fails</h3>
+<p>How strongly does the state at step <em>t</em> depend on the state <em>k</em> steps earlier? The chain rule gives a product with one factor for each step.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The gradient through time</b><p><strong>∂hₜ / ∂hₜ₋ₖ = Dₜ U · Dₜ₋₁ U · … · Dₜ₋ₖ₊₁ U</strong></p>
+<ul>
+<li><strong>U</strong>: the recurrent weight matrix, the same in every factor</li>
+<li><strong>Dₜ</strong>: a diagonal matrix with the slopes of tanh at step <em>t</em>, each equal to 1 − hₜ² and so between 0 and 1</li>
+<li><em>k</em>: how many steps lie between</li>
+</ul></div>
+<p>With one hidden unit and no tanh this is uᵏ. For k = 40, 0.9⁴⁰ ≈ <strong>0.015</strong> and 1.1⁴⁰ ≈ <strong>45</strong> <span class="src">[S611]</span>. A small difference in the weight turns into a factor of three thousand.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Vanishing and exploding gradients through time</b><p>The gradient <strong>vanishes</strong> if this product shrinks towards zero as <em>k</em> grows, and it <strong>explodes</strong> if the product grows without limit.</p></div>
+<p><strong>A limit you can prove.</strong> Let ‖U‖ be the largest factor by which <strong>U</strong> can stretch a vector. Each factor Dₜ U stretches by at most ‖U‖, because the slopes are at most 1. So ‖∂hₜ/∂hₜ₋ₖ‖ ≤ ‖U‖ᵏ. If ‖U‖ &lt; 1, the gradient <strong>must</strong> vanish. The reverse does not hold: with ‖U‖ &gt; 1 it can explode, but small slopes can still make it vanish.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-2-lags.svg" alt="Two line graphs of gradient size against steps back, with a logarithmic axis. Left, without tanh: for the scale 0.5 the line falls steeply, for 1.0 it stays flat, for 1.5 it rises steeply. Right, with tanh: the lines for 0.5, 0.9 and 1.0 fall, and the line for 1.5 stays close to 1." loading="lazy"><figcaption>What to notice: without tanh, only the scale 1.0 keeps the gradient. With tanh, even 1.0 loses it slowly, and the small slopes hold back the explosion at 1.5.</figcaption></figure>
+<p><strong>Vanishing does not mean that the whole gradient is zero.</strong> The recent steps still give a healthy gradient. So the loss falls, everything looks normal, and the network quietly learns only the short links. This is why it is hard to notice. You need a test that depends on the distance, like the one in the code.</p>
+<p><strong>Exploding is loud.</strong> The loss jumps or becomes <code>nan</code>. There is a simple remedy.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Clipping the gradient norm</b><p><strong>if ‖g‖ &gt; m, replace g by g · m / ‖g‖</strong></p>
+<ul>
+<li><strong>g</strong>: the gradient of <strong>all</strong> parameters, seen as one long vector</li>
+<li>‖g‖: its length</li>
+<li><em>m</em>: the largest length you allow</li>
+</ul></div>
+<p>Clipping keeps the direction and shortens the step <span class="src">[S612]</span>. It cannot help against vanishing, because making a long gradient shorter does not bring back a part that is missing.</p>
+<p><strong>What helps against vanishing?</strong> Start <strong>U</strong> with length-keeping matrices, use shorter paths, or change the recurrence itself, so that memory is added to and not rewritten. The last idea leads to the LSTM in Topic 3. Module 7 removes the long path altogether.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: counting parameters</b><p>Input size d = 10, hidden size H = 20. The formula gives 20 × 10 + 20 × 20 + 20 = <strong>620</strong>. PyTorch reports 640, because it keeps a second bias vector with 20 entries. For 5 steps or 500 steps the number is the same.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: from loss to perplexity</b><p>A model has an average loss of 1.05 per token. Its perplexity is e¹·⁰⁵ = <strong>2.86</strong>. A model that guesses evenly among 25 tokens has the loss ln 25 = 3.22 and the perplexity 25.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: how far back can it learn?</b><p>Each step multiplies the gradient by about 0.7. After 10 steps 0.7¹⁰ = 0.028 is left, after 20 steps 0.0008. If the useful signal is weaker than the noise between batches at about 1%, the network learns links of up to 12 or 13 steps, because 0.7¹³ = 0.0097. A hidden state with more entries does not change this factor by itself.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: choosing the segment length</b><p>You train on a machine log with 2 million lines. A warning usually comes about 60 lines before a fault. Segments of 32 lines cannot teach this link, whatever the size of the network. Segments of 128 can, at four times the memory for the same batch size. But if the gradient has vanished after 20 steps, 128 brings nothing either. You need both: a segment that is long enough, and a cell that keeps the gradient alive.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: what may happen at the next visit</b><p>Doctor AI is a recurrent network that reads the past visits of a patient as a sequence of codes. It was trained on records of <strong>260,000</strong> patients over <strong>8 years</strong> and predicts the illnesses and medicines of the next visit. In a separate test, a list of its 30 best guesses for the diagnoses contained up to <strong>79%</strong> of the right ones (recall@30) <span class="src">[S613]</span>. A list of 30 is an aid for a doctor, not a diagnosis.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance: reading the transactions of a customer</b><p>Credit scores are often built from hand-made summaries. E.T.-RNN feeds the card transactions themselves into a recurrent network to score loan applicants. Its authors report that it clearly beat the baselines on data of a large European bank <span class="src">[S614]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: the next word on a phone keyboard</b><p>Google researchers trained a recurrent language model for the word suggestions of a phone keyboard. The training ran on the phones themselves, so that the typed text did not have to be sent to a server <span class="src">[S624]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 on a CPU. All sequences are made up.</p></div><div class="page" hidden><h3>A recurrent layer in ten lines</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math, random
+from collections import Counter, defaultdict
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+h = torch.tensor(0.)
+for x in (1., 0., 0.):
+    h = torch.tanh(1.0 * x + 0.5 * h)
+    print(round(h.item(), 3), end=&quot;  &quot;)
+print()
+
+torch.manual_seed(0)
+rnn = nn.RNN(input_size=4, hidden_size=3, batch_first=True)
+W, U = rnn.weight_ih_l0, rnn.weight_hh_l0
+b = rnn.bias_ih_l0 + rnn.bias_hh_l0
+
+def by_hand(X):
+    h = torch.zeros(X.shape[0], 3)
+    states = []
+    for t in range(X.shape[1]):
+        h = torch.tanh(X[:, t] @ W.T + h @ U.T + b)
+        states.append(h)
+    return torch.stack(states, dim=1), h
+
+X = torch.randn(2, 5, 4)
+out, last = rnn(X)
+print(&quot;output&quot;, tuple(out.shape), &quot;last state&quot;, tuple(last.shape))
+print(&quot;same as by hand:&quot;, torch.allclose(out, by_hand(X)[0], atol=1e-6))
+print(&quot;last output is the last state:&quot;, torch.equal(out[:, -1], last[0]))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.762  0.363  0.18  
+output (2, 5, 3) last state (1, 2, 3)
+same as by hand: True
+last output is the last state: True</pre>
+<ul>
+<li>The first line repeats the table from above.</li>
+<li><code>out</code> holds the hidden state of <strong>every</strong> step: (batch, steps, H).</li>
+<li><code>last</code> holds only the final state, with one entry per layer on axis 0: (layers, batch, H). <code>batch_first</code> does <strong>not</strong> change this axis order <span class="src">[S615]</span>.</li>
+</ul></div><div class="page" hidden><h3>The settings of nn.RNN</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>input_size</code></td>
+<td>Entries of each xₜ</td>
+<td>must be given</td>
+<td>Must equal the last axis of the input</td>
+</tr>
+<tr>
+<td><code>hidden_size</code></td>
+<td>Entries of the hidden state H</td>
+<td>must be given</td>
+<td>Larger: more memory places, and work grows with H²</td>
+</tr>
+<tr>
+<td><code>num_layers</code></td>
+<td>Recurrent layers on top of each other</td>
+<td>1</td>
+<td>More depth in each step</td>
+</tr>
+<tr>
+<td><code>nonlinearity</code></td>
+<td><code>"tanh"</code> or <code>"relu"</code></td>
+<td><code>"tanh"</code></td>
+<td>ReLU has no upper limit, so states can explode</td>
+</tr>
+<tr>
+<td><code>bias</code></td>
+<td>Use bias vectors</td>
+<td><code>True</code></td>
+<td>Without them, 2H fewer parameters per layer</td>
+</tr>
+<tr>
+<td><code>batch_first</code></td>
+<td>Input as (batch, steps, features)</td>
+<td><code>False</code></td>
+<td>The default expects (steps, batch, features)</td>
+</tr>
+<tr>
+<td><code>dropout</code></td>
+<td>Dropout between stacked layers</td>
+<td>0.0</td>
+<td>Has an effect only with 2 or more layers</td>
+</tr>
+<tr>
+<td><code>bidirectional</code></td>
+<td>Also read from right to left</td>
+<td><code>False</code></td>
+<td>Output has 2H features</td>
+</tr>
+</tbody>
+</table></div>
+<p>Meanings and defaults are from <span class="src">[S615]</span>. Change one at a time:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>X = torch.randn(8, 20, 4)
+for kw in ({}, {&quot;num_layers&quot;: 2}, {&quot;bidirectional&quot;: True}, {&quot;bias&quot;: False}):
+    r = nn.RNN(4, 16, batch_first=True, **kw)
+    out, last = r(X)
+    n = sum(p.numel() for p in r.parameters())
+    print(f&quot;{str(kw):24s} output {tuple(out.shape)}  last {tuple(last.shape)}  parameters {n}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>{}                       output (8, 20, 16)  last (1, 8, 16)  parameters 352
+{&#x27;num_layers&#x27;: 2}        output (8, 20, 16)  last (2, 8, 16)  parameters 896
+{&#x27;bidirectional&#x27;: True}  output (8, 20, 32)  last (2, 8, 16)  parameters 704
+{&#x27;bias&#x27;: False}          output (8, 20, 16)  last (1, 8, 16)  parameters 320</pre></div><div class="page" hidden><h3>Check the gradient we found by hand</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>u = torch.tensor(0.5, requires_grad=True)
+h = torch.tensor(0.)
+for x in (1., 1., 0.):
+    h = u * h + x
+loss = 0.5 * (h - 1) ** 2
+loss.backward()
+print(&quot;h3 =&quot;, h.item(), &quot; gradient =&quot;, u.grad.item())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>h3 = 0.75  gradient = -0.5</pre></div><div class="page" hidden><h3>A small language model</h3>
+<p>We make sentences such as "the dogs near the barn sleep ." The verb must agree with the first noun: <em>dog sleeps</em>, <em>dogs sleep</em>. Between them stand 0 to 3 place phrases, which carry no hint. So the network must <strong>remember</strong> one fact across the gap.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def sentence(rng, k):
+    plural = rng.random() &lt; 0.5
+    noun = rng.choice([&quot;cat&quot;, &quot;dog&quot;, &quot;horse&quot;, &quot;farmer&quot;]) + (&quot;s&quot; if plural else &quot;&quot;)
+    gap = []
+    for _ in range(k):
+        gap += [rng.choice([&quot;near&quot;, &quot;behind&quot;, &quot;beside&quot;]), &quot;the&quot;, rng.choice([&quot;barn&quot;, &quot;gate&quot;, &quot;road&quot;, &quot;river&quot;])]
+    verb = rng.choice([&quot;sleep&quot;, &quot;wait&quot;, &quot;eat&quot;]) + (&quot;&quot; if plural else &quot;s&quot;)
+    return [&quot;&lt;s&gt;&quot;, &quot;the&quot;, noun] + gap + [verb, &quot;.&quot;]
+
+rng = random.Random(0)
+train = [sentence(rng, rng.randint(0, 3)) for _ in range(2000)]
+test = [sentence(rng, rng.randint(0, 3)) for _ in range(500)]
+words = [&quot;&lt;pad&gt;&quot;] + sorted({w for s in train for w in s})
+index = {w: i for i, w in enumerate(words)}
+
+def encode(S):
+    L = max(map(len, S))
+    return torch.tensor([[index[w] for w in s] + [0] * (L - len(s)) for s in S])
+
+class LanguageModel(nn.Module):
+    def __init__(self, V, d=16, H=32):
+        super().__init__()
+        self.emb = nn.Embedding(V, d, padding_idx=0)
+        self.rnn = nn.RNN(d, H, batch_first=True)
+        self.out = nn.Linear(H, V)
+    def forward(self, x, h=None):
+        z, h = self.rnn(self.emb(x), h)
+        return self.out(z), h
+
+def lm_loss(model, X):
+    scores, _ = model(X[:, :-1])
+    return F.cross_entropy(scores.flatten(0, 1), X[:, 1:].flatten(), ignore_index=0)
+
+X = encode(train)
+torch.manual_seed(0)
+lm = LanguageModel(len(words))
+opt = torch.optim.Adam(lm.parameters(), lr=5e-3)
+for epoch in range(16):
+    for i in torch.randperm(len(X)).split(64):
+        loss = lm_loss(lm, X[i])
+        opt.zero_grad(); loss.backward()
+        nn.utils.clip_grad_norm_(lm.parameters(), 1.0)
+        opt.step()
+
+with torch.no_grad():
+    print(&quot;perplexity of the network:&quot;, round(math.exp(lm_loss(lm, encode(test)).item()), 2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>perplexity of the network: 2.71</pre>
+<ul>
+<li>The input is the sentence without its last token, and the target is the sentence without its first. So at each step the target is the <strong>next</strong> token.</li>
+<li><code>ignore_index=0</code> leaves the padding out of the loss.</li>
+</ul>
+<p>A number needs a comparison. The simplest language model counts which word follows which (a <strong>bigram</strong> model):</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>follow = defaultdict(Counter)
+for s in train:
+    for a, b in zip(s, s[1:]):
+        follow[a][b] += 1
+logs = [math.log((follow[a][b] + 1) / (sum(follow[a].values()) + len(words)))
+        for s in test for a, b in zip(s, s[1:])]
+print(&quot;perplexity of the bigram counts:&quot;, round(math.exp(-sum(logs) / len(logs)), 2), &quot; vocabulary:&quot;, len(words))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>perplexity of the bigram counts: 3.64  vocabulary: 25</pre>
+<p>The network is better, but perplexity is an average over all words. It hides whether the agreement works. So test exactly that, for each gap:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>one = [index[w] for w in (&quot;sleeps&quot;, &quot;waits&quot;, &quot;eats&quot;)]
+many = [index[w] for w in (&quot;sleep&quot;, &quot;wait&quot;, &quot;eat&quot;)]
+
+def agreement(model, k, n=400):
+    rng = random.Random(100 + k)
+    S = [sentence(rng, k) for _ in range(n)]
+    with torch.no_grad():
+        scores = model(encode(S)[:, :-2])[0][:, -1]
+    says_many = scores[:, many].logsumexp(1) &gt; scores[:, one].logsumexp(1)
+    truth = torch.tensor([s[2].endswith(&quot;s&quot;) for s in S])
+    return (says_many == truth).float().mean().item()
+
+for k in range(7):
+    print(f&quot;{k} phrases, noun {3 * k + 1:2d} steps before the verb: {agreement(lm, k):.0%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0 phrases, noun  1 steps before the verb: 100%
+1 phrases, noun  4 steps before the verb: 100%
+2 phrases, noun  7 steps before the verb: 100%
+3 phrases, noun 10 steps before the verb: 100%
+4 phrases, noun 13 steps before the verb: 60%
+5 phrases, noun 16 steps before the verb: 47%
+6 phrases, noun 19 steps before the verb: 50%</pre>
+<p>In training, the gap had 0 to 3 phrases, and there the network is right. One phrase more, and it drops to <strong>60%</strong>. After that it only guesses, at about 50%. It has not learned the rule "keep the number until the verb". It has learned something that works for the lengths it saw.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-2-agreement.svg" alt="Line graph of agreement accuracy against the number of place phrases between noun and verb, for five random starts. All lines are at 100% for 0 to 3 phrases, the lengths used in training. Start 1 falls after 3 phrases, start 4 after 5 and start 2 after 6, all to about 50%. Starts 3 and 5 stay at 100% up to 8 phrases." loading="lazy"><figcaption>What to notice: all five are perfect on the lengths they were trained on. Beyond them, two stay right up to 8 phrases (their lines lie on top of each other) and three break down at different points. The normal test does not show which is which.</figcaption></figure></div><div class="page" hidden><h3>See the gradient vanish or explode</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def gradient_by_lag(scale, tanh, lags=(0, 10, 20, 40), H=64, T=60):
+    torch.manual_seed(0)
+    U = torch.linalg.qr(torch.randn(H, H))[0] * scale
+    h = torch.zeros(H, requires_grad=True)
+    states = []
+    for t in range(T):
+        h = U @ h + 0.1 * torch.randn(H)
+        h = torch.tanh(h) if tanh else h
+        h.retain_grad()
+        states.append(h)
+    states[-1][0].backward()
+    return [f&quot;{states[T - 1 - k].grad.norm().item():.1e}&quot; for k in lags]
+
+for scale in (0.5, 0.9, 1.0, 1.5):
+    print(scale, &quot;no tanh&quot;, gradient_by_lag(scale, False), &quot; tanh&quot;, gradient_by_lag(scale, True))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.5 no tanh [&#x27;1.0e+00&#x27;, &#x27;9.8e-04&#x27;, &#x27;9.5e-07&#x27;, &#x27;9.1e-13&#x27;]  tanh [&#x27;1.0e+00&#x27;, &#x27;8.4e-04&#x27;, &#x27;7.3e-07&#x27;, &#x27;5.2e-13&#x27;]
+0.9 no tanh [&#x27;1.0e+00&#x27;, &#x27;3.5e-01&#x27;, &#x27;1.2e-01&#x27;, &#x27;1.5e-02&#x27;]  tanh [&#x27;1.0e+00&#x27;, &#x27;1.8e-01&#x27;, &#x27;4.1e-02&#x27;, &#x27;2.2e-03&#x27;]
+1.0 no tanh [&#x27;1.0e+00&#x27;, &#x27;1.0e+00&#x27;, &#x27;1.0e+00&#x27;, &#x27;1.0e+00&#x27;]  tanh [&#x27;1.0e+00&#x27;, &#x27;2.8e-01&#x27;, &#x27;1.3e-01&#x27;, &#x27;3.2e-02&#x27;]
+1.5 no tanh [&#x27;1.0e+00&#x27;, &#x27;5.8e+01&#x27;, &#x27;3.3e+03&#x27;, &#x27;1.1e+07&#x27;]  tanh [&#x27;1.0e+00&#x27;, &#x27;4.0e-01&#x27;, &#x27;7.1e-01&#x27;, &#x27;1.6e+00&#x27;]</pre>
+<p><code>qr</code> gives a matrix that keeps every length, so <code>scale</code> is exactly ‖U‖. Without tanh the numbers are scaleᵏ: 0.5¹⁰ ≈ 0.001 and 1.5¹⁰ ≈ 58.</p></div><div class="page" hidden><h3>Gradient clipping and its setting</h3>
+<p>The task is to add up 30 numbers. We use ReLU and start with 1.2 on the diagonal of <strong>U</strong>, so that the gradients explode.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def add_numbers(max_norm):
+    torch.manual_seed(0)
+    r = nn.RNN(1, 32, nonlinearity=&quot;relu&quot;, batch_first=True)
+    o = nn.Linear(32, 1)
+    with torch.no_grad():
+        r.weight_hh_l0.copy_(1.2 * torch.eye(32))
+    params = [*r.parameters(), *o.parameters()]
+    opt = torch.optim.SGD(params, lr=0.01)
+    log = []
+    for step in range(301):
+        x = torch.rand(64, 30, 1)
+        loss = F.mse_loss(o(r(x)[0][:, -1]), x.sum(1) / 10)
+        opt.zero_grad(); loss.backward()
+        nn.utils.clip_grad_norm_(params, max_norm)
+        opt.step()
+        if step % 100 == 0:
+            log.append(round(loss.item(), 3))
+    return log
+
+for m in (float(&quot;inf&quot;), 10.0, 1.0, 0.01):
+    print(f&quot;max_norm {m}: loss at steps 0, 100, 200, 300 = {add_numbers(m)}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>max_norm inf: loss at steps 0, 100, 200, 300 = [3438.75, nan, nan, nan]
+max_norm 10.0: loss at steps 0, 100, 200, 300 = [3438.75, 0.021, 0.019, 0.022]
+max_norm 1.0: loss at steps 0, 100, 200, 300 = [3438.75, 8.811, 3.538, 0.156]
+max_norm 0.01: loss at steps 0, 100, 200, 300 = [3438.75, 735.976, 4.404, 0.559]</pre>
+<p><strong>The settings of <code>clip_grad_norm_</code></strong> <span class="src">[S616]</span></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>max_norm</code></td>
+<td>Largest length allowed</td>
+<td>must be given</td>
+<td>Too small: every step is tiny and training crawls. Infinite: no clipping</td>
+</tr>
+<tr>
+<td><code>norm_type</code></td>
+<td>Which length to measure</td>
+<td>2.0</td>
+<td><code>inf</code> looks only at the largest entry</td>
+</tr>
+<tr>
+<td><code>error_if_nonfinite</code></td>
+<td>Stop if the length is <code>nan</code> or infinite</td>
+<td><code>False</code></td>
+<td><code>True</code> shows the problem at once</td>
+</tr>
+</tbody>
+</table></div>
+<p>The function returns the length <strong>before</strong> clipping. Log it: it shows how often clipping is active, and a sensible first limit lies a little above the usual length.</p></div><div class="page" hidden><h3>Cutting the gradient with detach</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.randn(1, 8, 4)
+for cut in (False, True):
+    x1 = x[:, :4].clone().requires_grad_()
+    _, h = rnn(x1)
+    if cut:
+        h = h.detach()
+    out, _ = rnn(x[:, 4:], h)
+    g = torch.autograd.grad(out[:, -1].sum(), x1, allow_unused=True)[0]
+    print(&quot;cut&quot; if cut else &quot;whole&quot;, &quot;output&quot;, round(out[:, -1].sum().item(), 4),
+          &quot;| gradient reaches the first half:&quot;, g is not None)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>whole output 0.6605 | gradient reaches the first half: True
+cut output 0.6605 | gradient reaches the first half: False</pre>
+<p>The output is the same in both cases, because the value of the state passes the cut. Only learning is limited.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>rnn(torch.randn(2, 5, 7))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: input.size(-1) must be equal to input_size. Expected 4, got 7</pre>
+<p>The last axis must equal <code>input_size</code>, here 4. Often an embedding was forgotten, or two axes were swapped.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>h = torch.zeros(1, 2, 3)
+opt2 = torch.optim.SGD(rnn.parameters(), lr=0.1)
+for step in range(2):  # error
+    out, h = rnn(torch.randn(2, 5, 4), h)
+    opt2.zero_grad(); out.sum().backward(); opt2.step()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Trying to backward through the graph a second time (or directly access saved tensors after they have already been freed). Saved intermediate values of the graph are freed when you call .backward() or autograd.grad(). Specify retain_graph=True if you need to backward through the graph a second time or if you need to access saved tensors after calling backward.</pre>
+<p>The state still hangs on the graph of the last batch, which has been freed. Write <code>h = h.detach()</code> before you use it again.</p>
+<p>The most dangerous error gives no message at all:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>X = torch.randn(8, 20, 4)
+wrong = nn.RNN(4, 16)
+print(&quot;last state:&quot;, tuple(wrong(X)[1].shape))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>last state: (1, 20, 16)</pre>
+<p>Without <code>batch_first=True</code> the layer reads 8 <strong>steps</strong> of 20 sequences. The states then mix the examples of a batch. Check that axis 1 of the last state equals your batch size.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Write sentences with the trained model. Draw each next word from the predicted probabilities.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def write(model, seed):
+    g = torch.Generator().manual_seed(seed)
+    ids, h, text = torch.tensor([[index[&quot;&lt;s&gt;&quot;]]]), None, []
+    while len(text) &lt; 20 and (not text or text[-1] != &quot;.&quot;):
+        with torch.no_grad():
+            scores, h = model(ids, h)
+        ids = torch.multinomial(scores[0, -1].softmax(0), 1, generator=g).view(1, 1)
+        text.append(words[ids.item()])
+    return &quot; &quot;.join(text)
+
+for seed in range(4):
+    print(write(lm, seed))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>the horses beside the road behind the river eat .
+the horse beside the gate sleeps .
+the horses behind the road near the river wait .
+the cats eat .</pre>
+<p><strong>Practice 2.</strong> Reading a long sequence in pieces gives the same states as reading it at once, if you pass the state on.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.randn(1, 12, 4)
+whole, _ = rnn(x)
+h, parts = None, []
+for piece in x.split(5, dim=1):
+    o, h = rnn(piece, h)
+    parts.append(o)
+print([p.shape[1] for p in parts], torch.allclose(whole, torch.cat(parts, 1), atol=1e-6))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[5, 5, 2] True</pre>
+<p><strong>Practice 3.</strong> With padding, the last output belongs to a padding token. Pick the state at the real end.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>lengths = torch.tensor([3, 5])
+x = torch.randn(2, 5, 4)
+x[0, 3:] = 0
+out, last = rnn(x)
+real_end = out[torch.arange(2), lengths - 1]
+alone = rnn(x[:1, :3])[1][0]
+print(&quot;real end is right:&quot;, torch.allclose(real_end[:1], alone, atol=1e-6))
+print(&quot;last state is right:&quot;, torch.allclose(last[0, :1], alone, atol=1e-6))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>real end is right: True
+last state is right: False</pre>
+<p><strong>Practice 4.</strong> Check the limit ‖U‖ᵏ. The largest stretch of a matrix is its largest singular value, which <code>matrix_norm(U, 2)</code> returns.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(1)
+U1 = torch.randn(6, 6)
+U1 = 0.8 * U1 / torch.linalg.matrix_norm(U1, 2)
+f = lambda h: torch.tanh(U1 @ h)
+h, J = torch.randn(6), torch.eye(6)
+for k in range(1, 13):
+    J = torch.autograd.functional.jacobian(f, h) @ J
+    h = f(h)
+    if k % 4 == 0:
+        print(k, &quot;steps: size&quot;, f&quot;{torch.linalg.matrix_norm(J, 2).item():.5f}&quot;, &quot; limit&quot;, f&quot;{0.8 ** k:.5f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>4 steps: size 0.07082  limit 0.40960
+8 steps: size 0.00205  limit 0.16777
+12 steps: size 0.00006  limit 0.06872</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Believing a falling loss proves long memory</b><p>Short links alone can lower the loss a great deal. Test accuracy against distance, as we did with the verbs.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using clipping against vanishing gradients</b><p>Clipping only shortens gradients that are too long. It brings no lost signal back.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Clipping at the wrong moment</b><p>The order is <code>backward()</code>, then clip, then <code>step()</code>. Before <code>backward()</code> there is nothing to clip, and after <code>step()</code> it is too late.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Taking the last output of padded sequences</b><p>For short sequences the last output has read the padding as well. Use the state at the real end, or packed sequences (Topic 3).</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using a bidirectional network over the period you forecast</b><p>It reads the future. In a test on past data this looks excellent, and in real use the future is not there.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>One rule for every step</b><p>hₜ = tanh(W xₜ + U hₜ₋₁ + b). The weights are shared over time, so the number of parameters does not depend on the length.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Backpropagation through time</b><p>Write the network out step by step and add up the gradients of all uses of a weight. Truncation passes the value of the state on and stops the gradient.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The product that decides</b><p>The gradient over <em>k</em> steps is a product of <em>k</em> factors. If ‖U‖ &lt; 1 it must vanish. If ‖U‖ &gt; 1 it may explode.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Clipping</b><p>It keeps the direction of the gradient and limits its length. It cures explosions, not vanishing.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Judge memory directly</b><p>Perplexity is an average. Measure the accuracy for each distance to see how far the memory really reaches.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>h₀ = 0, w = 1, u = 2, b = 0, no activation function. The inputs are 1, 0, 3. Find h₃.</em> (2 marks)</li>
+</ol></summary><p> h₁ = 1, h₂ = 2 × 1 + 0 = 2, h₃ = 2 × 2 + 3 = 7.</p>
+<ol start="2">
+<li><em>Why does the number of parameters of a recurrent layer not depend on the length of the sequence?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The same <strong>W</strong>, <strong>U</strong> and <strong>b</strong> are used at every step. A longer sequence uses them more often but adds no new ones.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>A language model has a perplexity of 8 on a test text. What is its average cross-entropy, and how can you read the 8?</em> (3 marks)</li>
+</ol></summary><p> The cross-entropy is ln 8 = 2.08. The model is as unsure as if it had to choose among 8 equally likely tokens at every step.</p>
+<ol start="4">
+<li><em>What does <code>h.detach()</code> do between two segments, and what does it not do?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> It stops the gradient from flowing back into the earlier segment and frees its graph. It does not change the value of the state, so information still passes forwards.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>For hₜ = u·hₜ₋₁ + xₜ with h₀ = 0, the inputs 2, 1, 1, u = 0.5 and the loss ½(h₃ − 1)², find ∂L/∂u by backpropagation through time. Then explain what your calculation shows about early uses of a weight.</em> (10 marks)</li>
+</ol></summary><p> Forward: h₁ = 2, h₂ = 1 + 1 = 2, h₃ = 1 + 1 = 2. The error is 1. The use at step 3 gives h₂ = 2. The use at step 2 gives u · h₁ = 0.5 × 2 = 1. The use at step 1 gives u² · h₀ = 0. The sum is 3, so ∂L/∂u = 1 × 3 = 3. Each earlier use is multiplied by one more factor <em>u</em>, because its effect must pass through all later steps. For a use <em>k</em> steps before the end the factor is uᵏ. With |u| &lt; 1 early uses hardly count, and with |u| &gt; 1 they dominate. This is the simplest form of vanishing and exploding gradients.</p>
+<ol start="6">
+<li><em>A team trains a plain recurrent network on sentences. The loss is low, but links over more than 15 words fail. Explain a likely cause with the gradient formula, propose a test for it, and judge three remedies: gradient clipping, a larger hidden state, and longer training segments.</em> (12 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The gradient from step <em>t</em> to step <em>t − k</em> is a product of <em>k</em> factors Dₜ U. The slopes in Dₜ are at most 1, so its size is at most ‖U‖ᵏ. If ‖U‖ &lt; 1, or if the slopes are small, it falls exponentially, and links over 15 or more words give almost no signal for learning. The loss is still low, because most words can be predicted from their near neighbours. Test: build sentences with a known link and measure the accuracy for each distance, or measure the gradient of the last state for earlier states. Clipping does not help: it limits long gradients and leaves the relation between near and far parts as it is. A larger hidden state gives more places to store facts, but each place is still rewritten at every step, so the factor stays. Longer segments help only if the old segments were shorter than the link. If the gradient has already vanished within the segment, they only cost memory. The right step is to change the recurrence, for example to a gated cell that adds to its memory instead of rewriting it.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;A recurrent layer reads a sequence of 12 tokens. How many hidden states does it compute, without counting h\u2080?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;11&quot;, &quot;12&quot;, &quot;1&quot;, &quot;24&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Each token gives one new hidden state.&quot;, &quot;w&quot;: [&quot;The first token gives a state too, together with h\u2080.&quot;, &quot;&quot;, &quot;One state is left at the end, but a new one is computed at every step.&quot;, &quot;This would need two directions or two layers.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What usually serves as the first hidden state h\u2080?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A vector of ones&quot;, &quot;The last target&quot;, &quot;A vector of zeros&quot;, &quot;The first input&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;If you give no state, PyTorch starts with zeros.&quot;, &quot;w&quot;: [&quot;Zeros are the default.&quot;, &quot;The target is not known to the network.&quot;, &quot;&quot;, &quot;The first input enters at step 1.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;To classify a whole sentence, which output of a plain recurrent network is commonly used?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The first hidden state&quot;, &quot;The first input vector&quot;, &quot;The recurrent weights&quot;, &quot;The last hidden state&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Only the last state has read the whole sentence.&quot;, &quot;w&quot;: [&quot;It has read only one word.&quot;, &quot;It knows nothing of the rest.&quot;, &quot;They are the same for all sentences.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Your loss suddenly becomes `nan` in a recurrent network. What should you suspect first?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;An exploding gradient&quot;, &quot;A vocabulary that is too small&quot;, &quot;A vanishing gradient&quot;, &quot;A batch size that is even&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;One very large step can throw the weights to infinite values.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This makes results worse, but not `nan`.&quot;, &quot;This is quiet and gives no `nan`.&quot;, &quot;Even numbers do no harm.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does the perplexity 1 mean?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The model gives each token the same probability&quot;, &quot;The model gives the right token the probability 1&quot;, &quot;The model knows only one token of the vocabulary&quot;, &quot;The model has made one mistake in the whole test&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The cross-entropy is then 0, and e\u2070 = 1.&quot;, &quot;w&quot;: [&quot;Then the perplexity equals the size of the vocabulary.&quot;, &quot;&quot;, &quot;This would fail on normal text.&quot;, &quot;Perplexity does not count mistakes.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which statement about u\u1d4f explains the trouble with long sequences?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It is near 0 or huge unless |u| is close to 1&quot;, &quot;It is always near 1, whatever value *u* may have&quot;, &quot;It depends on *k* only when the inputs are large&quot;, &quot;It grows in a straight line as *k* gets larger&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Repeated multiplication makes small differences in u very large.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is true only for u near 1.&quot;, &quot;The inputs do not appear in it.&quot;, &quot;It changes exponentially.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A plain network reads \&quot;the keys to the cabinet are\&quot;. What must its state carry to \&quot;are\&quot;?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;That \&quot;the\&quot; appears twice&quot;, &quot;That \&quot;cabinet\&quot; is singular&quot;, &quot;That \&quot;to\&quot; has two letters&quot;, &quot;That \&quot;keys\&quot; is plural&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The verb agrees with the subject, not with the nearest noun.&quot;, &quot;w&quot;: [&quot;This does not decide the verb.&quot;, &quot;This would lead to the wrong form, \&quot;is\&quot;.&quot;, &quot;Spelling is not needed here.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which model gives a fair comparison for a small recurrent language model?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A recurrent model with a bug in it&quot;, &quot;A model tested on another text&quot;, &quot;A count of which word follows which&quot;, &quot;A model with another vocabulary&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The bigram model is simple, honest and uses the same data.&quot;, &quot;w&quot;: [&quot;A broken model proves nothing.&quot;, &quot;Perplexity can only be compared on the same text.&quot;, &quot;&quot;, &quot;The vocabulary changes the perplexity.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;You halve the segment length in truncated training. What is the price?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The number of weights must be doubled&quot;, &quot;The training needs more memory per step&quot;, &quot;Longer links can no longer be learned&quot;, &quot;The hidden state must be made smaller&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The gradient reaches back only to the start of its segment.&quot;, &quot;w&quot;: [&quot;The weights do not depend on the length.&quot;, &quot;It needs less.&quot;, &quot;&quot;, &quot;H can stay as it is.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Doctor AI predicts the next visit with a list of 30 guesses. What does 79% recall@30 say?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The list held up to 79% of the true diagnoses&quot;, &quot;The first guess was right in up to 79% of visits&quot;, &quot;The doctors agreed with up to 79% of the guesses&quot;, &quot;The network was sure of up to 79% of all patients&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Recall@30 is the share of the true items that appear among the 30 best guesses.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The measure looks at all 30 guesses.&quot;, &quot;The guesses were compared with the records.&quot;, &quot;The measure counts hits, not certainty.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does `num_layers=2` do in a recurrent layer?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The hidden state gets two times as many of the entries&quot;, &quot;The sequence is split into two halves of equal length&quot;, &quot;The sequence is read twice by one and the same layer&quot;, &quot;The states of layer 1 become the inputs of layer 2&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The layers are stacked, and each has its own weights and state.&quot;, &quot;w&quot;: [&quot;H stays the same in each layer.&quot;, &quot;Each layer reads all steps.&quot;, &quot;Each layer has its own weights.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;\u2016U\u2016 = 0.9 and the slopes of tanh are about 0.8. What is left of the gradient after 20 steps?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;About 72%, or less&quot;, &quot;About 0.14%, or less&quot;, &quot;About 1,440%, or less&quot;, &quot;About 12%, or less&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;(0.9 \u00d7 0.8)\u00b2\u2070 = 0.72\u00b2\u2070 \u2248 0.0014.&quot;, &quot;w&quot;: [&quot;This is the factor for a single step.&quot;, &quot;&quot;, &quot;The factors are multiplied, not added.&quot;, &quot;This is 0.9\u00b2\u2070. It leaves out the slopes of tanh.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;You train with plain gradient descent. The limit for clipping is so small that it is active in every step. What is the effect?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Every step is skipped by the optimiser&quot;, &quot;Every step has the same small length&quot;, &quot;Every step has a random direction&quot;, &quot;Every step keeps its full length&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The gradient is always cut to the limit, so the training crawls.&quot;, &quot;w&quot;: [&quot;The steps are taken, but they are tiny.&quot;, &quot;&quot;, &quot;The direction stays that of the gradient.&quot;, &quot;Clipping has shortened it.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why does a network trained on gaps of up to 10 steps often fail on gaps of 20?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It stops reading by itself after the tenth of the tokens&quot;, &quot;It gets a new set of weights from the 11th token onwards&quot;, &quot;It has too few weights to read as many as 20 tokens&quot;, &quot;It found a rule that works only for the lengths it saw&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Nothing in training asked for longer memory, so its behaviour there is left to chance.&quot;, &quot;w&quot;: [&quot;The loop runs over all tokens.&quot;, &quot;The weights are shared by all steps.&quot;, &quot;The number of weights does not limit the length.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A colleague predicts for each day whether sales rise tomorrow. A bidirectional layer over the whole year gets 99% right. What is wrong?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The layer cannot read whole years&quot;, &quot;The layer has too many weights now&quot;, &quot;The layer reads later days as well&quot;, &quot;The layer needs a larger batch size&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The backward half passes information from the future to each day. This is leakage.&quot;, &quot;w&quot;: [&quot;It can read any length.&quot;, &quot;It has twice as many, but this does not give 99%.&quot;, &quot;&quot;, &quot;The batch size does not explain this.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S610</b> <em>Dive into Deep Learning</em>, section 8.4, Recurrent Neural Networks. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_recurrent-neural-networks/rnn.html">Open the source</a></li><li><b>S611</b> <em>Dive into Deep Learning</em>, section 8.5, Backpropagation Through Time. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_recurrent-neural-networks/bptt.html">Open the source</a></li><li><b>S612</b> Pascanu, Mikolov and Bengio, On the difficulty of training Recurrent Neural Networks, arXiv, 2012. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1211.5063">Open the source</a></li><li><b>S613</b> Choi and others, Doctor AI, arXiv, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1511.05942">Open the source</a></li><li><b>S614</b> Babaev, Savchenko, Tuzhilin and Umerenkov, E.T.-RNN, arXiv, 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1911.02496">Open the source</a></li><li><b>S615</b> PyTorch 2.16, documentation text of torch.nn.RNN (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.RNN.html">Open the source</a></li><li><b>S616</b> PyTorch 2.16, documentation text of torch.nn.utils.clip_grad_norm_ (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.utils.clip_grad_norm_.html">Open the source</a></li><li><b>S624</b> Hard and others, Federated Learning for Mobile Keyboard Prediction, arXiv, 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1811.03604">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

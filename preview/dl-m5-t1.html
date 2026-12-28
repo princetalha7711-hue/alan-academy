@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Convolution · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m5-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>slide a filter over a picture by hand and in code, and say what the answer means</li>
+<li>predict the output size for any kernel, padding, stride and dilation</li>
+<li>read the four sizes of a convolution weight and count its parameters</li>
+<li>work out how much of the picture one output value depends on</li>
+<li>say what "a shifted input gives a shifted output" promises, and what it does not</li>
+</ul>
+<p><strong>What you need first:</strong> the dot product and shapes (Module 1, Topic 2), the forward pass (Module 1, Topic 5), and training with PyTorch (Module 3).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A dense layer gives every pixel its own weight. For a colour picture with 224 rows and 224 columns, one single neuron already needs 224 × 224 × 3 = <strong>150,528</strong> weights. Worse, what the layer learns about an ear in the top left corner tells it nothing about an ear in the bottom right.</p>
+<p>A convolutional layer uses two facts about pictures. First, pixels that lie close together belong together, so a neuron can start by looking at a small patch. Second, a useful pattern can appear anywhere, so the same small set of weights can be used at every place.</p>
+<p><strong>An everyday comparison.</strong> Think of a small cardboard stencil with a pattern cut into it. You slide it over a large sheet, stop at each place, and write down how well the sheet matches the stencil. The result is a map of matches: high where the pattern is present, low where it is not.</p>
+<p><strong>Where the comparison stops being true.</strong> You choose the pattern of a stencil. A network learns its patterns by gradient descent. Also, its later layers do not look at the picture. They look at the maps made by the layers before them.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Two-dimensional convolution (as used in deep learning)</b><p>The <strong>convolution</strong> of an input <strong>X</strong> with a <strong>kernel</strong> <strong>K</strong> is a table <strong>Y</strong>. Each entry of <strong>Y</strong> is the sum of the products of the kernel entries and the input entries that lie under the kernel at one position.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>One entry of the output</b><p><strong>Y[i, j] = Σₐ Σ_b K[a, b] · X[i + a, j + b] + bias</strong></p>
+<ul>
+<li><strong>X</strong>: the input table</li>
+<li><strong>K</strong>: the kernel, with k rows and k columns; <em>a</em> and <em>b</em> run from 0 to k − 1</li>
+<li><em>i</em>, <em>j</em>: the row and column of the output</li>
+<li>bias: one number added at every position</li>
+</ul></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Kernel and feature map</b><p>A <strong>kernel</strong> (or <strong>filter</strong>) is the small table of weights that slides over the input. The table that comes out is called a <strong>feature map</strong>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Receptive field</b><p>The <strong>receptive field</strong> of an output value is the region of the input whose values can influence it in the forward pass.</p></div>
+<p>These definitions follow <em>Dive into Deep Learning</em>, sections 6.2.1 and 6.2.4 <span class="src">[S501]</span>.</p>
+<p>In strict mathematics, convolution first flips the kernel, and the operation above is called <strong>cross-correlation</strong>. Deep learning libraries do not flip. For a learned kernel it makes no difference: training would simply find the flipped numbers <span class="src">[S501]</span>. It matters only if you copy a kernel from a signal processing book.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Sliding a filter</h3>
+<p>Take a 4 × 4 input and a 3 × 3 kernel. The kernel fits in 2 × 2 different places, so the output has four entries.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-1-slide.svg" alt="A four by four input table, a three by three kernel with a column of 1, a column of 0 and a column of minus 1, and the two by two result. The top left three by three patch of the input is coloured. Its left column adds up to 4, its right column to 5, and the matching output entry is minus 1." loading="lazy"><figcaption>What to notice: nine products make just one number of the output. Then the window moves one step, with the same nine weights.</figcaption></figure>
+<p>All four entries by hand. This kernel adds the left column of the patch and subtracts the right column:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Position</th>
+<th>Left column</th>
+<th>Right column</th>
+<th>Output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>top left</td>
+<td>1 + 3 + 0 = 4</td>
+<td>0 + 2 + 3 = 5</td>
+<td>−1</td>
+</tr>
+<tr>
+<td>top right</td>
+<td>2 + 1 + 1 = 4</td>
+<td>1 + 0 + 1 = 2</td>
+<td>2</td>
+</tr>
+<tr>
+<td>bottom left</td>
+<td>3 + 0 + 2 = 5</td>
+<td>2 + 3 + 1 = 6</td>
+<td>−1</td>
+</tr>
+<tr>
+<td>bottom right</td>
+<td>1 + 1 + 0 = 2</td>
+<td>0 + 1 + 2 = 3</td>
+<td>−1</td>
+</tr>
+</tbody>
+</table></div>
+<p>What does this kernel look for? Where left and right are equally bright, the answer is close to 0. Where the left is much brighter than the right, it is large and positive. So it reacts to <strong>vertical edges</strong>. Turned by a quarter, it reacts to horizontal ones.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-1-edges.svg" alt="A grey photograph of a tall Chinese building with several roofs, beside two filter results. The vertical-edge filter reacts strongly to pillars, window frames and roof tiles. The horizontal-edge filter reacts strongly to the long lines of the roofs and floors." loading="lazy"><figcaption>What to notice: the same photo gives two different maps, because each filter answers a different question. Dark means a strong reaction. Photo: danielbuechele, CC BY 2.0 <span class="src">[S511]</span>; cropped, turned grey and filtered.</figcaption></figure>
+<p>Two savings follow. <strong>Sparse connections:</strong> each output depends on only k × k inputs. <strong>Weight sharing:</strong> all positions use the same weights.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Translation equivariance</b><p>An operation is <strong>translation equivariant</strong> if shifting its input by some steps shifts its output by the same steps and changes nothing else.</p></div>
+<p>Convolution with stride 1 has this property away from the borders. It follows from the formula: position (<em>i</em>, <em>j</em>) plays no part in it except to say where to read. Equivariant does not mean <strong>invariant</strong>. Invariant would mean that the output does not change at all.</p></div><div class="page" hidden><h3>Padding and stride</h3>
+<p>Without help, every layer eats the border: a 5 × 5 kernel takes 4 rows and 4 columns away. Also, a corner pixel is read by only one window, while a pixel in the middle is read by k × k windows.</p>
+<p><strong>Padding</strong> adds rows and columns around the input, usually filled with zeros. <strong>Stride</strong> is the number of steps the window moves each time. <strong>Dilation</strong> leaves gaps between the kernel entries, so a small kernel covers a larger area.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Output size along one axis</b><p><strong>o = ⌊(n + 2p − d(k − 1) − 1) / s⌋ + 1</strong></p>
+<ul>
+<li><em>n</em>: input size; <em>k</em>: kernel size</li>
+<li><em>p</em>: padding on <strong>each</strong> side; <em>s</em>: stride; <em>d</em>: dilation (1 means no gaps)</li>
+<li>⌊ ⌋: round down to a whole number</li>
+<li>With <em>d</em> = 1 it becomes ⌊(n + 2p − k) / s⌋ + 1</li>
+</ul></div>
+<p>The formula is given in <span class="src">[S502] and</span> in the PyTorch documentation <span class="src">[S510]</span>. A longer guide with many drawings is <span class="src">[S504]</span>.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-1-padstride.svg" alt="Three rows of boxes showing a kernel of size 3 on an input of size 7. With no padding and stride 1 it gives 5 outputs. With padding 1 and stride 1 it gives 7 outputs. With padding 1 and stride 2 it gives 4 outputs." loading="lazy"><figcaption>What to notice: padding 1 keeps the size, and stride 2 roughly halves it.</figcaption></figure>
+<p><strong>Same size out.</strong> With stride 1, choose p = (k − 1) / 2. This is a whole number only if <em>k</em> is odd, which is one reason why kernels usually have size 1, 3, 5 or 7 <span class="src">[S502]</span>.</p>
+<p><strong>A trade-off.</strong> Zeros at the border are not real data, so border outputs partly describe an artificial frame. Without padding there is no such effect, but the maps shrink and border pixels count less. There is no free choice.</p></div><div class="page" hidden><h3>Channels</h3>
+<p>A colour picture has three channels, and a hidden layer may have hundreds. A filter always reaches through <strong>all</strong> input channels. It has one k × k slice for each of them, and the results are added into one map. To get several maps, use several filters <span class="src">[S503]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Weights and work of a convolutional layer</b><p><strong>parameters = c_out · c_in · k · k + c_out</strong></p>
+<p><strong>multiplications = h_out · w_out · c_out · c_in · k · k</strong></p>
+<ul>
+<li>c_in, c_out: number of input and output channels</li>
+<li>k: kernel size; the last c_out in the first line counts the biases</li>
+<li>h_out, w_out: rows and columns of the output map</li>
+</ul></div>
+<p>Both formulas are in section 6.4 of <span class="src">[S503]</span>. Notice what is missing from the first one: the size of the picture. The same layer works on a small icon and on a large photo. But the <em>work</em> does grow with the picture. So few parameters does not mean little computing.</p>
+<p><strong>The 1 × 1 convolution.</strong> A kernel of size 1 sees no neighbours. At each pixel it mixes the channels, like a small dense layer used again at every place. It is a cheap way to change the number of channels <span class="src">[S503]</span>.</p>
+<p><strong>Depthwise separable convolution.</strong> A normal convolution looks at neighbours and mixes channels in one step. You can split this: first one k × k filter for each channel alone (<strong>depthwise</strong>), then a 1 × 1 convolution to mix (<strong>pointwise</strong>). MobileNets, a family of networks for phones, are built from this pair <span class="src">[S507]</span>. From the cost formula, the work of the pair divided by the work of the normal layer is 1/c_out + 1/k². For k = 3 and 128 output channels that is about <strong>0.12</strong>, so roughly 8 times less.</p>
+<p>What is the price? The pair can express fewer functions than the full layer: every output channel must build on the same spatial results. Whether this costs accuracy has to be measured.</p></div><div class="page" hidden><h3>Receptive field</h3>
+<p>One 3 × 3 layer sees 3 pixels in each direction. A second one sees 3 entries of the first map, and each of those sees 3 pixels. Together they cover 5.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Size of the receptive field</b><p><strong>r = 1 + Σₗ (kₗ − 1) · (s₁ · s₂ · … · sₗ₋₁)</strong></p>
+<ul>
+<li><em>r</em>: receptive field along one axis, in input pixels</li>
+<li>kₗ, sₗ: kernel size and stride of layer <em>l</em></li>
+<li>the product takes the strides of all layers <strong>before</strong> layer <em>l</em>; for the first layer it is 1</li>
+</ul></div>
+<p>This closed form is derived in <span class="src">[S505]</span>. With dilation, use d(k − 1) in place of k − 1.</p>
+<p><strong>By hand:</strong> three layers with k = 3 and strides 1, 2, 1. Layer 1 adds 2 × 1 = 2. Layer 2 adds 2 × 1 = 2, because its own stride does not count yet. Layer 3 adds 2 × 2 = 4. So r = 1 + 2 + 2 + 4 = <strong>9</strong>.</p>
+<p>Strides multiply, so they make the field grow much faster than extra layers do.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-1-receptive.svg" alt="Left: a line graph of receptive field against number of 3 by 3 layers. With stride 1 it grows in a straight line to 17 after 8 layers. With stride 2 in every second layer it reaches 61. Right: a heat map of the influence of input pixels on one central output after 8 random layers. The centre is dark and the influence fades to almost nothing near the edge of the 17 by 17 square." loading="lazy"><figcaption>What to notice: on the right, the full square can influence the output, but in this measurement the middle 9 × 9 pixels carry about 73% of the influence.</figcaption></figure>
+<p>The right picture shows an important limit. The formula tells you which pixels <strong>can</strong> matter, not how much they do. Luo and others found that the <strong>effective</strong> receptive field has a Gaussian (bell) shape and covers only a fraction of the theoretical one <span class="src">[S506]</span>. So "my receptive field is as large as the object" is necessary, but it is no guarantee that the network uses the whole object.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: sizes by hand</b><p>A 28 × 28 picture meets a 5 × 5 kernel, with no padding and stride 1. The output has 28 − 5 + 1 = 24 rows and 24 columns. With padding 2 it has 28 + 4 − 5 + 1 = 28, the same as before.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: counting weights</b><p>A layer takes 3 channels to 64 with a 7 × 7 kernel. Weights: 64 × 3 × 7 × 7 = 9,408. Biases: 64. Total: <strong>9,472</strong>. A dense layer from a 224 × 224 colour picture to only 64 neurons would need 150,528 × 64 + 64 = 9,633,856, about a thousand times more.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: when rounding down loses pixels</b><p>A size of 8 with k = 3, s = 2 and p = 0 gives ⌊5 / 2⌋ + 1 = 3. The windows cover columns 0 to 2, 2 to 4 and 4 to 6. Column 7 is never read. No error tells you. With p = 1 the windows start one step earlier, and the output has 4 entries.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: is the field large enough?</b><p>You look for cracks about 40 pixels long. Your network has five 3 × 3 layers with stride 1, so r = 1 + 5 × 2 = 11. No output can see a whole crack. If layers 1, 3 and 5 get stride 2, then r = 1 + 2 + 4 + 4 + 8 + 8 = 27, which is still too small. One more layer adds 2 × 8 = 16 and gives 43. Because the effective field is smaller, you would plan for clearly more than 43.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: photographs of skin</b><p>A study in <em>Nature</em> (2017) trained a convolutional network on <strong>129,450</strong> clinical pictures covering <strong>2,032</strong> diseases. On two tasks with biopsy-proven pictures it did about as well as the dermatologists it was compared with, at least <strong>21</strong> of them <span class="src">[S508]</span>. This was a test on pictures, not a trial with patients in a clinic.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: vision on a phone</b><p>MobileNets use depthwise separable convolutions, together with two settings that trade speed against accuracy, so that builders can fit the model to their device <span class="src">[S507]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and economics: maps of poverty</b><p>Reliable data on poverty is scarce in many countries. Researchers trained a fully convolutional network to predict how bright a place is at night from its daytime satellite picture. The features it learned on the way, such as roads, buildings and farmland, were then useful for estimating poverty <span class="src">[S509]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 on a CPU.</p></div><div class="page" hidden><h3>Sliding a filter in code</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+X = torch.tensor([[1., 2, 0, 1], [3, 1, 2, 0], [0, 1, 3, 1], [2, 0, 1, 2]])
+K = torch.tensor([[1., 0, -1]] * 3)
+
+def slide(X, K):
+    k = K.shape[0]
+    n = X.shape[0] - k + 1
+    Y = torch.zeros(n, n)
+    for i in range(n):
+        for j in range(n):
+            Y[i, j] = (X[i:i + k, j:j + k] * K).sum()
+    return Y
+
+print(slide(X, K))
+print(F.conv2d(X[None, None], K[None, None])[0, 0])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([[-1.,  2.],
+        [-1., -1.]])
+tensor([[-1.,  2.],
+        [-1., -1.]])</pre>
+<ul>
+<li><code>slide</code> is the formula written as two loops. Its numbers match our table.</li>
+<li><code>F.conv2d</code> wants four axes: (batch, channels, rows, columns). <code>X[None, None]</code> adds the first two with size 1.</li>
+<li>The kernel needs four axes as well: (output channels, input channels, rows, columns).</li>
+</ul></div><div class="page" hidden><h3>The layer nn.Conv2d and its settings</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>in_channels</code></td>
+<td>Channels that come in</td>
+<td>must be given</td>
+<td>Must equal axis 1 of the input</td>
+</tr>
+<tr>
+<td><code>out_channels</code></td>
+<td>Number of filters</td>
+<td>must be given</td>
+<td>More maps, more weights, more work</td>
+</tr>
+<tr>
+<td><code>kernel_size</code></td>
+<td>Size of the window</td>
+<td>must be given</td>
+<td>Larger: wider view, k² times the weights</td>
+</tr>
+<tr>
+<td><code>stride</code></td>
+<td>Steps between windows</td>
+<td>1</td>
+<td>2 gives about half the rows and columns</td>
+</tr>
+<tr>
+<td><code>padding</code></td>
+<td>Entries added on each side, or <code>"same"</code> or <code>"valid"</code></td>
+<td>0</td>
+<td><code>"same"</code> keeps the size, but only with stride 1</td>
+</tr>
+<tr>
+<td><code>dilation</code></td>
+<td>Distance between kernel entries</td>
+<td>1</td>
+<td>Larger: wider view with the same weights</td>
+</tr>
+<tr>
+<td><code>groups</code></td>
+<td>Splits the channels into separate groups</td>
+<td>1</td>
+<td>Equal to <code>in_channels</code>: depthwise</td>
+</tr>
+<tr>
+<td><code>bias</code></td>
+<td>Adds one learned number per output channel</td>
+<td><code>True</code></td>
+<td>Often <code>False</code> before batch normalisation, which has its own shift</td>
+</tr>
+<tr>
+<td><code>padding_mode</code></td>
+<td>What the padding holds</td>
+<td><code>"zeros"</code></td>
+<td><code>"reflect"</code>, <code>"replicate"</code> or <code>"circular"</code> use real pixels</td>
+</tr>
+</tbody>
+</table></div>
+<p>Meanings and defaults are from the documentation text in the installed package <span class="src">[S510]</span>. Now change one setting at a time:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.randn(1, 3, 32, 32)
+for name, kw in [(&quot;plain&quot;, {}), (&quot;padding=1&quot;, dict(padding=1)),
+                 (&quot;stride=2, padding=1&quot;, dict(stride=2, padding=1)),
+                 (&quot;dilation=2&quot;, dict(dilation=2)), (&quot;bias=False&quot;, dict(bias=False))]:
+    layer = nn.Conv2d(3, 12, 3, **kw)
+    n = sum(p.numel() for p in layer.parameters())
+    print(f&quot;{name:20s} out {tuple(layer(x).shape)}  parameters {n}&quot;)
+print(&quot;weight:&quot;, tuple(nn.Conv2d(3, 12, 3).weight.shape))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>plain                out (1, 12, 30, 30)  parameters 336
+padding=1            out (1, 12, 32, 32)  parameters 336
+stride=2, padding=1  out (1, 12, 16, 16)  parameters 336
+dilation=2           out (1, 12, 28, 28)  parameters 336
+bias=False           out (1, 12, 30, 30)  parameters 324
+weight: (12, 3, 3, 3)</pre>
+<p>Padding, stride and dilation change the size of the output, but never the number of weights. The weight has the shape (12, 3, 3, 3): 12 filters, each with 3 slices of 3 × 3.</p></div><div class="page" hidden><h3>A kernel can be learned</h3>
+<p>We know the edge filter. Can gradient descent find it from examples alone?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+inputs = torch.rand(64, 1, 12, 12)
+targets = F.conv2d(inputs, K[None, None])
+layer = nn.Conv2d(1, 1, 3, bias=False)
+opt = torch.optim.Adam(layer.parameters(), lr=0.05)
+for step in range(301):
+    loss = F.mse_loss(layer(inputs), targets)
+    opt.zero_grad(); loss.backward(); opt.step()
+    if step % 100 == 0:
+        print(step, f&quot;{loss.item():.6f}&quot;)
+print(layer.weight.data[0, 0].numpy().round(2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0 0.494638
+100 0.000006
+200 0.000000
+300 0.000000
+[[ 1. -0. -1.]
+ [ 1. -0. -1.]
+ [ 1. -0. -1.]]</pre>
+<p>The layer saw only pictures and answers, and it found our 1, 0, −1 columns.</p></div><div class="page" hidden><h3>Normal against depthwise separable</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>normal = nn.Conv2d(64, 128, 3, padding=1, bias=False)
+pair = nn.Sequential(nn.Conv2d(64, 64, 3, padding=1, groups=64, bias=False),
+                     nn.Conv2d(64, 128, 1, bias=False))
+x = torch.randn(1, 64, 56, 56)
+count = lambda m: sum(p.numel() for p in m.parameters())
+print(&quot;shapes&quot;, tuple(normal(x).shape), tuple(pair(x).shape))
+print(&quot;weights&quot;, count(normal), count(pair), &quot;ratio&quot;, round(count(pair) / count(normal), 3))
+print(&quot;formula&quot;, round(1 / 128 + 1 / 9, 3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shapes (1, 128, 56, 56) (1, 128, 56, 56)
+weights 73728 8768 ratio 0.119
+formula 0.119</pre>
+<p>Both give the same shape. All layers here keep the size 56 × 56, so the ratio of the work equals the ratio of the weights.</p></div><div class="page" hidden><h3>Measuring a receptive field</h3>
+<p>You can ask PyTorch which input pixels matter: take one output value, and compute its gradient for the input.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def field(layers):
+    r, step = 1, 1
+    for k, s in layers:
+        r += (k - 1) * step
+        step *= s
+    return r
+
+net = nn.Sequential(nn.Conv2d(1, 1, 3), nn.Conv2d(1, 1, 3, stride=2), nn.Conv2d(1, 1, 3))
+for layer in net:
+    nn.init.ones_(layer.weight)
+x = torch.zeros(1, 1, 31, 31, requires_grad=True)
+out = net(x)
+out[0, 0, 6, 6].backward()
+rows = x.grad[0, 0].abs().sum(dim=1).nonzero().flatten()
+print(&quot;formula:&quot;, field([(3, 1), (3, 2), (3, 1)]))
+print(&quot;measured:&quot;, rows.min().item(), &quot;to&quot;, rows.max().item(), &quot;=&quot;, len(rows), &quot;rows&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>formula: 9
+measured: 12 to 20 = 9 rows</pre>
+<p>Formula and measurement agree. We set the weights to 1 so that no gradient could cancel out by chance.</p></div><div class="page" hidden><h3>Does weight sharing help with shifted digits?</h3>
+<p>We put each 8 × 8 digit in the middle of a 12 × 12 frame and train two networks. Then we test them on digits that are moved to the right. The training set never contains a moved digit.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from sklearn.datasets import load_digits
+
+d = load_digits()
+data = F.pad(torch.tensor(d.images, dtype=torch.float32)[:, None] / 16, (2, 2, 2, 2))
+label = torch.tensor(d.target)
+Xtr, ytr, Xte, yte = data[:1200], label[:1200], data[1200:], label[1200:]
+
+class SmallConv(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.body = nn.Sequential(nn.Conv2d(1, 16, 3), nn.ReLU(), nn.Conv2d(16, 24, 3), nn.ReLU(),
+                                  nn.Conv2d(24, 32, 3), nn.ReLU())
+        self.out = nn.Linear(32, 10)
+    def forward(self, x):
+        maps = self.body(F.pad(x, (4, 4, 4, 4)))
+        return self.out(maps.amax(dim=(2, 3)))
+
+def train(net, epochs=10):
+    opt = torch.optim.Adam(net.parameters(), lr=3e-3)
+    for _ in range(epochs):
+        for b in torch.randperm(len(Xtr)).split(64):
+            opt.zero_grad(); F.cross_entropy(net(Xtr[b]), ytr[b]).backward(); opt.step()
+    return net
+
+torch.manual_seed(0)
+dense = train(nn.Sequential(nn.Flatten(), nn.Linear(144, 64), nn.ReLU(), nn.Linear(64, 10)))
+conv = train(SmallConv())
+for name, net in [(&quot;dense&quot;, dense), (&quot;conv&quot;, conv)]:
+    with torch.no_grad():
+        acc = [(net(torch.roll(Xte, s, dims=3)).argmax(1) == yte).float().mean().item() for s in (0, 1, 2)]
+    print(f&quot;{name:6s} parameters {count(net):6d}  shift 0, 1, 2:&quot;, [f&quot;{a:.1%}&quot; for a in acc])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>dense  parameters   9930  shift 0, 1, 2: [&#x27;90.5%&#x27;, &#x27;45.2%&#x27;, &#x27;12.1%&#x27;]
+conv   parameters  10914  shift 0, 1, 2: [&#x27;96.3%&#x27;, &#x27;96.3%&#x27;, &#x27;96.3%&#x27;]</pre>
+<p><code>maps.amax(dim=(2, 3))</code> keeps the largest value of each map and throws the position away. The convolutions shift their maps along with the digit (equivariance), and the maximum then removes the shift (invariance). Together they give exactly the same answers for moved digits. The dense network has learned "ink at this pixel", and falls apart.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>This is not a law about every convolutional network</b><p>The result is exact here because the stride is 1 and the wide padding keeps the digit away from the border. With strides it breaks, as Topic 2 shows.</p></div></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.Conv2d(3, 8, 3)(torch.randn(16, 32, 32, 3))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Given groups=1, weight of size [8, 3, 3, 3], expected input[16, 32, 32, 3] to have 3 channels, but got 32 channels instead</pre>
+<p>The channels are on the last axis, as many picture libraries store them. PyTorch wants them on axis 1. Use <code>permute</code>, not <code>reshape</code>, which would mix up the pixels:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>print(nn.Conv2d(3, 8, 3)(torch.randn(16, 32, 32, 3).permute(0, 3, 1, 2)).shape)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>torch.Size([16, 8, 30, 30])</pre>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.Conv2d(3, 8, 3, stride=2, padding=&quot;same&quot;)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: padding=&#x27;same&#x27; is not supported for strided convolutions</pre>
+<p><code>"same"</code> works only with stride 1. Write <code>padding=1</code>, and check the size with the formula.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.Conv2d(3, 8, 7)(torch.randn(1, 3, 5, 5))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Calculated padded input size per channel: (5 x 5). Kernel size: (7 x 7). Kernel size can&#x27;t be greater than actual input size</pre>
+<p>The kernel is larger than the input. This often happens deep in a network when the picture is small. Use padding, a smaller kernel or fewer strides.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Write the size formula and check it against PyTorch for 200 random settings.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import random
+random.seed(1)
+def out_size(n, k, s=1, p=0, d=1):
+    return (n + 2 * p - d * (k - 1) - 1) // s + 1
+ok = 0
+for _ in range(200):
+    n, k, s, p, d = random.randint(15, 40), random.randint(1, 5), random.randint(1, 3), random.randint(0, 3), random.randint(1, 3)
+    ok += nn.Conv2d(1, 1, k, s, p, d)(torch.zeros(1, 1, n, n)).shape[-1] == out_size(n, k, s, p, d)
+print(ok, &quot;of 200 agree&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>200 of 200 agree</pre>
+<p><strong>Practice 2.</strong> Show equivariance: shift then convolve, or convolve then shift.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>torch.manual_seed(0)
+x = torch.zeros(1, 1, 16, 16); x[..., 5:9, 5:9] = torch.rand(4, 4)
+c1 = nn.Conv2d(1, 1, 3, padding=1)
+c2 = nn.Conv2d(1, 1, 3, padding=1, stride=2)
+move = lambda t, s: torch.roll(t, s, dims=3)
+print(&quot;stride 1, shift 1:&quot;, torch.allclose(c1(move(x, 1))[..., 2:-2], move(c1(x), 1)[..., 2:-2], atol=1e-6))
+print(&quot;stride 2, shift 2:&quot;, torch.allclose(c2(move(x, 2))[..., 2:-2], move(c2(x), 1)[..., 2:-2], atol=1e-6))
+print(&quot;stride 2, shift 1 gives the same map or a shifted one:&quot;,
+      any(torch.allclose(c2(move(x, 1)), move(c2(x), s), atol=1e-6) for s in (0, 1)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stride 1, shift 1: True
+stride 2, shift 2: True
+stride 2, shift 1 gives the same map or a shifted one: False</pre>
+<p>With stride 2, an input shift of 2 becomes an output shift of 1. An input shift of 1 has no matching output shift.</p>
+<p><strong>Practice 3.</strong> A 1 × 1 convolution is a dense layer at each pixel.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>c = nn.Conv2d(5, 7, 1)
+lin = nn.Linear(5, 7)
+lin.weight.data = c.weight.data[:, :, 0, 0]; lin.bias.data = c.bias.data
+x = torch.randn(2, 5, 9, 9)
+print(torch.allclose(c(x), lin(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2), atol=1e-6))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True</pre>
+<p><strong>Practice 4.</strong> How many 3 × 3 layers do you need to see 65 pixels, with and without dilation 1, 2, 4, 8, …?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>r, n = 1, 0
+while r &lt; 65:
+    r += 2; n += 1
+print(&quot;dilation 1:&quot;, n, &quot;layers&quot;)
+r, n = 1, 0
+while r &lt; 65:
+    r += 2 * 2 ** n; n += 1
+print(&quot;dilation doubles:&quot;, n, &quot;layers, field&quot;, r)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>dilation 1: 32 layers
+dilation doubles: 6 layers, field 127</pre>
+<p>Doubling the dilation makes the field grow exponentially with the same number of weights in each layer. The price is that a single layer skips the pixels in its gaps.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Counting padding twice or not at all</b><p>In PyTorch, <code>padding=1</code> adds one entry on <strong>each</strong> side, so 2 in total. Some books and libraries count the total.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Forgetting the input channels</b><p>"64 filters of 3 × 3" on 128 channels means 64 × 128 × 9 weights, not 64 × 9. Every filter reaches through all input channels, unless you use <code>groups</code>.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Applying a layer's own stride too early</b><p>The stride of a layer widens the view of the layers <strong>after</strong> it, not its own.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Treating the theoretical field as the real one</b><p>The outer pixels can influence the output, but usually only very little. Measure with gradients if it matters.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using convolution where order has no meaning</b><p>Convolution assumes that neighbours belong together. The columns of a customer table can be put in any order, so sliding a filter over them makes little sense.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>What convolution is</b><p>A small kernel slides over the input and takes a dot product at each place. The same weights are used everywhere.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Output size</b><p>⌊(n + 2p − d(k − 1) − 1) / s⌋ + 1. For odd k and stride 1, p = (k − 1) / 2 keeps the size.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Parameters and work</b><p>Parameters: c_out · c_in · k² + c_out, whatever the picture size. Work: multiply the weights by the number of output positions.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Receptive field</b><p>Each layer adds (k − 1) times the product of the earlier strides. The effective field is smaller than the theoretical one.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Equivariant, not invariant</b><p>With stride 1, a shifted input gives a shifted map. Invariance needs one more step that throws the position away.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>An input has size 64. A convolution has k = 5, s = 2 and p = 2. Find the output size.</em> (2 marks)</li>
+</ol></summary><p> ⌊(64 + 4 − 5) / 2⌋ + 1 = ⌊31.5⌋ + 1 = 32.</p>
+<ol start="2">
+<li><em>How many parameters has a 3 × 3 convolution from 16 to 32 channels, with bias?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> 32 × 16 × 3 × 3 + 32 = 4,608 + 32 = 4,640.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Explain the difference between equivariance and invariance to shifts.</em> (3 marks)</li>
+</ol></summary><p> Equivariant: when the input shifts, the output shifts in the same way, and its values stay the same. Invariant: when the input shifts, the output does not change. Convolution with stride 1 is equivariant away from the borders. Taking the maximum over the whole map afterwards gives invariance.</p>
+<ol start="4">
+<li><em>Why does deep learning not mind that its "convolution" does not flip the kernel?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The kernel is learned. If the operation flipped it, training would learn the flipped numbers, and the output would be the same.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A network has four layers with (k, s) = (7, 2), (3, 2), (3, 1), (3, 2). Work out the receptive field of one output, and explain why it may still miss an object of this size.</em> (8 marks)</li>
+</ol></summary><p> Layer 1 adds (7 − 1) × 1 = 6. The step is now 2. Layer 2 adds 2 × 2 = 4, and the step becomes 4. Layer 3 adds 2 × 4 = 8, and the step stays 4. Layer 4 adds 2 × 4 = 8. Its own stride changes nothing for itself. The field is 1 + 6 + 4 + 8 + 8 = 27 pixels. An object of 27 pixels fits only if it lies exactly in the middle of the window. In addition, the influence of pixels falls off from the centre in a bell shape, so the effective field is smaller than 27, and the edges of the object hardly count. One would add layers or strides to get a clearly larger field.</p>
+<ol start="6">
+<li><em>Compare a normal 3 × 3 convolution from 128 to 128 channels with a depthwise separable one, for a 28 × 28 output. Give weights and multiplications without biases, and discuss when you would choose each.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Normal: 128 × 128 × 9 = 147,456 weights. Times 784 positions gives 115,605,504 multiplications. Separable: depthwise 128 × 9 = 1,152 and pointwise 128 × 128 = 16,384, together 17,536 weights and 13,748,224 multiplications. The ratio is 17,536 / 147,456 ≈ 0.119 = 1/128 + 1/9. The separable version suits devices with little power or memory. The normal one can express more, since each pair of channels has its own spatial pattern, so it may be more accurate for the same number of layers. Fewer multiplications also do not guarantee the same gain in time, so both should be timed on the target device and compared on validation data.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which part of a convolutional layer changes during training?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The numbers in the filters&quot;, &quot;The size of the filters&quot;, &quot;The stride of the filters&quot;, &quot;The number of the filters&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The kernel entries and the biases are the parameters.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is a setting that you choose.&quot;, &quot;This is also fixed in advance.&quot;, &quot;This is chosen before training.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does padding do?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Adds filters inside the layer&quot;, &quot;Adds entries around the input&quot;, &quot;Adds steps between windows&quot;, &quot;Adds gaps between the weights&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Extra rows and columns, usually zeros, let the kernel sit at the border.&quot;, &quot;w&quot;: [&quot;That is the number of output channels.&quot;, &quot;&quot;, &quot;That is the stride.&quot;, &quot;That is dilation.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which numbers does one filter read at a single position of a colour picture?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;One single pixel from three channels&quot;, &quot;A small patch from only one channel&quot;, &quot;A small patch from all three channels&quot;, &quot;One whole row from all three channels&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The filter reaches through all channels, and the products of its slices are added into one number.&quot;, &quot;w&quot;: [&quot;This is true only for a 1 \u00d7 1 kernel.&quot;, &quot;A normal filter has one slice for each channel.&quot;, &quot;&quot;, &quot;The window is as wide as the kernel, not as the picture.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does a convolution without padding do to the size of its input?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It always cuts the map in half&quot;, &quot;It makes the map a little larger&quot;, &quot;It always keeps the map the same&quot;, &quot;It makes the map a little smaller&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The kernel must lie completely inside the input, so k \u2212 1 positions are lost along each axis.&quot;, &quot;w&quot;: [&quot;This is what a stride of 2 does, roughly.&quot;, &quot;Only added entries could make it larger.&quot;, &quot;This needs padding, or a kernel of size 1.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In the PyTorch weight shape (32, 16, 3, 3), what does 16 mean?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Pictures in a batch&quot;, &quot;Input channels&quot;, &quot;Pixels in the kernel&quot;, &quot;Output channels&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The order is (output channels, input channels, rows, columns).&quot;, &quot;w&quot;: [&quot;The batch is not part of the weights.&quot;, &quot;&quot;, &quot;The kernel has 3 \u00d7 3 = 9.&quot;, &quot;These come first, so there are 32.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which kernel reacts to horizontal edges and gives 0 on flat areas?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Columns of 1, 0 and \u22121&quot;, &quot;Rows of 1, 1 and 1&quot;, &quot;Columns of 0, 1 and 0&quot;, &quot;Rows of 1, 0 and \u22121&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The top row counts plus and the bottom row minus, so equal brightness cancels.&quot;, &quot;w&quot;: [&quot;This reacts to vertical edges.&quot;, &quot;This adds everything up and is not 0 on flat areas.&quot;, &quot;This adds up the middle column and is not 0 on flat areas.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A layer reads 40 channels. You double its number of filters. What happens to the next convolutional layer?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Each of its filters needs twice the kernel size&quot;, &quot;It stays the same, as it sees only one map&quot;, &quot;Each of its filters needs twice as many slices&quot;, &quot;It needs twice as many filters of its own&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;The filters of one layer give the input channels of the next, and each filter has one slice for each input channel.&quot;, &quot;w&quot;: [&quot;The kernel size does not depend on the channels.&quot;, &quot;Its filters read all the maps that arrive.&quot;, &quot;&quot;, &quot;You choose its number of filters freely.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;One of three 3 \u00d7 3 layers may have stride 2, and the others have stride 1. Where does the stride enlarge the final receptive field most?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;In the first layer&quot;, &quot;It is the same in all of them&quot;, &quot;In the third layer&quot;, &quot;In the second layer&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;In the first layer it doubles the step of both later layers: 1 + 2 + 4 + 4 = 11.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;A stride counts only for the layers after it.&quot;, &quot;No layer follows, so the field stays at 7.&quot;, &quot;Then only the third layer profits: 1 + 2 + 2 + 4 = 9.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why do kernels usually have an odd size?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Odd kernels always need fewer weights than even ones&quot;, &quot;Even kernels cannot be used with several channels&quot;, &quot;Equal padding on both sides can keep the size&quot;, &quot;Even kernels have no gradient for the middle entry&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;p = (k \u2212 1) / 2 is a whole number only for odd k.&quot;, &quot;w&quot;: [&quot;A 5 \u00d7 5 kernel has more weights than a 4 \u00d7 4 one.&quot;, &quot;They can. Channels have nothing to do with it.&quot;, &quot;&quot;, &quot;Every weight has a gradient.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What makes a depthwise separable convolution cheaper?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It leaves out the channels that hold no useful pattern&quot;, &quot;It uses the same single filter for every input channel&quot;, &quot;It works with stride 2, so that fewer places are read&quot;, &quot;It looks at neighbours and mixes channels in two steps&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;One small filter for each channel, then a 1 \u00d7 1 mix, costs much less than doing both at once.&quot;, &quot;w&quot;: [&quot;No channel is left out.&quot;, &quot;Each channel has its own filter.&quot;, &quot;The stride does not have to change.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Zero padding keeps the size. What is its price?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The layer can no longer be trained by gradients&quot;, &quot;Border outputs partly describe an artificial frame&quot;, &quot;The layer needs additional weights for the zeros&quot;, &quot;Border outputs are removed from the finished map&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;The added zeros are not real data, but the windows at the border read them.&quot;, &quot;w&quot;: [&quot;Padding does not stop training.&quot;, &quot;&quot;, &quot;The weights are the same.&quot;, &quot;They stay in the map.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A network is equivariant to shifts. What must be added to make its answer invariant?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A step that ignores where a value lies&quot;, &quot;A step that doubles the number of filters&quot;, &quot;A step that adds more zeros on each side&quot;, &quot;A step that flips each of the kernels round&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;For example, the largest value of each whole map does not depend on where it stands.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;More maps still shift with the input.&quot;, &quot;Padding helps at the border but keeps the positions.&quot;, &quot;A flip does not remove the position.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Kernel 7 with stride 1, or three layers of kernel 3 with stride 1: how do the receptive fields compare?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;7 and 9&quot;, &quot;7 and 3&quot;, &quot;Both are 7&quot;, &quot;7 and 27&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;1 + 6 = 7 for the single layer, and 1 + 2 + 2 + 2 = 7 for the stack.&quot;, &quot;w&quot;: [&quot;Three layers add 2 each: 1 + 6 = 7.&quot;, &quot;Stacked layers see further than one layer.&quot;, &quot;&quot;, &quot;The kernel sizes are not multiplied.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A layer with 100 input and 100 output channels is changed from k = 3 to k = 5. By what factor does its work grow, for the same output size?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;About 2.0&quot;, &quot;About 2.8&quot;, &quot;About 1.7&quot;, &quot;About 5.0&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;25 / 9 \u2248 2.8.&quot;, &quot;w&quot;: [&quot;The kernel is 2 larger, but that is not the factor.&quot;, &quot;&quot;, &quot;This is 5/3. Both rows and columns grow.&quot;, &quot;The factor depends on the old size as well.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The influence of pixels is measured with gradients. Which picture do you expect for many stacked 3 \u00d7 3 layers?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Strong in the middle, weak at the edge&quot;, &quot;Equal over the whole theoretical field&quot;, &quot;Equal inside one kernel, zero outside it&quot;, &quot;Strong at the edge, weak in the middle&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The effective receptive field has a bell shape.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This would need equal numbers of paths.&quot;, &quot;Stacking makes the field larger than one kernel.&quot;, &quot;Middle pixels reach the output along more paths.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S501</b> <em>Dive into Deep Learning</em>, section 6.2, Convolutions for Images. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_convolutional-neural-networks/conv-layer.html">Open the source</a></li><li><b>S502</b> <em>Dive into Deep Learning</em>, section 6.3, Padding and Stride. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_convolutional-neural-networks/padding-and-strides.html">Open the source</a></li><li><b>S503</b> <em>Dive into Deep Learning</em>, section 6.4, Multiple Input and Output Channels. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_convolutional-neural-networks/channels.html">Open the source</a></li><li><b>S504</b> Dumoulin and Visin, A guide to convolution arithmetic for deep learning, arXiv, 2016. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1603.07285">Open the source</a></li><li><b>S505</b> Araujo, Norris and Sim, Computing Receptive Fields of Convolutional Neural Networks, Distill, 2019. <a target="_blank" rel="noopener" href="https://distill.pub/2019/computing-receptive-fields/">Open the source</a></li><li><b>S506</b> Luo, Li, Urtasun and Zemel, Understanding the Effective Receptive Field in Deep Convolutional Neural Networks, arXiv, 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1701.04128">Open the source</a></li><li><b>S507</b> Howard and others, MobileNets, arXiv, 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1704.04861">Open the source</a></li><li><b>S508</b> Dermatologist-level classification of skin cancer with deep neural networks, Nature 542, 115-118, 2017. <a target="_blank" rel="noopener" href="https://pubmed.ncbi.nlm.nih.gov/28117445/">Open the source</a></li><li><b>S509</b> Xie, Jean, Burke, Lobell and Ermon, Transfer Learning from Deep Features for Remote Sensing and Poverty Mapping, arXiv, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1510.00098">Open the source</a></li><li><b>S510</b> PyTorch 2.16, documentation text of torch.nn.Conv2d (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html">Open the source</a></li><li><b>S511</b> Photograph china.jpg by danielbuechele, supplied with scikit-learn. <a target="_blank" rel="noopener" href="https://www.flickr.com/photos/danielbuechele/6061409035/">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

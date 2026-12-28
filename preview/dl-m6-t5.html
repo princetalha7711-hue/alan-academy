@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Encoder, decoder and attention · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m6-t5"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>build an encoder and a decoder that turn one sequence into another of a different length</li>
+<li>explain the bottleneck, and measure what it costs on long inputs</li>
+<li>compute attention weights and a context vector by hand and in code</li>
+<li>read a map of attention weights, and say what it does not prove</li>
+<li>choose between greedy decoding, beam search and sampling, and set their options</li>
+</ul>
+<p><strong>What you need first:</strong> embeddings from Topic 1, recurrent networks from Topic 2, the GRU from Topic 3, and softmax with cross-entropy from Module 2.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Some tasks turn one sequence into another: an English sentence into a French one, sound into text, a long report into a short one. The two lengths differ, and word 3 of the output need not belong to word 3 of the input. The networks so far cannot do this well. They give either one answer for the whole sequence or one answer for each step.</p>
+<p>The solution uses two networks. The <strong>encoder</strong> reads the input. The <strong>decoder</strong> writes the output, one piece at a time.</p>
+<p><strong>An everyday comparison.</strong> An interpreter listens to a whole speech, closes the notebook, and then repeats the speech in another language from memory. That works for one sentence. After ten minutes, much is lost. Now let the interpreter keep notes and look back at them before each phrase. This looking back is <strong>attention</strong>.</p>
+<p><strong>Where the comparison stops being true.</strong> An interpreter reads one note at a time and understands it. The network mixes all notes at once, each with a weight between 0 and 1. It has no understanding of what a note means. The weights come from training only.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Sequence-to-sequence model</b><p>A <strong>sequence-to-sequence model</strong> maps an input sequence x₁, …, xₙ to an output sequence y₁, …, y_T, where <em>T</em> may differ from <em>n</em>. It is trained to give the correct output a high probability p(y₁, …, y_T | x₁, …, xₙ).</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Encoder and decoder</b><p>The <strong>encoder</strong> is a network that turns the input sequence into hidden states <strong>h</strong>₁, …, <strong>h</strong>ₙ. The <strong>decoder</strong> is a network that produces the output step by step. At each step it uses its own state, the previous output token and what it receives from the encoder.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Attention</b><p><strong>Attention</strong> computes, for each decoder step, a weight for every encoder state. The weights are not negative and add up to 1. The weighted sum of the encoder states is the <strong>context vector</strong> for that step.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Attention at decoder step t <span class="src">[S664]</span></b><p><strong>eₜⱼ = score(s, hⱼ)</strong></p>
+<p><strong>αₜⱼ = exp(eₜⱼ) / Σₖ exp(eₜₖ)</strong></p>
+<p><strong>cₜ = Σⱼ αₜⱼ hⱼ</strong></p>
+<ul>
+<li><strong>s</strong>: the state of the decoder that "asks"</li>
+<li><strong>h</strong>ⱼ: the encoder state at input position <em>j</em></li>
+<li>eₜⱼ: the score, one number that says how well the two fit</li>
+<li>αₜⱼ: the attention weight, a softmax over all input positions <em>k</em></li>
+<li><strong>c</strong>ₜ: the context vector</li>
+</ul></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Encoder and decoder</h3>
+<p>In 2014, two groups used this pair of recurrent networks for translation. One network reads the source into a vector of fixed length, and the other writes the target from it. Both are trained together <span class="src">[S662][S663]</span>.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-5-encdec.svg" alt="Diagram. On the left, three green encoder boxes read the tokens 7, 2 and 5 from left to right. One orange box, a single fixed vector, stands between encoder and decoder. On the right, four blue decoder boxes start with the token BOS and write 5, 2, 7 and EOS. Each written token is the input of the next box." loading="lazy"><figcaption>What to notice: the only path from left to right leads through the one orange box.</figcaption></figure>
+<p>The steps are:</p>
+<ol>
+<li>The encoder reads x₁ to xₙ and passes its last state on.</li>
+<li>The decoder starts from this state. Its first input is a special token, <strong>BOS</strong> (beginning of sequence).</li>
+<li>It gives a softmax over the vocabulary. One token is chosen.</li>
+<li>The chosen token becomes the next input. This repeats until the token <strong>EOS</strong> (end of sequence) appears.</li>
+</ol>
+<p>EOS lets the model decide on the length itself. Always set a maximum length too, because the model may never choose EOS.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>What is trained</b><p><strong>p(y₁, …, y_T | x) = Πₜ p(yₜ | y₁, …, yₜ₋₁, x)</strong></p>
+<p><strong>loss = −Σₜ log p(yₜ | y₁, …, yₜ₋₁, x)</strong></p>
+<ul>
+<li><strong>x</strong>: the input sequence</li>
+<li>yₜ: the correct token at step <em>t</em></li>
+<li>Π: multiply over all steps; the logarithm turns this into a sum</li>
+</ul></div>
+<p>This is the cross-entropy you know, added over the steps.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Teacher forcing</b><p>With <strong>teacher forcing</strong>, the decoder receives the correct previous token at every training step, even if its own prediction was wrong <span class="src">[S675]</span>.</p></div>
+<p>Teacher forcing makes training simple and quick, because all inputs are known in advance. But it opens a gap. In use there are no correct tokens, so the decoder reads its own output. After one mistake it is in a situation that training never showed, and the errors can add up quickly along the output <span class="src">[S673]</span>. The accuracy under teacher forcing is therefore not the accuracy in use. You will measure the difference below.</p></div><div class="page" hidden><h3>The bottleneck</h3>
+<p>Look at the orange box again. A sentence of 5 words and one of 50 words must both fit into the same number of values, for example 48. The vector is a <strong>bottleneck</strong>.</p>
+<p>Bahdanau, Cho and Bengio argued in 2014 that this fixed vector limits translation, above all for long sentences. In their tests, the quality of the plain model fell sharply with sentence length. The model with attention held up much better <span class="src">[S664]</span>.</p>
+<p>There are three ways to react:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Idea</th>
+<th>Effect</th>
+<th>Limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Make the vector larger</td>
+<td>More room</td>
+<td>More parameters, and a longer input fills it again</td>
+</tr>
+<tr>
+<td>Reverse the input order</td>
+<td>The first words are close to the start of the output. This clearly helped in one large study <span class="src">[S663]</span></td>
+<td>The last words are now far away, and the vector is as small as before</td>
+</tr>
+<tr>
+<td>Keep all encoder states and look back</td>
+<td>Room grows with the input</td>
+<td>Every output step must look at every input step</td>
+</tr>
+</tbody>
+</table></div>
+<p>The third idea is attention.</p></div><div class="page" hidden><h3>Attention</h3>
+<p>The encoder keeps <strong>all</strong> its states <strong>h</strong>₁, …, <strong>h</strong>ₙ, not only the last. For each output token, the decoder does four things: score every state, turn the scores into weights with softmax, take the weighted sum, and use this context vector to predict.</p>
+<figure class="figure"><img src="/preview/dl/m6/topic-5-attention.svg" alt="Diagram of one attention step. Three encoder states, (1, 0), (0, 1) and (1, 1), get the scores 2, 0 and 2 from the decoder state (2, 0). Softmax turns them into the weights 0.47, 0.06 and 0.47. The weighted sum is the context vector (0.94, 0.53)." loading="lazy"><figcaption>What to notice: the weights add up to 1. Two states share almost all the attention, and the second is nearly ignored.</figcaption></figure>
+<p><strong>How is the score computed?</strong> Several formulas are common:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Score</th>
+<th>Needs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Additive (Bahdanau) <span class="src">[S664]</span></td>
+<td><strong>v</strong>ᵀ tanh(<strong>W</strong> <strong>s</strong> + <strong>U</strong> <strong>h</strong>ⱼ)</td>
+<td>Two matrices and a vector; sizes may differ</td>
+</tr>
+<tr>
+<td>Dot <span class="src">[S665]</span></td>
+<td><strong>s</strong>ᵀ <strong>h</strong>ⱼ</td>
+<td>No parameters; both vectors must have the same size</td>
+</tr>
+<tr>
+<td>General <span class="src">[S665]</span></td>
+<td><strong>s</strong>ᵀ <strong>W</strong> <strong>h</strong>ⱼ</td>
+<td>One matrix; sizes may differ</td>
+</tr>
+</tbody>
+</table></div>
+<p>In one comparison for translation, the dot score was best when the model looked at all positions, and the general score was best when it looked at a small part only <span class="src">[S665]</span>. So the choice should be tested.</p>
+<p><strong>When does the decoder ask?</strong> Bahdanau's model asks with the <strong>previous</strong> state sₜ₋₁ and uses the context to compute the new state. Luong's model first computes the <strong>new</strong> state, asks with it, and then joins context and state in one more layer <span class="src">[S664][S665]</span>. In the code we use Luong's order. Under teacher forcing, the whole decoder then runs in one call, which is faster.</p>
+<p><strong>Why does it learn?</strong> Every step is made of differentiable operations. If a larger weight on state 2 would lower the loss, the gradient pushes the score of state 2 up. Nobody tells the model which input belongs to which output. It finds this <strong>alignment</strong> by itself.</p>
+<p>It also shortens the path of the gradient. Without attention, the error of the last output must travel back through all decoder steps and all encoder steps. With attention, each output is linked directly to each encoder state.</p>
+<p><strong>Cost.</strong> An input of <em>n</em> tokens and an output of <em>T</em> tokens need n × T scores. For 50 and 50 that is <strong>2,500</strong>, which is small. For 50,000 tokens on both sides it is 2.5 billion.</p>
+<p><strong>Padding.</strong> In a batch, short inputs are filled up with padding. The attention must not look there. The scores of padded places are set to −∞ <strong>before</strong> the softmax, so their weights become exactly 0.</p></div><div class="page" hidden><h3>Decoding choices</h3>
+<p>The model gives probabilities. Somebody must turn them into one output sequence. This choice changes the result, although no weight changes.</p>
+<p><strong>Greedy decoding</strong> takes the most probable token at each step. It is fast, but it cannot go back. A good first token can lead to a poor sentence.</p>
+<p><strong>Exhaustive search</strong> tries every sequence. With a vocabulary of 10,000 and 10 steps there are 10,000¹⁰ = 10⁴⁰ of them. That is impossible.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Beam search</b><p><strong>Beam search</strong> keeps the <em>k</em> most probable unfinished sequences at each step, extends each of them by every token, and again keeps the best <em>k</em>. The number <em>k</em> is the <strong>beam size</strong>. With k = 1 it is greedy decoding.</p></div>
+<figure class="figure"><img src="/preview/dl/m6/topic-5-beam.svg" alt="Tree of a beam search with k = 2 and made-up probabilities. From the start, A has 0.5 and B has 0.4, and both are kept. At step 2, B followed by END reaches 0.36 and A followed by B reaches 0.225. The other branches are dropped. At step 3, A, B, END reaches 0.2025. The best finished sequence is B, END." loading="lazy"><figcaption>What to notice: greedy decoding takes A first and ends with 0.2025. The beam also keeps B alive, and finds 0.36.</figcaption></figure>
+<p>The cost is about <em>k</em> times that of greedy decoding <span class="src">[S666]</span>. Beam search can still miss the best sequence, because it drops branches early.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Length-normalised score <span class="src">[S666]</span></b><p><strong>score = (1 / T^β) · Σₜ log p(yₜ | y₁, …, yₜ₋₁, x)</strong></p>
+<ul>
+<li><em>T</em>: number of tokens in the candidate</li>
+<li>β: strength of the correction, often about 0.75; β = 0 switches it off, β = 1 gives the average for each token</li>
+</ul></div>
+<p>The correction is needed because every further token multiplies the probability by a number below 1. Without it, short outputs have an unfair advantage. A larger beam finds more of them, so a larger beam is not always better. In one study of neural translation, quality fell again beyond a certain beam size, mainly because the outputs became shorter. The best size lay between about 4 and 30, depending on the languages <span class="src">[S667]</span>.</p>
+<p><strong>Sampling</strong> draws the next token at random from the probabilities. Three settings control it <span class="src">[S669]</span>:</p>
+<ul>
+<li><strong>Temperature</strong> τ: divide the scores before the softmax by τ. Below 1 the distribution becomes sharper, above 1 flatter.</li>
+<li><strong>Top-k</strong>: keep only the <em>k</em> most probable tokens, then draw.</li>
+<li><strong>Top-p</strong> (nucleus sampling): keep the smallest set of tokens whose probabilities add up to at least <em>p</em>, then draw. The size of the set adapts to how sure the model is.</li>
+</ul>
+<p>Which one fits? For open text such as stories, choosing the most likely text gives bland and strangely repetitive results, and nucleus sampling was proposed against this <span class="src">[S669]</span>. For translation or speech, there are few right answers, so greedy or beam search is the usual start.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: one attention step by hand</b><p>Encoder states: <strong>h</strong>₁ = (1, 0), <strong>h</strong>₂ = (0, 1), <strong>h</strong>₃ = (1, 1). Decoder state: <strong>s</strong> = (2, 0). Use the dot score.</p>
+<ul>
+<li>Scores: 2×1 + 0×0 = <strong>2</strong>, 2×0 + 0×1 = <strong>0</strong>, 2×1 + 0×1 = <strong>2</strong></li>
+<li>exp: 7.39, 1, 7.39, with the sum 15.78</li>
+<li>Weights: <strong>0.468, 0.063, 0.468</strong></li>
+<li>Context: 0.468 × (1, 0) + 0.063 × (0, 1) + 0.468 × (1, 1) = <strong>(0.94, 0.53)</strong></li>
+</ul></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. In between: greedy against beam</b><p>The made-up model has the tokens A, B and END. At the start: A 0.5, B 0.4, END 0.1. After A: A 0.15, B 0.45, END 0.40. After B: A 0.05, B 0.05, END 0.90.</p>
+<ul>
+<li>Greedy: A (0.5), B (0.45), END (0.90). Product: <strong>0.2025</strong>.</li>
+<li>Beam with k = 2 keeps A and B. Then B, END gives 0.4 × 0.90 = <strong>0.36</strong>.</li>
+</ul>
+<p>The beam wins because B leads to a sure ending. Greedy decoding could not know this at step 1.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: the length correction</b><p>Candidate S has 2 tokens and a log-probability of −2.0. Candidate L has 4 tokens and −2.7. Without correction S wins, because −2.0 is larger. With β = 1, S has −1.00 and L has −0.675, so L wins. With β = 0.75, S has −2.0 / 1.68 = −1.19 and L has −2.7 / 2.83 = −0.95, so L wins again.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: reversing a list</b><p>The input is 7, 2, 5 and the output must be 5, 2, 7. It is a toy task, but it asks for the skill that translation needs: remember everything, and find the right place for each output. You will train it below, with and without attention.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: machine translation</b><p>On English to French, the model with attention reached 26.75 <strong>BLEU</strong> points on all test sentences. The same design without attention reached 17.82. BLEU counts how many short word sequences a translation shares with human ones, and more is better. An older system, which put sentences together from stored short phrases, still had 33.30 on this test <span class="src">[S664]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: voice search</b><p>"Listen, Attend and Spell" turns speech into letters. The encoder reads the sound, and the decoder with attention writes the text letter by letter. On a part of Google's voice search, <strong>14.1%</strong> of the words were wrong, and 10.3% after rescoring 32 beam results with a language model. The established system of that time had 8.0% <span class="src">[S670]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: a summary must not invent</b><p>In a large study, people read summaries of texts written by several neural networks. They found a substantial amount of invented content in the summaries of <strong>every</strong> model <span class="src">[S676]</span>. Now imagine a hospital that shortens long discharge letters in this way. The decoder writes a fluent sentence whether or not the letter supports it. A map of attention weights can point a doctor to a place to check. It does not prove that the sentence is right.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: is attention an explanation?</b><p>A study from 2019 tested whether attention weights show what mattered for a prediction. They often did not agree with importance measured by gradients. Very different weights could give the same prediction. The authors conclude that standard attention should not be treated as an explanation <span class="src">[S668]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>The code ran with PyTorch 2.16 on a normal processor. The task is <strong>made up</strong>: read digits, write them in reverse order, then write EOS.</p></div><div class="page" hidden><h3>Attention in four lines</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import torch
+from torch import nn
+torch.set_num_threads(1)
+
+states = torch.tensor([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])   # three encoder states
+s = torch.tensor([2.0, 0.0])                                  # one decoder state
+scores = states @ s
+alpha = scores.softmax(dim=0)
+context = alpha @ states
+print(&quot;scores: &quot;, scores)
+print(&quot;weights:&quot;, alpha.round(decimals=3), &quot; sum&quot;, alpha.sum().item())
+print(&quot;context:&quot;, context.round(decimals=2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>scores:  tensor([2., 0., 2.])
+weights: tensor([0.4680, 0.0630, 0.4680])  sum 1.0
+context: tensor([0.9400, 0.5300])</pre>
+<p>This is Example 1. <code>states @ s</code> computes three dot products at once.</p>
+<p><strong>Padding.</strong> Suppose the third state is only padding:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>real = torch.tensor([True, True, False])
+masked = scores.masked_fill(~real, float(&quot;-inf&quot;))
+print(&quot;masked first: &quot;, masked.softmax(dim=0).round(decimals=3))
+print(&quot;zeroed after: &quot;, (scores.softmax(dim=0) * real).round(decimals=3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>masked first:  tensor([0.8810, 0.1190, 0.0000])
+zeroed after:  tensor([0.4680, 0.0630, 0.0000])</pre>
+<p>Setting weights to zero <strong>after</strong> the softmax leaves a sum of about 0.53 instead of 1. The mask must come first.</p></div><div class="page" hidden><h3>Data for the task</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>BOS, EOS, VOCAB = 10, 11, 12
+
+def make_batch(n, length, g):
+    x = torch.randint(0, 10, (n, length), generator=g)
+    y = torch.cat([x.flip(1), torch.full((n, 1), EOS)], dim=1)
+    y_in = torch.cat([torch.full((n, 1), BOS), y[:, :-1]], dim=1)
+    return x, y_in, y
+
+x, y_in, y = make_batch(1, 4, torch.Generator().manual_seed(3))
+print(&quot;input:        &quot;, x[0].tolist())
+print(&quot;decoder input:&quot;, y_in[0].tolist())
+print(&quot;target:       &quot;, y[0].tolist())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>input:         [6, 8, 7, 7]
+decoder input: [10, 7, 7, 8, 6]
+target:        [7, 7, 8, 6, 11]</pre>
+<p><code>y_in</code> is the target moved one step to the right. At each step the decoder sees the correct <strong>previous</strong> token and must predict the next. This is teacher forcing.</p></div><div class="page" hidden><h3>The model</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>class Seq2Seq(nn.Module):
+    def __init__(self, hidden=48, attention=True, emb=16):
+        super().__init__()
+        self.attention = attention
+        self.src = nn.Embedding(VOCAB, emb)
+        self.tgt = nn.Embedding(VOCAB, emb)
+        self.encoder = nn.GRU(emb, hidden, batch_first=True, bidirectional=True)
+        self.bridge = nn.Linear(2 * hidden, hidden)
+        self.decoder = nn.GRU(emb, hidden, batch_first=True)
+        if attention:
+            self.score = nn.Linear(2 * hidden, hidden, bias=False)
+            self.combine = nn.Linear(3 * hidden, hidden)
+        self.out = nn.Linear(hidden, VOCAB)
+
+    def encode(self, x):
+        states, last = self.encoder(self.src(x))                 # (B, n, 2H), (2, B, H)
+        start = torch.tanh(self.bridge(torch.cat([last[0], last[1]], dim=1)))
+        return states, start.unsqueeze(0)                        # (1, B, H)
+
+    def decode(self, tokens, s, states):
+        h, s = self.decoder(self.tgt(tokens), s)                 # (B, T, H)
+        alpha = None
+        if self.attention:
+            scores = h @ self.score(states).transpose(1, 2)      # (B, T, n)
+            alpha = scores.softmax(dim=-1)
+            context = alpha @ states                             # (B, T, 2H)
+            h = torch.tanh(self.combine(torch.cat([context, h], dim=-1)))
+        return self.out(h), s, alpha
+
+    def forward(self, x, y_in):
+        states, s = self.encode(x)
+        return self.decode(y_in, s, states)[0]
+
+for att in (False, True):
+    model = Seq2Seq(attention=att)
+    print(&quot;attention&quot;, att, &quot; output&quot;, tuple(model(x, y_in).shape),
+          &quot; parameters&quot;, sum(p.numel() for p in model.parameters()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>attention False  output (1, 5, 12)  parameters 34140
+attention True  output (1, 5, 12)  parameters 45708</pre>
+<ul>
+<li>A bidirectional encoder is allowed, because the whole input is known. Each state then has 2 × hidden values: one half from each direction <span class="src">[S627]</span>.</li>
+<li><code>bridge</code> turns the two last states into one start state for the decoder. Without attention, this is <strong>all</strong> the decoder gets.</li>
+<li><code>score</code> is the matrix <strong>W</strong> of the general score. <code>@</code> with <code>transpose(1, 2)</code> gives one score for each pair of output step and input step.</li>
+<li><code>dim=-1</code> is the input axis. The weights of each output step add up to 1.</li>
+</ul>
+<p><strong>The settings of <code>Seq2Seq</code></strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hidden</code></td>
+<td>Size of the states, and of the start vector</td>
+<td>48</td>
+<td>A wider bottleneck, more parameters</td>
+</tr>
+<tr>
+<td><code>attention</code></td>
+<td>Look back at all encoder states</td>
+<td>True</td>
+<td>False leaves only the start vector</td>
+</tr>
+<tr>
+<td><code>emb</code></td>
+<td>Size of the token embeddings</td>
+<td>16</td>
+<td>More room for each token; ten digits need little</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Training and greedy decoding</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def train(attention, hidden=48, steps=500, lr=0.01):
+    torch.manual_seed(0)
+    g = torch.Generator().manual_seed(0)
+    model = Seq2Seq(hidden, attention)
+    opt = torch.optim.Adam(model.parameters(), lr=lr)
+    plan = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps)
+    for _ in range(steps):
+        length = int(torch.randint(3, 13, (1,), generator=g))
+        x, y_in, y = make_batch(64, length, g)
+        loss = nn.functional.cross_entropy(model(x, y_in).reshape(-1, VOCAB), y.reshape(-1))
+        opt.zero_grad()
+        loss.backward()
+        nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        plan.step()
+    return model
+
+@torch.no_grad()
+def greedy(model, x, max_len):
+    states, s = model.encode(x)
+    token = torch.full((len(x), 1), BOS)
+    out = []
+    for _ in range(max_len):
+        logits, s, _ = model.decode(token, s, states)
+        token = logits[:, -1].argmax(dim=-1, keepdim=True)
+        out.append(token)
+    return torch.cat(out, dim=1)
+
+plain, attending = train(False), train(True)</pre></div>
+<ul>
+<li>Every batch has one random length from 3 to 12, so no padding is needed.</li>
+<li><code>OneCycleLR</code> raises the learning rate to <code>lr</code> and then lowers it to almost zero.</li>
+<li>In <code>greedy</code>, the token just written is the next input. The state <code>s</code> is carried along.</li>
+</ul></div><div class="page" hidden><h3>What the bottleneck costs</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def exact(model, length, n=500):
+    x, _, y = make_batch(n, length, torch.Generator().manual_seed(1))
+    p = greedy(model, x, length + 1)
+    return (p == y).all(dim=1).float().mean().item(), (p == y).float().mean().item()
+
+print(&quot;length   plain: all right, tokens    attention: all right, tokens&quot;)
+for length in (4, 8, 12, 16, 20):
+    a, b, c, d = *exact(plain, length), *exact(attending, length)
+    print(f&quot;{length:4d}   {a:14.1%} {b:8.1%} {c:22.1%} {d:8.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>length   plain: all right, tokens    attention: all right, tokens
+   4            99.0%    99.7%                 100.0%   100.0%
+   8            28.4%    74.4%                  99.2%    99.8%
+  12             0.2%    49.1%                  96.8%    99.4%
+  16             0.0%    34.5%                  56.8%    87.8%
+  20             0.0%    27.3%                   7.8%    64.2%</pre>
+<figure class="figure"><img src="/preview/dl/m6/topic-5-length.svg" alt="Line graph of the share of completely correct outputs against input length. Without attention the line falls from 99% at length 4 to 28% at length 8 and to almost 0 at length 12. With attention it is still 97% at length 12, and then falls to 57% at 16 and 8% at 20. A grey area marks the training lengths 3 to 12." loading="lazy"><figcaption>What to notice: inside the grey area only the plain model breaks down. Outside it, both get worse, but attention lasts longer.</figcaption></figure>
+<p>Both models saw the same data. The plain model manages 4 digits and fails at 12, although 12 was part of its training. Attention removes this limit. It is not perfect, however: at length 20, beyond anything it was trained on, it also fails. The model has not learned the rule "reverse". It has learned to do it for familiar lengths.</p>
+<p>Would a wider vector be enough?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for hidden in (24, 48, 96):
+    model = train(False, hidden=hidden)
+    print(f&quot;plain, hidden {hidden:2d}: length 8 all right {exact(model, 8)[0]:.1%}, length 12 {exact(model, 12)[0]:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>plain, hidden 24: length 8 all right 9.4%, length 12 0.0%
+plain, hidden 48: length 8 all right 28.4%, length 12 0.2%
+plain, hidden 96: length 8 all right 47.4%, length 12 2.2%</pre>
+<p>A wider vector helps at length 8, but does not solve length 12 within this training. This experiment cannot say what much longer training would bring.</p></div><div class="page" hidden><h3>Looking at the weights</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x = torch.tensor([[3, 1, 4, 5, 9, 2]])
+with torch.no_grad():
+    states, s = attending.encode(x)
+    y = greedy(attending, x, 7)
+    y_in = torch.cat([torch.tensor([[BOS]]), y[:, :-1]], dim=1)
+    alpha = attending.decode(y_in, s, states)[2][0]
+print(&quot;output:&quot;, y[0].tolist())
+print(alpha.round(decimals=2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>output: [2, 9, 5, 4, 1, 3, 11]
+tensor([[0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 1.0000],
+        [0.0000, 0.0000, 0.0000, 0.0000, 0.9900, 0.0100],
+        [0.0000, 0.0000, 0.0000, 0.9900, 0.0000, 0.0000],
+        [0.0000, 0.0000, 0.9700, 0.0300, 0.0000, 0.0000],
+        [0.0000, 1.0000, 0.0000, 0.0000, 0.0000, 0.0000],
+        [1.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000],
+        [1.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000]])</pre>
+<figure class="figure"><img src="/preview/dl/m6/topic-5-weights.svg" alt="Heat map of attention weights for the input 3 1 4 5 9 2. The rows are the outputs 2, 9, 5, 4, 1, 3 and EOS, the columns are the inputs. The darkest squares run from the top right to the bottom left, so each output mostly looks at the input it must copy." loading="lazy"><figcaption>What to notice: the first output looks at the last input, the second at the one before it. Nobody told the model this order. For EOS there is nothing to copy, so its row has no clear meaning.</figcaption></figure></div><div class="page" hidden><h3>Teacher forcing hides mistakes</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x, y_in, y = make_batch(500, 8, torch.Generator().manual_seed(1))
+for name, model in ((&quot;plain&quot;, plain), (&quot;attention&quot;, attending)):
+    with torch.no_grad():
+        forced = (model(x, y_in).argmax(-1) == y).float().mean().item()
+    free = (greedy(model, x, 9) == y).float().mean().item()
+    print(f&quot;{name:9s}  with correct inputs {forced:.1%}   reading its own output {free:.1%}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>plain      with correct inputs 88.2%   reading its own output 74.4%
+attention  with correct inputs 99.9%   reading its own output 99.8%</pre>
+<p>The plain model looks much better under teacher forcing than it is in use. Always report the second number.</p></div><div class="page" hidden><h3>Beam search</h3>
+<p>First on the made-up model of Example 2. <code>step(seq)</code> returns the log-probabilities of the next token.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import math
+TABLE = {&quot;start&quot;: {&quot;A&quot;: .5, &quot;B&quot;: .4, &quot;END&quot;: .1},
+         &quot;A&quot;: {&quot;A&quot;: .15, &quot;B&quot;: .45, &quot;END&quot;: .40},
+         &quot;B&quot;: {&quot;A&quot;: .05, &quot;B&quot;: .05, &quot;END&quot;: .90}}
+
+def step(seq):
+    return {t: math.log(p) for t, p in TABLE[seq[-1] if seq else &quot;start&quot;].items()}
+
+def beam_search(step, k, max_len, beta=0.0, end=&quot;END&quot;):
+    beams, done = [([], 0.0)], []
+    for _ in range(max_len):
+        grown = [(seq + [t], lp + q) for seq, lp in beams for t, q in step(seq).items()]
+        grown.sort(key=lambda b: -b[1])
+        beams = []
+        for seq, lp in grown[:k]:
+            (done if seq[-1] == end else beams).append((seq, lp))
+        if not beams:
+            break
+    return max(done or beams, key=lambda b: b[1] / len(b[0]) ** beta)
+
+for k in (1, 2, 3):
+    seq, lp = beam_search(step, k, max_len=6)
+    print(&quot;k =&quot;, k, seq, f&quot;probability {math.exp(lp):.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>k = 1 [&#x27;A&#x27;, &#x27;B&#x27;, &#x27;END&#x27;] probability 0.2025
+k = 2 [&#x27;B&#x27;, &#x27;END&#x27;] probability 0.3600
+k = 3 [&#x27;B&#x27;, &#x27;END&#x27;] probability 0.3600</pre>
+<ul>
+<li><code>lp + q</code> adds logarithms instead of multiplying probabilities, which avoids numbers that are too small to store.</li>
+<li>A sequence that ends with END moves to <code>done</code> and is no longer extended.</li>
+</ul>
+<p><strong>The settings of <code>beam_search</code></strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>k</code></td>
+<td>Beam size</td>
+<td>must be given</td>
+<td>1 is greedy; more costs k times as much</td>
+</tr>
+<tr>
+<td><code>max_len</code></td>
+<td>Longest output</td>
+<td>must be given</td>
+<td>Stops a model that never writes END</td>
+</tr>
+<tr>
+<td><code>beta</code></td>
+<td>Length correction</td>
+<td>0 (off)</td>
+<td>Larger values favour longer outputs</td>
+</tr>
+</tbody>
+</table></div>
+<p>Now with the trained networks. The function <code>step</code> must run the decoder.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>@torch.no_grad()
+def beam_digits(model, x, k):
+    states, start = model.encode(x[None])
+    def step(seq):
+        tokens = torch.tensor([[BOS] + seq])
+        logp = model.decode(tokens, start, states)[0][0, -1].log_softmax(-1)
+        return dict(enumerate(logp.tolist()))
+    return beam_search(step, k, max_len=len(x) + 1, end=EOS)[0]
+
+x, _, y = make_batch(150, 8, torch.Generator().manual_seed(1))
+for name, model in ((&quot;plain&quot;, plain), (&quot;attention&quot;, attending)):
+    for k in (1, 2, 5):
+        right = sum(beam_digits(model, a, k) == b.tolist() for a, b in zip(x, y))
+        print(f&quot;{name:9s} beam {k}: {right / len(x):.1%} all right&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>plain     beam 1: 32.0% all right
+plain     beam 2: 36.7% all right
+plain     beam 5: 36.0% all right
+attention beam 1: 99.3% all right
+attention beam 2: 99.3% all right
+attention beam 5: 99.3% all right</pre>
+<p>A beam rescues a few sequences of the plain model. It cannot bring back information that never passed the bottleneck. A better model helped far more than a better search. This version runs the decoder again from the start at each step, which is simple but slow. Real programs keep the decoder state for each beam.</p></div><div class="page" hidden><h3>Sampling with temperature, top-k and top-p</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def next_probs(logits, temperature=1.0, top_k=None, top_p=None):
+    p = (logits / temperature).softmax(-1)
+    order = p.argsort(descending=True)
+    keep = torch.ones_like(p, dtype=torch.bool)
+    if top_k is not None:
+        keep[order[top_k:]] = False
+    if top_p is not None:
+        before = p[order].cumsum(-1) - p[order]
+        keep[order[before &gt;= top_p]] = False
+    p = p * keep
+    return p / p.sum()
+
+logits = torch.tensor([3.0, 2.0, 1.0, 0.0, -1.0])
+for kw in ({}, {&quot;temperature&quot;: 0.5}, {&quot;temperature&quot;: 2.0}, {&quot;top_k&quot;: 2}, {&quot;top_p&quot;: 0.9}):
+    print(f&quot;{str(kw):20s}&quot;, [f&quot;{v:.2f}&quot; for v in next_probs(logits, **kw).tolist()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>{}                   [&#x27;0.64&#x27;, &#x27;0.23&#x27;, &#x27;0.09&#x27;, &#x27;0.03&#x27;, &#x27;0.01&#x27;]
+{&#x27;temperature&#x27;: 0.5} [&#x27;0.86&#x27;, &#x27;0.12&#x27;, &#x27;0.02&#x27;, &#x27;0.00&#x27;, &#x27;0.00&#x27;]
+{&#x27;temperature&#x27;: 2.0} [&#x27;0.43&#x27;, &#x27;0.26&#x27;, &#x27;0.16&#x27;, &#x27;0.10&#x27;, &#x27;0.06&#x27;]
+{&#x27;top_k&#x27;: 2}         [&#x27;0.73&#x27;, &#x27;0.27&#x27;, &#x27;0.00&#x27;, &#x27;0.00&#x27;, &#x27;0.00&#x27;]
+{&#x27;top_p&#x27;: 0.9}       [&#x27;0.67&#x27;, &#x27;0.24&#x27;, &#x27;0.09&#x27;, &#x27;0.00&#x27;, &#x27;0.00&#x27;]</pre>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>temperature</code></td>
+<td>Divides the scores</td>
+<td>1.0</td>
+<td>Near 0 it becomes greedy; high values come close to equal chances</td>
+</tr>
+<tr>
+<td><code>top_k</code></td>
+<td>Number of tokens kept</td>
+<td>None: all</td>
+<td>A fixed number, however sure the model is</td>
+</tr>
+<tr>
+<td><code>top_p</code></td>
+<td>Probability that must be covered</td>
+<td>None: all</td>
+<td>Few tokens when the model is sure, many when it is not</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>before</code> is the probability of all tokens ranked higher. A token stays if they have not yet reached <em>p</em>. So the token that crosses the line is still kept, and at least one token always remains.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>states = torch.randn(2, 5, 96)     # (batch, input steps, 2 * hidden)
+h = torch.randn(2, 3, 48)          # (batch, output steps, hidden)
+h @ states.transpose(1, 2)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Expected size for first two dimensions of batch2 tensor to be: [2, 48] but got: [2, 96].</pre>
+<p>The dot score needs equal sizes. A bidirectional encoder has states twice as wide. Bring them to the same size with a linear layer, as <code>score</code> does:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>scores = h @ nn.Linear(96, 48, bias=False)(states).transpose(1, 2)
+print(scores.shape)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>torch.Size([2, 3, 5])</pre>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>rnn = nn.GRU(16, 48, batch_first=True)
+rnn(torch.randn(2, 3, 16), torch.randn(2, 48))  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: For batched 3-D input, hx should also be 3-D but got 2-D tensor</pre>
+<p>With a batch, the start state needs three axes: (layers, batch, hidden). <code>unsqueeze(0)</code> adds the first one. It is not (batch, layers, hidden), even with <code>batch_first=True</code> <span class="src">[S627]</span>.</p>
+<p>The third error gives no message: a softmax over the wrong axis.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>wrong, right = scores.softmax(dim=1), scores.softmax(dim=-1)
+print(&quot;wrong, sum over the inputs:&quot;, wrong[0].sum(-1).detach().numpy().round(2))
+print(&quot;right, sum over the inputs:&quot;, right[0].sum(-1).detach().numpy().round(2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>wrong, sum over the inputs: [2.74 0.12 2.14]
+right, sum over the inputs: [1. 1. 1.]</pre></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Compute the additive score for three states with the weights given.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>W, U, v = torch.eye(2), torch.eye(2), torch.ones(2)
+H = torch.tensor([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+s = torch.tensor([1.0, -1.0])
+e = torch.tanh(s @ W + H @ U) @ v
+print(e.round(decimals=3), e.softmax(0).round(decimals=3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([0.2020, 0.7620, 0.9640]) tensor([0.2040, 0.3580, 0.4380])</pre>
+<p><strong>Practice 2.</strong> What happens to the weights if all scores are multiplied by 10?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>e = torch.tensor([1.0, 1.2, 0.8])
+print(e.softmax(0).round(decimals=2), (10 * e).softmax(0).round(decimals=2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([0.3300, 0.4000, 0.2700]) tensor([0.1200, 0.8700, 0.0200])</pre>
+<p>Large scores give a hard choice. Then most weights are near 0, and their gradients are too.</p>
+<p><strong>Practice 3.</strong> Check Example 3 in code.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for beta in (0, 0.75, 1):
+    print(beta, [round(lp / n ** beta, 3) for lp, n in ((-2.0, 2), (-2.7, 4))])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0 [-2.0, -2.7]
+0.75 [-1.189, -0.955]
+1 [-1.0, -0.675]</pre>
+<p><strong>Practice 4.</strong> Draw 1,000 samples from the made-up model, and compare the most frequent sequence with the beam result.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from collections import Counter
+import random
+random.seed(0)
+
+def draw():
+    seq = []
+    while (not seq or seq[-1] != &quot;END&quot;) and len(seq) &lt; 10:
+        row = TABLE[seq[-1] if seq else &quot;start&quot;]
+        seq.append(random.choices(list(row), list(row.values()))[0])
+    return &quot; &quot;.join(seq)
+
+print(Counter(draw() for _ in range(1000)).most_common(3))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[(&#x27;B END&#x27;, 345), (&#x27;A B END&#x27;, 196), (&#x27;A END&#x27;, 196)]</pre>
+<p>The shares are close to the true probabilities 0.36, 0.2025 and 0.20.</p>
+<p><strong>Practice 5.</strong> Add the same number to all scores. Do the weights change?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>print((e + 100).softmax(0).round(decimals=2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tensor([0.3300, 0.4000, 0.2700])</pre>
+<p>No. Softmax depends only on the differences between the scores.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Judging with teacher forcing</b><p>The accuracy with correct inputs is too good. Decode freely, exactly as in use, before you report a number.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Masking after the softmax</b><p>Then the weights no longer add up to 1, and padding has already taken its share. Set the scores to −∞ first.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Shifting the target the wrong way</b><p>The decoder input is BOS plus the target without its last token. If the target itself is the input, the model copies the answer, and the loss falls to almost zero.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Reading attention as a reason</b><p>The weights show where the context vector came from. They do not prove why the model decided as it did.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Believing that a larger beam is always better</b><p>A larger beam costs more, and without a length correction it may prefer outputs that are too short. Choose <em>k</em> on validation data.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Encoder and decoder</b><p>The encoder reads the input into states. The decoder writes the output token by token, from BOS until EOS.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The bottleneck</b><p>Without attention, everything must pass through one vector of fixed size. Long inputs suffer first.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Attention in three steps</b><p>Score every encoder state, apply softmax over the input positions, take the weighted sum. The result is a new context vector for each output step.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Training is not use</b><p>Training feeds the correct previous token. In use, the decoder reads its own output, and mistakes can follow mistakes.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Decoding</b><p>Greedy is fast. Beam search keeps <em>k</em> candidates. Sampling with temperature, top-k or top-p brings variety. None of them repairs a weak model.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>What is the bottleneck of the plain encoder-decoder model?</em> (2 marks)</li>
+</ol></summary><p> The whole input is passed on as one vector of fixed size. A long input has more to remember than a short one, but gets no more room, so information is lost.</p>
+<ol start="2">
+<li><em>The scores for three encoder states are 0, 0 and ln 2. Give the attention weights.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> exp gives 1, 1 and 2, with the sum 4. The weights are 0.25, 0.25 and 0.5.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>What is teacher forcing, and what is its danger?</em> (3 marks)</li>
+</ol></summary><p> During training the decoder receives the correct previous token instead of its own prediction. In use it must read its own output. It then meets wrong tokens that it never saw as inputs in training, so mistakes can lead to more mistakes, and the training accuracy is too optimistic.</p>
+<ol start="4">
+<li><em>Next-token probabilities are 0.6, 0.25, 0.1 and 0.05. Which tokens remain with top-p = 0.8, and with which new probabilities?</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The first token covers 0.6, which is not enough. The first two cover 0.85, so both remain. Dividing by 0.85 gives about 0.71 and 0.29.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>Encoder states are h₁ = (2, 0), h₂ = (0, 2) and h₃ = (1, 1), and the decoder state is s = (0, 1). Compute the dot scores, the weights and the context vector. Then repeat it with h₃ as padding.</em> (10 marks)</li>
+</ol></summary><p> Scores: 0, 2 and 1. exp: 1, 7.389 and 2.718, with the sum 11.107. Weights: 0.090, 0.665 and 0.245. Context: first value 0.090 × 2 + 0.665 × 0 + 0.245 × 1 = 0.425. Second value 0.090 × 0 + 0.665 × 2 + 0.245 × 1 = 1.575. So c ≈ (0.42, 1.58), with small rounding differences. With h₃ as padding, its score becomes −∞. The sum of exp is 8.389, and the weights are 0.119, 0.881 and 0. The context is (0.24, 1.76). It is not correct to keep the old weights and only delete the third, because 0.090 + 0.665 is not 1.</p>
+<ol start="6">
+<li><em>Compare greedy decoding, beam search and nucleus sampling. Explain how each works, what it costs, and give one suitable task for each.</em> (10 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> Greedy decoding takes the most probable token at each step. It needs one model step for each output token, always gives the same result, and cannot correct an early choice. It suits quick answers with a clear solution, such as reading digits. Beam search keeps the k best partial sequences and costs about k times as much. It often finds a sequence with a higher probability, but not always the best one. It needs a length correction, because each extra token lowers the probability. It suits translation or speech recognition. Nucleus sampling keeps the smallest set of tokens whose probability reaches p, rescales them and draws one at random. It costs about as much as greedy decoding, and results differ from run to run. It suits open tasks such as stories, where the most probable text is dull and repetitive. It is a poor choice where every run must give the same answer. In all cases the weights of the model stay the same, so the method and its settings must be reported with the results.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which part of the model writes the output?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The decoder&quot;, &quot;The softmax alone&quot;, &quot;The encoder&quot;, &quot;The embedding&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The decoder produces one token after another.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;It gives probabilities, but no sequence by itself.&quot;, &quot;It reads the input.&quot;, &quot;It only turns tokens into vectors.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What is the first input of the decoder?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The special token EOS&quot;, &quot;A random output word&quot;, &quot;The first input word&quot;, &quot;The special token BOS&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;BOS tells the decoder to begin, before any output exists.&quot;, &quot;w&quot;: [&quot;This marks the end.&quot;, &quot;The start must always be the same.&quot;, &quot;This goes to the encoder.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which problem does attention address?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Labels that were given wrongly by hand&quot;, &quot;Words that are not in the vocabulary&quot;, &quot;Long inputs squeezed into one vector&quot;, &quot;Too few examples in the training set&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;With attention, the decoder can use all encoder states.&quot;, &quot;w&quot;: [&quot;Attention cannot repair labels.&quot;, &quot;This is a matter of tokens.&quot;, &quot;&quot;, &quot;Attention does not create data.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which function turns scores into attention weights?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;ReLU&quot;, &quot;Softmax&quot;, &quot;Tanh&quot;, &quot;Argmax&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Softmax gives positive numbers with the sum 1.&quot;, &quot;w&quot;: [&quot;Its results do not add up to 1.&quot;, &quot;&quot;, &quot;Its results can be negative.&quot;, &quot;It gives a position, not weights.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What does beam search keep at every step?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The k largest attention weights&quot;, &quot;The k best partial sequences&quot;, &quot;The k longest input sentences&quot;, &quot;The k newest training examples&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;All other partial sequences are dropped.&quot;, &quot;w&quot;: [&quot;Attention is a separate part.&quot;, &quot;&quot;, &quot;It works on outputs, not on inputs.&quot;, &quot;No training takes place while decoding.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Weights are 0.7, 0.2, 0.1 for the states (1, 0), (0, 1), (1, 1). What is the context vector?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;(1.0, 1.0)&quot;, &quot;(0.7, 0.2)&quot;, &quot;(0.8, 0.3)&quot;, &quot;(0.67, 0.67)&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;First value 0.7 + 0.1 = 0.8, second value 0.2 + 0.1 = 0.3.&quot;, &quot;w&quot;: [&quot;The context lies between the states, weighted by attention.&quot;, &quot;The third state is missing.&quot;, &quot;&quot;, &quot;This is the plain mean, without weights.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The scores are 0 and ln 3. What are the two weights?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;0.00 and 1.00&quot;, &quot;0.33 and 0.67&quot;, &quot;0.50 and 0.50&quot;, &quot;0.25 and 0.75&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;exp gives 1 and 3, with the sum 4.&quot;, &quot;w&quot;: [&quot;exp(0) is 1, not 0.&quot;, &quot;This would belong to the scores 0 and ln 2.&quot;, &quot;This needs equal scores.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A vocabulary has 100 tokens. How many sequences of exactly 3 tokens would exhaustive search compare?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;1,000,000&quot;, &quot;300&quot;, &quot;10,000&quot;, &quot;103&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;100\u00b3 = 1,000,000. This is why exhaustive search is not used.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is 100 \u00d7 3. Choices multiply at each step.&quot;, &quot;This is the count for 2 tokens.&quot;, &quot;This adds the numbers.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which number should be reported for a trained encoder-decoder model?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The accuracy when it reads its own output&quot;, &quot;The accuracy when it is given correct tokens&quot;, &quot;The training loss after the final epoch&quot;, &quot;The highest attention weight in the test&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Free decoding is what happens in use.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is too optimistic.&quot;, &quot;This says little about new data.&quot;, &quot;This is no measure of quality.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;For which task is sampling with top-p the most natural choice?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Copying a list of codes in reverse order&quot;, &quot;Turning a spoken order into exact text&quot;, &quot;Reading the number on a water meter&quot;, &quot;Suggesting several openings for a story&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Open tasks profit from variety, and maximising probability gives dull text there.&quot;, &quot;w&quot;: [&quot;There is one right answer.&quot;, &quot;The words are fixed by the sound.&quot;, &quot;There is one right answer, so chance does harm.&quot;, &quot;&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Why is \&quot;A END\&quot;, with 0.200, dropped at step 2?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It has fewer tokens than the beam size allows&quot;, &quot;Its first token A has been dropped at step 1&quot;, &quot;Two other sequences have higher probabilities&quot;, &quot;Sequences that end early are always dropped&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;With k = 2, only \&quot;B END\&quot; (0.360) and \&quot;A B\&quot; (0.225) stay.&quot;, &quot;w&quot;: [&quot;The beam size limits the number of sequences, not the length.&quot;, &quot;A was kept with 0.50.&quot;, &quot;&quot;, &quot;\&quot;B END\&quot; also ends at step 2 and wins.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A beam of 10 gives shorter and worse translations than a beam of 3. What should be tried first?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A much larger beam, such as 100&quot;, &quot;A length-normalised score&quot;, &quot;A softmax without any temperature&quot;, &quot;A longer training with teacher forcing&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Wide beams find short, highly probable outputs. Dividing by a power of the length corrects this.&quot;, &quot;w&quot;: [&quot;This finds even more short candidates.&quot;, &quot;&quot;, &quot;The setting 1 is already neutral.&quot;, &quot;This may help the model but does not address the length effect.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;The encoder states have size 96 and the decoder state 48. Which score works without any change of size?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;s\u1d40 h without any matrix between them&quot;, &quot;s\u1d40 W h with W of shape 96 \u00d7 48&quot;, &quot;s\u1d40 W h with W of shape 48 \u00d7 96&quot;, &quot;h\u1d40 h for each of the encoder states&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;s has 48 values and h has 96, so W must have 48 rows and 96 columns.&quot;, &quot;w&quot;: [&quot;The two sizes must be equal for this.&quot;, &quot;This matrix is the wrong way round.&quot;, &quot;&quot;, &quot;This leaves out the decoder state.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;With attention, a model trained on lengths 3 to 12 fails at 20. What does this show?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Attention needs a beam search to work on long inputs&quot;, &quot;Attention has the same bottleneck as the plain model&quot;, &quot;Attention can only work with an even number of steps&quot;, &quot;Attention removes the bottleneck, not every limit&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The model learned what it needed for familiar lengths, and not the general rule.&quot;, &quot;w&quot;: [&quot;The failure lies in the model, not in the search.&quot;, &quot;At length 12 it is far better than the plain model.&quot;, &quot;Nothing in the formula asks for this.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Two models have equal errors. Model A shows neat attention maps, model B does not. What is the best conclusion?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The maps alone do not make A more trustworthy&quot;, &quot;B must have been trained on wrong data&quot;, &quot;A must be right for better reasons than B is&quot;, &quot;A will keep its accuracy on any new data&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Attention weights often disagree with other measures of importance.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Unclear maps do not show this.&quot;, &quot;Neat maps are no proof of reasons.&quot;, &quot;Only a test on new data can show this.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S627</b> PyTorch 2.16, documentation text of torch.nn.GRU (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.GRU.html">Open the source</a></li><li><b>S662</b> Cho and others, Learning Phrase Representations using RNN Encoder-Decoder for Statistical Machine Translation, arXiv and EMNLP, 2014. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1406.1078">Open the source</a></li><li><b>S663</b> Sutskever, Vinyals and Le, Sequence to Sequence Learning with Neural Networks, arXiv, 2014. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1409.3215">Open the source</a></li><li><b>S664</b> Bahdanau, Cho and Bengio, Neural Machine Translation by Jointly Learning to Align and Translate, ICLR 2015 (arXiv 2014). <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1409.0473">Open the source</a></li><li><b>S665</b> Luong, Pham and Manning, Effective Approaches to Attention-based Neural Machine Translation, arXiv, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/html/1508.04025">Open the source</a></li><li><b>S666</b> <em>Dive into Deep Learning</em>, section 8.6, Decoding and Generation. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_recurrent-modern/beam-search.html">Open the source</a></li><li><b>S667</b> Koehn and Knowles, Six Challenges for Neural Machine Translation, arXiv, 2017. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1706.03872">Open the source</a></li><li><b>S668</b> Jain and Wallace, Attention is not Explanation, arXiv and NAACL, 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1902.10186">Open the source</a></li><li><b>S669</b> Holtzman, Buys, Du, Forbes and Choi, The Curious Case of Neural Text Degeneration, arXiv, 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/1904.09751">Open the source</a></li><li><b>S670</b> Chan, Jaitly, Le and Vinyals, Listen, Attend and Spell, arXiv, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1508.01211">Open the source</a></li><li><b>S673</b> Bengio, Vinyals, Jaitly and Shazeer, Scheduled Sampling for Sequence Prediction with Recurrent Neural Networks, arXiv, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1506.03099">Open the source</a></li><li><b>S675</b> <em>Dive into Deep Learning</em>, section 12.2, Sequence-to-Sequence Learning. <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_recurrent-modern/seq2seq.html">Open the source</a></li><li><b>S676</b> Maynez, Narayan, Bohnet and McDonald, On Faithfulness and Factuality in Abstractive Summarization, arXiv, 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2005.00661">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

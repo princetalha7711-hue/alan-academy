@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Transfer learning · Alan Academy</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/dl-m5-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>By the end of this topic you can:</p>
+<ul>
+<li>explain why a network trained on one task can help with another</li>
+<li>split a network into a body and a head, and replace the head</li>
+<li>freeze the body, or fine-tune it with its own learning rate, and say when each is wiser</li>
+<li>recognise a transfer that fails, find the cause, and prove it with a fair baseline</li>
+<li>build and honestly test a classifier for a local problem with few images</li>
+</ul>
+<p><strong>What you need first:</strong> Topics 1 to 3 of this module, AdamW and learning rates (Module 3), and batch normalisation, augmentation and data leakage (Module 4).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>You want a network that tells four kinds of leaf disease apart. You have 40 photos. A network with random starting weights must learn from those 40 photos what an edge is, what a spot is, what a vein is, and which of them matter. That is too much to ask.</p>
+<p>Another network has already seen a million photos of other things. It has never seen your leaves, but it knows edges, spots and textures. <strong>Transfer learning</strong> keeps that knowledge and teaches the network only what is new.</p>
+<p><strong>An everyday comparison.</strong> A person who plays the piano learns the organ faster than a beginner does. Reading music and moving the fingers carry over. The pedals must be learned.</p>
+<p><strong>Where the comparison stops being true.</strong> A pianist notices when an old habit does not fit and changes it. A network does not notice. If your images differ from the old ones in a way that matters, the old filters can give useless numbers, and no error message appears. You will see this happen below.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Transfer learning</b><p><strong>Transfer learning</strong> means using what a model learned on a <strong>source</strong> task and dataset to improve learning on a different <strong>target</strong> task or dataset <span class="src">[S552]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Body and head</b><p>The <strong>body</strong> (also called the backbone) is the part of a network that turns an input into features. The <strong>head</strong> is the last part, which turns the features into the answer for one task.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Freezing</b><p>A parameter is <strong>frozen</strong> when training is not allowed to change it. With the whole body frozen, the network is a fixed <strong>feature extractor</strong>, and training a linear head on it is called <strong>linear probing</strong>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Fine-tuning</b><p><strong>Fine-tuning</strong> starts from the pretrained parameters and continues to train some or all of them on the target data, usually with a small learning rate. The new head starts from random values <span class="src">[S552]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Negative transfer</b><p><strong>Negative transfer</strong> is when the model that starts from the source task does worse on the target task than the same model trained from scratch. It can happen when source and target are not closely related <span class="src">[S578]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Reusing a trained network</h3>
+<p>Look at a trained convolutional network layer by layer. The first filters react to edges and patches of colour, whatever the network was trained for. The last layers react to things that matter only for the source task. Yosinski and colleagues measured this change from <strong>general</strong> to <strong>specific</strong> in 2014 <span class="src">[S551]</span>. They also found that features taken from a distant task can still be better than random ones, and that the benefit shrinks as the two tasks move apart <span class="src">[S551]</span>.</p>
+<p>This gives a recipe with four steps <span class="src">[S552]</span>:</p>
+<ol>
+<li>Take a network trained on a large source dataset.</li>
+<li>Copy everything except its head.</li>
+<li>Add a new head, with one output for each target class and random weights.</li>
+<li>Train on the target data.</li>
+</ol>
+<figure class="figure"><img src="/preview/dl/m5/topic-4-idea.svg" alt="Two networks drawn as rows of boxes. The upper one, trained on six source classes, has four body blocks and a head with 6 outputs. Arrows show the four body blocks being copied into the lower network. Its head is new, with 4 outputs and random weights. A scale under the blocks runs from general features on the left to task-specific features on the right." loading="lazy"><figcaption>What to notice: only the head is thrown away, because its outputs mean "source class 1, 2, 3", which is no use for the new task.</figcaption></figure></div><div class="page" hidden><h3>Freezing and fine-tuning</h3>
+<p>There are two basic choices for the copied body, and a middle way.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>What is trained</th>
+<th>Good when</th>
+<th>Main danger</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Freeze the body</td>
+<td>Only the head</td>
+<td>Very few images, similar images, little computing time</td>
+<td>The features may miss what you need</td>
+</tr>
+<tr>
+<td>Fine-tune everything</td>
+<td>Head and body</td>
+<td>More images, or images that differ from the source</td>
+<td>Overfitting; good features destroyed by a high rate</td>
+</tr>
+<tr>
+<td>Fine-tune the last blocks</td>
+<td>Head and part of the body</td>
+<td>In between</td>
+<td>One more setting to choose</td>
+</tr>
+</tbody>
+</table></div>
+<p>Fine-tuning has a trap at the start. The new head is random, so its first gradients are large and point in directions that say little about the images. Those gradients flow into the body and change good filters for no good reason. Three habits limit the damage:</p>
+<ul>
+<li><strong>Two learning rates.</strong> A small one for the body and a larger one for the head. One textbook example uses a head rate <strong>10 times</strong> the body rate <span class="src">[S552]</span>.</li>
+<li><strong>Head first, then everything.</strong> Train the head with the body frozen, then unfreeze. Kumar and colleagues compared this on 10 datasets whose test images had shifted away from the training images. Plain fine-tuning was about <strong>2%</strong> better than linear probing on familiar images but about <strong>7%</strong> worse on shifted ones. Doing the two in order beat both <span class="src">[S554]</span>.</li>
+<li><strong>Warm-up</strong>, from Module 3, Topic 5.</li>
+</ul>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Fine-tuning with two learning rates</b><p><strong>θ_b ← θ_b − η_b · ∂L/∂θ_b</strong> and <strong>θ_h ← θ_h − η_h · ∂L/∂θ_h</strong>, with η_b smaller than η_h</p>
+<ul>
+<li>θ_b, θ_h: the parameters of the body and of the head</li>
+<li>L: the loss on the target data</li>
+<li>∂L/∂θ: the gradient of the loss with respect to those parameters</li>
+<li>η_b, η_h: the two learning rates; η_b = 0 is the same as freezing</li>
+</ul></div>
+<p>This is the plain gradient descent form. AdamW scales each step, but the two rates play the same part.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Batch normalisation is not frozen by turning gradients off</b><p>A batch norm layer also keeps running averages of its input. They are not parameters. They change in every forward pass in training mode, even with <code>requires_grad</code> set to False. To freeze a body completely, put it in evaluation mode as well <span class="src">[S559]</span>.</p></div></div><div class="page" hidden><h3>When transfer fails</h3>
+<p>Transfer rests on one hope: that features useful for the source are useful for the target. Here are the usual reasons why it is not so.</p>
+<ul>
+<li><strong>The input is prepared differently.</strong> Pretrained networks expect the same size, value range and normalisation as in their own training. This is the most common cause, and the cheapest to repair.</li>
+<li><strong>The images are of another kind.</strong> Everyday photos and X-rays share edges, but little more. Raghu and colleagues found that on two large medical tasks, starting from ImageNet gave surprisingly little gain, and small simple networks did about as well as the large standard ones <span class="src">[S553]</span>.</li>
+<li><strong>The source task threw away what you need.</strong> A network trained to name a car whatever its colour has learned to ignore colour. It is a poor start for sorting cars by colour.</li>
+<li><strong>You have enough data already.</strong> He, Girshick and Dollár trained object detectors on COCO, a large public set of photos with marked objects, from random weights and matched the pretrained ones, given more training steps. Pretraining made the start faster. It did not make the end better <span class="src">[S555]</span>.</li>
+</ul>
+<p>The defence is always the same: train the same network from scratch as a <strong>baseline</strong>, on the same images, with its own well-chosen learning rate. Without it, you cannot know that transfer helped.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>1. Simple: which parameters are trained?</b><p>ResNet-18 has <strong>11,689,512</strong> parameters <span class="src">[S560]</span>. Its head maps 512 features to 1,000 classes: 512 × 1,000 weights + 1,000 biases = 513,000. So the body has 11,689,512 − 513,000 = <strong>11,176,512</strong>. For five leaf classes the new head has 512 × 5 + 5 = <strong>2,565</strong> parameters. With a frozen body you train 2,565 numbers, about <strong>0.02%</strong> of the network.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>2. By hand: one step with a frozen and with a fine-tuned body</b><p>Take the smallest possible network. The body multiplies the input by w, the head multiplies the result by v, and ŷ = v · w · x. The pretrained w is 2 and the new head starts at v = 0.5. The input is x = 1, the target is 3 and the loss is (ŷ − 3)².</p>
+<ul>
+<li>Forward: the feature is 2 × 1 = 2, and ŷ = 0.5 × 2 = 1. The loss is 4.</li>
+<li>∂L/∂ŷ = 2 × (1 − 3) = −4. So ∂L/∂v = −4 × 2 = <strong>−8</strong> and ∂L/∂w = −4 × 0.5 × 1 = <strong>−2</strong>.</li>
+<li>Head, with η_h = 0.1: v = 0.5 + 0.8 = <strong>1.3</strong>.</li>
+<li>Body frozen: w stays 2, and ŷ = 1.3 × 2 = <strong>2.6</strong>.</li>
+<li>Body with η_b = 0.01: w = 2 + 0.02 = <strong>2.02</strong>, and ŷ = 1.3 × 2.02 = <strong>2.626</strong>. The feature moved by 1%.</li>
+<li>Body with η_b = 0.1: w = <strong>2.2</strong>, and ŷ = 2.86. This example fits better, but the feature moved by 10% for every other input too, because of a head that began at a random value.</li>
+</ul></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>3. In between: choosing a plan</b><p>A vet has 60 X-rays of dog hips for two classes. Few images: begin with a frozen body. X-rays are unlike everyday photos: expect the last blocks to be of little use, and try fine-tuning them with a small rate. Then compare both with a small network trained from scratch.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>4. Realistic: the experiment in this lesson</b><p>We train a network on photos of the digits 0 to 5 and transfer it to 6, 7, 8 and 9 with only <strong>10</strong> images of each. The code below measures scratch, frozen and fine-tuned on the same 300 test images, five times each.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medicine: skin cancer</b><p>Esteva and colleagues took a network pretrained on about <strong>1.28 million</strong> ImageNet images and removed its head. They fine-tuned all layers on <strong>129,450</strong> clinical images that covered 2,032 diseases. In tests on images with a biopsy result, it performed about as well as at least 21 skin doctors <span class="src">[S557]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research: poverty from space</b><p>Reliable poverty surveys are rare. Xie and colleagues first trained a network on a task with plenty of labels: predicting from a daytime satellite image how bright the place is at night. The features learned there, such as roads and buildings, were then used to predict poverty, and came close to the quality of data collected in the field <span class="src">[S558]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business: a small factory</b><p>Imagine a factory that makes door handles. Scratched handles are rare, so there are 50 photos of them after a year. A frozen pretrained body with a small head can be trained in minutes on an ordinary computer, and retrained when a new handle is introduced.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech: one body, many heads</b><p>Imagine an app that names the plant, judges its health and checks that the photo is sharp. With a shared frozen body, the expensive part runs once for each photo, and three small heads use the same features.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code uses PyTorch, which does not run in the browser. The output under each box is real. To run it yourself, use your own computer or a free notebook such as Google Colab.</p><p>Pretrained weights must be downloaded, so here we do the whole process ourselves: train a source network, cut off its head, and transfer it. The images are made up from real digits <span class="src">[S9]</span>: each digit is placed at a random position on a noisy 16 × 16 background, with random light. We will call them photos. The code ran with PyTorch 2.16 on a CPU.</p></div><div class="page" hidden><h3>Photos for the source and the target</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import copy
+import torch
+from torch import nn
+from sklearn.datasets import load_digits
+
+digits = load_digits()
+D = torch.tensor(digits.images, dtype=torch.float32) / 16
+Y = torch.tensor(digits.target)
+
+def photo(ids, seed, noise=0.15):
+    g = torch.Generator().manual_seed(seed)
+    out = torch.zeros(len(ids), 16, 16)
+    for n, i in enumerate(ids.tolist()):
+        r, c = torch.randint(0, 9, (2,), generator=g).tolist()
+        light = 0.5 + 0.5 * torch.rand(1, generator=g)
+        out[n, r:r+8, c:c+8] = D[i] * light
+    out = out + noise * torch.randn(out.shape, generator=g)
+    return out.unsqueeze(1)
+
+order = torch.randperm(len(Y), generator=torch.Generator().manual_seed(0))
+source = order[Y[order] &lt;= 5]
+target = order[Y[order] &gt;= 6]
+print(&quot;source digits 0 to 5:&quot;, len(source), &quot; target digits 6 to 9:&quot;, len(target))
+print(&quot;one batch of photos:&quot;, photo(source[:32], seed=0).shape)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>source digits 0 to 5: 1083  target digits 6 to 9: 714
+one batch of photos: torch.Size([32, 1, 16, 16])</pre>
+<p><code>photo</code> takes the numbers of some digits and returns one new photo of each. The same <code>seed</code> gives the same photos. <code>unsqueeze(1)</code> adds the channel axis that a convolution needs.</p></div><div class="page" hidden><h3>A network with a body and a head</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def block(a, b):
+    return nn.Sequential(nn.Conv2d(a, b, 3, padding=1, bias=False), nn.BatchNorm2d(b), nn.ReLU())
+
+class Net(nn.Module):
+    def __init__(self, classes):
+        super().__init__()
+        self.body = nn.Sequential(
+            block(1, 16), block(16, 32), nn.MaxPool2d(2),
+            block(32, 64), nn.MaxPool2d(2), block(64, 64),
+            nn.AdaptiveMaxPool2d(1), nn.Flatten())
+        self.head = nn.Linear(64, classes)
+
+    def forward(self, x):
+        return self.head(self.body(x))
+
+def fit(model, x, y, groups, epochs, batch=16, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    opt = torch.optim.AdamW(groups, weight_decay=0.01)
+    frozen = not any(p.requires_grad for p in model.body.parameters())
+    for _ in range(epochs):
+        model.train()
+        if frozen:
+            model.body.eval()          # keeps batch norm still as well
+        for i in torch.randperm(len(x), generator=g).split(batch):
+            loss = nn.functional.cross_entropy(model(x[i]), y[i])
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+
+@torch.no_grad()
+def accuracy(model, x, y):
+    model.eval()
+    return (model(x).argmax(1) == y).float().mean().item()
+
+size = lambda part: sum(p.numel() for p in part.parameters())
+print(&quot;body:&quot;, size(Net(6).body), &quot; head for 6:&quot;, size(Net(6).head), &quot; head for 4:&quot;, size(Net(4).head))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>body: 60400  head for 6: 390  head for 4: 260</pre>
+<p>The body ends in a vector of 64 features for each photo, whatever the task. Only the head knows how many classes there are.</p></div><div class="page" hidden><h3>Step 1: train on the source task</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>train_s, test_s = source[:900], source[900:]
+xs = torch.cat([photo(train_s, seed=s) for s in range(4)])
+ys = Y[train_s].repeat(4)
+
+torch.manual_seed(0)
+old = Net(6)
+fit(old, xs, ys, [{&quot;params&quot;: old.parameters(), &quot;lr&quot;: 3e-3}], epochs=5, batch=64)
+fit(old, xs, ys, [{&quot;params&quot;: old.parameters(), &quot;lr&quot;: 5e-4}], epochs=1, batch=64)
+print(f&quot;source accuracy on new digits: {accuracy(old, photo(test_s, 99), Y[test_s]):.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>source accuracy on new digits: 0.945</pre>
+<p>Each of the 900 digits is photographed four times, which is augmentation. The last epoch uses a lower rate.</p></div><div class="page" hidden><h3>Steps 2 to 4: copy, replace the head, train</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>pool, test_t = target[:-300], target[-300:]
+xt, yt = photo(test_t, 98), Y[test_t] - 6
+
+def few(k, seed):
+    p = pool[torch.randperm(len(pool), generator=torch.Generator().manual_seed(seed))]
+    ids = torch.cat([p[Y[p] == c][:k] for c in range(6, 10)])
+    return photo(ids, 1000 + seed), Y[ids] - 6
+
+def transfer(x, y, body_lr=1e-3, head_lr=1e-2, pretrained=True, epochs=30, seed=0):
+    torch.manual_seed(seed)
+    new = Net(4)                                     # new head, random weights
+    if pretrained:
+        new.body = copy.deepcopy(old.body)           # copied body
+    if body_lr == 0:
+        new.body.requires_grad_(False)               # frozen body
+    groups = [{&quot;params&quot;: new.head.parameters(), &quot;lr&quot;: head_lr}]
+    if body_lr &gt; 0:
+        groups.append({&quot;params&quot;: new.body.parameters(), &quot;lr&quot;: body_lr})
+    fit(new, x, y, groups, epochs, seed=seed)
+    return new
+
+plans = {&quot;scratch&quot;: dict(pretrained=False, body_lr=3e-3, head_lr=3e-3),
+         &quot;frozen body&quot;: dict(body_lr=0),
+         &quot;fine-tuned&quot;: dict(body_lr=1e-3)}
+for name, plan in plans.items():
+    runs = [accuracy(transfer(*few(10, s), seed=s, **plan), xt, yt) for s in range(5)]
+    print(f&quot;{name:12} mean {sum(runs)/5:.3f}  runs&quot;, [round(r, 2) for r in runs])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>scratch      mean 0.598  runs [0.6, 0.53, 0.66, 0.51, 0.69]
+frozen body  mean 0.613  runs [0.63, 0.63, 0.58, 0.6, 0.63]
+fine-tuned   mean 0.789  runs [0.79, 0.73, 0.8, 0.82, 0.81]</pre>
+<ul>
+<li><code>few(k, seed)</code> draws <em>k</em> digits of each target class and photographs each once. Each seed gives a different small training set.</li>
+<li><code>Y[ids] - 6</code> renames the classes 6 to 9 as 0 to 3, because cross-entropy expects class numbers that start at 0.</li>
+<li><code>copy.deepcopy</code> makes an independent copy. Without it, fine-tuning would change <code>old</code> too.</li>
+<li>The list <code>groups</code> gives AdamW two groups of parameters, each with its own rate <span class="src">[S559]</span>.</li>
+</ul>
+<p>With 40 training photos, fine-tuning wins clearly: about <strong>79%</strong>, against about 60% from scratch. In this case the frozen body is hardly better than scratch: its features were chosen to separate 0 to 5, and they are not enough to separate 6 to 9. Also look at how far the five runs lie apart. With so few images, one run proves little.</p>
+<p><strong>The settings that matter</strong></p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>What changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>body_lr</code></td>
+<td>Learning rate of the copied body</td>
+<td>1e-3</td>
+<td>0 freezes; too small learns little; too large wipes out the old features</td>
+</tr>
+<tr>
+<td><code>head_lr</code></td>
+<td>Learning rate of the new head</td>
+<td>1e-2</td>
+<td>It starts at random, so it needs larger steps</td>
+</tr>
+<tr>
+<td><code>pretrained</code></td>
+<td>Copy the source body or not</td>
+<td>True</td>
+<td>False gives the baseline from scratch</td>
+</tr>
+<tr>
+<td><code>epochs</code></td>
+<td>Passes through the few images</td>
+<td>30</td>
+<td>Too many overfit, as in Module 4</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>How many images do you have?</h3>
+<figure class="figure"><img src="/preview/dl/m5/topic-4-images.svg" alt="Line graph of test accuracy against 5, 10, 25 and 50 images of each class. Fine-tuned is highest with few images. The frozen body beats scratch at 5 images, but rises slowly and ends lowest at about 70 percent. Scratch starts lowest and has caught up with fine-tuned, near 90 percent, at 50 images." loading="lazy"><figcaption>What to notice: transfer helps most on the left, where images are few. On the right, scratch has caught up, and the frozen body has almost stopped improving.</figcaption></figure>
+<p>Each point is the mean of five runs, and the pale bands show the lowest and highest run. For scratch we tried rates of 1e-3, 3e-3 and 1e-2, and twice as many epochs. None was more than about one point better at 10 images, so the baseline is fair.</p></div><div class="page" hidden><h3>The effect of the body's learning rate</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for rate in (1e-4, 1e-3, 1e-2, 1e-1):
+    runs = [accuracy(transfer(*few(10, s), body_lr=rate, seed=s), xt, yt) for s in range(3)]
+    print(f&quot;body rate {rate:g}: mean {sum(runs)/3:.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>body rate 0.0001: mean 0.682
+body rate 0.001: mean 0.772
+body rate 0.01: mean 0.796
+body rate 0.1: mean 0.551</pre>
+<figure class="figure"><img src="/preview/dl/m5/topic-4-rate.svg" alt="Line graph of mean test accuracy against the learning rate of the body, from 0.0001 to 0.1 on a log scale. It rises from 70 percent at the smallest rate to a top of 82 percent near 0.003, then falls to 60 percent at 0.1. That is the level of training from scratch, drawn as a dashed line." loading="lazy"><figcaption>What to notice: at a rate of 0.1 the advantage is gone. The pretrained weights were destroyed before they could help.</figcaption></figure></div><div class="page" hidden><h3>Freezing: check that it is real</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>x, y = few(10, 0)
+net = Net(4)
+net.body = copy.deepcopy(old.body)
+net.body.requires_grad_(False)
+weight = net.body[0][0].weight.clone()
+average = net.body[0][1].running_mean.clone()
+
+net.train()
+net(x)
+print(&quot;weights unchanged:&quot;, torch.equal(weight, net.body[0][0].weight))
+print(&quot;batch norm averages unchanged in training mode:&quot;, torch.equal(average, net.body[0][1].running_mean))
+
+average = net.body[0][1].running_mean.clone()
+net.body.eval()
+net(x)
+print(&quot;batch norm averages unchanged in evaluation mode:&quot;, torch.equal(average, net.body[0][1].running_mean))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>weights unchanged: True
+batch norm averages unchanged in training mode: False
+batch norm averages unchanged in evaluation mode: True</pre>
+<p><code>net.body[0][0]</code> is the first convolution and <code>net.body[0][1]</code> its batch norm layer. In training mode the averages moved although every parameter was frozen. This is why <code>fit</code> calls <code>model.body.eval()</code>.</p></div><div class="page" hidden><h3>A transfer that fails, and its repair</h3>
+<p>Suppose the target camera gives negatives: ink is dark instead of bright. A person hardly notices. The network does.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def study(plan, flip_train, flip_test):
+    runs = []
+    for s in range(3):
+        x, y = few(10, s)
+        runs.append(accuracy(transfer(x * flip_train, y, seed=s, **plan), xt * flip_test, yt))
+    return f&quot;{sum(runs)/3:.3f}&quot;
+
+print(&quot;negatives, scratch:    &quot;, study(plans[&quot;scratch&quot;], -1, -1))
+print(&quot;negatives, frozen body:&quot;, study(plans[&quot;frozen body&quot;], -1, -1))
+print(&quot;negatives, fine-tuned: &quot;, study(plans[&quot;fine-tuned&quot;], -1, -1))
+print(&quot;turned back first, fine-tuned:&quot;, study(plans[&quot;fine-tuned&quot;], 1, 1))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>negatives, scratch:     0.522
+negatives, frozen body: 0.301
+negatives, fine-tuned:  0.407
+turned back first, fine-tuned: 0.772</pre>
+<p>This is <strong>negative transfer</strong>: on negatives, the pretrained body is worse than no pretraining. The images hold the same information as before. Turning the values back to the form the source network knew repairs everything. The last line has the same value as a body rate of 0.001 above, because it is the same data.</p>
+<figure class="figure"><img src="/preview/dl/m5/topic-4-fail.svg" alt="Bar chart of mean accuracy for scratch, frozen and fine-tuned. On normal photos fine-tuned is best. On negatives scratch is best at 53 percent, fine-tuned falls to 40 and the frozen body to 31, close to the 25 percent of guessing among four classes." loading="lazy"><figcaption>What to notice: on negatives, training from scratch moves from last place to first. Without the scratch bar you would not know that pretraining does harm.</figcaption></figure></div><div class="page" hidden><h3>The same steps with a real pretrained network</h3>
+<p>This is the code for a network pretrained on ImageNet. It was <strong>not run here, because it needs internet</strong> to download the weights.</p>
+<pre>from torchvision.models import resnet18, ResNet18_Weights
+
+weights = ResNet18_Weights.DEFAULT
+net = resnet18(weights=weights)              # downloads the weights once
+prepare = weights.transforms()               # the matching size and normalisation
+net.fc = nn.Linear(net.fc.in_features, 5)    # new head for five classes
+body = [p for n, p in net.named_parameters() if not n.startswith(&quot;fc.&quot;)]
+opt = torch.optim.AdamW([{&quot;params&quot;: body, &quot;lr&quot;: 1e-4},
+                         {&quot;params&quot;: net.fc.parameters(), &quot;lr&quot;: 1e-3}])</pre>
+<p><code>weights.transforms()</code> is the part that people forget. For these weights it resizes to 256, crops to 224, and normalises each colour channel with the ImageNet averages <span class="src">[S560]</span>. We can read those settings without the download:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from torchvision.models import ResNet18_Weights
+print(ResNet18_Weights.DEFAULT.transforms())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ImageClassification(
+    crop_size=[224]
+    resize_size=[256]
+    mean=[0.485, 0.456, 0.406]
+    std=[0.229, 0.224, 0.225]
+    interpolation=InterpolationMode.BILINEAR
+)</pre>
+<p>Weights also have a licence, and so does the data behind them. Read both before you sell a product.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>broken = Net(4)
+broken.load_state_dict(old.state_dict())  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: Error(s) in loading state_dict for Net:
+	size mismatch for head.weight: copying a param with shape torch.Size([6, 64]) from checkpoint, the shape in current model is torch.Size([4, 64]).
+	size mismatch for head.bias: copying a param with shape torch.Size([6]) from checkpoint, the shape in current model is torch.Size([4]).</pre>
+<p>The old head has 6 outputs and the new one 4. Load the body only, as in <code>transfer</code>, or leave out the head's entries:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>state = {k: v for k, v in old.state_dict().items() if not k.startswith(&quot;head.&quot;)}
+print(broken.load_state_dict(state, strict=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>_IncompatibleKeys(missing_keys=[&#x27;head.weight&#x27;, &#x27;head.bias&#x27;], unexpected_keys=[])</pre>
+<p><code>strict=False</code> allows gaps. Always print the result. The missing keys should be the head and nothing else.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>frozen_net = Net(4)
+frozen_net.requires_grad_(False)
+nn.functional.cross_entropy(frozen_net(x), y).backward()  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: element 0 of tensors does not require grad and does not have a grad_fn</pre>
+<p>Everything is frozen, the new head included. Freeze <code>net.body</code>, not <code>net</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>nn.functional.cross_entropy(Net(4)(x), y + 6)  # error</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>IndexError: Target 6 is out of bounds.</pre>
+<p>The labels are 6 to 9, but four outputs mean classes 0 to 3. Subtract 6.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1.</strong> Count the trained parameters with the body frozen and with everything trained.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>for freeze in (True, False):
+    m = Net(4)
+    m.body.requires_grad_(not freeze)
+    print(&quot;frozen body:&quot;, freeze, &quot; trained:&quot;, sum(p.numel() for p in m.parameters() if p.requires_grad))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>frozen body: True  trained: 260
+frozen body: False  trained: 60660</pre>
+<p><strong>Practice 2.</strong> A frozen body gives the same features every time. Compute them once and train only a head, which is much quicker.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>old.eval()
+with torch.no_grad():
+    F, F_test = old.body(x), old.body(xt)
+torch.manual_seed(0)
+probe = nn.Linear(64, 4)
+opt = torch.optim.AdamW(probe.parameters(), lr=1e-2, weight_decay=0.01)
+for _ in range(200):
+    loss = nn.functional.cross_entropy(probe(F), y)
+    opt.zero_grad()
+    loss.backward()
+    opt.step()
+print(&quot;features:&quot;, tuple(F.shape), f&quot; accuracy: {(probe(F_test).argmax(1) == yt).float().mean():.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>features: (40, 64)  accuracy: 0.600</pre>
+<p><strong>Practice 3.</strong> Freeze only the first two blocks.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>m = Net(4)
+m.body = copy.deepcopy(old.body)
+m.body[:2].requires_grad_(False)
+print([n for n, p in m.named_parameters() if not p.requires_grad])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;body.0.0.weight&#x27;, &#x27;body.0.1.weight&#x27;, &#x27;body.0.1.bias&#x27;, &#x27;body.1.0.weight&#x27;, &#x27;body.1.1.weight&#x27;, &#x27;body.1.1.bias&#x27;]</pre>
+<p><strong>Practice 4.</strong> Train the head first, then everything with a small rate.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>m = transfer(x, y, body_lr=0, epochs=15)
+first = accuracy(m, xt, yt)
+m.body.requires_grad_(True)
+fit(m, x, y, [{&quot;params&quot;: m.head.parameters(), &quot;lr&quot;: 3e-3}, {&quot;params&quot;: m.body.parameters(), &quot;lr&quot;: 1e-3}], epochs=30)
+print(f&quot;head only: {first:.3f}  then everything: {accuracy(m, xt, yt):.3f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>head only: 0.653  then everything: 0.807</pre></div><div class="page" hidden><h3>Small project: a classifier for a local problem with few images</h3>
+<p><strong>Task.</strong> Choose something near you with 2 to 5 classes that a person can tell apart in a photo: healthy and spotted leaves, three kinds of local bread, full and empty parking spaces. Take <strong>40 to 80 photos for each class</strong>, and build a classifier that beats two baselines: always giving the commonest class, and the same network from scratch.</p>
+<p><strong>Steps</strong></p>
+<ol>
+<li>Write down the classes, one clear rule for each, and what a wrong answer would cost.</li>
+<li>Photograph 10 or more <strong>different objects</strong> for each class, with 4 to 8 photos of each. Name the files <code>class/object_photo.jpg</code>.</li>
+<li>Split by object, not by photo: 60% training, 20% validation, 20% test. All photos of one object belong on one side <span class="src">[S574]</span>. Put the test photos away.</li>
+<li>Load the photos with <code>torchvision.datasets.ImageFolder</code> and the transforms that belong to your pretrained weights. Augment the training part only.</li>
+<li>Run three models on the same split: scratch, frozen body, fine-tuned. Choose settings on the validation part.</li>
+<li>Test once. Report accuracy, the confusion matrix, and the five worst mistakes with a guess at the reason.</li>
+</ol>
+<p><strong>Photographing.</strong> Change the background, light, distance and angle within every class. If all healthy leaves lie on a white table and all ill ones on grass, the network may learn tables and grass. Such a <strong>shortcut</strong> gives a high score on your own test photos and fails in real use <span class="src">[S575]</span>. Use the camera that will be used later. Keep faces, number plates and house numbers out, ask before you photograph on private ground, and remove the location data stored in the files before you share them.</p>
+<p><strong>Licensing.</strong> Your own photos are the simplest choice. A photo found online is not free to use just because you can see it. With Creative Commons licences, CC BY allows any use if you name the creator. BY-SA also asks you to share changed versions under the same terms. NC forbids commercial use, and ND forbids changed versions <span class="src">[S556]</span>. Keep a table with file name, creator, licence and link for every photo.</p>
+<p><strong>Why split by object?</strong> The code below imitates the project: 6 digits of each class are the "objects", and each gets 6 photos. We hold out 48 of the 144 photos, once at random and once as whole objects. Then we test on 300 digits that the model has never met. We do this for four different sets of objects.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>who = torch.arange(24).repeat(6)                   # which object is on the photo
+by_object = who % 6 &gt;= 4                           # 2 of the 6 objects of each class held out
+scores = {&quot;split by photo&quot;: [], &quot;split by object&quot;: []}
+truth = []
+for s in range(4):
+    p = pool[torch.randperm(len(pool), generator=torch.Generator().manual_seed(s))]
+    ids = torch.cat([p[Y[p] == c][:6] for c in range(6, 10)]).repeat(6)
+    X, y = photo(ids, seed=s), Y[ids] - 6
+    by_photo = by_object[torch.randperm(144, generator=torch.Generator().manual_seed(s))]
+    for name, held in zip(scores, (by_photo, by_object)):
+        m = transfer(X[~held], y[~held], epochs=20)
+        scores[name].append(round(accuracy(m, X[held], y[held]), 2))
+        truth.append(accuracy(m, xt, yt))
+for name, v in scores.items():
+    print(f&quot;{name:16} validation mean {sum(v)/4:.2f}  runs {v}&quot;)
+print(f&quot;really new digits: mean {sum(truth)/8:.2f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>split by photo   validation mean 0.91  runs [0.88, 0.94, 0.88, 0.92]
+split by object  validation mean 0.80  runs [0.56, 0.83, 0.85, 0.96]
+really new digits: mean 0.80</pre>
+<p>The split by photo promises about <strong>91%</strong>, but on really new digits the models reach about <strong>80%</strong>. The same objects were on both sides, which is the leakage of Module 4, Topic 1. The split by object is right on average. Its single runs vary widely, because each holds out only 8 objects. So collect many objects, and do not trust one split. With few objects, use <strong>cross-validation</strong>: cut the objects into five groups, called folds, hold out each fold once, and average the five scores. <code>GroupKFold</code> in scikit-learn keeps each object in one fold <span class="src">[S574]</span>.</p>
+<p><strong>Hints</strong></p>
+<ul>
+<li>If the frozen body is no better than guessing, check the input transforms before anything else.</li>
+<li>If training accuracy is 100% and validation is poor, freeze more, augment more, or find more objects.</li>
+<li>Repeat each model with 3 to 5 seeds and report all the results, not the best.</li>
+<li>Keep a class for "something else" if users may photograph anything.</li>
+</ul></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Using your own normalisation</b><p>A pretrained network expects its own size, value range and averages. Use the transforms that come with the weights.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>One high learning rate for everything</b><p>The body forgets what it knew within a few steps. Give it a smaller rate than the head.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Leaving a frozen body in training mode</b><p><code>model.train()</code> switches batch norm and dropout on again in the frozen part. Call <code>model.body.eval()</code> after it.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>No baseline from scratch</b><p>"Pretraining gave 79%" says nothing alone. Compare on the same images, with a learning rate chosen for each model.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Photos of one object on both sides of the split</b><p>The score then measures memory. Split by object, patient, place or day.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Body and head</b><p>Copy the body, replace the head. Early features are general, and late ones belong to the source task.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Freeze or fine-tune</b><p>Freeze with very few and similar images. Fine-tune with a small body rate when you have more images or they differ.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Frozen means two things</b><p>No gradients for the parameters, and evaluation mode for batch norm.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Transfer can do harm</b><p>Check the preparation of the input first, and always compare with training from scratch.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Few images need strict testing</b><p>Split by object, repeat with several seeds, and use the test photos once.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary><em>Define fine-tuning, and say how it differs from linear probing.</em> (3 marks)</li>
+</ol></summary><p> Fine-tuning starts from pretrained parameters and trains some or all of them further on the target data. In linear probing the body is frozen, and only a new linear head is trained.</p>
+<ol start="2">
+<li><em>A body ends in 256 features. How many parameters does a linear head with bias have for 7 classes?</em> (2 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> 256 × 7 weights + 7 biases = 1,792 + 7 = 1,799.</p>
+<ol start="3">
+<li class="wq"><details class="written"><summary><em>Why does the head usually get a larger learning rate than the body?</em> (2 marks)</li>
+</ol></summary><p> The head starts from random values and has far to go. The body already holds useful filters, and large steps would destroy them.</p>
+<ol start="4">
+<li><em>A student sets <code>requires_grad</code> to False for the whole body, but its outputs still change from epoch to epoch. Give the likely cause and the fix.</em> (3 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> The body contains batch norm layers in training mode. Their running averages are not parameters, so they are still updated. Put the body in evaluation mode with <code>body.eval()</code> after each call of <code>model.train()</code>.</p>
+<p><strong>Long questions</strong></p>
+<ol start="5">
+<li class="wq"><details class="written"><summary><em>A hospital has 80 ultrasound images from 20 patients in two classes, and a network pretrained on everyday photos. Plan an experiment that shows whether transfer helps.</em> (10 marks)</li>
+</ol></summary><p> Split by patient, so that no patient is in two parts. With only 20 patients, use cross-validation over patients instead of one split. Prepare the images as the pretrained network expects: size, value range, normalisation, and one grey channel repeated three times if it needs three. Compare three models on the same folds: a small network from scratch, a frozen body with a new head, and fine-tuning with a small rate for the body and a larger one for the head. Choose the settings of each inside the training part. Freeze batch norm by using evaluation mode. Repeat with several seeds and report mean and spread. Use a measure that fits the cost of errors, such as recall for the ill class, not accuracy alone. Everyday photos and ultrasound are far apart, so gains may be small. If scratch is as good, transfer has not helped, and the simpler model is the better choice.</p>
+<ol start="6">
+<li><em>Explain three different reasons why transfer can fail, and give a check or repair for each.</em> (9 marks)</details></li>
+</ol>
+<p><strong>Model answer:</strong> First, the input may be prepared differently, for example with inverted or unnormalised values. Check by comparing the value range with that of the source, and apply the source transforms. Second, the source features may not hold what the target needs, because the images are of another kind or the source task taught the network to ignore it. Check by comparing a frozen body with scratch, and repair by fine-tuning more layers or choosing a closer source. Third, a high learning rate may destroy the body in the first steps, while the head is still random. Check by trying body rates that differ by factors of 10, and repair with a smaller body rate or by training the head first. In every case, a baseline from scratch is needed to see that there is a failure at all.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which part of a network is called the body or backbone?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The part that turns an input into features&quot;, &quot;The part that measures the error of the answer&quot;, &quot;The part that loads the images from the disk&quot;, &quot;The part that turns features into class scores&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;The body produces features, and the head uses them for one task.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;This is the loss, which is not a part of the network.&quot;, &quot;This is the data loader.&quot;, &quot;This is the head.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;In which direction do features change from the first to the last layer?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;From specific to general&quot;, &quot;From trained to untrained&quot;, &quot;From colour to black and white&quot;, &quot;From general to specific&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;Early layers hold edges and colours, late layers hold things that matter for the source task.&quot;, &quot;w&quot;: [&quot;The order is reversed.&quot;, &quot;All layers of the source network are trained.&quot;, &quot;Features are not pictures that lose colour.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Fine-tuning begins with which weights in the body?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;All zeros&quot;, &quot;The new head&#x27;s&quot;, &quot;The pretrained ones&quot;, &quot;Random ones&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Fine-tuning goes on from the point where the source training ended.&quot;, &quot;w&quot;: [&quot;Filters with zeros give no features.&quot;, &quot;The head has another shape and another job.&quot;, &quot;&quot;, &quot;That is training from scratch.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which licence condition forbids commercial use of a photo?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;SA&quot;, &quot;NC&quot;, &quot;BY&quot;, &quot;ND&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;NC stands for non-commercial.&quot;, &quot;w&quot;: [&quot;This asks you to share changed versions under the same terms.&quot;, &quot;&quot;, &quot;This asks you to name the creator.&quot;, &quot;This forbids sharing changed versions.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Setting the body&#x27;s learning rate to 0 is the same as which choice?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Restarting the body&quot;, &quot;Doubling the body&quot;, &quot;Freezing the body&quot;, &quot;Removing the body&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;An update of rate 0 changes nothing.&quot;, &quot;w&quot;: [&quot;Its weights stay as they are.&quot;, &quot;The rate has no effect on size.&quot;, &quot;&quot;, &quot;The body still computes the features.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;With very few target images, why can training only the head overfit less than training everything?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Far fewer parameters can bend to the few images&quot;, &quot;The body is made smaller while the head is trained&quot;, &quot;The images are shown in a fixed order to the head&quot;, &quot;The head is trained without looking at the labels&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;A frozen ResNet-18 with five new classes trains 2,565 numbers, not eleven million.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;The body keeps its size.&quot;, &quot;The order is not what limits overfitting.&quot;, &quot;The labels are needed to train the head.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;What must be true of the images given to a pretrained network?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;They are all taken with the source camera&quot;, &quot;They are normalised as in the source training&quot;, &quot;They are at least as many as the source images&quot;, &quot;They show the same classes as the source data&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Filters and batch norm averages fit the value range that they were trained with.&quot;, &quot;w&quot;: [&quot;This is hardly ever possible, and it is not needed.&quot;, &quot;&quot;, &quot;Transfer is most useful when they are fewer.&quot;, &quot;New classes are the reason for transfer.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A source network has 1,000 outputs, and you need 3. What is the usual change?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Remove 997 filters from the first convolution&quot;, &quot;Train 1,000 classes, of which 997 have no images&quot;, &quot;Keep all the outputs and read only the first 3 of them&quot;, &quot;Replace the last layer with one that has 3 outputs&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The new head maps the same features to the new classes.&quot;, &quot;w&quot;: [&quot;The first layer has nothing to do with the classes.&quot;, &quot;This wastes parameters and mixes in old classes.&quot;, &quot;Those outputs stand for three old classes.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Xie and colleagues used night-time light as a source task. Why was this clever?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;It needed no images, as light is measured on the ground&quot;, &quot;It replaced the surveys, so nothing had to be checked&quot;, &quot;It had few labels but showed directly who was poor or rich&quot;, &quot;It had many labels and needed features useful for poverty&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;To predict light, the network had to notice roads and buildings, which also say something about wealth.&quot;, &quot;w&quot;: [&quot;The network looked at daytime satellite images.&quot;, &quot;Survey data was still needed for the target.&quot;, &quot;Light is only a stand-in, and it was plentiful.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which two actions together freeze a body with batch norm completely?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Turn gradients off and use training mode&quot;, &quot;Turn gradients off and use evaluation mode&quot;, &quot;Lower the batch size and use evaluation mode&quot;, &quot;Lower the learning rate and use training mode&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;One action stops the parameters, the other stops the running averages.&quot;, &quot;w&quot;: [&quot;In training mode the running averages still move.&quot;, &quot;&quot;, &quot;The parameters would still be trained.&quot;, &quot;A low rate is not zero, and the averages move.&quot;]}"></div></div><div class="page" hidden><div class="quiz check" data-q="{&quot;q&quot;: &quot;Fine-tuning gives 84% and scratch 83%, each from one run with 100 test photos. What can you conclude?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The test photos have leaked&quot;, &quot;Pretraining helps by exactly 1%&quot;, &quot;No clear difference has been shown&quot;, &quot;Scratch would win with a new head&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;One photo and one random seed can turn the order round. More runs and more test photos are needed.&quot;, &quot;w&quot;: [&quot;Two close results are no sign of a leak.&quot;, &quot;One photo out of 100 can make this difference.&quot;, &quot;&quot;, &quot;Nothing in the numbers says so.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A farmer photographs healthy leaves at noon and ill leaves in the evening. The test accuracy is 99%. What is the likely problem?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;The network may have learned the light and not the illness&quot;, &quot;The network may have learned the illness far too well&quot;, &quot;The network may have been frozen at noon by mistake&quot;, &quot;The network may have too few classes to be tested at all&quot;], &quot;a&quot;: 0, &quot;why&quot;: &quot;Light and illness always go together in these photos, so accuracy cannot tell which one was used.&quot;, &quot;w&quot;: [&quot;&quot;, &quot;Learning the illness is the aim.&quot;, &quot;Freezing has nothing to do with the time of day.&quot;, &quot;Two classes can be tested without trouble.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Esteva and colleagues fine-tuned all layers and not only the head. Why was this reasonable?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;They had no pretrained weights to begin with&quot;, &quot;They had over 100,000 target images of another kind&quot;, &quot;They had no labels for the skin images they used&quot;, &quot;They had only a few images, all like the source ones&quot;], &quot;a&quot;: 1, &quot;why&quot;: &quot;Many images allow many parameters to be trained, and skin photos differ from everyday objects.&quot;, &quot;w&quot;: [&quot;They started from weights trained on ImageNet.&quot;, &quot;&quot;, &quot;Their images were labelled with diseases.&quot;, &quot;This would be a reason to freeze.&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;A pretrained body is fine-tuned with a rate of 0.00001 for 3 epochs, and the result equals the frozen body. What should you change first?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;Remove the images that are predicted wrongly&quot;, &quot;Lower the body&#x27;s rate or stop earlier&quot;, &quot;Freeze the head and keep training the body&quot;, &quot;Raise the body&#x27;s rate or train longer&quot;], &quot;a&quot;: 3, &quot;why&quot;: &quot;The body has hardly moved, so fine-tuning did not really take place.&quot;, &quot;w&quot;: [&quot;This makes the score look better and teaches nothing.&quot;, &quot;The body would change even less.&quot;, &quot;The head is needed, and it already learns.&quot;, &quot;&quot;]}"></div><div class="quiz check" data-q="{&quot;q&quot;: &quot;Which result would best support the statement \&quot;the source features suit the target\&quot;?&quot;, &quot;code&quot;: &quot;&quot;, &quot;o&quot;: [&quot;A frozen body gets the same score in two runs&quot;, &quot;A fine-tuned body beats a frozen trained body&quot;, &quot;A frozen trained body beats a frozen random body&quot;, &quot;A larger head beats a smaller head on one body&quot;], &quot;a&quot;: 2, &quot;why&quot;: &quot;Both bodies are fixed and have the same shape, so the difference comes from what the source taught.&quot;, &quot;w&quot;: [&quot;This shows that the result can be repeated.&quot;, &quot;This shows that the features had to be changed.&quot;, &quot;&quot;, &quot;This says something about heads only.&quot;]}"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Alpaydin and Kaynak, Optical Recognition of Handwritten Digits, UCI, 1998. <a target="_blank" rel="noopener" href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">Open the source</a></li><li><b>S551</b> Yosinski, Clune, Bengio and Lipson, "How transferable are features in deep neural networks?", arXiv, 2014. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1411.1792">Open the source</a></li><li><b>S552</b> <em>Dive into Deep Learning</em>, section 14.2, "Fine-Tuning" (first edition: Zhang, Lipton, Li and Smola, Cambridge University Press, 2023). <a target="_blank" rel="noopener" href="https://d2l.ai/chapter_computer-vision/fine-tuning.html">Open the source</a></li><li><b>S553</b> Raghu, Zhang, Kleinberg and Bengio, "Transfusion: Understanding Transfer Learning for Medical Imaging", arXiv, 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1902.07208">Open the source</a></li><li><b>S554</b> Kumar, Raghunathan, Jones, Ma and Liang, "Fine-Tuning can Distort Pretrained Features and Underperform Out-of-Distribution", arXiv, 2022. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2202.10054">Open the source</a></li><li><b>S555</b> He, Girshick and Dollár, "Rethinking ImageNet Pre-training", arXiv, 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1811.08883">Open the source</a></li><li><b>S556</b> Creative Commons, "About CC Licenses". <a target="_blank" rel="noopener" href="https://creativecommons.org/share-your-work/cclicenses/">Open the source</a></li><li><b>S557</b> Esteva and colleagues, "Dermatologist-level classification of skin cancer with deep neural networks", Nature, 2017. <a target="_blank" rel="noopener" href="https://pmc.ncbi.nlm.nih.gov/articles/PMC8382232/">Open the source</a></li><li><b>S558</b> Xie, Jean, Burke, Lobell and Ermon, "Transfer Learning from Deep Features for Remote Sensing and Poverty Mapping", arXiv, 2015. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1510.00098">Open the source</a></li><li><b>S559</b> PyTorch 2.16, documentation text of torch.optim.AdamW, torch.nn.BatchNorm2d and torch.nn.Module.requires_grad_ (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/docs/stable/generated/torch.nn.BatchNorm2d.html">Open the source</a></li><li><b>S560</b> torchvision 0.29, documentation text and data of ResNet18_Weights (read in the installed package). <a target="_blank" rel="noopener" href="https://pytorch.org/vision/stable/models.html">Open the source</a></li><li><b>S574</b> scikit-learn user guide, "Cross-validation: evaluating estimator performance". <a target="_blank" rel="noopener" href="https://scikit-learn.org/stable/modules/cross_validation.html">Open the source</a></li><li><b>S575</b> Geirhos, Jacobsen, Michaelis, Zemel, Brendel, Bethge and Wichmann, "Shortcut Learning in Deep Neural Networks", arXiv 2004.07780, 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2004.07780">Open the source</a></li><li><b>S578</b> Wang, Dai, Póczos and Carbonell, "Characterizing and Avoiding Negative Transfer", arXiv 1811.09751, 2018. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1811.09751">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

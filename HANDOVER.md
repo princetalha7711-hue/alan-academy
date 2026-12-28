@@ -40,6 +40,7 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 | Version | What changed | Why |
 |---|---|---|
+| v50 (28 Dec) | **Deep Learning, Section 3 (Modules 5 and 6):** 11 lessons on images and sequences, 6 example projects, tests and papers, checked by separate reviewers (agents). | Next section of the course. |
 | v49 (27 Dec) | **Deep Learning, Section 2 (Modules 3 and 4):** 12 PyTorch lessons, 6 projects, tests and papers, checked by separate reviewers (agents). | Next section of the course. |
 | v48 (27 Dec) | **Deep Learning, Section 1 (Modules 1 and 2):** 10 lessons, 6 projects, 2 module tests, the section test and 2 guided papers, checked by separate reviewers (agents). The course has its own source format in `course/deep/`; `course/shared/deep.py` turns it into normal lessons. Code boxes of these lessons share their variables. Tests use fixed banks of checked questions (10, 20 or 30 a time, no repeats until the bank is used up). | Owner: finish Deep Learning, then upgrade Python. |
 | v47 (27 Dec) | **Machine Learning lessons 6 to 10**, reviewed and passed by the council. | ML lessons 11 to 15. |
