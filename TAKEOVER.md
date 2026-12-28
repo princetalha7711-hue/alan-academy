@@ -5,6 +5,8 @@ Written on 27 December 2026 by Claude (called "the last AI" here), for the AI th
 You started this project, so you know the app. This file tells you what has changed since, what is half finished, and what to do next.
 
 **Newer than the rest of this file (27 December, evening):** Talha's order is now Deep Learning first, then the upgrade of Python Foundations. The Machine Learning drafts (11 to 15) wait.
+
+**28 December, morning: two AIs work at the same time again (Talha's choice).** Claude in the first chat has **Machine Learning** (lessons 11 to 25: files `course/lessons/ml-*`, `course/plan_ml.md`). The other AI has **Deep Learning** and then the upgrade of **Python Foundations**. Please do not change each other's lessons. Before every push: `git pull`, then take the next free number in `sw.js`, and rebuild only your own course's pages.
 Deep Learning follows `course/deep/plan.md` (10 modules, 54 lessons), not the 24 lessons in section 6. A module is shown when its number is in `course/deep/release.json`.
 Build only this course: `cd course && python3 shared/deep.py ../preview` (needs `pip install markdown`). Test it: `python3 tests/deep_test.py`, `course/shared/walk.py` and `node course/shared/pyodide_deep.mjs <slug>`.
 Modules 3 to 10 use PyTorch, so their code is shown with real output and does not run in the browser.
