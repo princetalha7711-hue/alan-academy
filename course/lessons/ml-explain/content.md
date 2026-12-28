@@ -133,13 +133,15 @@ The researcher Cynthia Rudin goes further: for decisions with high stakes, use a
 ?check | A forest has a Brier score of 0.1010 and a line 0.1025. The standard error of the difference is 0.0012. The decisions go to customers with reasons. What do you choose? | The forest, because a lower score always wins | The forest, together with a letter that says that its reasons are exact | Neither, because the scores differ | The line, since the gain can be luck and its reasons are exact | 3 | The gain is 0.0015, about 1.3 standard errors. This is too little to give up an exact explanation.
 
 ---
-**The law can ask for reasons too.** In the European Union, Article 86 of the AI Act gives people a right to an explanation of the role of a high-risk AI system in certain decisions about them. The article names 2 August 2026 as its start. But Regulation (EU) 2026/1744, in force since 27 July 2026, moved the main duties for such systems to 2 December 2027. Ask a lawyer what this means for the right to an explanation.
+**The law can ask for reasons too.** In the European Union, the data protection law (GDPR) already gives rights when a decision is fully automated. The Court of Justice decided in 2023 that a credit score can be such a decision (case C-634/21, SCHUFA). In 2025 it decided that the person can ask how the data was used, in words that a person can follow; a formula alone is not enough (case C-203/22).
+
+For high-risk AI there is more: Article 86 of the AI Act gives people a right to an explanation of the role of a high-risk AI system in certain decisions about them. The article names 2 August 2026 as its start. But Regulation (EU) 2026/1744, in force since 27 July 2026, moved the main duties for such systems to 2 December 2027. Ask a lawyer what this means for the right to an explanation.
 
 The next topics answer: how does the prediction move with a feature, how is one prediction divided, and what would turn a decision? *Which* features the score depends on is the question of permutation importance (lesson 11). "Feature" and "column" mean the same here.
 
 > **A sentence for a manager:** "We keep the simple model: on 3,000 new loans it is at least as accurate as the complex one, and we can give every customer the exact reasons."
 
-!key Reader first | Ask who needs the explanation and for what. Global tools describe the model, local tools one prediction. Test a strong simple model first: if it is as good, it is its own explanation.
+!key Reader first | Ask who needs the explanation and for what. Global tools describe the model, local tools one prediction. Test a strong simple model first: if it is as good, it is its own explanation. (Between a line and boosting lie **additive models**: one free curve for each column. *Explainable boosting* is a well-known one.)
 
 ---
 drill | ask
@@ -455,6 +457,8 @@ ax[0].set_yticks([4, 3, 2, 1, 0]); ax[0].set_yticklabels(["base", "age", "infect
 ```
 
 Against all patients, the infection is the main reason. Against infected patients its share is 0, because everybody in this background has an infection. Both are right. So always name the background: "compared with the average patient of last year".
+
+!warn Related columns give strange shares | The method mixes the case with other rows, so it asks the model about impossible cases, such as 145 m² with 1 room. Take the rent model of the last topic. For a flat with 145 m² and 6 rooms, the size gets +585 euros and the rooms get **−55**. In truth the six rooms add 95 euros. Only the sum, +530, is right. So give related columns **one joint share**. Another way takes the unknown values only from rows that are similar in the known columns (a *conditional* background), but then a column can get a share that the model never uses.
 
 !warn A share is not an instruction | A share of +0.20 for debt does not mean that the chance falls by 0.20 if the debt disappears. For "what if", change the value and predict again.
 
@@ -847,6 +851,7 @@ drill | limits
 - Sandra Wachter, Brent Mittelstadt and Chris Russell, *Counterfactual Explanations without Opening the Black Box*, Harvard Journal of Law & Technology, 2018: smallest changes as explanations. Free to read on arXiv. [Open the paper](https://arxiv.org/abs/1711.00399)
 - Dylan Slack and others, *Fooling LIME and SHAP*, 2020: a biased model that hides from both methods. [Open the paper](https://arxiv.org/abs/1911.02508)
 - EU Artificial Intelligence Act, Article 86: the right to an explanation. [Open the article](https://artificialintelligenceact.eu/article/86/)
+- Court of Justice of the European Union, case C-634/21 (7 December 2023) and case C-203/22 (27 February 2025): credit scores and the right to an explanation. [Open the 2023 judgment](https://eur-lex.europa.eu/eli/C/2024/913/oj/eng), [open the 2025 judgment](https://eur-lex.europa.eu/eli/C/2025/2041/oj/eng)
 - CMS, *The EU's Digital Omnibus*, 2026: the new dates. [Open the page](https://cms.law/en/gbr/publication/the-eu-s-digital-omnibus-streamlined-ai-act-compliance-rules-are-now-in-force)
 
 **A paper to read next:** Cynthia Rudin, *Stop Explaining Black Box Machine Learning Models for High Stakes Decisions and Use Interpretable Models Instead*, Nature Machine Intelligence, 2019. The link goes to the author's version on arXiv, which is free to read. [Open the paper](https://arxiv.org/abs/1811.10154)

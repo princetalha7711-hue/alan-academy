@@ -52,7 +52,7 @@ The company needs the chance of an error for **any** parcel, also future ones: t
 ---
 **One rule, fixed before you see the data.** Each row is then like one throw of an unfair coin. A few throws can mislead you; many throws rarely do. Hoeffding's inequality gives a limit without any knowledge about the coin.
 
-!formula Hoeffding's inequality | `P(distance > gap) ≤ 2 × e^(−2 × n × gap²)`. Distance is the absolute difference between training risk and true risk, n the number of independent rows, gap a number that you choose, P a probability and e = 2.718. The loss of each row must lie between 0 and 1.
+!formula Hoeffding's inequality | `P(distance > gap) ≤ 2 × e^(−2 × n × gap²)`. Distance is the absolute difference between training risk and true risk, n the number of independent rows, gap a number that you choose, P a probability and e = 2.718. The loss of each row must lie between 0 and 1. In textbooks, gap is often ε (epsilon).
 
 Why this form? A large distance needs many unlucky rows at the same time. Chances of independent events are multiplied, so n stands in the exponent. The gap is squared, because the usual distance shrinks with 1 / √n: **half the gap needs four times the rows**. The 2 counts both sides.
 
@@ -89,7 +89,7 @@ F("To keep 5% in total, allow each rule only a quarter of it.", T("fail / K"), P
 
 Give each of the K rules the share fail ÷ K, and put this into the last formula:
 
-!formula Gap for K rules | `gap = √(ln(2 × K ÷ fail) ÷ (2 × n))`. K is the number of rules, n the number of rows, and fail the accepted chance of failure. With probability 1 − fail, every rule in the list has a true risk within this gap of its training risk.
+!formula Gap for K rules | `gap = √(ln(2 × K ÷ fail) ÷ (2 × n))`. K is the number of rules, n the number of rows, and fail the accepted chance of failure. With probability 1 − fail, every rule in the list has a true risk within this gap of its training risk. Textbooks write δ (delta) for fail.
 
 The number of rules sits **inside a logarithm**, because a few more rows make failures so rare that you can add up many more of them.
 
@@ -255,7 +255,7 @@ So lines in the plane have D = 3. With d columns, a linear rule has **D = d + 1*
 ---
 A finite D is enough for a promise. For n above D, the number of patterns grows only like n to the power D, not like 2ⁿ. Its logarithm takes the place of ln K.
 
-!formula One form of the VC bound | `gap = √(8 ÷ n × ln(4 × ((2 × n)^D + 1) ÷ fail))`. n is the number of independent rows, D the VC dimension and fail the accepted chance of failure. With probability 1 − fail, the gap holds for every rule of the family. Other books have other constants.
+!formula One form of the VC bound | `gap = √(8 ÷ n × ln(4 × ((2 × n)^D + 1) ÷ fail))`. n is the number of independent rows, D the VC dimension and fail the accepted chance of failure. With probability 1 − fail, the gap holds for every rule of the family. Other books have other constants, and write d_VC for D.
 
 What counts is the number of rows **for each unit of D**. Here is the promise for lines, beside the real gap.
 
@@ -334,7 +334,7 @@ Whether gradient descent finds the lowest loss depends on the **shape** of the l
 
 Join two points on the curve of a loss with a straight line, a **chord**. Take loss = w² with w = 0 and w = 4. The losses are 0 and 16. Half way, the chord has the value 8 and the curve 2² = 4. If the curve never lies above any chord, it has the shape of a bowl.
 
-!def Convex function | A function f is convex if, for all points v and w and every share q from 0 to 1, f(q × v + (1 − q) × w) ≤ q × f(v) + (1 − q) × f(w).
+!def Convex function | A function f is convex if, for all points v and w and every number q from 0 to 1, f(q × v + (1 − q) × w) ≤ q × f(v) + (1 − q) × f(w).
 
 !def Local and global minimum | At a local minimum, no point close by has a lower value. At a global minimum, no point at all has a lower value.
 
@@ -403,7 +403,7 @@ F("Rate 0.6 is above the limit. The factor is −1.4, and the distance grows.", 
 
 With several weights there is one factor for each special direction, and one rate for all. The **steepest** direction decides.
 
-!formula Limit of the learning rate | `rate < 2 ÷ λmax`. λmax is the largest eigenvalue of the curvature matrix H. For the squared loss, H = 2 × Xᵀ @ X ÷ n. X contains the column of ones for the bias, and n is the number of rows.
+!formula Limit of the learning rate | `rate < 2 ÷ λmax`. The rate is often written η (eta). λmax is the largest eigenvalue of the curvature matrix H. For the squared loss, H = 2 × Xᵀ @ X ÷ n. X contains the column of ones for the bias, and n is the number of rows.
 
 ```python
 import numpy as np
@@ -850,7 +850,7 @@ The first true rule decides:
 
 Write the rival's name and the means with 3 decimals.
 
-**Your own decision (not tested).** Choose the margin, the list of factors and the number of epochs for a real case. Write one reason for each.
+**Your own decision (not tested).** Choose the margin, the list of factors and the number of epochs for a real case. Write one reason for each. Do not make the margin tiny: the three seeds change only the order of the rows, not the new rows, so they do not show the luck of the new rows.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

@@ -21,7 +21,7 @@ print("always 'benign':", round(1 - a.mean(), 3))
 
 98.5% are right, against 62.8% for the rule "always benign". But the head of the laboratory still cannot decide anything. What do the mistakes cost? Would a simpler rule do the same? Does the number hold in **her** laboratory? Who stops the model if it fails?
 
-This capstone uses lessons 1 to 24 and adds one new method, stacking.
+This capstone uses many earlier lessons and adds one new method, stacking.
 
 !warn Methods, not medicine | This is a teaching example. The table is old and small, and all costs are invented. Nothing here is medical advice, and no model from this lesson may be used for a patient.
 
@@ -333,6 +333,8 @@ for k in loss:
 
 The line is the simplest model within the margin, so we choose it. In this table the complex models bring nothing that we can measure.
 
+Is that fair? Our forest has only 10 trees and boosting only 15, so that the program is quick in a browser. So we also ran larger versions on our own computer: a forest with 300 trees reached 0.113, and boosting with up to 300 rounds 0.120. The line (0.090) stays in front.
+
 ```figure No rival is clearly better than the line
 L = {"one column": [.174, .167, .219, .166, .275], "neighbours": [.063, .089, .153, .155, .577], "forest": [.129, .114, .129, .140, .152], "boosting": [.091, .090, .147, .156, .143]}; b = np.array([.052, .051, .048, .062, .234]); fig, ax = plt.subplots(figsize=(6, 3.2)); ax.axvspan(-.02, .02, color="#EAF0FF"); ax.axvline(0, color="#16171B", lw=1)
 for i, (n, v) in enumerate(L.items()):
@@ -366,7 +368,7 @@ F("Repeat this with base model B. The two columns are the training table of the 
 
 !def Out-of-fold prediction | The prediction for a training row from a model that was trained on the other folds only. Every row gets exactly one, so the predictions look like predictions for new rows.
 
-!def Stacking | An ensemble in which a top model is trained on the out-of-fold predictions of several different base models. For a new case, the base models, fitted on all training rows, predict first, and the top model combines their answers.
+!def Stacking | An ensemble in which a top model (also called meta-model; in scikit-learn `final_estimator`) is trained on the out-of-fold predictions of several different base models. For a new case, the base models, fitted on all training rows, predict first, and the top model combines their answers.
 
 !formula Top model for chances | `log odds of the stack = b + w₁ × s₁ + w₂ × s₂ + ...`. Here sᵢ is the log odds that base model i gives, wᵢ is the trust that the top model has learned for it, and b is a correction for all cases. Log odds are used because a line can add them without leaving the range from 0 to 1 for the final chance.
 
@@ -507,21 +509,24 @@ for name, u, c in [("line", urgent, line), ("one column", urgent1, one)]:
 rng = np.random.default_rng(0)
 i = rng.integers(0, len(b), (5000, len(b)))            # 5,000 bootstrap samples of test rows
 for name, d in [("one column minus line", one - line),
-                ("everybody urgent minus line", 50 - line)]:
+                ("everybody urgent minus line", 50 - line),
+                ("everybody urgent minus one column", 50 - one)]:
     low, high = np.quantile(d[i].mean(axis=1), [0.025, 0.975])
     print(f"{name}: {d.mean():.1f} euros per sample (95% interval {low:.1f} to {high:.1f})")
 ```
 
 The bootstrap (lesson 4) draws the test rows again 5,000 times and keeps the two costs of one sample together.
 
-- Against **reading everybody**, the line saves 19.9 euros per sample, and the whole interval is above 0.
+- Against **reading everybody**, the line saves 19.9 euros per sample (5.6 to 28.4), and one column saves 17.5 (14.0 to 21.1).
 - Against **one column**, it saves 2.3 euros, and the interval goes from −11.4 to 10.5. In plain words: the data fits a saving of 10 euros, and also a loss of 11. The line needs 28 fewer urgent readings, but it missed one malignant sample. The simple rule missed none.
+
+!warn A bootstrap cannot imagine what it has not seen | The line missed only one sample and the simple rule none. So the bootstrap hardly knows misses, and its intervals against "read everybody" are **too narrow**. The Wilson limits say more: the line may find only 91.7%. That would be about 5 misses among 64, and 55 euros per sample, more than the 50 for reading everybody. The working rows tell the same story: with predictions from cross-validation, the simple rule missed **2 of 148** malignant samples there and saved 12.1 euros (3.8 to 18.0).
 
 The plan says: recommend the model only if the whole interval lies above 0. It does not. So the answer to the laboratory is: **keep the simple rule for now**, and compare both on more samples.
 
 This is "not proved", not "no saving". The interval covers only the luck of these 171 rows, not of the split. After the study we repeated it with 200 random splits. The mean saving was 9.0 euros, and in 155 splits the whole interval was above 0. So our split was an unlucky one. We keep the answer, because the plan allowed one test, but this is a good reason for a larger trial.
 
-```figure Only the saving against "read everybody" is clear
+```figure Against one column, no saving is proved; one miss decides both intervals
 fig, ax = plt.subplots(figsize=(6, 2.5)); ax.axvline(0, color="#16171B", lw=1)
 for i, (m, l, h, c) in enumerate([(19.9, 5.6, 28.4, "#1F8A4F"), (2.3, -11.4, 10.5, "#8A92A6")]): ax.plot([l, h], [i, i], color=c, lw=4); ax.scatter([m], [i], color=c, s=60, zorder=4); ax.text(m, i - .2, f"{m}", ha="center", fontsize=11, color="#16171B")
 ax.set_yticks([0, 1]); ax.set_yticklabels(["against reading\neverybody", "against the\none-column rule"], fontsize=11); ax.set_ylim(1.5, -.6); ax.set_xlabel("saving of the line, euros per sample, 95% interval", fontsize=11); ax.tick_params(axis="x", labelsize=10)
@@ -631,7 +636,9 @@ drill | decision
 === deliver | Deliver the study, and know when to stop
 Another person must be able to **use** the study, **check** it and **stop** the model. That needs a report, a model card and a stop rule. Here is our report.
 
-> **Which samples should be read today?** From Monday, use the simple rule: read the samples with large nuclei urgently, from a chance of 5%, and the others in the normal queue. On 171 new samples it found all 64 malignant ones with 111 urgent readings. Today all 171 are read urgently. The rule saves 17.5 euros per sample (95% interval 14.0 to 21.1).
+> **Which samples should be read today?** From Monday, try the simple rule for three months: read the samples with large nuclei urgently, from a chance of 5%, and the others in the normal queue. On these data this means: a worst perimeter of about 88.5 or more. On 171 new samples it needed 111 urgent readings, and today it is all 171. It saved 17.5 euros per sample.
+>
+> **The risk:** it missed 0 of 64 malignant samples in the test, but 2 of 148 in the working rows. Up to about 5% is possible, and then nothing is saved. So every sample in the normal queue is still read by a person, the misses are counted, and at 5 misses in 100 malignant samples we go back to reading everything urgently.
 >
 > **The larger model** needed only 83 urgent readings, but it missed 1 of 64 malignant samples. Its extra saving of 2.3 euros per sample is not proved (95% interval −11.4 to 10.5).
 >
@@ -641,7 +648,7 @@ Another person must be able to **use** the study, **check** it and **stop** the 
 
 **One sentence for a manager:** "The new model could save a quarter of the urgent readings, but it missed one serious case that the simple rule found, so we should test both on more samples first."
 
-?check | Which first sentence is best for a report? | We compared five models with nested cross-validation in five outer and three inner folds | Use the simple rule, because the extra saving of the larger model is not yet proved | The model reached an accuracy of 98.5% on the working rows | This report has four parts and an appendix with all results of the study | 1 | The reader wants the answer to the decision first.
+?check | Which first sentence is best for a report? | We compared five models with nested cross-validation in five outer and three inner folds | Try the simple rule, because the extra saving of the larger model is not yet proved | The model reached an accuracy of 98.5% on the working rows | This report has four parts and an appendix with all results of the study | 1 | The reader wants the answer to the decision first.
 
 ---
 **The model card.** It travels with the model. This one is for the larger model in the silent trial. Margaret Mitchell and colleagues proposed this format in 2019: say what the model is for, what it is **not** for, and how it performs in different groups.
@@ -769,7 +776,7 @@ for week in range(1, 9):
 
 The share of urgent samples never leaves its wide limits. The input check finds the change at once, in week 5, but is silent in week 7. So watch the inputs too, over several weeks.
 
-**Write the stop rule before the start**, with a number and a name: "If 5 or more of 100 malignant samples were missed, or if the scanner changes, the head of the laboratory switches the model off, and the simple rule decides again." (If the simple rule itself fails, read everything urgently, as before.) With our miss rate of 1 in 64, luck alone gives 5 or more in only 2% of such checks. A limit of 3 would stop a good model in 21%.
+**Write the stop rule before the start**, with a number and a name: "If 5 or more of 100 malignant samples were missed, or if the scanner changes, the head of the laboratory switches the model off, and the simple rule decides again." The simple rule has the same limit; if it fails too, everything is read urgently, as before. With our miss rate of 1 in 64, luck alone gives 5 or more in only 2% of such checks. A limit of 3 would stop a good model in 21%.
 
 !def Stop rule | A condition, fixed before the start, that says at which observed result a model is switched off, who does this, and which procedure replaces it.
 
@@ -889,7 +896,9 @@ Now you carry out a study yourself, on another real table. `load_diabetes(scaled
 2. Split with `split(442, 0.3, seed)` and lock the test rows. Run `audit` on the working rows.
 3. Compare the three learners with `out_of_fold`, and choose with `choose`.
 4. Open the test rows once. Use `gain` and `conclude`, and `by_group` for example for three age groups.
-5. Write the report, with the answer first, and a model card.
+5. **Speak the language of the clinic.** The clinic has a fixed number of places. Choose this number, for example one patient in five, and calculate: of the patients who really progress fastest, how many are among the ones that your model puts first? Do the same for the simple rule. This number says more than the mean error.
+6. Test one stronger simple rule: a line with **two** columns, chosen on the working rows only.
+7. Write the report, with the answer first, and a model card.
 
 **Mark your own work.** One point for each line that is completely true.
 

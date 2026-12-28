@@ -96,7 +96,7 @@ print(kiosk.tail(4).to_string())
 
 The sales go up by exactly 1 a day here, so you can check: last week's value must be 7 lower. On the incomplete table, `shift(7)` goes back too far: it compares Friday with a Thursday, and Monday with a Saturday nine days before. `asfreq("D")` first gives every day a row.
 
-Then decide what the empty rows mean: **closed** or **not recorded**. A zero for a broken till teaches the model that nobody wanted bread.
+Then decide what the empty rows mean: **closed** or **not recorded**. A zero for a broken cash register teaches the model that nobody wanted bread.
 
 ?check | A table of hourly passengers has no rows for hours without data. What do you do before you create lag 24? | Delete the first 24 rows | Sort the table by the number of passengers | Give every hour a row, then shift | Fill the lag column with its mean | 2 | shift moves by rows. Only a table with one row for each hour has yesterday's same hour 24 rows above.
 
@@ -248,7 +248,7 @@ A chain has 60 shops, and a power company has a million meters. Must you train a
 
 !def Global model | One model that is trained on the rows of many series together and forecasts all of them. Another name is cross-learning.
 
-A global model assumes that the **rule** is shared ("Saturday is 35% above the usual level"), not the values. It has many more rows, so it can learn with a short history. A local model can learn what is special about its shop, but it needs a long history.
+A global model works most easily when the **rule** is shared ("Saturday is 35% above the usual level"), not the values. It has many more rows, so it can learn with a short history. A local model can learn what is special about its shop, but it needs a long history.
 
 Here both are lines with the same five columns: four lags and the mean of the last week. We change only the length of the history. In the program, X is a block of numbers with three directions, shops × days × columns: 60 × 7 × 5. You may skip the code at first and read only the output. Errors are MASE values: the mean miss divided by the usual change from one week to the next. Lower is better; the last topic explains it.
 
@@ -597,9 +597,9 @@ For 9 misses of day 1, sorted 2, 3, 3, 5, 6, 8, 9, 11, 20, the position is 10 ×
 
 The rule promised 80% under one condition: past and future misses are exchangeable. In a time series they often are not. Here the noise doubles on day 300, for example because a competitor opened next door. One range keeps its old margin. The other uses only the last 100 misses **and** adapts:
 
-!formula Adaptive range | `asked = asked + g × (0.2 − miss)`, day by day. "asked" is the miss rate put into the conformal rule, 0.2 is the target miss rate, miss is 1 if the last value fell outside its range and 0 if not, and g is a small step such as 0.05.
+!formula Adaptive range | `asked = asked + g × (0.2 − outside)`, day by day. "asked" is the rate put into the conformal rule, 0.2 is the target rate, outside is 1 if the last value fell outside its range and 0 if not, and g is a small step such as 0.05.
 
-Why this form? After a miss, "asked" falls by 0.04, and the next range is wider. After a hit it rises by 0.01. The two balance when one day in five is a miss. The idea comes from Isaac Gibbs and Emmanuel Candès (2021).
+Why this form? After a value outside, "asked" falls by 0.04, and the next range is wider. After a value inside, it rises by 0.01. The two balance when one day in five is outside. (In the program, `miss` is something else: the size of the error.) The idea comes from Isaac Gibbs and Emmanuel Candès (2021).
 
 ```python
 import numpy as np
