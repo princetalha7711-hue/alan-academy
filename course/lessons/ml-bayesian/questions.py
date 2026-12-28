@@ -93,7 +93,7 @@ def k_fixgrid(rng):
 def m_read(rng):
     g, gs = rng.choice(GROUPS); t, e = rng.choice(EVENTS); lo = rng.randint(2, 15); hi = lo + rng.randint(4, 20); L = rng.choice([80, 90, 95])
     right = rng.choice([f"Given model and prior, the rate lies in this range with {L}% probability", f"After the data, {100 - L}% of the probability lies outside this range"])
-    w = [f"In {L}% of all months, the share will lie between {lo}% and {hi}%", f"{L}% of the {gs} have a rate between {lo}% and {hi}%", f"The method is wrong in {L}% of all studies of this kind", f"The range would be the same with any other prior", f"The rate is proved to lie between {lo}% and {hi}%"]
+    w = [f"In {L}% of all months, the share of {t} that {e} will lie between {lo}% and {hi}%", f"The real rates of {L}% of all {gs} of this kind lie between {lo}% and {hi}%", f"The range would be the same with any other prior", f"The rate is proved to lie between {lo}% and {hi}%"]
     return finish(rng, "m_read", f"For one {g}, the {L}% credible interval for the share of {t} that {e} is {lo}% to {hi}%. Which sentence is right?", "", right, rng.sample(w, 3), "A credible interval describes what we know about one unknown value. It depends on the model and the prior.")
 @mcq_t("estimate")
 def m_alpha(rng):
@@ -129,7 +129,7 @@ def m_pool(rng):
 def m_map(rng):
     a, b = rng.randint(2, 9), rng.randint(3, 30)
     if a == b: b += 2
-    p = (a - 1) / (a + b - 2); r, w = near(rng, p, [a / (a + b), a / (a + b - 2), (a + 1) / (a + b + 2), 1 - p, a / b if a < b else b / a, p * .7, p * 1.35, p / 2, min(p * 1.7, .99)], "{:.3f}")
+    p = (a - 1) / (a + b - 2); r, w = near(rng, p, [a / (a + b), a / (a + b - 2), (a + 1) / (a + b + 2), 1 - p, a / b if a < b else b / a, p * .7, min(p * 1.15, .985), p + (1 - p) * .3, p + (1 - p) * .5, p / 2, p + (1 - p) * .15], "{:.3f}")
     return finish(rng, "m_map", f"The posterior of a share is proportional to p^{a - 1} × (1 − p)^{b - 1}. Its highest point lies at (a − 1) ÷ (a + b − 2), where a and b are the numbers of Beta(a, b). What is the MAP estimate?", "", r, w, f"The exponents are a − 1 and b − 1, so this is Beta({a}, {b}), and the highest point is {a - 1} ÷ {a + b - 2} = {p:.3f}. The mean is {a / (a + b):.3f}.")
 
 # ================= estimate: coding =================
@@ -188,7 +188,7 @@ def m_limit(rng):
     return finish(rng, "m_limit", f"With 30 rows, the line has sd {l} at the mean of x, and the noise has sd {s}. You collect {n:,} rows of the same kind. Near which value does the sd for **one new case** at this place get?", "", r, w, f"The sd of the line goes towards 0. The noise of a single case, {s}, stays.")
 @mcq_t("linear")
 def m_linbug(rng):
-    n = rng.choice([30, 50, 80]); t = rng.choice([1, 2, 5]); s = rng.choice([3, 5, 8]); H = NP + f"# X: {n} rows, first column ones; y centred; noise sd {s}, prior sd {t}\n"
+    n = rng.choice([30, 50, 80]); t = rng.choice([.5, 2, 3, 5]); s = rng.choice([3, 5, 8]); H = NP + f"# X: {n} rows, first column ones; y centred; noise sd {s}, prior sd {t}\n"
     c = [(H + f"C = np.linalg.inv(X.T @ X / {s} ** 2 + np.eye(X.shape[1]) / {t} ** 2)\nm = C @ X.T @ y / {s} ** 2\nsd = np.sqrt(x_new @ C @ x_new)\nprint('95% of new cases lie in', x_new @ m - 1.96 * sd, x_new @ m + 1.96 * sd)", "The noise of the new case is missing"),
          (H + f"C = np.linalg.inv(X.T @ X / {s} ** 2 + np.eye(X.shape[1]) * {t} ** 2)     # small sd = strong prior\nm = C @ X.T @ y / {s} ** 2", "The prior sd is used upside down"),
          (f"model = BayesianRidge().fit(X, y)\nprint('sd of the noise:', np.sqrt(model.alpha_))      # {n} rows", "alpha_ is read as a variance"),
@@ -210,7 +210,7 @@ def k_one(rng):
     x, y, s, t = rows1(rng); setup = NP + f"x = np.array({x})\ny = np.array({y})\nnoise, spread = {s}, {t}        # sd of the noise, sd of the prior of w (mean 0)"; sol = "info = (x ** 2).sum() / noise ** 2 + 1 / spread ** 2\nmean = round(float((x * y).sum() / noise ** 2 / info), 4)\nsd = round(float(1 / np.sqrt(info)), 4)"
     return task("k_one", "One weight with its uncertainty", "The model is y = w × x plus normal noise, without an intercept. Set `mean` and `sd` to the posterior mean and the posterior standard deviation of w. Round to 4.", setup, "mean = \nsd = ", [["float(mean)", after(setup, sol, "mean"), "mean is wrong."], ["float(sd)", after(setup, sol, "sd"), "sd is wrong."]], "Add the information of the data and of the prior first", sol)
 def rows2(rng):
-    n = rng.randint(8, 14); return NP + f"rng = np.random.default_rng({rng.randint(1, 9999)})\nX = np.column_stack([np.ones({n}), rng.normal(size=({n}, 2))])\ny = X @ np.array([{rng.randint(-3, 3)}, {rng.choice([1, 2, 3])}, {rng.choice([-2, -1, 1])}]) + rng.normal(0, {rng.choice([1, 2])}, {n})\nnoise = {rng.choice([1, 2])}                     # sd of the noise\nspread = np.array([{rng.choice([10, 50, 100])}, {rng.choice([.5, 1, 2])}, {rng.choice([.5, 1, 2])}])     # prior sd of the three weights (means 0)\nx_new = np.array([1, {round(rng.uniform(-3, 3), 1)}, {round(rng.uniform(-3, 3), 1)}])"
+    n = rng.randint(8, 14); return NP + f"rng = np.random.default_rng({rng.randint(1, 9999)})\nX = np.column_stack([np.ones({n}), rng.normal(size=({n}, 2))])\ny = X @ np.array([{rng.randint(-3, 3)}, {rng.choice([1, 2, 3])}, {rng.choice([-2, -1, 1])}]) + rng.normal(0, {rng.choice([1, 2])}, {n})\nnoise = {rng.choice([1.5, 2, 3])}                     # sd of the noise\nspread = np.array([{rng.choice([10, 50, 100])}, {rng.choice([.5, 1, 2])}, {rng.choice([.5, 1, 2])}])     # prior sd of the three weights (means 0)\nx_new = np.array([1, {round(rng.uniform(-3, 3), 1)}, {round(rng.uniform(-3, 3), 1)}])"
 CM = "C = np.linalg.inv(X.T @ X / noise ** 2 + np.diag(1 / spread ** 2))\nm = C @ X.T @ y / noise ** 2\n"
 @code_t("linear")
 def k_closed(rng):
@@ -271,7 +271,7 @@ def m_gpbug(rng):
 KER = "def kernel(p, q):\n    return height ** 2 * np.exp(-(p[:, None] - q[None, :]) ** 2 / (2 * length ** 2))\n"
 def gpdata(rng):
     n = rng.randint(4, 6); x = sorted(rng.sample(range(0, 15), n)); y = [round(rng.uniform(-4, 4), 1) for _ in x]; new = sorted(rng.sample([v + .5 for v in range(0, 16)], 3))
-    return NP + f"x = np.array({[float(v) for v in x]})\ny = np.array({y})             # measured values minus the mean level\nnew = np.array({new})\nheight, length, noise = {rng.choice([1.5, 2.0, 3.0])}, {rng.choice([1.0, 1.5, 2.0, 3.0])}, {rng.choice([.3, .5, 1.0])}      # noise: a standard deviation"
+    return NP + f"x = np.array({[float(v) for v in x]})\ny = np.array({y})             # measured values minus the mean level\nnew = np.array({new})\nheight, length, noise = {rng.choice([1.5, 2.0, 3.0])}, {rng.choice([1.0, 1.5, 2.0, 3.0])}, {rng.choice([.3, .5, .7])}      # noise: a standard deviation"
 @code_t("process")
 def k_kernel(rng):
     setup = gpdata(rng); sol = KER + "K = kernel(new, x)\nshares = [[round(float(v), 4) for v in row] for row in K]"
@@ -303,8 +303,9 @@ def m_pays(rng):
         if abs(A - B) > .15 * max(A, B) and (p > 50) != (B > A): break
         if abs(A - B) > .15 * max(A, B) and rng.random() < .3: break
     w = rng.choice(["a new machine", "a new supplier", "a new price list", "a new form", "a new route plan"]); c = B > A; o = [f"Change: its expected loss is {A:,.0f}, against {B:,.0f}", f"Stay: its expected loss is {B:,.0f}, against {A:,.0f}"]
-    wrong = [f"{'Stay' if c else 'Change'}: a chance of {p}% is {'below' if c else 'above'} {'95%' if c else 'zero, and that is enough'}", f"{'Stay' if c else 'Change'}: the possible {'loss' if c else 'gain'} of {(l if c else g):,} is what counts", f"{'Stay' if c else 'Change'}: its expected loss is {min(A, B):,.0f}, against {max(A, B):,.0f}"]
-    return finish(rng, "m_pays", f"A posterior says: {w} is better with a chance of {p}%. If it is better, you gain {g:,} euros. If it is worse, you lose {l:,} euros. What do you do?", "", o[0 if c else 1], wrong, f"Changing loses {100 - p}% × {l:,} = {A:,.0f} on average. Staying gives away {p}% × {g:,} = {B:,.0f}.")
+    act, no = ("Change", "Stay") if c else ("Stay", "Change")
+    wrong = [f"{act}: only the possible {'gain' if c else 'loss'} of {(g if c else l):,} euros counts", f"{no}: a chance of {p}% is {'not yet proof' if c else 'above zero, and that is enough'}", f"{no}: its expected loss is {min(A, B):,.0f}, against {max(A, B):,.0f}"]
+    return finish(rng, "m_pays", f"A posterior says: {w} is better with a chance of {p}%. If it is better, you gain {g:,} euros. If it is worse, you lose {l:,} euros. Which decision has the right reason?", "", o[0 if c else 1], wrong, f"Changing loses {100 - p}% × {l:,} = {A:,.0f} on average. Staying gives away {p}% × {g:,} = {B:,.0f}.")
 @mcq_t("decide")
 def m_draws(rng):
     n = 8; a = [round(rng.uniform(.05, .3), 2) for _ in range(n)]; b = [round(rng.uniform(.05, .3), 2) for _ in range(n)]; b = [v if v != u else round(v + .01, 2) for u, v in zip(a, b)]; c = sum(v < u for u, v in zip(a, b))

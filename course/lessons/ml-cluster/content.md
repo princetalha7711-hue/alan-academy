@@ -164,7 +164,7 @@ random = [largest_jump(rng.uniform(farms.min(0), farms.max(0), farms.shape))[0]
 print(f"random: middle {np.median(random):.1f}, highest of 200 {max(random):.1f}")
 ```
 
-The jump for the farms is 24.8. In 200 tables of random points in the same area it never passed 16.6. So the three groups are clearer than chance. This does not prove natural kinds of farms. It says only that the data is not evenly spread.
+The jump for the farms is 24.8. In 200 tables of random points in the same area it never passed 16.6. So the three groups are clearer than evenly spread points. This does not prove natural kinds of farms. It says only that the data is not evenly spread. If the columns are strongly related, one single long cloud can also beat such points. Then compare with the clouds of lesson 16, which copy the covariance matrix.
 
 Then ask what the decision needs. With time for only two programmes, cut higher.
 
@@ -205,6 +205,8 @@ A city wants to build racks for shared bikes. Some stand together, others alone.
 - `min_samples`: how many points, the point itself included, make a place dense.
 
 !def Core point | A point with at least min_samples points, itself included, within the distance eps.
+
+!def DBSCAN | A clustering method that joins core points within eps of each other into one group, adds the border points, and calls all other points noise. It needs eps and min_samples, not the number of groups.
 
 !def Border point | A point that is not a core point but lies within eps of a core point. It belongs to that core point's group.
 
@@ -303,6 +305,10 @@ From 60 to 200 metres the bikes give three groups. That is a good sign. But look
 
 ---
 `eps` is one number for all columns, so **units** decide. Scale columns of different kinds, as in lesson 16. For positions there is a special trap: one degree of longitude is not as long as one degree of latitude, except at the equator.
+
+!formula Degrees to metres | `metres north = degrees × 111,320` and `metres east = degrees × 111,320 × cos(latitude)`. At latitude 60°, cos is 0.5, so a step of 0.01 degrees is 1,113 m to the north but only 557 m to the east.
+
+
 
 DBSCAN has no `predict`. A fair rule for a new point is the group of its nearest core point, if that is within `eps`.
 
@@ -522,7 +528,7 @@ EM finds a **local** best solution, so the start matters, as with k-means. Set `
 ?check | You run EM twice with different starts. The log-likelihoods are −1,283 and −1,340. Which result do you keep? | The one with −1,340 | The average of the two results | Neither, because both are negative | The one with −1,283 | 3 | A higher log-likelihood means that the curves describe the data better, and −1,283 is higher than −1,340.
 
 ---
-With two or more columns, each component has a **covariance matrix**. It describes the size and direction of an oval. `covariance_type` sets how free the ovals are: `"spherical"` (circles), `"diag"` (ovals along the axes), `"tied"` (one common oval) and `"full"` (any oval for each component).
+With two or more columns, each component has a **covariance matrix**: a table with the variance of each column on the diagonal, and in the other cells how two columns move together. It describes the size and direction of an oval. `covariance_type` sets how free the ovals are: `"spherical"` (circles), `"diag"` (ovals along the axes), `"tied"` (one common oval) and `"full"` (any oval for each component).
 
 More freedom and more components always fit the training data better. We need a price for them, as with alpha for trees in lesson 10.
 
@@ -787,7 +793,7 @@ A town wants to know where accidents come together, so that engineers can look a
 
 If all accidents have the same position, the random points have it too, so no place stands out. That is correct: there is nothing to compare. A place with 6 accidents against a limit of 5 stands out by this rule, but that is weak evidence. Look also at places with a radius of 0: many rows with exactly the same position may be a default value of the form.
 
-!warn Accidents happen on roads | Without `road`, the comparison is too easy to beat. We spread 300 accidents evenly along three roads, without any dangerous place, and the report still named several places in every test. So use `road` whenever you can. With it, the report named no false place in 12 tests, and it found a real one with 45 accidents each time. Roads with more traffic also have more accidents: compare with traffic counts before you call a place dangerous.
+!warn Accidents happen on roads | Without `road`, the comparison is too easy to beat. We spread 300 accidents evenly along three roads, without any dangerous place, and the report still named several places in every test. So use `road` whenever you can. With it, the report named no false place in 12 tests, and it found a real one with 45 accidents each time. These roads all had the same traffic. Roads with more traffic also have more accidents. If you have traffic counts, repeat the positions of a busy road in `road`: twice the traffic, twice the rows. If the random groups then become large, choose a smaller `eps`.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

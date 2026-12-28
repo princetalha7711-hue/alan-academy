@@ -419,7 +419,11 @@ drill | count
 === real | Are the groups real?
 A silhouette of 0.38: is that good? You cannot know without a **comparison**. So make data that surely has no groups, and measure it in the same way.
 
-What should this data look like? It should have the same number of rows, the same spread and the same relations between columns, but only **one cloud**. A normal distribution with the same covariance (Data Science lesson 9) does this. Make 20 such clouds and run the whole method on each, with the same k and the same number of starts.
+What should this data look like? It should have the same number of rows, the same spread and the same relations between columns, but only **one cloud**. A normal distribution with the same **covariance matrix** does this.
+
+!def Covariance matrix | A square table that describes how columns spread and move together. On its diagonal stands the variance of each column. Every other cell holds a covariance: positive if two columns rise together, negative if one falls while the other rises, near 0 without a straight-line relation. For two columns with variances 4 and 9 and a covariance of 5, the table is [[4, 5], [5, 9]].
+
+ Make 20 such clouds and run the whole method on each, with the same k and the same number of starts.
 
 ```python
 import numpy as np
@@ -501,7 +505,7 @@ For mixed data you have better choices:
 1. Group by the measured numbers only. Use the categories afterwards to **describe** the groups.
 2. Use a distance for mixed columns, such as the Gower distance (lesson 7), with a method that accepts any distance: k-medoids, which uses real rows as centres, or the trees of lesson 17.
 
-!warn A column can write the answer | If the groups match one yes/no column almost perfectly, you did not find new groups. Make a table of groups against each category before you give them names.
+!warn One column can decide the groups | If the groups match one yes/no column almost perfectly, you did not find new groups. Make a table of groups against each category before you give them names.
 
 ?check | After clustering customers by age, spending and four one-hot columns for the contract type, k = 4 gives exactly the four contract types. What is the best conclusion? | The contract types are the four natural kinds of customer | The number of starts was too small | The one-hot columns decided the distance | Age and spending have been measured badly | 2 | Rows with different contracts are far apart in those columns.
 
@@ -556,7 +560,7 @@ Scaling cannot repair a ring; lesson 17 has methods for such shapes. With many c
 drill | real
 
 === work | From groups to work
-Data Science lesson 15 showed how to give a group a profile, a name and an action. This page is about a mistake that often comes next. The analyst tests whether the groups differ in the columns that made them, and proudly reports tiny p-values (Data Science lesson 7).
+Data Science lesson 15 showed how to give a group a profile, a name and an action. This page is about a mistake that often comes next. The analyst tests whether the groups differ in the columns that made them, and proudly reports tiny p-values. A **p-value** says how often chance alone would give a difference at least this large, if the groups did not really differ. A tiny value normally speaks against chance.
 
 ```python
 import numpy as np
@@ -579,7 +583,7 @@ The first line is pure noise, and the used columns still "differ" with a p-value
 
 A fair test uses something that k-means has **not** seen: here, sick days of 200 workers. They differ clearly between the real groups, and not in the noise.
 
-!warn The same data cannot be the witness twice | Never test groups on the columns that made them. Use an outside column, new rows, or a trial with a real action.
+!warn Do not test groups on the columns that made them | Use an outside column, new rows, or a trial with a real action.
 
 What is a useful test for the energy company? Send the advice letter that fits the group to a random half of each group, and one general letter to the other half. If the special letters do not save more energy, the groups are not worth the extra work. Also compare with a **simple rule**, such as "evening use above or below the median".
 
@@ -781,7 +785,7 @@ A chain wants to divide its shops into a few groups for planning. The manager wi
    `"Look at the smallest group first: it holds only 0.8% of the shops."` if `smallest` is below 0.05 (one decimal);
    otherwise `"Worth testing in practice: 0.60, and data without groups reaches 0.38."`
 
-Even the last sentence is not a proof. The clouds are bell-shaped, so other shapes beat them too. In our test, columns that are spread evenly, and columns with only a few different whole numbers, got "Worth testing" in most tables without any groups. Look at a histogram of each column first, and leave out columns with only a few different values. One comparison proves little.
+Even the last sentence is not a proof. The clouds are bell-shaped, so other shapes beat them too. In our test, columns that are spread evenly, and columns with only a few different whole numbers, got "Worth testing" in most tables without any groups. The same happened in about a third of tables with skewed columns. Look at a histogram of each column first, take the logarithm of a long tail, and leave out columns with only a few different values. One comparison proves little.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

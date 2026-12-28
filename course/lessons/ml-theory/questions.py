@@ -127,7 +127,7 @@ def m_kappa(rng):
 @mcq_t("convex")
 def m_chord(rng):
     x, d = rng.randint(-5, 4), rng.choice([2, 4, 6]); f0, f1 = rng.randint(2, 20), rng.randint(2, 20); h = (f0 + f1) / 2; bad = rng.random() < .5; fm = round(h + (rng.uniform(.6, 3) if bad else -rng.uniform(.6, 3)), 1)
-    o = ["The loss is certainly not convex", "The loss may be convex, but three points do not prove it", "The loss is certainly convex", f"The lowest point lies exactly at w = {x + d // 2}"]
+    o = ["The loss is certainly not convex", "The loss may be convex, but three points do not prove it", "The loss is certainly convex, because one chord was tested", f"The lowest point lies exactly at w = {x + d // 2}"]
     return finish(rng, "m_chord", f"A loss is {f0} at w = {x} and {f1} at w = {x + d}. At w = {x + d // 2} it is {fm}. What follows?", "", o[0 if bad else 1], others(o, 0 if bad else 1), f"Half way the chord has the value {h:g}. A value above it disproves convexity. A value below it proves nothing, because other chords were not tested.")
 @mcq_t("convex")
 def m_remedy(rng):

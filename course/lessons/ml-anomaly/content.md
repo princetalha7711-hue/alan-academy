@@ -25,7 +25,7 @@ The first list finds 1 of the 12 worn pumps. Their power, 24 to 39 kW, is normal
 
 This is the work of **anomaly detection**: describe what is normal, then look for the cases that fit worst.
 
-All data here is invented. We planted the worn pumps, so we can count them. In real work nobody can.
+All data here is invented. We put the worn pumps into the data ourselves (we *planted* them), so we can count them. In real work nobody can.
 
 !def Anomaly | A case that differs so much from the pattern of the other cases that it may come from another cause. It is a reason to look, not a proof of a fault.
 
@@ -157,6 +157,8 @@ drill | simple
 One person stands in the corner of a full room. Draw random straight lines on the floor. The person in the corner is soon alone in a piece of the floor. Someone in the crowd needs many lines.
 
 An **isolation forest** uses this idea. It cuts the data at random and counts the cuts until a case is alone.
+
+!def Isolation forest | Many random trees that cut the data until each case is alone. Cases that need few cuts on average get a high score, because strange cases are easy to separate.
 
 !def Isolation tree | A tree that chooses a random column at each node, and a random limit between the smallest and the largest value of the cases there. It goes on until each case is alone or a maximum depth is reached.
 
@@ -412,7 +414,7 @@ Before you use any method with distances:
 
 ?check | Up to 30 stolen cards may be used in exactly the same way on one day. Which k can show this group with LOF? | 5 | 15 | 50 | 1, because one neighbour is enough to see that a payment is not alone | 2 | With a k below 30, the stolen cards are each other's neighbours and look normal.
 
-!key Compare with the neighbourhood | LOF is the density of the neighbours divided by the own density. About 1 is normal. Choose k larger than any group of faults, and scale first.
+!key Compare with the neighbourhood | LOF is the density of the neighbours divided by its own density. About 1 is normal. Choose k larger than any group of faults, and scale first.
 
 ---
 drill | local
@@ -420,9 +422,9 @@ drill | local
 === model | Build a model of normal
 The third idea: describe normal cases with a model, and measure how badly a case fits.
 
-**Mahalanobis distance.** Flow and power rise together. High flow with low power is strange. The ordinary distance does not know this. The Mahalanobis distance does, because it uses the **covariance matrix** (Data Science lesson 9).
+**Mahalanobis distance.** Flow and power rise together. High flow with low power is strange. The ordinary distance does not know this. The Mahalanobis distance does, because it uses the **covariance matrix**. This table holds the variance of each column on its diagonal, and in the other cells how two columns move together.
 
-!formula Mahalanobis distance | D = √((x − m)ᵀ × C⁻¹ × (x − m)), the distance from the centre corrected for the relations between the columns. Here x is the case, m is the vector of the means, C is the covariance matrix of the columns, C⁻¹ is its inverse, and ᵀ turns a column into a row.
+!formula Mahalanobis distance | D = √((x − m)ᵀ × C⁻¹ × (x − m)), the distance from the centre corrected for the relations between the columns. Here x is the case, m is the vector of the means, C is the covariance matrix of the columns, C⁻¹ is its inverse (it undoes the stretching that C describes; NumPy calculates it with `np.linalg.inv`), and ᵀ turns a column into a row.
 
 ```python
 import numpy as np
@@ -783,6 +785,7 @@ A water company has pumps with several sensors and no list of past faults. The t
 1. `spread(x)`: the usual distance of the values from their median, for one column. Ignore missing values. It is MAD / 0.6745. If the MAD is 0, use 1.2533 × the mean absolute distance from the median. If this is 0 too, or if there is no value at all, return `np.inf`. Return a float, not rounded.
 2. `learn(X, pump, least)`: what is normal, from a healthy past period. Return a dictionary. For each pump with at least `least` rows, the key is the name of the pump and the value is a pair of arrays: the medians of its columns and the spreads of its columns. The extra key `"all"` holds the same pair for all rows together. A median of a column without any value is `np.nan`.
 3. `strange(X, pump, normal)`: one score for each row, as an array. Take |value − median| / spread in each column, with the pair of this pump, or the pair `"all"` for a pump that is not in the dictionary. The score is the largest of these numbers. Ignore columns without a number. If a row has none, its score is `np.nan`. A spread of `np.inf` gives 0, so a sensor that never changed cannot ring: keep a list of such sensors, because the system is blind there. Do not change `X`. This score fits sensors that are roughly bell-shaped. Take the logarithm of a column with a long tail before you use these functions. Leave out yes/no columns and rare counts: in our test, a column with 2% ones gave 235 events in ten healthy days. Give such columns a plain rule, for example "more than 5 errors". Always count the events in a new healthy period first.
+   **Day and night.** If a sensor follows the time of day, one median per pump is not enough. In our test with a strong daily cycle, the list found 0 of 8 faults and looked perfectly healthy. Pass names with the situation, such as `"P07 day"` and `"P07 night"`, to `learn` and `strange`, and the plain names to `events`. This found all 8. An empty list is not proof that all is well: put a few faults into a copy of the data and check that they ring.
 4. `events(score, pump, hour, limit, gap)`: join alarms into events. An alarm is a row with a score of at least `limit`; a missing score is not an alarm. The rows may be in any order. For each pump, sort the alarms by hour. A new event starts when more than `gap` hours have passed since the last alarm of that pump. Return a list of dictionaries with the keys `"pump"`, `"start"` and `"end"` (hours of the first and last alarm), `"peak"` (the highest score, rounded to 2) and `"alarms"` (how many). Put the highest rounded peak first; for equal peaks the earlier start, then the name in alphabetical order.
 5. `visits(event_list, k)`: the names of the pumps to visit, in the order of the event list, each pump only once, and at most `k`.
 6. `verdict(found, simple, k, sample_hits, sample_size, outside)`: one sentence for the manager. `found` and `simple` are the numbers of real faults among the `k` pumps of your list and of a simple rule, such as the highest raw readings. A random sample of `sample_size` pumps out of the `outside` pumps that are not on your list showed `sample_hits` real faults. Use the first rule that is true:

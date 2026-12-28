@@ -42,6 +42,7 @@ for _m in ("plain", "adam"):
     _f = [0.01, 0.1, 1][int(np.argmin(_u))]; assert _q[_m][0] == _f, "choose the factor on the validation rows with seed 0"
     assert np.allclose(_q[_m][1], [loss_slope(_n, _N[1], train(_a, _T[1], "log", _m, _f * safe_rate(_a, "log"), 3, 40, s), "log")[0] for s in (1, 2, 3)]), "judge on the new rows with the seeds 1, 2 and 3"
 assert verdict(_q, 0.01).startswith("Keep plain descent"), "raw units, a constant column, missing values and a rare outcome must work"
+assert compare((_D, _y, _D, _y, _D, -_y), "squared", ["plain", "momentum"], [0.01, 1], 20, 5)["plain"][0] == 1, "the new rows may not take part in the choice of the factor"
 _e = compare((_D, _y, _D, _y, _D, _y), "squared", ["plain", "momentum"], [1e200, 1e201], 200, 5)
 assert _e["plain"] == (1e200, [float("inf")] * 3), "a loss that is not finite counts as inf, and the earlier factor wins a tie"
 _g = np.random.default_rng(2); _h = _g.normal(size=(300, 1)) + 0.1 * _g.normal(size=(300, 4)); _o = _h @ [3.0, -2, 1, -1] + _g.normal(0, 0.1, 300); _h = np.column_stack([np.ones(300), _h])

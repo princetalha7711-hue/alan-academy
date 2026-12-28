@@ -38,6 +38,10 @@ _hot = np.nan_to_num(_B[:, 0]); _raw = list(dict.fromkeys(_pb[np.argsort(-_hot, 
 assert (_sc >= 6).sum() > 150 and len(_ev) < 30, "about 240 bad readings must become few events"
 assert len(set(_go) & _names) >= 7 and len(set(_raw) & _names) <= 4, "80 pumps with their own levels: your list must find the planted faults"
 _u = np.array([1.8, 0.001, 1000, 5.0]); assert np.allclose(strange(_B * _u, _pb, learn(_A * _u, _pa, 50)), _sc, equal_nan=True), "the unit of a sensor must not matter"
+def _cycle(X, h): X = X.copy(); X[:, 0] += 12 * (h % 24 < 12); return X
+def _part(p, h): return np.array([f"{a} {'day' if b % 24 < 12 else 'night'}" for a, b in zip(p, h)])
+_ha = _plant(1, 6, [])[2]; _ds = strange(_cycle(_B, _h), _part(_pb, _h), learn(_cycle(_A, _ha), _part(_pa, _ha), 40))
+assert len(set(visits(events(_ds, _pb, _h, 6, 6), 8)) & _names) >= 7, "day and night: names with the situation in learn and strange, plain names in events"
 _K, _pk, _hk = _plant(3, 4, []); assert len(events(strange(_K, _pk, _nm), _pk, _hk, 6, 6)) <= 4, "a new healthy period must give almost no alarms"
 '''
 STARTER = r'''import numpy as np

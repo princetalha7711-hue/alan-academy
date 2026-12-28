@@ -391,7 +391,7 @@ scikit-learn 1.6 has no ready matrix factorisation that skips gaps. Its `Truncat
 
 !warn Do not name the factors too soon | Factor 1 is not "science" because three science books score high on it. Other factor sets give exactly the same predictions, and a new seed can mix or flip them. Use the predictions, not the stories.
 
-For **implicit** data, all cells take part: a purchase counts as 1 with a high weight, an empty cell as 0 with a low weight. ALS handles this well.
+For **implicit** data, all cells take part: a purchase counts as 1 with a high weight, an empty cell as 0 with a low weight. ALS handles this well. The loss is Σ c × (r − p · q)², with r = 1 for a purchase and 0 for an empty cell, and a weight c = 1 + α × (number of purchases). The idea comes from Hu, Koren and Volinsky (2008). The Python library `implicit` offers it; it does not run in this browser.
 
 ?check | In ALS, what is calculated while the item factors are held still? | The number of factors | One ridge regression for each user | One large decision tree for all users | The similarity of each pair of users in the whole table | 1 | With known item factors, a user's factors are the weights of a small linear model.
 
@@ -649,7 +649,7 @@ In the first version, ten films take **all** starts for ever, although they are 
 
 !def Popularity bias | The tendency of a recommender to show popular items more often than users' own tastes would justify, so that they become still more popular. (Here "bias" means an unfair advantage.)
 
-Watch it with **coverage**: the share of all items that appear in at least one user's list. In the first program it was 11 of 120 products for the best-sellers and 80 of 120 for the personal lists. Save also *what was shown and at which place*, not only the clicks.
+Watch it with **coverage**: the share of all items that appear in at least one user's list. (In lesson 15 the same word meant the share of real values inside an interval.) In the first program it was 11 of 120 products for the best-sellers and 80 of 120 for the personal lists. Save also *what was shown and at which place*, not only the clicks.
 
 ?check | A film gets few starts, but the site has never shown it on the first page. What follows? | People dislike it | We cannot judge it yet | It should be removed from the catalogue | It must be of average quality | 1 | Few people could start it. Show it and compare starts per view.
 
@@ -785,6 +785,7 @@ drill | real
 
 - Yehuda Koren, Robert Bell and Chris Volinsky, *Matrix Factorization Techniques for Recommender Systems*, IEEE Computer, volume 42, issue 8, August 2009, pages 30 to 37 (DOI 10.1109/MC.2009.263; ask your library for access). Offsets, the loss with its penalty, the gradient steps and alternating least squares.
 - *Dive into Deep Learning*, section on matrix factorisation: [d2l.ai](https://d2l.ai/chapter_recommender-systems/mf.html), free to read. The same model with user and item biases, learned from known ratings only.
+- Yifan Hu, Yehuda Koren and Chris Volinsky, *Collaborative Filtering for Implicit Feedback Datasets*, IEEE International Conference on Data Mining, 2008, pages 263 to 272 (DOI 10.1109/ICDM.2008.22): weights for purchases and clicks. [Open the paper](https://samuel-deng.github.io/math4ml_su24/project/Hu_et_al.pdf)
 - Google, *Recommendation Systems* course: [developers.google.com](https://developers.google.com/machine-learning/recommendation/collaborative/basics), free. Explicit and implicit feedback.
 - Evangelia Christakopoulou and others, *Scalability and Distribution of Collaborative Recommenders*, book chapter: [University of Minnesota](https://www-users.cs.umn.edu/~chri2951/chapter11.pdf). User-based and item-based predictions with centred ratings.
 - scikit-learn developers, *ndcg_score*, reference: [scikit-learn.org](https://scikit-learn.org/1.6/modules/generated/sklearn.metrics.ndcg_score.html). What the function measures, and how it treats equal scores.
@@ -822,6 +823,8 @@ A town library wants a short list of books for each reader. Write the functions 
    otherwise `"Test the model with readers: NDCG 0.312 against 0.250."`, with the two `"ndcg"` values.
 
 One comparison proves little, and the simple list must be a strong one. Compare your model with **two** lists: `popular(past)`, and the last weeks, for example `popular(past, since=day - 20)`. Leave out the books that the reader already has. Recommend the model only if `verdict` says "Test the model" against both. In the shop with new products from this lesson, a model like this beats the first list and loses clearly to the second.
+
+Choose `shrink` with an earlier `day`, and use the last period only once. Calculate `popular(past)` once if you have many readers.
 
 Then use your functions on a table of your own and write three sentences: what you found, what you recommend, what could go wrong.
 

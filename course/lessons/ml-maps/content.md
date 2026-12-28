@@ -181,6 +181,8 @@ F(f"How many patients does Ann really look at? The perplexity counts them: {H(p)
 
 The last step needs a word. **Perplexity** is 2 to the power of the entropy (lesson 10) of these shares. If one row looks at 5 others equally, its perplexity is exactly 5. So read it as the **effective number of neighbours**.
 
+!def t-SNE | A method that places the rows on a map so that near neighbours in the table are near on the map. It compares similarities between pairs in both spaces and lowers their KL divergence.
+
 !def Perplexity | 2 to the power of the entropy, in bits, of the similarities of one row. It can be read as the effective number of neighbours that the row looks at. In t-SNE the user chooses it.
 
 ?check | A row gives the similarity 0.25 to each of four other rows and 0 to the rest. What is its perplexity? | 0.25 | 4 | 2 | 1, because the four similarities add up to one | 1 | Four equal shares have an entropy of 2 bits, and 2² = 4: the row looks at four neighbours.
@@ -574,7 +576,7 @@ Here is a complete check of a clump:
 
 Point 4 matters most. If groups were cut from some columns, a test of the same columns almost always finds a "difference", even in chance.
 
-?check | You mark a clump on the map and test, with the same rows, whether its mean income differs from the rest. The p-value is tiny. What does this show? | The clump is a real customer group | Very little | That income causes the clump | That the sample is too small | 1 | The rows were chosen because they are similar in the columns that are now tested. A fair test needs rows that did not help to find the clump.
+?check | You mark a clump on the map and test, with the same rows, whether its mean income differs from the rest. The p-value is tiny: chance alone would rarely give such a difference. What does this show? | The clump is a real customer group | Very little | That income causes the clump | That the sample is too small | 1 | The rows were chosen because they are similar in the columns that are now tested. A fair test needs rows that did not help to find the clump.
 
 !key Read neighbours, doubt the rest | Sizes, gaps and directions on the map mean little. Compare with shuffled columns, colour by device and day, and confirm every clump in the original columns and on new rows.
 
@@ -582,7 +584,7 @@ Point 4 matters most. If groups were cut from some columns, a test of the same c
 drill | read
 
 === umap | UMAP, new points, and telling others
-**UMAP** (uniform manifold approximation and projection) was published by Leland McInnes, John Healy and James Melville in 2018. It is common for large data. The procedure has two steps:
+**UMAP** (uniform manifold approximation and projection) was published by Leland McInnes, John Healy and James Melville in 2018. A manifold is a curved surface inside a space with more dimensions, like a sheet of paper rolled up in a room. It is common for large data. The procedure has two steps:
 
 1. **Build a graph.** Connect each row with its k nearest rows. Each connection has a weight from 0 to 1.
 2. **Draw the graph.** Connected points attract each other, and other points push each other away.
@@ -630,11 +632,11 @@ M_new = mapper.transform(scaler.transform(X_new))   # places new rows on the sam
 | keeps best | variance, large distances | near neighbours | near neighbours |
 | axes have a meaning | yes | no | no |
 | repeatable | yes | with a fixed seed | with a fixed seed |
-| places new rows | yes | not in scikit-learn | yes, if they resemble the old rows |
+| places new rows | yes | not in scikit-learn; openTSNE can | yes, if they resemble the old rows |
 | more than 3 dimensions | yes | not with the fast method | yes |
-| large tables | very fast | slow | fast |
+| large tables | very fast | slow in scikit-learn; openTSNE is fast | fast |
 
-You may hear that UMAP keeps the large structure and t-SNE does not. Be careful: UMAP starts from a layout of the graph, and as you saw, the start matters much. Its authors say that it favours local distances, that its axes have no meaning, and that it can find structure in noise. **All warnings of the last topic hold for UMAP too.**
+You may hear that UMAP keeps the large structure and t-SNE does not. Be careful: UMAP starts from a layout of the graph, and as you saw, the start matters much. Kobak and Linderman (2021) showed that with a random start UMAP keeps the large structure as badly as t-SNE, and that with a good start both do equally well. Its authors say that it favours local distances, that its axes have no meaning, and that it can find structure in noise. **All warnings of the last topic hold for UMAP too.**
 
 ?check | You change `min_dist` from 0.5 to 0, and the clumps become much tighter. What have you learned about the data? | Nothing | The groups are more similar than you thought | There are now more groups | The first map was wrong | 0 | min_dist is a drawing setting. The graph of neighbours, which comes from the data, is the same.
 
@@ -715,7 +717,7 @@ The code connects each plant with its 3 nearest plants and counts the connected 
 |---|---|
 | a first look, outliers, axes with a meaning | PCA |
 | a picture of near neighbours, up to some thousands of rows | t-SNE and PCA side by side |
-| the same with very many rows, or new rows each week | UMAP and PCA side by side |
+| the same with very many rows, or new rows each week | UMAP (or openTSNE) and PCA side by side |
 | proof that groups exist | none of them; use the original columns and new data |
 
 **Telling others.** Most readers will see distances, sizes and groups. So write the limits under the map:
@@ -755,7 +757,7 @@ drill | umap
 | UMAP | weighted graph of neighbours, then drawing; `n_neighbors`, `min_dist` |
 | new rows | check the distance first, then place |
 
-**Interview questions.** *What does t-SNE optimise?* It makes neighbour similarities on the map agree with those in the data, by lowering the KL divergence. *What is perplexity?* The effective number of neighbours of a row. *Can you compare gaps between groups?* No. The cost hardly depends on large distances, and the start changes them. *Why can a map show groups in random data?* It pulls accidental neighbours together, and the long tail opens gaps between them. *How do you check a map?* I measure the neighbours kept, compare with PCA and shuffled columns, repeat with other seeds, and confirm in the original columns. *How does UMAP differ from t-SNE?* It draws a weighted graph of the nearest rows and pushes only random pairs apart, so it is faster on large data and can place new rows. The reading rules are the same.
+**Interview questions.** *What does t-SNE optimise?* It makes neighbour similarities on the map agree with those in the data, by lowering the KL divergence. *What is perplexity?* The effective number of neighbours of a row. *Can you compare gaps between groups?* No. The cost hardly depends on large distances, and the start changes them. *Why can a map show groups in random data?* It pulls accidental neighbours together, and the long tail opens gaps between them. *How do you check a map?* I measure the neighbours kept, compare with PCA and shuffled columns, repeat with other seeds, and confirm in the original columns. *How does UMAP differ from t-SNE?* It draws a weighted graph of the nearest rows and pushes only random pairs apart, so it is faster than the t-SNE of scikit-learn, and it can place new rows. Newer t-SNE programs such as openTSNE are fast too, and they can also place new rows. The reading rules are the same.
 
 ---
 **Exam practice.** Write your answer first, then open the model answer. Questions 1 to 4 are short, 5 and 6 long.
@@ -780,6 +782,8 @@ drill | umap
 - scikit-learn reference, *TSNE* and *trustworthiness*: settings, defaults and the formula of the measure. [Open TSNE](https://scikit-learn.org/1.6/modules/generated/sklearn.manifold.TSNE.html), [open trustworthiness](https://scikit-learn.org/1.6/modules/generated/sklearn.manifold.trustworthiness.html)
 - Martin Wattenberg, Fernanda Viégas and Ian Johnson, *How to Use t-SNE Effectively*, Distill, 2016: maps that you can change yourself. [Open the article](https://distill.pub/2016/misread-tsne/)
 - Leland McInnes, John Healy and James Melville, *UMAP: Uniform Manifold Approximation and Projection for Dimension Reduction*, arXiv, version 3, 2020: the method, its settings and weaknesses. A preprint, free to read. [Open the paper](https://arxiv.org/pdf/1802.03426)
+- Dmitry Kobak and George Linderman, *Initialization is critical for preserving global data structure in both t-SNE and UMAP*, Nature Biotechnology, 2021, pages 156 to 157: two pages on why the start matters. [Open the paper](https://dkobak.github.io/pdfs/kobak2021initialization.pdf)
+- Pavlin Poličar, Martin Stražar and Blaž Zupan, *openTSNE*, Journal of Statistical Software, volume 109, issue 3, 2024: a fast t-SNE that can place new rows. [Open the project](https://github.com/pavlin-policar/openTSNE)
 - UMAP documentation on clustering and new rows. [Open clustering](https://umap-learn.readthedocs.io/en/latest/clustering.html), [open new data](https://umap-learn.readthedocs.io/en/latest/transform.html)
 - Dmitry Kobak and Philipp Berens, *The art of using t-SNE for single-cell transcriptomics*, Nature Communications, 2019: PCA start, large tables, neighbours kept, placing new rows. [Open the paper](https://www.nature.com/articles/s41467-019-13056-x)
 

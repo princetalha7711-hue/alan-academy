@@ -24,9 +24,9 @@ The strong model misses by 20.2 loaves a day, and the simple rule by 13.6. Look 
 
 There is no error in the code. The model has one weakness that matters here, and one small change removes it. You will find both in the second topic.
 
-Data Science lesson 13 taught the parts of a series, simple forecasts and backtests. This lesson turns a series into a **table**, so that you can use the models of this course. It also teaches you when the simple rule should stay. All data is invented, so we know what is inside it.
+Data Science lesson 13 taught the parts of a series, simple forecasts and backtests. This lesson turns a series into a **table** for the models of this course, and shows when the simple rule should stay. All data is invented.
 
-?check | What does the result prove? | Boosting cannot be used for time series | The program has a leak | Last week's value is always the best forecast | A strong method can lose to a simple rule, so the rule must be in the comparison | 3 | One result does not condemn a method. But without the simple rule, nobody would have seen that 20.2 is poor.
+?check | What does the result prove? | Boosting cannot be used for time series, because the order of the days is lost | The program has a leak | Last week's value is always the best forecast | A strong method can lose to a simple rule, so the rule must be in the comparison | 3 | One result does not condemn a method. But without the simple rule, nobody would have seen that 20.2 is poor.
 
 === lags | From a series to a table
 The models of this course want rows with columns and one target. A series is only one long column. The trick: make one row for each day, and let the **past values** of the series be the columns.
@@ -43,20 +43,18 @@ F("Tomorrow, day 7, gets the same columns. Its target is the forecast.", T("mode
 
 !def Lag feature | A column that holds, for each row at time t, the value of the series k steps earlier. In pandas it is `y.shift(k)`.
 
-Any model can now learn "how do these past values lead to the next one?" A linear regression on lag features is called an **autoregression**: the series predicts itself.
-
-Which lags should you take? Start with the last known values and with the same weekday of the last few weeks. For monthly data, take the same month of last year.
+Any model can now learn "how do these past values lead to the next one?" A linear regression on lag features is called an **autoregression**: the series predicts itself. Start with the last known values and the same weekday of the last few weeks.
 
 ?check | You build lag 7 and lag 28 for 100 days of data. How many complete training rows do you get? | 72 | 100 | 93 | 65 | 0 | The first 28 days have no lag 28. The longest lag decides: 100 − 28 = 72.
 
 ---
-Now the most important rule of this lesson. The bakery orders on Sunday for the whole next week. For Friday's row, Thursday's sales are in the table, but on Sunday nobody knows them.
+The bakery orders on Sunday for the whole next week. For Friday's row, Thursday's sales are in the table, but on Sunday nobody knows them.
 
 !def Forecast origin | The last moment whose data may be used for a forecast. The horizon h is the number of steps from the origin to the day that is forecast.
 
 !formula Which lags are allowed | Use lag k for horizon h only if `k ≥ h`. The value k steps before the target lies at or before the origin only in this case. For a rolling mean, shift first by h: `y.shift(h).rolling(w).mean()`, where w is the length of the window.
 
-For orders 7 days ahead, lag 7 is allowed and lag 1 is not. A table with lag 1 answers another question: "What shall I do tomorrow morning?"
+For orders 7 days ahead, lag 7 is allowed and lag 1 is not.
 
 !warn A rolling mean contains today | `y.rolling(3).mean()` includes the value of the same row, which is the target. Always shift before you roll.
 
@@ -77,7 +75,7 @@ for name, feature in [("without shift", visits.rolling(3).mean()),
 print("mean of the past | misses by", abs(visits[test] - visits[train].mean()).mean().round(1))
 ```
 
-Without the shift the model seems 20% better than the mean, on data that cannot be forecast. The gain is one third of the answer, hidden in the feature. In real use this feature does not exist, because today's value is missing.
+Without the shift the model seems 20% better than the mean, on data that cannot be forecast. The gain is one third of the answer, hidden in the feature.
 
 ?check | You forecast 3 days ahead. Which feature is allowed? | The mean of yesterday and today, both seen from the target day | Lag 1 | The maximum of the 7 days that end 3 days before the target | The mean of a centred window around the target day | 2 | Everything that ends 3 or more days before the target was known at the origin.
 
@@ -98,12 +96,12 @@ print(kiosk.tail(4).to_string())
 
 The sales go up by exactly 1 a day here, so you can check: last week's value must be 7 lower. On the incomplete table, `shift(7)` goes back too far: it compares Friday with a Thursday, and Monday with a Saturday nine days before. `asfreq("D")` first gives every day a row.
 
-After that, decide what the empty rows mean: **closed** (a real zero, or no row for the model) or **not recorded** (missing). A zero for a broken till teaches the model that nobody wanted bread.
+Then decide what the empty rows mean: **closed** or **not recorded**. A zero for a broken till teaches the model that nobody wanted bread.
 
 ?check | A table of hourly passengers has no rows for hours without data. What do you do before you create lag 24? | Delete the first 24 rows | Sort the table by the number of passengers | Give every hour a row, then shift | Fill the lag column with its mean | 2 | shift moves by rows. Only a table with one row for each hour has yesterday's same hour 24 rows above.
 
 ---
-**Calendar features** say what kind of day the target is: weekday, month, holiday, school holiday, payday. They are known years ahead, so they never look into the future.
+**Calendar features** say what kind of day the target is: weekday, month, holiday, school holiday, payday. They are fixed in advance, so they are no leak.
 
 A weekday is a category, not an amount. Coded as 0 to 6, it means something different to each model.
 
@@ -147,9 +145,7 @@ F("Now learn the changes instead. Every change is 10, so every leaf says 10.", T
 F("Last value plus predicted change: 60 + 10 = 70. The limit is gone.", T("60 + tree(week 7)"), P("last value", 60), O("+"), P("change", 10, hl=True), O("="), P("forecast", 70, mark=True))
 ```
 
-!def Extrapolation | A prediction outside the range of the training data. A line continues its slope there; a tree repeats the value of its outermost leaf.
-
-A line can extrapolate, but this is not always good: it also continues a growth that has ended.
+!def Extrapolation | A prediction outside the range of the training data. A line continues its slope there; a tree repeats the value of its outermost leaf. This is not always good: the line also continues a growth that has ended.
 
 ?check | A forest learns daily demand between 100 and 180 units. Demand then grows to 250. What do its forecasts do? | They stay at 180 or below | They follow the growth, with a delay of one day | They rise to 250 after a few trees | They become negative | 0 | Each tree gives a mean of training values, and the forest averages the trees. No mean lies above the highest value.
 
@@ -160,7 +156,7 @@ The repair is old and simple: **predict the difference to a base** that already 
 
 Why this form? Sales at level 200 and at level 400 look different, but "25 above the usual level on a Friday" looks the same in both. So the model meets nothing new when the level moves. If the growth is a percentage, divide by the base instead of subtracting it.
 
-Now we compare fairly. Every method forecasts 7 days ahead for the same 84 days.
+Every method forecasts 7 days ahead for the same 84 days.
 
 ```python
 import numpy as np
@@ -197,10 +193,10 @@ from sklearn.ensemble import HistGradientBoostingRegressor as H
 rng = np.random.default_rng(21); w = np.array([-20, -25, -15, 0, 25, 45, -10]); d = np.arange(420); s = pd.Series(200 + .5 * d + w[d % 7] + rng.normal(0, 12, 420)).round(); L = pd.DataFrame({f"lag {k}": s.shift(k) for k in (7, 14, 21, 28)}); a, b = slice(35, 336), slice(336, 420); u = s.shift(7).rolling(28).mean(); fig, ax = plt.subplots(2, 1, figsize=(6.4, 4.8), sharex=True, sharey=True)
 for x, base, t, c in zip(ax, [0 * u, u], ["Trained on sales", "Trained on sales minus the 4-week mean"], ["#B42318", "#2F5BD3"]):
     X = L.sub(base, axis=0).assign(weekday=d % 7); f = base[b] + H(random_state=0).fit(X[a], (s - base)[a]).predict(X[b]); x.plot(d[294:], s[294:], color="#8A92A6", lw=1.3, label="real sales"); x.plot(d[b], f, color=c, lw=2, label="forecast"); x.axhline(s[a].max(), color="#16171B", lw=.9, ls=":"); x.set_title(t, fontsize=11, loc="left"); x.set_ylabel("loaves", fontsize=10); x.legend(fontsize=9, frameon=False, loc="upper left", ncol=2); x.set_ylim(285, 505)
-ax[0].text(295, 418, "highest value in training", fontsize=9); ax[1].set_xlabel("day (the test starts at day 336)", fontsize=10); fig.tight_layout()
+ax[0].text(295, 422, "highest value in training", fontsize=9); ax[1].set_xlabel("day (the test starts at day 336)", fontsize=10); fig.tight_layout()
 ```
 
-?check | In this table, which model would you put to work? | Boosting on sales, because it is the most powerful method | The line: it is as good as the best boosting model, and simpler to explain | Last week's value, because it needs no training | Boosting minus last week, because its base is the newest | 1 | 10.3 against 10.2 is no real difference on 84 days. The line has five numbers that you can write on paper.
+?check | In this table, which model would you put to work? | Boosting on sales, because it is the most powerful method | The line: it is as good as the best boosting model, and simpler to explain | Last week's value, because it needs no training | Boosting minus last week, because its base holds the newest known value of all | 1 | 10.3 against 10.2 is no real difference on 84 days. The line has five numbers that you can write on paper.
 
 ---
 When does boosting earn its place? When an effect **depends on another column**, or bends. Take a shop with price offers. In shop A an offer adds 40 sales on any day. In shop B it adds 90, but only from Friday to Sunday. The offers are planned, so their dates are known in advance.
@@ -234,11 +230,11 @@ print("A: offer adds 40     ", *[f"{v:8.1f}" for v in compare(False)])
 print("B: only at weekends  ", *[f"{v:8.1f}" for v in compare(True)])
 ```
 
-Both models see the same columns. In shop A the line is as good. In shop B the line can only spread the offer over all days, and boosting is clearly better: 13.2 against 18.3. You could also give the line a new column, "offer at the weekend" (lesson 5). Then it needs your idea; boosting finds it alone.
+Both models see the same columns. In shop A the line is as good. In shop B the line can only spread the offer over all days, and boosting is clearly better: 13.2 against 18.3. A new column "offer at the weekend" (lesson 5) would help the line too, but it needs your idea; boosting finds it alone.
 
 In the M5 competition of 2020, 5,507 teams forecast 42,840 sales series of Walmart. The winner averaged several LightGBM models and was 22.4% better than the best simple benchmark, a form of exponential smoothing. But only 7.5% of the teams beat this benchmark with their final entry. **Boosting can win, and most attempts did not.**
 
-?check | A line and boosting are equal on your backtest. A colleague knows that rain hurts sales only at the outdoor stands. What do you try first? | More trees | A longer test period, until boosting wins | A column "rain at an outdoor stand" for the line | A higher learning rate | 2 | The effect depends on another column. A line needs this as its own column. Then compare again.
+?check | A line and boosting are equal on your backtest. A colleague knows that rain hurts sales only at the outdoor stands. What do you try first? | More trees | A longer test period, until boosting wins against the line | A column "rain at an outdoor stand" for the line | A higher learning rate | 2 | The effect depends on another column. A line needs this as its own column. Then compare again.
 
 !key The simple rule stays in the race | Compare with last week's value and with a line. Give trees differences or ratios, not raw levels. Take the complex model only if it is clearly better.
 
@@ -292,10 +288,10 @@ for weeks in (8, 12, 104):
 
 With 8 weeks of history the local models are worse than last week's value, and the global model is clearly better. With two years, both are nearly equal. This is the trade of bias and variance (lesson 6) again: many small models have high variance.
 
-?check | A company has 300 meters with 6 weeks of data each. Which start is the most sensible? | One model for each meter | A separate model for each weekday of each meter | No model until each meter has two years of data | One global model on scaled data, compared with last week's value | 3 | Six weeks are too few to train anything for one meter. Together there are 300 times as many rows.
+?check | A company has 300 meters with 6 weeks of data each. Which start is the most sensible? | One model for each meter | A separate model for each weekday of each meter, so 2,100 models in all | No model until each meter has two years of data | One global model on scaled data, compared with last week's value | 3 | Six weeks are too few to train anything for one meter. Together there are 300 times as many rows.
 
 ---
-One thing was silent in that code: every value was divided by the `level` of its shop. Without it, a model mixes shops that sell 10 loaves with shops that sell 1,000.
+That code divided every value by the `level` of its shop. Without this, a model mixes shops that sell 10 loaves with shops that sell 1,000.
 
 !formula Scaling per series | `scaled = value ÷ level`, where the level is the mean of the last known weeks of **this** series. Train on scaled values, and multiply each forecast by the level of its series.
 
@@ -340,7 +336,7 @@ The plain model learned one Saturday effect in loaves, and the large shops decid
 ?check | A global model is trained on meters of flats and of factories, in kWh, without scaling. What is the most likely result? | It fits the factories, and the flats get large errors compared with their use | It fits the flats, because there are more of them | Both are fitted equally well | The training stops with an error | 0 | Squared errors of factories are thousands of times larger, so the fit cares only about them.
 
 ---
-A global model can also use **features of the series**: columns that are the same on all days of a shop. Examples: its kind (station, village), its size, its weekend share in the past. So one model can learn "station shops are quiet on Sundays". An identity number of the shop can be used as a category, but then the model partly becomes local again, and it knows nothing about a new number.
+A global model can also use **features of the series**: columns that are the same on all days of a shop. Examples: its kind (station, village), its size, its weekend share in the past. So one model can learn "station shops are quiet on Sundays".
 
 **A new shop** has no lags. This is the cold start of lesson 20. Use what similar shops know: their **profile** (the share of each weekday), and a guess of the level. Then correct the level with each day that arrives:
 
@@ -374,7 +370,7 @@ for n in (0, 3, 7):
     print(f"{n:10} {row[0]:15.0f} {row[1]:26.0f}")
 ```
 
-Two things help, and each does its own part: the right kind of shop gives the shape, and a few real days give the level.
+The right kind of shop gives the shape, and a few real days give the level.
 
 !real Energy | A supplier gets a new customer without history. It can start with the standard profile of similar homes and the yearly use on the last bill, and correct the level with the first readings.
 
@@ -383,7 +379,7 @@ Two things help, and each does its own part: the right kind of shop gives the sh
 ---
 You can also use models that were **already trained** on very many other series, for example Chronos-2 (October 2025). You give them your history, and they answer without training. Such a **pretrained** model is a global model taken to the extreme.
 
-Are they better? A preprint of December 2026 by two authors from a company compared 17 methods on 1,000 weekly retail series, mostly fresh fruit and vegetables. Four weeks ahead, Chronos-2, one other pretrained model, one neural network and the classical ARIMA could not be told apart. Chronos-2 needed seconds for the 1,000 series and ARIMA almost an hour, without counting the original training. The last known value beat 6 of the 16 other methods. This is one field and one study, and the results may look different next year.
+Are they better? A preprint of December 2026 by two authors from a company compared 17 methods on 1,000 weekly retail series, mostly fresh fruit and vegetables. Four weeks ahead, Chronos-2, one other pretrained model, one neural network and the classical ARIMA could not be told apart. Chronos-2 needed seconds for the 1,000 series and ARIMA almost an hour, without counting the original training. The last known value beat 6 of the 16 other methods. This is one study of one field.
 
 What stays true: put the new tool into **your own backtest**, next to last week's value.
 
@@ -457,8 +453,8 @@ for h in (1, 2, 3, 7, 8, 11, 14):
 ```
 
 - One day ahead the two are the same model.
-- All errors **grow with the horizon**. A forecast for day 14 can use only older news.
-- Two weeks ahead, the direct models miss by 21.3 kWh and the recursive one by 24.7, no better than the simple rule (24.9). The one-step model is a little wrong, and 14 steps repeat this.
+- Errors **tend to grow with the horizon**, because the news gets older. The jump at day 8 has a clear reason: the last known same weekday is now two weeks old.
+- For day 14, the direct models miss by 21.3 kWh and the recursive one by 24.7, no better than the simple rule (24.9). The one-step model is a little wrong, and 14 steps repeat this.
 
 ```figure The recursive error climbs faster
 rng = np.random.default_rng(1); n, cut = 1100, 800; u = np.zeros(n)
@@ -475,7 +471,7 @@ ax.set_xlabel("days ahead", fontsize=10.5); ax.set_ylabel("mean miss (kWh)", fon
 
 This is not a law. With little data, 14 separate models have more variance than one. A comparison on 111 series of daily cash withdrawals (the NN5 competition) found that methods which predict all steps in one go did best. Test both ways on your data.
 
-?check | Why do forecast errors usually grow with the horizon? | More can happen between the origin and the day that is forecast | Models always lose training rows with time | Later days have larger values | The computer rounds each step | 0 | Every day between the origin and the target brings its own surprises.
+?check | Why do forecast errors usually grow with the horizon? | More can happen between the origin and the day that is forecast | Models always lose some of their training rows with a longer horizon | Later days have larger values | The computer rounds each step | 0 | Every day between the origin and the target brings its own surprises.
 
 ---
 **What will you know in advance?** Sort every column into three groups:
@@ -511,11 +507,11 @@ print("no weather for the target day             | misses by",
       np.abs(heat[b] - none.predict(table(temp, b)[:, :2])).mean().round(1))
 ```
 
-The first line, 12.2, is a dream: it needs a perfect weather forecast. In use the same model misses by 29.8. Trained on old weather **forecasts**, it learns to trust them a little less and misses by 26.7. Weather still helps: without it the miss is 50.3.
+The first line, 12.2, needs a perfect weather forecast. In use the same model misses by 29.8. Trained on old weather **forecasts**, it learns to trust them a little less and misses by 26.7. Weather still helps: without it the miss is 50.3.
 
 !warn Store the forecasts, not only the truth | To train and test honestly, you need the weather forecast as it was at the origin. Start saving these today. Without them, report that your error is too good.
 
-?check | A shop plans its price offers four weeks ahead and stores the plan. How may the column "offer on the target day" be used for a 2-week forecast? | Only with a lag of 14 days | Not at all, since it lies in the future | As it is, if it holds the plan and not later changes | Only after the offer has ended | 2 | The plan is known at the origin. If offers were changed later, the history must hold the plan as it was then.
+?check | A shop plans its price offers four weeks ahead and stores the plan. How may the column "offer on the target day" be used for a 2-week forecast? | Only with a lag of 14 days, because every column needs a lag of the horizon | Not at all, since it lies in the future | As it is, if it holds the plan and not later changes | Only after the offer has ended | 2 | The plan is known at the origin. If offers were changed later, the history must hold the plan as it was then.
 
 !key Build each row as it was at the origin | Recursive or direct, no input may be newer than the origin, except what is truly known in advance. Judge each horizon on its own.
 
@@ -523,7 +519,7 @@ The first line, 12.2, is a dream: it needs a perfect weather forecast. In use th
 drill | steps
 
 === trust | A forecast you can plan with
-Data Science lesson 13 introduced the rolling backtest: stand at a day in the past, forecast, move on. With a learning model, three points are new.
+Data Science lesson 13 introduced the rolling backtest. With a learning model, three points are new.
 
 - **Train again at each step**, only with targets that were known at that time. For a horizon of 7 days, the last training row has its target at the origin, not after it.
 - **Split by date, not by row.** In a table with many shops, all rows of the same dates go to the same side. Otherwise shop A's Friday teaches the model about shop B's Friday.
@@ -545,7 +541,7 @@ F("So a MASE of 0.8 would lose here, although it is below 1. Compare with the ru
 
 !formula MASE | `MASE = MAE on the test days ÷ scale`, where the scale is the mean of |yₜ − yₜ₋ₘ| over the training days, and m is the length of the season (7 for daily data with a weekly pattern).
 
-Why this form? The unit cancels, so a large and a small shop count equally. The training data gives a scale that does not depend on the luck of the test days.
+Why this form? The unit cancels, so a large and a small shop count equally. The training data gives a scale that does not depend on the test days.
 
 !warn Below 1 is not yet a win | The scale comes from the training days. If the test weeks are calm, even last week's value gets a MASE below 1. Put the simple rule into the same table.
 
@@ -588,11 +584,11 @@ print("weeks in which the line beats both rules:", wins)
 print(f"gain over the best rule: {1 - rows[:, 2].mean() / rows[:, :2].mean(axis=0).min():.1%}")
 ```
 
-Report three things: the average, the number of weeks won, and the gain **over the best simple rule**, not over the worst. Here: a MASE of 0.88, better than both rules in 11 of 12 weeks, and GAIN below the mean of four weeks. Against last week's value alone the gain looks twice as large.
+Report three things: the average, the number of weeks won, and the gain **over the best simple rule**, not over the worst. Here: a MASE of 0.88, better than both rules in 11 of 12 weeks, and an error 7% lower than the mean of four weeks. Against last week's value alone, the gain would look more than twice as large.
 
 ?check | In a backtest with 30 shops, a team keeps 20 shops for training and 10 shops for the test, on the same dates. What is the risk? | The model needs all 30 shops to start | Shared events of these dates, such as a hot week, are already known from the other shops | The test has too few days | There is none, because no shop is in both parts | 1 | In real use the dates of the test lie in the future for every shop. Split by date.
 
-!real Bakeries and blood banks | What is thrown away and what is missing cost money or harm. A blood bank can take the backtest misses, count the days with too little stock under each rule, and show this number instead of a MASE.
+!real Bakeries and blood banks | What is thrown away and what is missing cost money or harm. A blood bank can count the backtest days with too little stock under each rule, and show this number instead of a MASE.
 
 ---
 A plan needs a range. The conformal rule of lesson 15 works with backtest misses: sort n misses, take the one at position (n + 1) × 0.8, rounded up, and go this far up and down. Use **separate misses for each horizon**.
@@ -627,24 +623,24 @@ for name, a, b in [("before the change", 0, 200), ("first 50 days after", 200, 2
     print(f"{name:24}", *[f"{v:9.2f}" for v in inside[a:b].mean(axis=0)])
 ```
 
-```figure After a break, the fixed range fails for good; the adaptive one recovers
+```figure After a break, the fixed range stays far below its promise; the adaptive one recovers
 def mg(m, r): p = int(np.ceil(round((len(m) + 1) * (1 - r), 9))); return np.sort(m)[p - 1] if p <= len(m) else np.inf
 rng = np.random.default_rng(1); ms = np.abs(rng.normal(0, np.where(np.arange(500) < 300, 10, 20))); fx, al, A = mg(ms[:100], .2), .2, []
 for t in range(100, 500): q = mg(ms[t - 100:t], min(max(al, .01), 1)); A.append([ms[t] <= fx, ms[t] <= q]); al += .05 * (.2 - (not A[-1][1]))
 R = pd.DataFrame(np.array(A, float)).rolling(50).mean(); x = np.arange(100, 500); fig, ax = plt.subplots(figsize=(6.2, 3.5)); ax.axhline(.8, color="#16171B", lw=1, ls=":"); ax.axvline(300, color="#8A92A6", lw=1); ax.plot(x, R[0], color="#B42318", lw=2.2); ax.plot(x, R[1], color="#2F5BD3", lw=2.2); ax.set_ylim(.25, 1.0); ax.set_xlim(145, 502)
-ax.text(152, .815, "promise", fontsize=9.5); ax.text(294, .3, "the noise doubles", fontsize=9.5, ha="right"); ax.text(498, .52, "fixed margin", color="#B42318", fontsize=10, ha="right"); ax.text(498, .91, "adaptive margin", color="#2F5BD3", fontsize=10, ha="right"); ax.set_xlabel("day", fontsize=10.5); ax.set_ylabel("coverage, last 50 days", fontsize=10.5); fig.tight_layout()
+ax.text(152, .93, "dotted: promised 80%", fontsize=9.5); ax.text(294, .3, "the noise doubles", fontsize=9.5, ha="right"); ax.text(498, .63, "fixed margin", color="#B42318", fontsize=10, ha="right"); ax.text(498, .93, "adaptive margin", color="#2F5BD3", fontsize=10, ha="right"); ax.set_xlabel("day", fontsize=10.5); ax.set_ylabel("coverage, last 50 days", fontsize=10.5); fig.tight_layout()
 ```
 
-After the change, the fixed range contains fewer than half of the values. The adaptive range is slower than you would like in the first days, but it finds its way back. **No method knows about a break before it happens.** The promise is also only an average over many days, not a promise for Christmas.
+After the change, the fixed range contains fewer than half of the values. The adaptive range needs some weeks to recover. **No method knows about a break before it happens.** The promise is also only an average over many days, not a promise for Christmas.
 
 ?check | An 80% range has missed the real value on 6 of the last 10 days. What is the best reaction? | Nothing, because two misses in ten are normal | Report a coverage of 80%, since that is what the method promises | Widen the range now and look for a change in the data | Make the range narrower, so that it is more exact | 2 | Six misses instead of two are a warning. The margin comes from calmer days.
 
 ---
-**Holidays.** A model that has seen Easter twice knows little about Easter. Give it a holiday column, let all shops learn the effect together (a global model has 60 shops × 2 Easters), and compare those days with last year's holiday, not with last week. Remember the week **after** a holiday: last week's value is then the wrong guide.
+**Holidays.** A model that has seen Easter twice knows little about Easter. Give it a holiday column, let all shops learn the effect together (a global model has 60 shops × 2 Easters), and compare those days with last year's holiday, not with last week. In the week **after** a holiday, last week's value is the wrong guide.
 
 **Breaks.** A strike, a new road or a pandemic changes the level. Mark the strange weeks, so that they are not used as normal lags, and shorten the history if the old world does not return.
 
-**When do you train again?** Retraining costs little for a line and much for a large model with checks. Two rules together work well:
+**When do you train again?** Combine a fixed date with signals:
 
 | Signal, checked each week | What it may mean | Action |
 |---|---|---|
@@ -653,15 +649,13 @@ After the change, the fixed range contains fewer than half of the values. The ad
 | the model loses to last week's value four weeks in a row | the rule has changed | go back to the simple rule and search |
 | coverage far below the promise | more noise than before | widen the range |
 
-A new model must beat the running one on the same recent weeks before it replaces it. Keep the simple rule running beside the model: it is the cheapest alarm that you can have.
-
-!real Transport | A bus company can compare each morning's forecast with the counted passengers. If the misses all point in one direction after a new timetable, it plans with last week's value until enough new weeks are known.
+A new model must beat the running one on the same recent weeks before it replaces it. Keep the simple rule running beside the model as a cheap alarm.
 
 A sentence that a manager can use:
 
-> "In the last 12 weeks the new forecast missed by GAIN less than our best simple rule, and it was better in 11 of 12 weeks. Plan with the range: it should hold on about four days in five. If the forecast loses to the simple rule four weeks in a row, we go back to the rule."
+> "In the last 12 weeks the new forecast missed by 7% less than our best simple rule, and it was better in 11 of 12 weeks. Plan with the range: it should hold on about four days in five. If the forecast loses to the simple rule four weeks in a row, we go back to the rule."
 
-?check | For two weeks, 13 of 14 forecasts were too low. What do you check first? | The random seed of the model | Whether the learning rate is too small | The longest lag | Whether something changed in the data or in the shop | 3 | Misses with one sign mean a moved level. The reason may be a new product, or a till that reports differently.
+?check | For two weeks, 13 of 14 forecasts were too low. What do you check first? | The random seed of the model | Whether the learning rate is too small for a longer training | The longest lag | Whether something changed in the data or in the shop | 3 | Misses with one sign mean a moved level. The reason may be a new product, or a till that reports differently.
 
 !key Beat the rule, promise a range, watch both | Retrain at each step of the backtest, compare with the best simple rule on the same days, take ranges from misses at the same horizon, and go back to the simple rule when the model fails.
 
@@ -671,13 +665,12 @@ drill | trust
 === mistakes | Mistakes to watch for
 - **Rolling without shifting.** The feature contains the target. Shift by the horizon first.
 - **Shifting rows when days are missing.** Give each day a row before you create lags.
-- **Lag 1 in a model for next week.** Lag k is allowed only if k is at least the horizon.
 - **Raw levels in a tree model.** It cannot go beyond the past. Use differences or ratios.
 - **One model for all shops without scaling.** The largest shops decide everything.
 - **A level or scale from the whole series.** It contains the future.
 - **Testing with the real weather.** Use the weather forecast that you had.
 - **Comparing only with a weak rule.** Take the best simple rule, on the same days.
-- **Trusting an 80% range after a break.** Measure the coverage every week.
+- **Trusting an 80% range after a break.** Measure the coverage.
 
 === summary | Summary
 | Idea | Remember |
@@ -692,7 +685,7 @@ drill | trust
 | MASE | MAE ÷ mean seasonal change in training; compare with the rule |
 | ranges | conformal margin for each horizon, adapted after misses |
 
-**Interview questions.** *How do you use boosting for a time series?* I build one row for each day with lags, rolling means and calendar columns that were known at the origin, and I predict a difference or ratio to the recent level. *Why can a forest not follow a trend?* Its leaves hold means of training values. *What is a global model, and when does it help?* One model for many series; it helps most when each history is short. *Recursive or direct?* Recursive needs one model and passes its errors on; direct needs one for each horizon and uses only real values. I test both. *Your MASE is 0.9. Is the model good?* Only if the seasonal naive forecast is clearly worse on the same days. *Why can conformal ranges fail here?* They need exchangeable misses, and drift or a break destroys this. *When do you retrain?* On a fixed date, and earlier if the misses have one sign or the model loses to the simple rule.
+**Interview questions.** *How do you use boosting for a time series?* I build one row for each day with lags, rolling means and calendar columns that were known at the origin, and I predict a difference or ratio to the recent level. *Why can a forest not follow a trend?* Its leaves hold means of training values. *What is a global model, and when does it help?* One model for many series; it helps most when each history is short. *Your MASE is 0.9. Is the model good?* Only if the seasonal naive forecast is clearly worse on the same days. *Why can conformal ranges fail here?* They need exchangeable misses, and drift or a break destroys this. *When do you retrain?* On a fixed date, and earlier if the misses have one sign or the model loses to the simple rule.
 
 ---
 **Exam practice.** Write first, then open the model answer.
