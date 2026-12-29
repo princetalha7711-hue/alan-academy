@@ -3,7 +3,7 @@ import json, sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).parent)
 from appmock import app
 with app() as pg:
     go = lambda h, sel='#main > *': (pg.goto(pg.base + '/#/' + h), pg.wait_for_selector(sel), pg.wait_for_timeout(250))
-    for h in 'home courses course/pf course/ds course/ml course/mle projects library library/books news video lab progress profile lesson/ds-1-1 lesson/ml-1-3 lesson/mle-2-1 nosuch study/nosuch'.split(): go(h)
+    for h in 'home courses course/python course/ds course/ml course/mle projects library library/books news video lab progress profile lesson/ds-1-1 lesson/ml-1-3 lesson/mle-2-1 nosuch study/nosuch'.split(): go(h)
     assert 'not found' in pg.locator('#main').inner_text().lower()
     # original lessons: still there, one tap away, and still move part by part
     go('course/ds'); pg.click('[data-ed=short]'); assert pg.locator('a[href="#/lesson/ds-1-1"]').last.is_visible()

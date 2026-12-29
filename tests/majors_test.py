@@ -33,7 +33,7 @@ with app() as pg:
     part = lambda i: (pg.click(f'.outline a[data-to="{i}"]'), pg.wait_for_timeout(80))
     done = lambda n: any(x['lesson_id'] == f'major:{n}' and x['status'] == 'completed' for x in json.loads(pg.evaluate("localStorage.getItem('mockprog')") or '[]'))
     go('lesson/ds-1-1'); assert not pg.locator('dialog[open]').count()          # nobody is nagged before starting Python
-    go('course/pf'); assert pg.locator('a[href^="#/major/"]').count() == 5
+    go('course/python'); assert pg.locator('a[href^="#/major/"]').count() == 5
     go('major/1'); shot(pg, 'm1'); part(1)
     for i, s in enumerate(MAJORS[0]['steps']):
         part(i + 1)

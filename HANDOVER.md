@@ -178,3 +178,33 @@ Order: 1) Machine Learning level 1 as the pilot, with a separate reviewer and th
 4. Switch Alan's voice to Grok (xAI) once the owner adds `XAI_API_KEY` (his body, the three modes and the microphone are done in v21); build the mind map for each course.
 5. Later items from earlier reviews: a school join code and sign-up limits, the remaining exercise-test gaps (dl-1-3, dl-1-4, mle-1-3), lesson drafting locks, backups, account deletion and a privacy link.
 6. Teaching videos per topic: only when the owner asks.
+
+## 2026-12-29: Python and Apache Spark replaced (v58, owner chose live deployment)
+
+The owner chose to replace Python Foundations and the old Apache Spark track with the new
+Expert Course Studio courses and deploy live to main, after being told owner review and a
+real-student pilot are still pending (the course pages say so honestly; no job/certificate
+promise). Each new course: 5 sections, 10 modules, 40 topics, 30 projects, papers,
+glossary, placement test (parts = Modules 1-4, 80% to pass a part, stop at first fail).
+
+- Content: `tools/build_nc.py` builds `content/nc/<python|spark>/*.json` + `img/nc/` SVGs
+  from the course source. `js/ncourse.js` renders topics (::: boxes with labels, dark
+  mode, [S..] marks hidden, diagram tap-to-zoom, phone table/code scroll, glossary from
+  every topic). Routes `#/course/<python|spark>` and `#/ncourse/...`. Progress keys
+  `nc:<course>:m<m>:t<t>`; old `study:<pf-slug>` / `sp-*` progress rows are orphaned
+  (harmless, no migration). Major projects kept, reattached to Python.
+- Question banks (7,840: Python 3,980, Spark 3,860) are NOT in this public repo.
+  `tools/upload_banks.py` encrypts each bank (AES-256-GCM) into Supabase
+  `generated_lessons` rows `bank:<bankId>` (198 rows; that table is student-readable,
+  hence encryption). `api/course.js` decrypts server-side with Vercel env
+  `COURSE_BANK_KEY`, shuffles question AND option order fresh every sitting/retake,
+  scores server-side, records `quiz_attempts`. The key file `.course-bank-key` is
+  gitignored; its value must be set as the Vercel env var before deploy, never committed.
+  `supabase/006_course_banks.sql` documents this and a future service-only table.
+- Removed: pf lessons/preview/additions/plan, old spark long lessons/glance/lessons-b
+  entries, `course/spark`, `course/plan_spark.md`. Kept `preview/pf-lesson.js` (generic
+  engine for ds/ml/mle/dl). `course/build.py ../preview` rebuilt clean (ds 22, ml 25,
+  mle 17, dl 65; no pf).
+- Checks: `node tests/check.mjs`, `node tests/course_api_test.mjs`,
+  `python3 tests/nc_test.py` (phone width), `python3 tests/app_test.py` — all pass.
+  Not yet verified: live deployment, real phone/dark mode, pilot feedback, owner review.

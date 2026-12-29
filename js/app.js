@@ -12,6 +12,7 @@ import { SAFE_SVG } from '/js/svg.js';
 import { mountAlan } from '/js/alanbody.js';
 import { mathExtensions, loadMath } from '/js/math.js';
 import { viewMajor, majorRows, homeCard, finishFirst, syncReminder, forgetFiles } from '/js/majors.js';
+import { viewNCourse } from '/js/ncourse.js';
 
 const CFG = window.ALAN_CONFIG || {};
 const sb = createClient(CFG.supabaseUrl, CFG.supabaseAnonKey);
@@ -209,7 +210,8 @@ async function setProgress(lesson_id, status, score = null) {
   if (!ok) { if (prev) S.progress.set(lesson_id, prev); else S.progress.delete(lesson_id); }
   return ok;
 }
-const courseProgress = (cid) => { const F = whole(cid); if (F) { const L = lessonsOnly(F), done = L.filter((x) => studyDone(x[2]) === 'completed').length; return { done, total: L.length, pct: Math.round((done / L.length) * 100), unit: 'lessons' }; } const mods = ALL_MODULES.filter((m) => m.course === cid); const done = mods.filter((m) => S.progress.get(m.id)?.status === 'completed').length; return { done, total: mods.length, pct: Math.round((done / mods.length) * 100) }; };
+const NC = new Set(['python', 'spark']); // new full courses (content/nc/, js/ncourse.js)
+const courseProgress = (cid) => { if (NC.has(cid)) { const done = [...S.progress].filter(([k, v]) => k.startsWith(`nc:${cid}:m`) && /:t\d+$/.test(k) && v.status === 'completed').length; return { done, total: 40, pct: Math.round((done / 40) * 100), unit: 'topics' }; } const F = whole(cid); if (F) { const L = lessonsOnly(F), done = L.filter((x) => studyDone(x[2]) === 'completed').length; return { done, total: L.length, pct: Math.round((done / L.length) * 100), unit: 'lessons' }; } const mods = ALL_MODULES.filter((m) => m.course === cid); const done = mods.filter((m) => S.progress.get(m.id)?.status === 'completed').length; return { done, total: mods.length, pct: Math.round((done / mods.length) * 100) }; };
 
 // Long-form lessons (levels 1–2) live in one file per course and level, loaded on demand.
 const longCache = new Map();
@@ -504,16 +506,18 @@ function setCount(sel, v, unit = '') { const el = $(sel); if (!el) return; el.in
 
 // Major projects of the Python course (js/majors.js). Reminders start once a student has opened a Python lesson or a project.
 const MA = { S, $, $$, I, md, esc, busy, toast, modal, persist, sb, alan: (...a) => alan(...a), gone, track: (...a) => track(...a), confetti, getCode, putCode, loadCode, setProgress, setCtx, openAlan: (...a) => openAlan(...a), notFound: (m) => viewNotFound(m) };
-const pythonStarted = async () => { const pf = new Set(studyList((await studyMap()).pf).map((x) => `study:${x[2]}`)); return [...S.progress.keys()].some((k) => k.startsWith('major:') || pf.has(k)); };
+const pythonStarted = async () => [...S.progress.keys()].some((k) => k.startsWith('major:') || k.startsWith('nc:python:'));
+const ncCtx = (main) => ({ main, esc, I, sb, user: S.user, progress: S.progress, setProgress, toast, token: async () => (await sb.auth.getSession()).data.session?.access_token || '' });
 async function viewCourses(main) {
-  const my = S.seq, pf = (await studyMap()).pf; if (gone(my)) return;
+  const my = S.seq; await studyMap(); if (gone(my)) return;
   setCtx('general', 'Course catalogue', 'The student is browsing the course catalogue: ' + COURSES.map((c) => c.title).join(', '));
-  main.innerHTML = `${pagehead('Catalogue', 'Courses', `New to the field? Start with Python Foundations. ${(() => { const L = Object.keys(FULL).filter(whole).map((k) => FULL[k].name); return L.length ? `Complete courses, with full lessons, practice, tests and projects: ${L.join(', ')}. ` : ''; })()}The other tracks have short lessons while their full courses are being written.`)}
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">${pf ? `<a class="course-tile" href="#/course/pf"><span class="pill dark" style="position:absolute;top:18px;left:18px">Start here · ${studyList(pf).length} lessons</span><h2 class="h2" style="margin:0">${esc(pf.name)}</h2><p class="small" style="color:var(--night-muted);margin:6px 0 14px;max-width:40ch">${esc(pf.desc)}</p><span class="link small" style="color:var(--amber)">Open ${I('arrow', 16)}</span></a>` : ''}${COURSES.map((c) => { const p = courseProgress(c.id); return `<a class="course-tile" href="#/course/${c.id}" style="background-image:url(${COVER(c.id)});--tc:var(--t-${c.id})"><span class="pill dark" style="position:absolute;top:18px;left:18px">${p.total} ${p.unit ? 'full lessons' : 'modules'}</span><h2 class="h2" style="margin:0">${esc(c.title)}</h2><p class="small" style="color:var(--night-muted);margin:6px 0 14px;max-width:40ch">${esc(c.blurb)}</p><div class="bar"><i style="--w:${p.pct}%"></i></div><div class="row between small" style="margin-top:8px;color:var(--night-muted)"><span>${p.done} of ${p.total} complete</span><span class="link" style="color:var(--amber)">Open ${I('arrow', 16)}</span></div></a>`; }).join('')}
+  main.innerHTML = `${pagehead('Catalogue', 'Courses', `New to the field? Start with Python. ${(() => { const L = Object.keys(FULL).filter(whole).map((k) => FULL[k].name); return L.length ? `Complete courses, with full lessons, practice, tests and projects: ${L.join(', ')}. ` : ''; })()}The other tracks have short lessons while their full courses are being written.`)}
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">${COURSES.map((c) => { const p = courseProgress(c.id); return `<a class="course-tile" href="#/course/${c.id}" style="background-image:url(${COVER(c.id)});--tc:var(--t-${c.id})"><span class="pill dark" style="position:absolute;top:18px;left:18px">${p.total} ${p.unit ? 'full lessons' : 'modules'}</span><h2 class="h2" style="margin:0">${esc(c.title)}</h2><p class="small" style="color:var(--night-muted);margin:6px 0 14px;max-width:40ch">${esc(c.blurb)}</p><div class="bar"><i style="--w:${p.pct}%"></i></div><div class="row between small" style="margin-top:8px;color:var(--night-muted)"><span>${p.done} of ${p.total} complete</span><span class="link" style="color:var(--amber)">Open ${I('arrow', 16)}</span></div></a>`; }).join('')}
     <a class="course-tile" href="#/projects" style="background-image:url(/img/projects.svg)"><h2 class="h2" style="margin:0">Guided projects</h2><p class="small" style="color:var(--night-muted);margin:6px 0 0">${PROJECTS.length} industry builds with graded tests.</p></a></div>`;
 }
 
 async function viewCourse(main, id) {
+  if (NC.has(id)) return viewNCourse(ncCtx(main), id, []);
   const my = S.seq, F = (await studyMap())[id]; if (gone(my)) return;
   const old = courseById(id), c = old || (F && { id, title: F.name, blurb: F.desc, levels: [] }); if (!c) return viewNotFound(main);
   const full = studyList(F), fullDone = full.filter((x) => studyDone(x[2]) === 'completed').length, nextFull = full.find((x) => studyDone(x[2]) !== 'completed') || full[0];
@@ -1173,7 +1177,7 @@ async function viewProgress(main) {
   main.innerHTML = `${pagehead('Progress', 'Everything you have studied')}
     <div class="kv card flat" style="grid-template-columns:repeat(4,minmax(0,1fr))" id="kpis"><div><div class="num" id="pst">0</div><div class="muted small">Day streak</div></div><div><div class="num" id="ptoday">0<small>min</small></div><div class="muted small">Today</div></div><div><div class="num" id="pweek">0<small>h</small></div><div class="muted small">This week</div></div><div><div class="num" id="pqa">0<small>%</small></div><div class="muted small">Quiz average</div></div></div>
     <div class="card" style="margin-top:var(--s5)"><div class="row between"><h3 class="h3" style="margin:0">Study time, last 14 days</h3><span class="muted small">Active minutes only</span></div><div class="weekbars" id="days" style="height:140px;margin-top:16px"></div></div>
-    <div class="grid g2" style="margin-top:var(--s5)"><div class="card"><h3 class="h3">Tracks</h3>${[...(whole('pf') ? [{ id: 'pf', title: FULL.pf.name }] : []), ...COURSES].map((c) => { const p = courseProgress(c.id); return `<div style="margin:16px 0"><div class="row between"><span>${esc(c.title)}</span><span class="small muted">${p.done} of ${p.total}</span></div><div class="bar accent" style="margin-top:8px"><i style="--w:${p.pct}%"></i></div></div>`; }).join('')}</div>
+    <div class="grid g2" style="margin-top:var(--s5)"><div class="card"><h3 class="h3">Tracks</h3>${COURSES.map((c) => { const p = courseProgress(c.id); return `<div style="margin:16px 0"><div class="row between"><span>${esc(c.title)}</span><span class="small muted">${p.done} of ${p.total}</span></div><div class="bar accent" style="margin-top:8px"><i style="--w:${p.pct}%"></i></div></div>`; }).join('')}</div>
     <div class="card"><h3 class="h3">Reading</h3><div id="preads" class="small"><div class="skeleton"></div></div></div></div>
     <div class="card" style="margin-top:var(--s5)"><h3 class="h3">Recent quizzes and exercises</h3><table class="data"><thead><tr><th>Type</th><th>What</th><th>Score</th></tr></thead><tbody id="pq"><tr><td colspan="3"><div class="skeleton"></div></td></tr></tbody></table></div>`;
   const [act, { data: qa }, { data: rd }] = await Promise.all([activity(), sb.from('quiz_attempts').select('*').eq('user_id', S.user.id).order('created_at', { ascending: false }).limit(30), sb.from('reading').select('*').eq('user_id', S.user.id).order('updated_at', { ascending: false })]);
@@ -1295,12 +1299,12 @@ async function route() {
   const root = $('#app'); const [, name = 'home', arg] = location.hash.match(/^#\/([\w-]+)\/?(.*)$/) || [];
   if (!S.user) { if (!arg && name === 'home') location.replace('/welcome.html'); else if (!$('dialog.sheet')) viewSignIn(root, name === 'signup' ? 'up' : 'in'); return; }
   const main = shell(root); const my = ++S.seq; S.lastRun = null;
-  const tab = { course: 'courses', lesson: 'courses', study: 'courses', major: 'courses', read: 'library', project: 'projects' }[name] || name;
+  const tab = { course: 'courses', ncourse: 'courses', lesson: 'courses', study: 'courses', major: 'courses', read: 'library', project: 'projects' }[name] || name;
   $$('[data-r]').forEach((a) => { a.classList.toggle('on', a.dataset.r === tab); if (a.dataset.r === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   document.onkeydown = null; window.onpopstate = null; $('#panel')?.classList.remove('open'); $$('dialog.sheet').forEach((d) => d.close());
   document.title = `${{ home: 'Home', courses: 'Courses', course: 'Course', lesson: moduleById(arg)?.title || 'Lesson', study: 'Lesson', major: 'Project', projects: 'Projects', project: 'Project', library: 'Library', read: 'Reader', news: 'Insights', video: 'Video Lab', lab: 'Code Lab', progress: 'Progress', profile: 'Profile', admin: 'School', access: 'Book access' }[name] || 'Not found'} · Cormandria`; $('#readprog').style.width = '0';
   track('page_view', `#/${name}${arg ? '/' + arg : ''}`);
-  const views = { home: viewHome, courses: viewCourses, course: viewCourse, lesson: viewLesson, study: viewStudy, major: (m, a) => viewMajor(m, a, MA), projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin, access: viewAccess };
+  const views = { home: viewHome, courses: viewCourses, course: viewCourse, ncourse: (m, a) => { const parts = a.split('/'); return NC.has(parts[0]) ? viewNCourse(ncCtx(m), parts[0], parts.slice(1)) : viewNotFound(m); }, lesson: viewLesson, study: viewStudy, major: (m, a) => viewMajor(m, a, MA), projects: viewProjects, project: viewProject, library: viewLibrary, read: viewRead, news: viewNews, video: viewVideo, lab: viewLab, progress: viewProgress, profile: viewProfile, admin: viewAdmin, access: viewAccess };
   let a; try { a = decodeURIComponent(arg || ''); } catch { a = null; }
   main.classList.remove('page-in'); void main.offsetWidth; main.classList.add('page-in');
   scrollTo({ top: 0 });
@@ -1308,7 +1312,7 @@ async function route() {
   if (gone(my)) return;
   main.focus({ preventScroll: true });
   const started = await pythonStarted(); if (gone(my)) return;
-  if (started && (name === 'lesson' || (name === 'study' && !studyList((await studyMap()).pf).some((x) => x[2] === a)))) finishFirst(MA);
+  if (started && name === 'lesson') finishFirst(MA);
   syncReminder(MA, started).catch(() => {});
 }
 addEventListener('hashchange', route);

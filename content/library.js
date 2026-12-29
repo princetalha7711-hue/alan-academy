@@ -61,7 +61,7 @@ export const LIBRARY = [
   P('2205.02302', 'Machine Learning Operations (MLOps): Overview, Definition, and Architecture', 'Kreuzberger, Kühl, Hirschl', 2022, 'mle', 2, 'mle-1-1', 'Principles, components, roles and a reference architecture for MLOps.'),
 
   // ---- Spark ----
-  P('1505.06807', 'MLlib: Machine Learning in Apache Spark', 'Meng et al.', 2015, 'spark', 3, 'sp-1-3', 'How Spark\'s distributed ML library is designed.'),
+  P('1505.06807', 'MLlib: Machine Learning in Apache Spark', 'Meng et al.', 2015, 'spark', 3, 'nc-spark-m7', 'How Spark\'s distributed ML library is designed.'),
 
   // ---- Follow-up papers: each answers a question a researcher noticed in an earlier paper (see content/research.js) ----
   P('1607.06450', 'Layer Normalization', 'Ba, Kiros, Hinton', 2016, 'dl', 2, 'dl-1-3', 'Normalise across the features of each example instead of across the batch: the norm used in every Transformer.'),
@@ -100,6 +100,12 @@ const B = (title, by, year, course, level, access, why, url = '') => ({ title, b
 // K: one of the six core books per track that Alan knows by heart and recommends first.
 const K = (...a) => ({ ...B(...a), core: true });
 export const BOOKS = [
+  K('Think Python (2nd edition)', 'Allen B. Downey', 2015, 'python', 1, 'free', 'Programming from zero with Python: functions, recursion, classes and debugging, with exercises. Free online edition from the author.', 'https://greenteapress.com/wp/think-python-2e/'),
+  K('Python Crash Course (3rd edition)', 'Eric Matthes', 2023, 'python', 1, 'paid', 'A fast, project-based first Python book: basics, then a game, data visualisation and a web app.'),
+  K('Fluent Python (2nd edition)', 'Luciano Ramalho', 2022, 'python', 2, 'paid', 'The data model, sequences, functions as objects, classes, concurrency and metaprogramming: how idiomatic Python really works.'),
+  K('Effective Python (3rd edition)', 'Brett Slatkin', 2025, 'python', 2, 'paid', 'Short, specific ways to write better Python, from comprehensions and generators to testing and performance.'),
+  K('Architecture Patterns with Python', 'Harry Percival, Bob Gregory', 2020, 'python', 3, 'free', 'Domain modelling, repositories, unit of work, events and dependency injection in Python. Free online edition.', 'https://www.cosmicpython.com'),
+  K('CPython Internals', 'Anthony Shaw', 2021, 'python', 3, 'paid', 'How the CPython interpreter compiles and runs your code: bytecode, the evaluation loop and memory management.'),
   K('Hands-On Machine Learning with Scikit-Learn and PyTorch', 'Aurélien Géron', 2025, 'ml', 1, 'paid', 'The most popular practical introduction to ML and deep learning: an end-to-end project in chapter 2, then trees, ensembles, dimensionality reduction, neural nets, transformers and LLM fine-tuning. The companion notebooks are free.', 'https://ageron.github.io'),
   B('Hands-On Machine Learning with Scikit-Learn, Keras, and TensorFlow (3rd edition)', 'Aurélien Géron', 2022, 'ml', 1, 'paid', 'The previous edition, built on TensorFlow and Keras. Still excellent if your team uses TensorFlow.', 'https://ageron.github.io'),
   K('An Introduction to Statistical Learning with Applications in Python (ISLP)', 'James, Witten, Hastie, Tibshirani, Taylor', 2023, 'ml', 1, 'free', 'The gentlest rigorous introduction to statistical learning, with Python labs. Free PDF from the authors.', 'https://www.statlearning.com'),
@@ -163,7 +169,6 @@ export const BOOKS = [
   B('Hands-On Data Science and Python Machine Learning', 'Frank Kane', 2017, 'ds', 1, 'paid', ''),
   B('Python Data Visualization Cookbook', 'Igor Milovanović', 2013, 'ds', 1, 'paid', ''),
   B('Effective Pandas', 'Matt Harrison', 2021, 'ds', 2, 'paid', ''),
-  B('Fluent Python (2nd edition)', 'Luciano Ramalho', 2022, 'ds', 2, 'paid', ''),
   B('Python for Finance (2nd edition)', 'Yves Hilpisch', 2018, 'ds', 2, 'paid', ''),
   B('Data Structures and Algorithms in Python', 'Michael T. Goodrich, Roberto Tamassia, Michael H. Goldwasser', 2013, 'ds', 2, 'paid', ''),
   B('Introduction to Algorithms (4th edition)', 'Cormen, Leiserson, Rivest, Stein', 2022, 'ds', 3, 'paid', 'The collection had the 2009 third edition.'),
