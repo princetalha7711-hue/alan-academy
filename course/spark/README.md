@@ -1,0 +1,1 @@
+Parked on 29 December 2026: Talha put the AI course before Spark. `minispark.py` is an unfinished, unreviewed teaching version of PySpark; `compare_test.py` compares it with real Spark 4.3.0. No lesson uses them yet. See `../plan_spark.md`.

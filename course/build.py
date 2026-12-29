@@ -105,6 +105,7 @@ index = {}   # preview/courses.json: what the app needs for the course page, sea
 for cid, C in COURSES.items():
     allL = [l for lv in C["levels"] for l in lv["lessons"]]
     built = [s for _, _, s in allL if all(os.path.exists(f"lessons/{s}/{f}") for f in ("meta.json", "questions.py", "project.py")) and not json.load(open(f"lessons/{s}/meta.json")).get("draft")]   # drafts are left out
+    if not built: continue   # a new course appears on the site with its first finished lesson
     index[cid] = {"name": C["name"], "desc": C["desc"], "levels": [{"name": lv["name"], "about": lv["about"], "lessons": [[n, t, s, s in built] for n, t, s in lv["lessons"]]} for lv in C["levels"]]}
     for slug in built:
         d = f"lessons/{slug}"; m = json.load(open(f"{d}/meta.json")); m["course"] = cid; m["num"] = next(n for n, _, s2 in allL if s2 == slug)

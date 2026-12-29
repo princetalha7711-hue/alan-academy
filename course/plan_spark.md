@@ -1,5 +1,5 @@
 # Plan for the Apache Spark course (draft, 28 December 2026)
-Written by the AI that wrote Machine Learning. Work starts when Machine Learning lessons 21 to 25 are live. Course key `spark`; lesson folders `course/lessons/sp-<name>/`.
+**Parked on 29 December 2026: the AI course comes first.** Written by the AI that wrote Machine Learning. Course key `spark`; lesson folders `course/lessons/sp-<name>/`.
 
 ## Who it is for
 Students who finished Python Foundations. SQL and pandas from Data Science help but are explained again where needed. Levels 3 to 5 also use Machine Learning lessons 2 to 5.

@@ -6,7 +6,7 @@ You started this project, so you know the app. This file tells you what has chan
 
 **Newer than the rest of this file (27 December, evening):** Talha's order is now Deep Learning first, then the upgrade of Python Foundations. The Machine Learning drafts (11 to 15) wait.
 
-**28 December, morning: two AIs work at the same time again (Talha's choice).** Claude in the first chat has **Machine Learning** (lessons 11 to 25: files `course/lessons/ml-*`, `course/plan_ml.md`). The other AI has **Deep Learning**, then the upgrade of **Data Science & Analysis** (Talha, 28 December), then **Python Foundations**. After Machine Learning, Claude in the first chat takes **Apache Spark** (Talha, 28 December). AI and ML Engineering are not given to anyone yet. Please do not change each other's lessons. New in `qlib.py` (28 December): a coding answer that differs by one unit in the last digit (3 to 8 decimals) counts as right, because of rounding ties. Before every push: `git pull`, then take the next free number in `sw.js`, and rebuild only your own course's pages.
+**28 December, morning: two AIs work at the same time again (Talha's choice).** Claude in the first chat has **Machine Learning** (lessons 11 to 25: files `course/lessons/ml-*`, `course/plan_ml.md`). The other AI has **Deep Learning**, then the upgrade of **Data Science & Analysis** (Talha, 28 December), then **Python Foundations**. Machine Learning and Deep Learning are finished. Claude in the first chat now has **Artificial Intelligence** (`ai-*`, `course/plan_ai.md`; Talha, 29 December). ML Engineering and Apache Spark are not given to anyone yet. Please do not change each other's lessons. New in `qlib.py` (28 December): a coding answer that differs by one unit in the last digit (3 to 8 decimals) counts as right, because of rounding ties. Before every push: `git pull`, then take the next free number in `sw.js`, and rebuild only your own course's pages.
 Deep Learning follows `course/deep/plan.md` (10 modules, 54 lessons), not the 24 lessons in section 6. A module is shown when its number is in `course/deep/release.json`.
 Build only this course: `cd course && python3 shared/deep.py ../preview` (needs `pip install markdown`). Test it: `python3 tests/deep_test.py`, `course/shared/walk.py` and `node course/shared/pyodide_deep.mjs <slug>`.
 Modules 3 to 10 use PyTorch, so their code is shown with real output and does not run in the browser.
@@ -20,10 +20,10 @@ Modules 3 to 10 use PyTorch, so their code is shown with real output and does no
 | Python Foundations | 27 of 27 | Upgrade to the new standard (section 5) |
 | Data Science & Analysis | 22 of 22 | Upgrade to the new standard (section 5) |
 | **Machine Learning** | **25 of 25** | complete |
-| AI | new lessons not started | Next after Machine Learning (Talha's choice, 27 December) |
+| AI | plan written, first chat works on it now | `course/plan_ai.md` |
 | Deep Learning | new lessons not started | 24 lessons, plan in section 6 |
 | ML Engineering | 1 of 14 | Lesson 1 is thin (1,775 words, no charts): rewrite it too |
-| Apache Spark | plan written, first chat works on it now | `course/plan_spark.md` |
+| Apache Spark | parked: plan and an unfinished teaching version | `course/plan_spark.md`, `course/spark/` |
 
 Live version: **v47** (`alan-v47` in `sw.js`). Everything is on `main`.
 
