@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Writing data and checking results safely · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m2-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to <strong>write</strong> a DataFrame to storage as CSV, JSON or Parquet, how to choose what happens when the output path already exists, and how to <strong>read the result back</strong> and check that it is what you meant to save.</p>
+<p>You need Module 2 Topics 1 to 3 first: creating a <strong>SparkSession</strong>, reading CSV, JSON and Parquet with a <strong>schema</strong>, and using <code>select</code>, <code>filter</code> and <code>withColumn</code>. You also need Topic 3's rule that transformations are <strong>lazy</strong> and actions such as <code>count()</code> and <code>show()</code> run the work. Writing is an action too: it runs the plan and stores the result.</p>
+<p>This topic completes the round trip of Module 2: read data in, change it, write it out, and verify what landed in storage.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Think of writing as putting a finished report into a labelled folder. You choose the folder's name (the <strong>path</strong>), the language the pages are written in (the <strong>format</strong>: CSV, JSON or Parquet), and what to do if a folder with that name is already on the shelf (the <strong>save mode</strong>). Afterwards, a careful person opens the folder and checks the pages before telling anyone the report is ready. That checking step is reading back.</p>
+<p>The analogy stops in one important place. A report folder holds pages written by one person, in order. Spark's output folder holds <strong>part files</strong> written by possibly many tasks at once, and their names contain long random-looking identifiers. There is usually no single file called <code>students.csv</code>. The path you give Spark names a <strong>directory</strong>, and the data lives inside it as one or more part files <span class="src">[S10]</span>.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>DataFrameWriter</b><p>A <strong>DataFrameWriter</strong> is the object you get from <code>df.write</code>. You configure it with a format, a save mode and options, and then call <code>save(path)</code> — or a shortcut such as <code>csv(path)</code>, <code>json(path)</code> or <code>parquet(path)</code> — to write the DataFrame's rows to that path <span class="src">[S9][S10][S13]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Save mode</b><p>A <strong>save mode</strong> states what writing does when data already exists at the target path. The four modes are <code>error</code> (the default: stop), <code>append</code> (add to what is there), <code>overwrite</code> (delete what is there, then write) and <code>ignore</code> (do nothing) <span class="src">[S9]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Part file and _SUCCESS</b><p>A <strong>part file</strong> is one of the data files inside an output directory, written by one task; its name begins with <code>part-</code>. In every write in this topic, an empty marker file named <strong><code>_SUCCESS</code></strong> also appeared in the output directory once the write had finished, so treat its presence as the sign of a completed output (the CSV documentation likewise shows a <code>_SUCCESS</code> file in a written output folder <span class="src">[S10]</span>).</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the round trip this topic teaches. Notice that the middle box is a directory holding part files and a <code>_SUCCESS</code> marker, not one file, and that verification is part of the trip, not an optional extra.</p>
+<figure class="figure"><img src="/preview/spark/m2/write-read-back-round-trip.svg" alt="Diagram of the write and read-back round trip: a students DataFrame with 4 rows is written with df.write to the directory output/students-parquet containing part files and a _SUCCESS marker, then read back with spark.read so its count, columns, types and rows can be compared with the original" loading="lazy"><figcaption>Caption: Notice that the output path is a directory of part files, and that the job is not finished until the data has been read back and checked. Original diagram made for this course.</figcaption></figure></div><div class="page" hidden><h3>Writing with DataFrameWriter: format and path</h3>
+<p>Every write starts from <code>df.write</code>, which gives you a <strong>DataFrameWriter</strong> to configure. The general form names each choice explicitly:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>students.write.format(&quot;parquet&quot;).mode(&quot;error&quot;).save(&quot;output/students-parquet&quot;)</pre></div>
+<p>Read it left to right: take the DataFrame <code>students</code>, write it in the <code>parquet</code> format, use the <code>error</code> save mode, and save it at the path <code>output/students-parquet</code>. The <strong>path</strong> is where the output directory will be created. A relative path such as <code>output/...</code> is relative to the folder your program runs in.</p>
+<p>If you leave <code>format(...)</code> out, Spark uses its default data source, which is <strong>Parquet</strong> <span class="src">[S9]</span>. Relying on that default is legal but unclear to a reader, so this course writes the format explicitly, or uses a shortcut that names it.</p>
+<p>Writing runs the work. Like <code>count()</code> and <code>show()</code> from Topic 3, <code>save(...)</code> is an action: the lazy plan behind the DataFrame is executed so that real rows can be stored.</p></div><div class="page" hidden><h3>Save modes: error, append, overwrite and ignore</h3>
+<p>Sooner or later you will write to a path that already exists — often because you ran the same cell twice. The <strong>save mode</strong> decides what happens then <span class="src">[S9]</span>:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>If the path already exists</th>
+<th>Typical use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>error</code> (default)</td>
+<td>The write stops with an error; nothing is changed <span class="src">[S9]</span></td>
+<td>First writes, and any write where existing data must not be touched</td>
+</tr>
+<tr>
+<td><code>append</code></td>
+<td>New rows are added alongside the existing data <span class="src">[S9]</span></td>
+<td>Adding a new batch to a growing dataset</td>
+</tr>
+<tr>
+<td><code>overwrite</code></td>
+<td>Existing data is deleted first, then the new data is written <span class="src">[S9]</span></td>
+<td>Replacing a result you are sure is wrong or out of date</td>
+</tr>
+<tr>
+<td><code>ignore</code></td>
+<td>Nothing is written; the existing data stays as it is <span class="src">[S9]</span></td>
+<td>"Write only if missing" jobs that may run more than once</td>
+</tr>
+</tbody>
+</table></div>
+<p>Two warnings from the official documentation matter here. First, there is no locking and no all-or-nothing guarantee behind these modes: two writers aimed at one path, or a failure part-way through, can leave a mixture instead of a clean old or new version <span class="src">[S9]</span>. Second, <code>overwrite</code> removes what is already at the path first and only then writes its replacement <span class="src">[S9],</span> so if the new write then fails, the old data is already gone. Treat <code>overwrite</code> as the destructive mode, because it is.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p><code>append</code> does not check for duplicates. Appending the same DataFrame twice stores every row twice. The Code section shows a count going from <strong>4 rows</strong> to <strong>8 rows</strong> after one careless append.</p></div></div><div class="page" hidden><h3>Writing CSV, JSON and Parquet</h3>
+<p>The writer has a shortcut for each format you learned to read in Topic 2. Each shortcut sets the format for you and takes the path directly:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>students.write.option(&quot;header&quot;, True).mode(&quot;error&quot;).csv(&quot;output/students-csv&quot;)
+students.write.mode(&quot;error&quot;).json(&quot;output/students-json&quot;)
+students.write.mode(&quot;error&quot;).parquet(&quot;output/students-parquet&quot;)</pre></div>
+<p><strong>CSV</strong> is plain text: one row per line, values separated by commas. The <code>header</code> option defaults to <code>false</code>; with <code>header=True</code> the column names are written as the first line of each part file <span class="src">[S10]</span>. Without a header, whoever reads the file must already know the column names and types, because CSV stores neither — reading it back needs a schema or <code>inferSchema</code>, exactly as in Topic 2 <span class="src">[S10]</span>.</p>
+<p><strong>JSON</strong> output is JSON Lines: each line is one complete JSON object holding one row, matching the format <code>spark.read.json</code> expects by default <span class="src">[S12]</span>. Column names travel with every row, which makes the files self-explanatory to read, at the cost of repeating the names on every line.</p>
+<p><strong>Parquet</strong> is a <strong>columnar</strong> format: instead of keeping each row together, it groups the values of each column together, and tools beyond Spark can read it too <span class="src">[S13]</span>. A Parquet round trip keeps the original schema without you restating it, because the files are <strong>self-describing</strong> — the names and types travel inside them <span class="src">[S13]</span>. One detail to know: when Parquet is read back, every column is converted to <strong>nullable</strong> for compatibility, so a column that could not hold nulls before the write may report <code>nullable = true</code> after it <span class="src">[S13]</span>.</p></div><div class="page" hidden><h3>Output is a directory of part files</h3>
+<p>Whichever format you choose, the path you write to becomes a <strong>directory</strong>. Inside it you will find one or more <strong>part files</strong> — names beginning <code>part-</code>, followed by numbers and a long identifier, ending in the format's extension such as <code>.csv</code> or <code>.parquet</code> — and, in every write in this topic, a <code>_SUCCESS</code> marker file (the CSV documentation shows one in a written output folder <span class="src">[S10]</span>). The identifier part of each name is generated per write, so <strong>part-file names differ every time you run the code</strong>. That is normal; never hard-code a part-file name in your program.</p>
+<p>Why a directory? Because Spark is distributed (Module 1): several tasks can each write their own partition of the data at the same time, each producing its own part file. On your laptop with a tiny DataFrame you may see a single part file; on a cluster with more partitions you would see more. The number of part files can vary between runs and machines, while the data as a whole stays the same.</p>
+<p>This also means you read output by giving Spark the <strong>directory path</strong>, not a part-file name: <code>spark.read.parquet("output/students-parquet")</code> reads every part file inside <span class="src">[S13]</span>. Handing someone "the output file" really means handing them the whole directory.</p></div><div class="page" hidden><h3>Reading back and verifying what you wrote</h3>
+<p>A write that finishes without an error is not proof that the right data was stored. The check is a <strong>round trip</strong>: read the output back into a new DataFrame and compare it with what you meant to write. Three comparisons catch most accidents:</p>
+<ol>
+<li><strong>Row count.</strong> <code>back.count()</code> should equal the count of the DataFrame you wrote. A doubled count points at an accidental <code>append</code>; a smaller count points at a filter you forgot, or a half-finished write.</li>
+<li><strong>Schema.</strong> <code>back.printSchema()</code> and <code>back.columns</code> should match the original names and types — remembering that Parquet makes columns nullable on read <span class="src">[S13], and</span> that CSV read without a header or schema gives you generated names and text columns <span class="src">[S10]</span>.</li>
+<li><strong>Sample rows.</strong> <code>back.show()</code> should display the values you expect. In the runs in this topic, row order after a write was not something to rely on, so the Code section sorts with <code>orderBy</code> before showing when comparing by eye. (<code>orderBy</code> is a preview here: it returns a new DataFrame sorted by the named column <span class="src">[S27], and</span> sorting is taught properly in a later module.)</li>
+</ol>
+<p>Verify <strong>before</strong> anyone downstream uses the output, and before you delete or overwrite the source it came from. Reading back is cheap insurance: it uses exactly the reading skills from Topic 2.</p></div><div class="page" hidden><h3>Choosing a format and avoiding destructive overwrites</h3>
+<p>Choose the format by who or what reads the data next:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Format</th>
+<th>Stores names and types?</th>
+<th>Human-readable?</th>
+<th>Choose it when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CSV</td>
+<td>Names only, and only with <code>header=True</code> <span class="src">[S10]</span></td>
+<td>Yes, plain text</td>
+<td>A person or a spreadsheet needs the result, or another tool only accepts CSV</td>
+</tr>
+<tr>
+<td>JSON</td>
+<td>Names on every line; schema inferred on read <span class="src">[S12]</span></td>
+<td>Yes, plain text</td>
+<td>Rows are nested, or the next system speaks JSON</td>
+</tr>
+<tr>
+<td>Parquet</td>
+<td>Yes: self-describing, schema preserved <span class="src">[S13]</span></td>
+<td>No, binary columnar files</td>
+<td>Spark or another data system reads it next; this is the default format <span class="src">[S9]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>For data that stays inside Spark pipelines, Parquet is the safe default — it is Spark's own default data source <span class="src">[S9], and</span> the schema survives the trip <span class="src">[S13]</span>. CSV and JSON earn their place at the edges, where people or other systems need text.</p>
+<p>Avoiding destructive overwrites is mostly habit:</p>
+<ul>
+<li><strong>Keep the default <code>error</code> mode</strong> unless you can say why another mode is right. It turns "I ran the cell twice" into an error message instead of silent damage <span class="src">[S9]</span>.</li>
+<li><strong>Write to a new path</strong> for a new result — for example a versioned folder such as <code>output/students-v2</code> — and only retire the old one after the new one is verified. A new path cannot destroy anything.</li>
+<li><strong>Verify before you overwrite.</strong> Because <code>overwrite</code> deletes first and writes second <span class="src">[S9],</span> check the new DataFrame's count and sample rows <em>before</em> the write, and read the result back <em>after</em> it.</li>
+<li><strong>Read the path string once more</strong> before running. <code>output/students-parquet</code> and <code>output/students_parquet</code> are different directories; a typo can send an <code>overwrite</code> at the wrong dataset, or scatter outputs you later cannot find.</li>
+<li><strong>Append only on purpose</strong>, when the new rows are genuinely additional and duplicates would be caught by your read-back count check.</li>
+</ul>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Safe writing in one line: explicit format, <code>error</code> mode unless you mean otherwise, a fresh path for a fresh result, and a read-back check of count, schema and sample rows before the output is trusted <span class="src">[S9][S13]</span>.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: A first Parquet write</b><p>Imagine you filtered a term's marks down to the students who passed, and the next step of your pipeline needs that result tomorrow. Write it with <code>passed.write.mode("error").parquet("output/passed-parquet")</code>. The <code>error</code> mode protects you if yesterday's output is still there, and Parquet preserves the schema for whoever reads it next <span class="src">[S9][S13]</span>. Then read it back and compare counts before you finish.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: A CSV for a teacher</b><p>Imagine a teacher who wants the class list in a spreadsheet. Spark's part files are not what she expects, but CSV is the right format: <code>students.write.option("header", True).csv("output/students-csv")</code> writes text with column names on the first line <span class="src">[S10]</span>. Warn her that the output is a directory, and that the part file inside it is the text she can open — its exact name will differ each run.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The double-run accident</b><p>Imagine you run a notebook cell that appends today's sales to <code>output/sales</code>, then run it again while debugging. Nothing complains: <code>append</code> simply adds the same rows a second time <span class="src">[S9]</span>. The read-back count check is what saves you — the total jumps by exactly one batch too many, and you know to rebuild the output instead of trusting it.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Replacing a corrected result</b><p>Imagine yesterday's report used the wrong pass mark, and the corrected DataFrame is ready. Writing it to a new path, <code>output/report-v2</code>, verifying the count and sample rows, and only then pointing readers at the new folder keeps yesterday's version available if the correction turns out to be wrong too. Reaching straight for <code>overwrite</code> would have deleted the old report before the new one was checked <span class="src">[S9]</span>.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: a bank writes each night's reconciled transactions as Parquet for the next day's jobs, and a read-back count check must pass before the batch is marked complete. Medical: a hospital research team exports an anonymised summary as CSV with a header row so clinicians can open it in a spreadsheet. Business and marketing: a retailer appends each day's orders to a growing dataset, with the daily count verified against the source. Tech industry: a platform team writes versioned output folders so a bad deploy can be rolled back to yesterday's verified data. Research and education: a university group archives cleaned survey data as Parquet so the schema survives for future students. Illustrative uses, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>Run the blocks in order, in one session, from a folder where you may create an <code>output</code> directory. The session below uses <code>local[1]</code> (one thread, as in Topics 1–3), so this tiny DataFrame is written by one task and you should see exactly one part file, as in the listings; with more threads or partitions there could be more part files, and the long identifier in each part-file name will differ on every run. If you run them a second time, the <code>error</code> mode writes will stop — that is the protection working; delete the <code>output</code> folder by hand if you want a clean rerun.</p></div><div class="page" hidden><h3>Writing Parquet and listing the output directory</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import os
+from pyspark.sql import SparkSession
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;writing-data&quot;)
+         .getOrCreate())
+
+students = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;, 82), (2, &quot;Bilal&quot;, 91),
+     (3, &quot;Chen&quot;, 67), (4, &quot;Dina&quot;, 74)],
+    [&quot;id&quot;, &quot;name&quot;, &quot;marks&quot;])
+
+students.write.format(&quot;parquet&quot;).mode(&quot;error&quot;).save(&quot;output/students-parquet&quot;)
+print(sorted(os.listdir(&quot;output/students-parquet&quot;)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;._SUCCESS.crc&#x27;, &#x27;.part-00000-6cb5e35a-5800-47fc-bdfc-8d557c5ed327-c000.snappy.parquet.crc&#x27;, &#x27;_SUCCESS&#x27;, &#x27;part-00000-6cb5e35a-5800-47fc-bdfc-8d557c5ed327-c000.snappy.parquet&#x27;]</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>SparkSession.builder...getOrCreate()</code> starts (or reuses) the session, as in Topic 1.</li>
+<li><code>createDataFrame</code> builds a <strong>4-row</strong> DataFrame with columns <code>id</code>, <code>name</code> and <code>marks</code>, as in Topic 1.</li>
+<li><code>students.write</code> gives the DataFrameWriter; <code>.format("parquet")</code> chooses the format, <code>.mode("error")</code> chooses the save mode, and <code>.save("output/students-parquet")</code> runs the write to that path <span class="src">[S9]</span>.</li>
+<li><code>os.listdir</code> lists the output directory. Notice the shape: a <code>part-...parquet</code> data file and the <code>_SUCCESS</code> marker. Names beginning with a dot and ending in <code>.crc</code> also appear in this listing; they are not data rows, and whether you see them depends on the filesystem. The long identifier in the part-file name will be different on your machine and on every run.</li>
+</ul>
+<p>Leaving <code>format(...)</code> out writes Parquet anyway, because Parquet is the default data source <span class="src">[S9]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>students.write.mode(&quot;error&quot;).save(&quot;output/students-default&quot;)
+print(sorted(os.listdir(&quot;output/students-default&quot;)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;._SUCCESS.crc&#x27;, &#x27;.part-00000-27e50060-477c-44f3-8e14-838f52877be6-c000.snappy.parquet.crc&#x27;, &#x27;_SUCCESS&#x27;, &#x27;part-00000-27e50060-477c-44f3-8e14-838f52877be6-c000.snappy.parquet&#x27;]</pre></div><div class="page" hidden><h3>Writing CSV and JSON with the shortcuts</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>students.write.option(&quot;header&quot;, True).mode(&quot;error&quot;).csv(&quot;output/students-csv&quot;)
+students.write.mode(&quot;error&quot;).json(&quot;output/students-json&quot;)
+print(sorted(os.listdir(&quot;output/students-csv&quot;)))
+print(sorted(os.listdir(&quot;output/students-json&quot;)))
+
+part = [name for name in os.listdir(&quot;output/students-csv&quot;)
+        if name.startswith(&quot;part-&quot;)][0]
+with open(&quot;output/students-csv/&quot; + part) as f:
+    print(f.read())
+part = [name for name in os.listdir(&quot;output/students-json&quot;)
+        if name.startswith(&quot;part-&quot;)][0]
+with open(&quot;output/students-json/&quot; + part) as f:
+    print(f.read())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;._SUCCESS.crc&#x27;, &#x27;.part-00000-95bba50d-66a0-494f-9ee5-a68fb7e412ce-c000.csv.crc&#x27;, &#x27;_SUCCESS&#x27;, &#x27;part-00000-95bba50d-66a0-494f-9ee5-a68fb7e412ce-c000.csv&#x27;]
+[&#x27;._SUCCESS.crc&#x27;, &#x27;.part-00000-e77b9edf-1633-4f28-ae3c-eb133e0b12da-c000.json.crc&#x27;, &#x27;_SUCCESS&#x27;, &#x27;part-00000-e77b9edf-1633-4f28-ae3c-eb133e0b12da-c000.json&#x27;]
+id,name,marks
+1,Ayesha,82
+2,Bilal,91
+3,Chen,67
+4,Dina,74
+
+{&quot;id&quot;:1,&quot;name&quot;:&quot;Ayesha&quot;,&quot;marks&quot;:82}
+{&quot;id&quot;:2,&quot;name&quot;:&quot;Bilal&quot;,&quot;marks&quot;:91}
+{&quot;id&quot;:3,&quot;name&quot;:&quot;Chen&quot;,&quot;marks&quot;:67}
+{&quot;id&quot;:4,&quot;name&quot;:&quot;Dina&quot;,&quot;marks&quot;:74}</pre>
+<p>What to notice:</p>
+<ul>
+<li><code>.csv(...)</code>, <code>.json(...)</code> and <code>.parquet(...)</code> are shortcuts that set the format and take the path in one call <span class="src">[S10][S12][S13]</span>.</li>
+<li><code>option("header", True)</code> makes the CSV part file start with the column names. The default is <code>false</code>, which writes data lines only <span class="src">[S10]</span>.</li>
+<li>The CSV part file is plain text you can read with ordinary Python. The JSON part file holds one complete JSON object per line — JSON Lines <span class="src">[S12]</span>.</li>
+<li>Both directories contain a <code>_SUCCESS</code> marker beside their part file, as in every write in this topic, plus the dot-prefixed <code>.crc</code> names noted above.</li>
+</ul></div><div class="page" hidden><h3>Reading back and verifying</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>back = spark.read.parquet(&quot;output/students-parquet&quot;)
+print(&quot;rows written:&quot;, students.count())
+print(&quot;rows read back:&quot;, back.count())
+print(&quot;same columns:&quot;, back.columns == students.columns)
+back.printSchema()
+back.orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rows written: 4
+rows read back: 4
+same columns: True
+root
+ |-- id: long (nullable = true)
+ |-- name: string (nullable = true)
+ |-- marks: long (nullable = true)
+
++---+------+-----+
+| id|  name|marks|
++---+------+-----+
+|  1|Ayesha|   82|
+|  2| Bilal|   91|
+|  3|  Chen|   67|
+|  4|  Dina|   74|
++---+------+-----+</pre>
+<p>The three checks from earlier, in code: the counts match (<strong>4 rows</strong> written, <strong>4 rows</strong> read back), the column names match, and <code>printSchema()</code> shows the preserved names and types <span class="src">[S13]</span>. <code>orderBy("id")</code> (the preview from earlier: a new DataFrame sorted by <code>id</code> <span class="src">[S27]</span>) sorts before <code>show()</code> so the rows are easy to compare by eye; without it, in this topic's runs, row order after a write was not something to rely on.</p></div><div class="page" hidden><h3>Save modes in action, and the errors they prevent</h3>
+<p>Writing again to an existing path in <code>error</code> mode — the default — stops with an <code>AnalysisException</code>. The path inside the message will show your own folder; it is shown below as the placeholder <code>&lt;your path&gt;</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.errors import AnalysisException
+
+try:
+    students.write.mode(&quot;error&quot;).parquet(&quot;output/students-parquet&quot;)
+except AnalysisException as e:
+    print(type(e).__name__)
+    print(str(e).splitlines()[0])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AnalysisException
+[PATH_ALREADY_EXISTS] Path file:&lt;your path&gt;/output/students-parquet already exists. Set mode as &quot;overwrite&quot; to overwrite the existing path. SQLSTATE: 42K04</pre>
+<p>The fix depends on your intention: write to a new path, or choose <code>append</code>, <code>overwrite</code> or <code>ignore</code> deliberately. What you must not do is switch to <code>overwrite</code> just to silence the error.</p>
+<p>Now watch the other three modes change (or not change) the row count:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>students.write.mode(&quot;append&quot;).parquet(&quot;output/students-parquet&quot;)
+print(&quot;after append:&quot;, spark.read.parquet(&quot;output/students-parquet&quot;).count())
+
+students.write.mode(&quot;ignore&quot;).parquet(&quot;output/students-parquet&quot;)
+print(&quot;after ignore:&quot;, spark.read.parquet(&quot;output/students-parquet&quot;).count())
+
+students.write.mode(&quot;overwrite&quot;).parquet(&quot;output/students-parquet&quot;)
+print(&quot;after overwrite:&quot;, spark.read.parquet(&quot;output/students-parquet&quot;).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>after append: 8
+after ignore: 8
+after overwrite: 4</pre>
+<ul>
+<li><code>append</code> added the same <strong>4 rows</strong> again: <strong>8 rows</strong> in total, duplicates included, with no warning <span class="src">[S9]</span>.</li>
+<li><code>ignore</code> left the existing <strong>8 rows</strong> untouched, exactly as promised <span class="src">[S9]</span>.</li>
+<li><code>overwrite</code> deleted the <strong>8 rows</strong> first, then wrote the <strong>4 rows</strong> afresh <span class="src">[S9]</span>. The output is correct again — but only because the DataFrame being written was the right one.</li>
+</ul></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>format(name)</code></td>
+<td><code>name</code></td>
+<td>The data source format, such as <code>"csv"</code>, <code>"json"</code> or <code>"parquet"</code> <span class="src">[S9]</span></td>
+<td><code>"parquet"</code>, Spark's default data source <span class="src">[S9]</span></td>
+</tr>
+<tr>
+<td><code>mode(name)</code></td>
+<td><code>name</code></td>
+<td>What happens if the path exists: <code>"error"</code>, <code>"append"</code>, <code>"overwrite"</code> or <code>"ignore"</code> <span class="src">[S9]</span></td>
+<td><code>"error"</code> <span class="src">[S9]</span></td>
+</tr>
+<tr>
+<td><code>option(key, value)</code></td>
+<td><code>key</code>, <code>value</code></td>
+<td>One format-specific setting, such as <code>"header"</code> for CSV <span class="src">[S10]</span></td>
+<td>Depends on the option; CSV <code>header</code> defaults to <code>false</code> <span class="src">[S10]</span></td>
+</tr>
+<tr>
+<td><code>save(path)</code></td>
+<td><code>path</code></td>
+<td>The output directory to create and write part files into</td>
+<td>No default: you must give a path</td>
+</tr>
+<tr>
+<td><code>csv(path)</code> / <code>json(path)</code> / <code>parquet(path)</code></td>
+<td><code>path</code></td>
+<td>Shortcut: set the format and save to <code>path</code> in one call <span class="src">[S10][S12][S13]</span></td>
+<td>No default: you must give a path</td>
+</tr>
+</tbody>
+</table></div>
+<p>Changing <code>mode</code> is the parameter with visible consequences, shown in the run above: the same DataFrame and path give an error, <strong>8 rows</strong>, an unchanged <strong>8 rows</strong>, or a fresh <strong>4 rows</strong>, depending only on the mode. Changing <code>header</code> from <code>True</code> to <code>False</code> removes the column-name line from each CSV part file <span class="src">[S10]</span>.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<ul>
+<li><strong><code>AnalysisException</code>: path already exists.</strong> You wrote in <code>error</code> mode (possibly by default) to a path that is already there, as shown above. Decide what you actually want — new path, <code>append</code>, <code>overwrite</code> or <code>ignore</code> — instead of deleting data in a hurry <span class="src">[S9]</span>.</li>
+<li><strong>Row count doubled after a rerun.</strong> An <code>append</code> ran twice. Rebuild the output from the source with <code>overwrite</code> or a fresh path, then verify the count <span class="src">[S9]</span>.</li>
+<li><strong>"Where is my file?"</strong> You looked for a single <code>students.csv</code>. The output is a directory; the data is in its <code>part-</code> files, and in this topic's writes <code>_SUCCESS</code> marked a finished write. Read the directory path with Spark, not a part-file name.</li>
+<li><strong>CSV read back with columns named <code>_c0</code>, <code>_c1</code> and text types.</strong> The CSV was written without a header, or read without one, so names and types were never stored <span class="src">[S10]</span>. Write with <code>header=True</code>, and read with a header and a schema or <code>inferSchema</code>, as in Topic 2.</li>
+<li><strong>A column became nullable after a Parquet round trip.</strong> That is expected: Parquet columns are converted to nullable on read for compatibility <span class="src">[S13]</span>. It does not mean nulls appeared in your data.</li>
+</ul></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Try these after the main blocks, predicting each result before you run it:</p>
+<ol>
+<li>Write <code>students</code> as JSON to <code>output/students-json-v2</code> using <code>format("json")</code> and <code>save(...)</code> instead of the shortcut, then read it back and check the count.</li>
+<li>Filter <code>students</code> to <code>marks &gt;= 80</code>, write the result as CSV with a header to a new path, and read it back with <code>header=True</code> and <code>inferSchema=True</code>. Compare its schema with the Parquet version's schema.</li>
+<li>Write <code>students</code> to <code>output/mode-test</code> in <code>error</code> mode, then try each of the other three modes in turn, reading the count back after each one. Explain every number you see.</li>
+<li>Deliberately write to <code>output/students-parquet</code> with a misspelled path such as <code>output/students_parquet</code>, list the <code>output</code> directory, and notice how easily outputs scatter. Clean up the stray directory.</li>
+</ol></div><div class="page" hidden><h3>Small topic project: filter, write Parquet, verify</h3>
+<p>This topic can carry a complete small project, because it closes the read–change–write–check loop.</p>
+<p>First create a file <code>marks.csv</code> beside your program with exactly this content:</p>
+<pre>id,name,marks
+1,Ayesha,82
+2,Bilal,91
+3,Chen,67
+4,Dina,74
+5,Eli,88</pre>
+<p>Then write a program that reads it, keeps the students with <code>marks &gt;= 80</code>, writes them as Parquet, and reads the result back:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>marks = (spark.read.option(&quot;header&quot;, True)
+         .option(&quot;inferSchema&quot;, True)
+         .csv(&quot;marks.csv&quot;))
+passed = marks.filter(marks[&quot;marks&quot;] &gt;= 80)
+passed.write.mode(&quot;error&quot;).parquet(&quot;output/passed-parquet&quot;)
+
+check = spark.read.parquet(&quot;output/passed-parquet&quot;)
+print(&quot;passed rows:&quot;, passed.count())
+print(&quot;rows read back:&quot;, check.count())
+check.orderBy(&quot;id&quot;).show()
+spark.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>passed rows: 3
+rows read back: 3
++---+------+-----+
+| id|  name|marks|
++---+------+-----+
+|  1|Ayesha|   82|
+|  2| Bilal|   91|
+|  5|   Eli|   88|
++---+------+-----+</pre>
+<p><strong>What to submit:</strong> your program, the listing of the <code>output/passed-parquet</code> directory, and two or three sentences explaining how you verified the result and which save mode you chose and why.</p>
+<p><strong>Checks your work must pass:</strong> the output is a directory containing a <code>part-...parquet</code> file and <code>_SUCCESS</code>; the read-back count is <strong>3 rows</strong>, matching the filtered count; <code>show()</code> displays Ayesha, Bilal and Eli; and running the program a second time stops safely instead of duplicating or destroying the output — or you explain, in your sentences, how you handled the second run.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li>Expecting one output file. Spark writes a directory of part files plus, in this topic's writes, <code>_SUCCESS</code>; part-file names contain generated identifiers and change every run <span class="src">[S10]</span>.</li>
+<li>Silencing a path-exists error by switching to <code>overwrite</code> without thinking. <code>overwrite</code> deletes the existing data before writing <span class="src">[S9]</span>; the error was protecting you.</li>
+<li>Using <code>append</code> for reruns. Append never deduplicates, so a repeated run stores every row again <span class="src">[S9]</span>.</li>
+<li>Writing CSV without a header and expecting names and types to survive. CSV stores neither; only <code>header=True</code> writes the names <span class="src">[S10]</span>.</li>
+<li>Trusting a write because it raised no error. Without a read-back count, schema and sample check, a wrong filter or a doubled append goes unnoticed.</li>
+<li>Hard-coding a part-file name from one run into the next program. Read the directory path and let Spark find the part files <span class="src">[S13]</span>.</li>
+<li>Assuming two writers can safely share one output path. Save modes use no locking and are not atomic <span class="src">[S9]</span>; give each writer its own path.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: writing</b><ul>
+<li><code>df.write.format(...).mode(...).save(path)</code> is the general form; <code>csv(path)</code>, <code>json(path)</code> and <code>parquet(path)</code> are shortcuts <span class="src">[S9][S10][S13]</span>.</li>
+<li>Parquet is the default format when none is named <span class="src">[S9], and</span> it preserves the schema because its files are self-describing <span class="src">[S13]</span>.</li>
+<li>The output path is a directory of <code>part-</code> files with, in this topic's writes, a <code>_SUCCESS</code> marker, never a single tidy file.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: safety</b><ul>
+<li>Save modes: <code>error</code> (default) stops, <code>append</code> adds, <code>overwrite</code> deletes then writes, <code>ignore</code> does nothing <span class="src">[S9]</span>.</li>
+<li>Save modes are not atomic and use no locking; <code>overwrite</code> destroys the old data before the new data exists <span class="src">[S9]</span>.</li>
+<li>Verify every write by reading back: count, schema and sample rows. Prefer a fresh, versioned path over overwriting a trusted output.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> What does Spark create when you run <code>df.write.csv("output/result")</code>, and why?
+</summary><p>It creates a directory named <code>output/result</code> containing one or more <code>part-</code> CSV files and a <code>_SUCCESS</code> marker <span class="src">[S10]</span>. Spark is distributed, so several tasks can write their partitions in parallel, each producing its own part file; in every write in this topic the marker was present once the write had finished. The part-file names contain generated identifiers, so they differ between runs.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> State the four save modes and what each does when the target path already exists.
+</summary><p><code>error</code>, the default, stops the write with an error and changes nothing. <code>append</code> adds the new rows to the existing data. <code>overwrite</code> deletes the existing data first and then writes the new data. <code>ignore</code> writes nothing and leaves the existing data untouched <span class="src">[S9]</span>.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> Why is Parquet usually preferred over CSV for data that Spark will read again?
+</summary><p>Parquet is a columnar, self-describing format: writing and reading it automatically preserves the schema, names and types included <span class="src">[S13], and</span> it is Spark's default data source <span class="src">[S9]</span>. CSV stores only text values — column names only if <code>header=True</code> is set <span class="src">[S10]</span> — so reading it back needs a supplied schema or inference, and types can come back wrong.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague's nightly job appends the day's orders to <code>output/orders</code>. One morning the total row count is exactly one day too high, and she proposes fixing it by rerunning the job with <code>overwrite</code>. Explain what probably happened, why her fix is dangerous, and describe a safer procedure.
+</summary><p>The job almost certainly ran twice: <code>append</code> adds rows without checking for duplicates, so the second run stored the same day's orders again <span class="src">[S9]</span>. Rerunning with <code>overwrite</code> is dangerous because overwrite deletes the existing data before writing the new data <span class="src">[S9]</span>; if the rerun writes only one day, the whole history is destroyed, and if the write fails half-way the old data is already gone, since save modes are not atomic and use no locking <span class="src">[S9]</span>. A safer procedure: stop and inspect first — read the output back and compare counts per day with the source. Rebuild the correct dataset into a new, versioned path such as <code>output/orders-v2</code>, verify its count, schema and sample rows by reading it back, and only then point readers at the new path and retire the old one. For future runs, keep the protective <code>error</code> mode for one-off writes, append only genuinely new batches, and make the read-back count check part of the job.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Generic Load/Save Functions, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-load-save-functions.html">Open the source</a></li><li><b>S10</b> CSV Files, Spark 4.3.0 Documentation, Apache Spark (pinned page opened 2026-12-28; an Apache mirror copy was opened earlier). <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-csv.html">Open the source</a></li><li><b>S12</b> JSON Files, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-json.html">Open the source</a></li><li><b>S13</b> Parquet Files, Spark 4.3.0 Documentation, Apache Spark (pinned page opened and. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-parquet.html">Open the source</a></li><li><b>S27</b> pyspark.sql.DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Jobs, stages, tasks and the DAG · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m5-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what Spark actually does between the moment you call an action, such as <code>count()</code> or <code>show()</code>, and the moment a result comes back. By the end you will be able to explain, in exam-ready words, what a <strong>job</strong>, a <strong>stage</strong>, a <strong>task</strong> and a <strong>DAG</strong> are — DAG is short for directed acyclic graph, the map of stages and which must finish before others can start, with no cycles in it; predict how many stages a small pipeline will need by looking for shuffles; read a physical plan printed by <code>explain</code> and find the shuffle boundaries in it; and open the Spark web UI and connect what it shows back to the code you ran. These four words — job, stage, task, DAG — are the vocabulary every later performance topic in this course is written in, so this topic is worth learning slowly.</p>
+<p>You need Topic 1 of this module first: transformations describe work, actions ask for a result, and each action runs the plan again. You also need the Module 1 driver-and-executors picture, Module 3 <code>groupBy</code>/<code>agg</code>, and Module 4 joins, because grouping and joining are the running examples. Shuffle in depth is the next topic; here it is only a boundary marker. Partition tuning, skew and adaptive query execution are Module 6; Catalyst, the optimiser that builds plans, is named only so you recognise the word, and is taught in Module 9.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine you run a small delivery company and a customer phones with one order: "Tell me the total weight shipped from each of your four depots today." That single request is the job. You do not do it yourself in one motion. You break it into rounds of work. In round one, each depot weighs its own parcels and writes down a partial total per destination — work that every depot can do alone, in parallel, without talking to the others. Then the partial totals have to be gathered and combined by destination, which means paper must move between depots: everything for the north ends up on one desk, everything for the south on another. Only after that gathering can round two happen, where each desk adds up what arrived and produces the final totals.</p>
+<p>Spark organises an action the same way. The action is the customer's phone call. The <strong>job</strong> is the whole piece of parallel work that call sets off. The job is split into <strong>stages</strong>, which are the rounds: a stage is a set of tasks that can all run without waiting for data to be shuffled between machines. The gathering step between rounds is a <strong>shuffle</strong>, where records are redistributed so that records that belong together — the same branch, the same join key — land in the same partition. Inside a stage, the work is divided by partition: each partition gets one <strong>task</strong>, one unit of work that an executor runs. And the whole arrangement, stages with arrows showing which must finish before which can start, forms a graph with no cycles: the <strong>DAG</strong>, short for directed acyclic graph.</p>
+<p>The analogy stops in three places. First, a manager chooses rounds by judgement; Spark derives stages mechanically from your transformations, so you can predict the split from the plan. Second, gathered paper stays gathered; if a machine fails, Spark recomputes lost partitions from the recorded lineage instead of starting again <span class="src">[S30]</span>. Third, rounds are strictly sequential, while a job's DAG can branch: a join has two input sides, each with its own stage feeding the matching stage.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Job</b><p>A <strong>job</strong> is a parallel computation consisting of multiple tasks that gets spawned in response to a Spark action <span class="src">[S6]</span>. One action, one job, in the simple cases in this topic: <code>count()</code> on a DataFrame starts a job, and calling <code>count()</code> again starts a second, separate job that runs the plan again.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Stage</b><p>A <strong>stage</strong> is a set of tasks in a job that can be executed in parallel and that all perform the same computation on different partitions <span class="src">[S5][S6]</span>. Stages are separated by shuffles: operations that need data redistributed, such as grouping by a key, end one stage and begin the next.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Task</b><p>A <strong>task</strong> is a unit of work that will be sent to one executor <span class="src">[S6]</span>. Within a stage there is one task for each partition of the data that stage processes <span class="src">[S5],</span> so the number of tasks in a stage is decided by the number of partitions, not by the number of rows or the number of machines.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>DAG</b><p>A <strong>DAG</strong> (directed acyclic graph) is a graph of operations or stages in which arrows point from work that must finish to work that depends on it, and no arrow path ever loops back to its start. When an action runs, Spark's scheduler builds a DAG of stages from the lineage of the dataset being computed <span class="src">[S30]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Shuffle and Exchange</b><p>A <strong>shuffle</strong> is the redistribution of records across partitions so that records with the same key arrive in the same partition, ready to be combined. In a physical plan printed by <code>explain</code>, a shuffle appears as an <strong>Exchange</strong> node — a run-verified observation on Spark 4.3.0 in this topic's Code section, labelled as observational wherever it is used, because the documentation pages cited here do not themselves state that spelling.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Counting stages and tasks</b><p>For the pipelines in this topic, predicted stages = 1 + the number of shuffle boundaries the action must cross, counting parallel branches separately: a join whose two sides each shuffle has two input stages feeding one join stage. Tasks in a stage = the number of partitions that stage processes <span class="src">[S5]</span>. Here the counts are symbols, not measurements: if a stage processes $P$ partitions it runs $P$ tasks, whether $P$ is <strong>4</strong> in this topic's controlled examples or far larger in production.</p></div>
+<p>Two warnings belong with these definitions. "One action, one job" is the right model for this topic, not a law: some calls can trigger more than one job internally, which is why the UI lists jobs rather than assuming one per line. And a stage count predicted from <code>explain</code> describes the starting plan. Spark 4.3.0 prints <code>AdaptiveSparkPlan isFinalPlan=false</code> atop many plans in this topic's runs — a run-verified observational claim — meaning the plan may be revised while the job runs. That machinery, adaptive query execution, is Module 6; here, know only that task counts can change before the job finishes.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the whole topic in one picture: an action starts one job, the job is a DAG of stages, a shuffle separates stage 1 from stage 2, and each stage runs one task per partition. Notice that the tasks inside a stage are copies of the same computation applied to different partitions, while the arrow between stages is a waiting relationship — stage 2 tasks cannot finish until the shuffle output they need exists.</p>
+<figure class="figure"><img src="/preview/spark/m5/job-stage-task-dag.svg" alt="Diagram of an action starting one job, the job shown as a DAG of two stages separated by a shuffle labelled Exchange, each stage containing four tasks, one per partition, with stage 2 tasks waiting for shuffle output" loading="lazy"><figcaption>Caption: Notice that the shuffle is the only boundary between the two stages, and that tasks multiply by partition inside a stage rather than by operation. Original diagram made for this course.</figcaption></figure>
+<p>The running example is imagined and small: eight sales, two per branch, each with a sale ID, a branch name — north, south, east, west — and an amount. The Code section builds exactly this table and runs every claim made about it. North sold 120 and 80, south 200 and 50, east 70 and 130, west 90 and 60, so the branch totals are north <strong>200</strong>, south <strong>250</strong>, east <strong>200</strong> and west <strong>150</strong>. Keep those four totals in mind; they are the answer several different pipelines below all arrive at, by different stage shapes.</p></div><div class="page" hidden><h3>From an action to a job</h3>
+<p>Topic 1 established that transformations are lazy: <code>filter</code>, <code>select</code>, <code>groupBy</code> and <code>join</code> build a description of work and return immediately, and nothing is computed until an action asks for a result. This topic starts at that asking moment. When you call an action such as <code>count()</code>, which returns the number of rows <span class="src">[S27],</span> or <code>show()</code>, Spark takes the accumulated description, turns it into a physical plan of operators, splits that plan into stages at shuffle boundaries, and launches the whole thing as a job: a parallel computation consisting of multiple tasks, spawned in response to the action <span class="src">[S6]</span>. The driver program coordinates this, sending tasks to executors, which are the processes on cluster nodes that run computations and store data <span class="src">[S6]</span>. In local mode, which the Code section uses, the driver and executor roles live in one machine, but the job-stage-task structure is the same.</p>
+<p>Three consequences follow. First, cost is paid at the action: ten transformations plus one <code>count()</code> is one job, while <code>count()</code>, <code>show()</code> and <code>count()</code> again is three jobs, each recomputing unless caching intervenes (Topic 4). Second, transformation errors typically surface at the action, because only then is there a job to fail. Third, the UI can list jobs one by one, matched to the actions that spawned them — the most useful debugging habit in this topic. Keep the nesting straight — program, jobs, stages, tasks, partitions — and neither plans nor the UI will confuse you.</p>
+<p>Notice what a job is not. A job is not your whole program: a script with five actions runs at least five jobs. A job is not a stage: a job contains stages, usually several. And a job is not a task: a job contains many tasks, grouped into stages. Students who keep the nesting straight — program, then jobs, then stages, then tasks, then partitions of data — rarely get lost in the UI or in a plan. Students who use the four words interchangeably always do.</p></div><div class="page" hidden><h3>The DAG: operations as a graph</h3>
+<p>Why a graph at all? Because dependencies are not always a straight line. A filter depends on the scan before it; a grouping depends on the filter; but a join depends on two inputs at once, and each of those inputs may have its own chain of filters and projections behind it. A graph captures exactly that: nodes are pieces of work, arrows are "must finish before", and the shape can branch and rejoin. The graph is directed because the arrows have a direction — data flows from inputs to outputs — and acyclic because no operation depends, even indirectly, on its own output; if it did, nothing could ever start. That acyclicity is what makes scheduling possible: there is always some stage whose inputs are ready, so there is always work the scheduler can launch next.</p>
+<p>Keep two DAGs apart. At the fine level, transformations form a lineage: each dataset remembers how it was produced, so a lost partition can be recomputed by replaying only its steps <span class="src">[S30]</span>. At the coarse level, the scheduler builds a DAG of stages from that lineage when an action runs <span class="src">[S30],</span> fusing operations that need no shuffle into one stage. "The DAG" in the UI usually means the stage graph; in fault-tolerance discussion, the lineage. This topic means the stage graph unless it says lineage.</p>
+<p>The DataFrame API adds one more layer worth naming. Your <code>filter</code> and <code>groupBy</code> calls do not directly become stages; they build a logical plan, a tree of relational operations, which an optimiser called Catalyst analyses and turns into a physical plan of executable operators <span class="src">[S66]</span>. Catalyst's phases are Module 9 material and are named here only so the words "logical plan" and "physical plan" in <code>explain</code> output are not mysterious. What matters now is the division of labour: the logical plan says what you asked for, the physical plan says how Spark will compute it, and the stage DAG says in what order the pieces of that physical plan can run. <code>explain</code> shows you the first two; the UI shows you the third, after the fact.</p>
+<p>A miniature makes branching concrete. Join the eight sales to four branch managers, then total per manager. In the Code section's run, both sides shuffle by branch, so two input stages feed the join stage, and a further shuffle precedes grouping by manager: four stages, one job, one action. Predicting that shape in advance is the skill the small project practises.</p></div><div class="page" hidden><h3>Stages split at shuffles</h3>
+<p>The rule that decides stage boundaries is simple to state: operations that can be done partition by partition, each partition independently, stay in the same stage; an operation that needs records from many partitions to meet — all rows with the same branch, both sides of a join key, a global ordering — forces a shuffle, and the shuffle is a stage boundary. Filtering sales to amounts of at least 80 needs no meeting: each partition can drop its own small rows. Selecting two columns needs no meeting. But totalling amounts per branch needs every north row in one place, and north rows may be scattered across every partition, so the data must move. Topic 3 gives these two families their formal names, narrow and wide dependencies, and studies the cost of the movement; here the boundary itself is the point.</p>
+<p>Grouping shows the boundary clearly. Before the shuffle, each partition computes partial sums per branch, because adding within a partition needs no meeting. The Exchange redistributes those partial rows by branch, and afterwards each partition holds all partials for its branches and adds them into final totals. Two <code>HashAggregate</code> operators, one either side of one Exchange, two stages. The partial step, visible as <code>partial_sum</code>, is Spark's choice: it computes the sum in two halves so far fewer rows cross the shuffle, a saving examined in Topic 3.</p>
+<p>Ordering and distinctness split stages for the same underlying reason. A global <code>orderBy</code> must bring rows together in key ranges so that partition after partition, the output is sorted overall, not merely within each partition; the plan shows an Exchange with range partitioning before the final sort. <code>distinct</code> on branch must gather equal branch values together to drop duplicates, so its plan also shuffles. The general exam habit is: whenever an operation's correctness depends on records meeting records from other partitions, expect a shuffle and therefore a new stage. Whenever each record's fate is decided alone — filter, select, arithmetic on columns — expect no boundary.</p>
+<p>One refinement prevents a common over-count. Not every Exchange in a plan adds a stage in simple sequence, because branches run in parallel: the join plan has two Exchanges, one per input side, but they belong to two parallel input stages feeding one join stage, so the job has three stages at that point, not a chain of three. Counting Exchanges gives you the number of shuffle boundaries; turning boundaries into a stage count requires looking at the graph shape — which boundaries are side by side and which are one after another. The formula box states the counting rule with that refinement included, and the Examples practise it.</p></div><div class="page" hidden><h3>Tasks: one unit of work per partition</h3>
+<p>Inside a stage, work is divided by partition. A stage processing data held in $P$ partitions runs $P$ tasks, each task applying the stage's computation to one partition <span class="src">[S5][S6]</span>. The tasks are independent of one another — that is the point of the stage boundary having gathered everything they need — so executors can run them in parallel, in multiple threads, as capacity allows <span class="src">[S6]</span>. If there are more tasks than available cores, tasks queue and run in waves; if a partition is much larger than the others, its task runs long after its siblings finish, and the stage waits for its slowest task. That waiting-for-the-slowest effect is why partition balance matters, and its extreme form, skew, is Module 6. Here, simply register that a stage's duration is set by its slowest task, not its average task.</p>
+<p>Partition counts are therefore task counts, but they depend on how data was read, on settings, and on runtime plan revision, so this topic states one only where code controls it. Two controls are used: <code>spark.range</code> with an explicit partition count, and <code>spark.sql.shuffle.partitions</code> set to <strong>4</strong>, so Exchanges show <strong>4</strong>. The documented default is <strong>200</strong> <span class="src">[S68],</span> which is why plans without the setting will show a different number.</p>
+<p>Even then, honesty requires a caveat, demonstrated in the Code section: after the branch-totals job ran, the grouped DataFrame reported <strong>1</strong> partition, not the Exchange's <strong>4</strong>, because adaptive revision can coalesce small shuffle partitions at runtime. The exact number can differ on your machine; that is expected, not an error. Treat plan task counts as the starting shape and UI counts as what actually happened. Module 6 teaches the controls.</p>
+<p>Tasks also explain fault tolerance in one sentence. Because each task computes one partition from a known lineage, losing a machine loses only the partitions it held, and Spark reruns the tasks for those partitions elsewhere, replaying the lineage steps they need <span class="src">[S30]</span>. No other task's work is discarded. That is why the stage, not the job, is the unit of recovery you will see in logs: a failed task is retried, and only a failure that keeps defeating retries fails the stage and then the job.</p></div><div class="page" hidden><h3>Reading a physical plan with explain</h3>
+<p><code>explain</code> prints the plans for a DataFrame so you can inspect them without running an action: it is documented as printing logical and physical plans for debugging <span class="src">[S70]</span>. Reading a physical plan is a mechanical skill with four moves. Read bottom-up: the most indented lines are the inputs, usually scans, and each line above consumes the output of the lines below it, so data flows upward toward the first line, which produces the result. Ignore the numbers after <code>#</code> in column names and the <code>plan_id</code> values: they are internal identifiers that change between runs and sessions, and no conclusion in this topic rests on them. Find every Exchange: each one is a shuffle and therefore a stage boundary, the single most informative thing in the plan. Then name the operators either side of each Exchange — partial aggregate before, final aggregate after; sort after a range-partitioned Exchange — to say what each stage actually does.</p>
+<p>The narrow pipeline's plan in the Code section is the baseline: a scan, a filter and a project, with no Exchange at all. One stage, however many partitions the input has, because nothing needs to meet. The grouping plan adds exactly one Exchange and therefore a second stage. The join plan has two Exchanges on parallel branches. The project pipeline at the end — filter, group, then order by the total — has two Exchanges in sequence, one for the grouping and one for the global ordering, and therefore three stages. If you can look at those four plans and say "one, two, three-including-parallel-inputs, three" without hesitation, you have the core skill of this topic.</p>
+<p><code>explain</code> has modes, documented as <code>explain(extended=None, mode=None)</code> with modes <code>simple</code>, <code>extended</code>, <code>codegen</code>, <code>cost</code> and <code>formatted</code> <span class="src">[S70]</span>. In outline: <code>simple</code> prints only the physical plan; <code>extended</code> adds the logical plans; <code>cost</code> adds statistics to the logical plan; <code>formatted</code> gives a physical outline plus per-node details; <code>codegen</code> adds generated code <span class="src">[S70]</span>. The Code section runs four modes on one grouping and measures line counts on the narrow pipeline. Run-verified observation: bare <code>explain()</code> printed only the physical plan in this session, so pass a mode explicitly when you want more.</p>
+<p>Two traps deserve naming. <code>AdaptiveSparkPlan isFinalPlan=false</code> means "starting plan; may be revised while running", so pre-execution task counts are provisional. And a plan is evidence about a configuration, not a promise: change <code>spark.sql.shuffle.partitions</code> and Exchange counts change; larger data or statistics may change the join strategy and boundary shape. Stating the configuration is part of reporting a plan honestly, which is why the Code section prints its setting first.</p></div><div class="page" hidden><h3>Reading jobs and stages in the Spark UI</h3>
+<p>Every Spark application can serve a web UI, typically on port <strong>4040</strong> of the driver, showing information about tasks, executors and storage <span class="src">[S6]</span>. The UI is where the vocabulary of this topic becomes visible after the fact: jobs spawned by your actions, the stages inside each job, the tasks inside each stage, and a visualisation of the stage DAG. Per-task metrics and operator DAG visualisation have been part of Spark's debugging story since its early production years <span class="src">[S67], and</span> the habit they support has not changed: when a job is slow or surprising, look at its stages, find the stage that dominates, then look at that stage's tasks to see whether all tasks are slow or one task is an outlier.</p>
+<p>An honesty note: this topic's runs had the UI disabled, so nothing here is a screenshot or UI reading from those runs. The description rests on the cited documentation — the UI exists, typically on port <strong>4040</strong>, showing tasks, executors and storage <span class="src">[S6], and</span> its Storage tab shows levels, sizes and partitions once an action materialises persisted data <span class="src">[S68],</span> a tab whose full use is Topic 4. No UI columns beyond those sources are invented here. Run the code yourself without disabling the UI, run one action, and match the new job entry to that action; that exercise teaches more than any screenshot.</p>
+<p>Read the UI in nesting order. Job first: which action spawned it, did it succeed, how many stages? Then stages: which dominates, and is that where you expected the expensive shuffle? Then that stage's tasks: how many — the partition count made visible — and is duration even, or is one task an outlier? Unexpectedly many stages usually mean an operation you thought narrow actually shuffled; far fewer tasks than planned usually mean adaptive coalescing; one very slow task points at imbalance, Module 6 territory.</p>
+<p>The UI and <code>explain</code> are complements, not alternatives. <code>explain</code> is prediction: before running, what shape will this job have, where are the boundaries, how many tasks should each stage start with? The UI is observation: after running, what shape did it actually have, where did the time go, which task was the outlier? Prediction without observation is theory that never meets data; observation without prediction is staring at numbers with no expectation to compare them against. The small project at the end of the Code section is built on exactly this loop: predict from the plan, run the action, then check — in the UI if you have it enabled, or against the printed result and partition counts if you do not.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: One stage, no meeting (imagined)</b><p>Imagine filtering the eight imagined sales to amounts of at least 80 and keeping only branch and amount. Each partition can decide its own rows alone, so the physical plan has no Exchange and the job has <strong>1</strong> stage. The surviving rows are 120, 80, 200, 130 and 90 — <strong>5</strong> rows, which the Code section confirms with <code>count()</code>. Adding more filters or column arithmetic changes the stage's work but not its count.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Grouping forces a meeting (imagined)</b><p>Imagine totalling the same eight sales per branch. North rows must meet north rows, so the plan shuffles by branch: partial sums in stage 1, an Exchange, final sums in stage 2 — <strong>2</strong> stages for the grouping job. The totals are north <strong>200</strong>, south <strong>250</strong>, east <strong>200</strong>, west <strong>150</strong>. If the shuffle partitions setting is <strong>4</strong>, the Exchange is labelled with <strong>4</strong> partitions, but adaptive coalescing may run the final stage with fewer tasks on small data.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A join branches the graph (imagined)</b><p>Imagine joining the eight sales to four branch managers on branch, then totalling per manager. In this topic's run both join sides shuffled by branch, giving two parallel input stages, a join stage, then a further shuffle to group by manager: <strong>4</strong> stages in one job, with totals Nadia <strong>200</strong>, Sara <strong>250</strong>, Elias <strong>200</strong>, Wren <strong>150</strong>. Counting Exchanges alone gives three boundaries; the graph shape — two side by side, one after — gives the stage count.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Ordering after grouping (imagined)</b><p>Imagine filtering sales to at least 60, totalling per branch, then ordering branches by total descending. The grouping shuffles once and the global ordering shuffles again, in sequence, so the job has <strong>3</strong> stages. The result is east <strong>200</strong>, north <strong>200</strong>, south <strong>200</strong>, west <strong>150</strong>, with branch name breaking the tie so the order is deterministic. Two shuffles in sequence cost more waiting than two shuffles in parallel, because each stage must finish before the next begins.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>The five boxes below are imagined illustrations in the five domains this course uses throughout. They describe how the job-stage-task picture is used to reason about real systems; they are not claims about named organisations, and no number in them is a measurement.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank totalling transactions per account overnight. The engineer predicting the job shape expects a shuffle by account before the final totals, checks <code>explain</code> for exactly one Exchange in that part of the plan, and after the run opens the UI to see whether the grouping stage's tasks are even — one account with vastly more transactions than others would appear as one slow task, the first sign of skew.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital research team counting admissions per diagnosis code. Filtering to a date range should stay in the first stage with no shuffle; the count per code forces one. If the UI shows an unexpected extra stage, something in the pipeline — perhaps a distinct on patient identifiers — is shuffling that the team did not intend, and the plan shows exactly where.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer joining orders to a customer table and totalling spend per segment. The join and the grouping each shuffle, so the team predicts the stage shape before running, then compares the UI's job entry with the prediction. A mismatch — far more tasks than expected — points at the shuffle-partitions setting still being at its default of <strong>200</strong> <span class="src">[S68]</span> on a small table.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university analysing enrolments per course across several terms. A student who calls <code>count()</code>, then <code>show()</code>, then <code>count()</code> again on the same grouped DataFrame has run three jobs, and the UI lists all three. Seeing that list is often the moment the recomputation lesson of Topic 1 becomes real, and the motivation for the caching taught in Topic 4.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: tech industry (imagined)</b><p>Imagine a platform team investigating why a nightly job doubled in duration. They open the job in the UI, find the stage that dominates, and inspect its tasks: if every task slowed equally, the data grew; if one task dominates, one partition grew. The same three-level reading — job, stage, task — separates those two very different problems in minutes.</p></div>
+<p>The pattern across all five is identical: predict the shape from the plan, run one action, and read the job back at three levels. The domains differ; the DAG does not care.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code was run on PySpark 4.3.0 in local mode; outputs are the real captured outputs. Blocks form one program in order. Shuffle partitions are controlled at <strong>4</strong> — the documented default is <strong>200</strong> <span class="src">[S68],</span> so your plans differ if you omit the setting — and partition counts are claimed only where code sets them. Explain outputs are trimmed and labelled where long; internal column numbers and <code>plan_id</code> values will differ on your machine and mean nothing. Adaptive revision may coalesce shuffle partitions, so observed task counts can differ from a plan's; that is demonstrated below, not hidden.</p></div><div class="page" hidden><h3>Setting up the imagined sales table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;jobs-stages-tasks-dag&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .getOrCreate())
+
+sales = spark.createDataFrame(
+    [(1, &quot;north&quot;, 120), (2, &quot;north&quot;, 80), (3, &quot;south&quot;, 200),
+     (4, &quot;south&quot;, 50), (5, &quot;east&quot;, 70), (6, &quot;east&quot;, 130),
+     (7, &quot;west&quot;, 90), (8, &quot;west&quot;, 60)],
+    [&quot;sale_id&quot;, &quot;branch&quot;, &quot;amount&quot;])
+print(&quot;shuffle partitions:&quot;, spark.conf.get(&quot;spark.sql.shuffle.partitions&quot;))
+sales.orderBy(&quot;sale_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shuffle partitions: 4
++-------+------+------+
+|sale_id|branch|amount|
++-------+------+------+
+|      1| north|   120|
+|      2| north|    80|
+|      3| south|   200|
+|      4| south|    50|
+|      5|  east|    70|
+|      6|  east|   130|
+|      7|  west|    90|
+|      8|  west|    60|
++-------+------+------+</pre>
+<p>Line by line: the builder starts a local session and sets shuffle partitions to <strong>4</strong> so every Exchange reads <code>4</code> instead of the default <strong>200</strong> <span class="src">[S68]</span>. Running this yourself, the Spark UI is typically on port <strong>4040</strong> <span class="src">[S6]</span>. <code>createDataFrame</code> builds the eight imagined sales, and printing the setting proves the control before any plan is shown. The final <code>show()</code> is an action, spawning the program's first job <span class="src">[S6]</span>.</p></div><div class="page" hidden><h3>A narrow pipeline: no Exchange, one stage</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>narrow = (sales
+          .filter(F.col(&quot;amount&quot;) &gt;= 80)
+          .select(&quot;branch&quot;, &quot;amount&quot;))
+narrow.explain()
+print(&quot;rows:&quot;, narrow.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(1) Project [branch#1, amount#2L]
++- *(1) Filter (isnotnull(amount#2L) AND (amount#2L &gt;= 80))
+   +- *(1) Scan ExistingRDD[sale_id#0L,branch#1,amount#2L]
+
+
+rows: 5</pre>
+<p>Read bottom-up: scan, filter, project. No Exchange, no shuffle, so <code>count()</code> runs a job with <strong>1</strong> stage, confirming <strong>5</strong> surviving rows. <code>explain()</code> printed the physical plan for debugging <span class="src">[S70]</span> without an action, and bare <code>explain()</code> printed only the physical plan in this run — pass a mode explicitly for more. The <code>*(1)</code> markers show operators fused into one whole-stage code generation unit, whose machinery Module 9 teaches.</p></div><div class="page" hidden><h3>Grouping: one Exchange, two stages</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_branch = (sales.groupBy(&quot;branch&quot;)
+             .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;),
+                  F.count(&quot;*&quot;).alias(&quot;sales_count&quot;)))
+by_branch.explain()
+by_branch.orderBy(&quot;branch&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- HashAggregate(keys=[branch#1], functions=[sum(amount#2L), count(1)])
+   +- Exchange hashpartitioning(branch#1, 4), ENSURE_REQUIREMENTS, [plan_id=75]
+      +- HashAggregate(keys=[branch#1], functions=[partial_sum(amount#2L), partial_count(1)])
+         +- Project [branch#1, amount#2L]
+            +- Scan ExistingRDD[sale_id#0L,branch#1,amount#2L]
+
+
++------+-----+-----------+
+|branch|total|sales_count|
++------+-----+-----------+
+|  east|  200|          2|
+| north|  200|          2|
+| south|  250|          2|
+|  west|  150|          2|
++------+-----+-----------+</pre>
+<p>Read this plan slowly, bottom-up: scan, project, then a <code>HashAggregate</code> computing <code>partial_sum</code> and <code>partial_count</code> per branch within each partition. Then the Exchange, <code>hashpartitioning(branch, 4)</code>, redistributing by branch into the <strong>4</strong> controlled shuffle partitions. Then the final <code>HashAggregate</code>. One Exchange, one boundary, <strong>2</strong> stages. Totals match by hand: east <strong>200</strong>, north <strong>200</strong>, south <strong>250</strong>, west <strong>150</strong>. <code>AdaptiveSparkPlan isFinalPlan=false</code> warns the plan may be revised during execution (Module 6). Note this <code>explain()</code> is on <code>by_branch</code> before the <code>orderBy</code> used for display, so it shows the grouping shape only; Practice 2 shows an ordering plan, and the project pipeline shows grouping and ordering together.</p></div><div class="page" hidden><h3>A join: two Exchanges on parallel branches</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>branches = spark.createDataFrame(
+    [(&quot;north&quot;, &quot;Nadia&quot;), (&quot;south&quot;, &quot;Sara&quot;),
+     (&quot;east&quot;, &quot;Elias&quot;), (&quot;west&quot;, &quot;Wren&quot;)],
+    [&quot;branch&quot;, &quot;manager&quot;])
+joined = sales.join(branches, on=&quot;branch&quot;, how=&quot;inner&quot;)
+joined.explain()
+print(&quot;joined rows:&quot;, joined.count())
+joined.orderBy(&quot;sale_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- Project [branch#1, sale_id#0L, amount#2L, manager#42]
+   +- SortMergeJoin [branch#1], [branch#41], Inner
+      :- Sort [branch#1 ASC NULLS FIRST], false, 0
+      :  +- Exchange hashpartitioning(branch#1, 4), ENSURE_REQUIREMENTS, [plan_id=162]
+      :     +- Filter isnotnull(branch#1)
+      :        +- Scan ExistingRDD[sale_id#0L,branch#1,amount#2L]
+      +- Sort [branch#41 ASC NULLS FIRST], false, 0
+         +- Exchange hashpartitioning(branch#41, 4), ENSURE_REQUIREMENTS, [plan_id=163]
+            +- Filter isnotnull(branch#41)
+               +- Scan ExistingRDD[branch#41,manager#42]
+
+
+joined rows: 8
++------+-------+------+-------+
+|branch|sale_id|amount|manager|
++------+-------+------+-------+
+| north|      1|   120|  Nadia|
+| north|      2|    80|  Nadia|
+| south|      3|   200|   Sara|
+| south|      4|    50|   Sara|
+|  east|      5|    70|  Elias|
+|  east|      6|   130|  Elias|
+|  west|      7|    90|   Wren|
+|  west|      8|    60|   Wren|
++------+-------+------+-------+</pre>
+<p>The plan branches as promised. <code>SortMergeJoin</code> consumes two sorted inputs, each produced by an Exchange hash-partitioning that side by branch into <strong>4</strong> partitions plus a sort: two parallel input stages feeding one join stage, <strong>3</strong> stages from two side-by-side Exchanges. Join strategy choice is Module 6; sort-merge here is an observation about this configuration. The count is <strong>8</strong>, every sale matched. Two actions ran on <code>joined</code>, so this block spawned two jobs, each recomputing the join.</p></div><div class="page" hidden><h3>Explain modes compared on the same grouping</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for mode in [&quot;simple&quot;, &quot;extended&quot;, &quot;cost&quot;, &quot;formatted&quot;]:
+    print(&quot;MODE:&quot;, mode)
+    by_branch.explain(mode=mode)</pre></div>
+<p>Output (trimmed and labelled: the <code>simple</code> plan in full, then the section headings and key lines of the other modes; every line shown is verbatim from the run):</p>
+<pre>MODE: simple
+== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- HashAggregate(keys=[branch#1], functions=[sum(amount#2L), count(1)])
+   +- Exchange hashpartitioning(branch#1, 4), ENSURE_REQUIREMENTS, [plan_id=75]
+      +- HashAggregate(keys=[branch#1], functions=[partial_sum(amount#2L), partial_count(1)])
+         +- Project [branch#1, amount#2L]
+            +- Scan ExistingRDD[sale_id#0L,branch#1,amount#2L]
+
+[trimmed: extended mode headings and physical plan]
+MODE: extended
+== Parsed Logical Plan ==
+== Analyzed Logical Plan ==
+== Optimized Logical Plan ==
+== Physical Plan ==
+[trimmed: cost mode statistics line and physical plan]
+MODE: cost
+Aggregate [branch#1], [branch#1, sum(amount#2L) AS total#19L, count(1) AS sales_count#20L], Statistics(sizeInBytes=8.0 EiB)
+[trimmed: formatted mode outline and node details]
+MODE: formatted
+== Physical Plan ==
+AdaptiveSparkPlan (6)
++- HashAggregate (5)
+   +- Exchange (4)
+      +- HashAggregate (3)
+         +- Project (2)
+            +- Scan ExistingRDD (1)
+
+(4) Exchange
+Arguments: hashpartitioning(branch#1, 4), ENSURE_REQUIREMENTS, [plan_id=75]</pre>
+<p>The modes answer different questions <span class="src">[S70]</span>. <code>simple</code> is the boundary-reading tool; reach for it first. <code>extended</code> adds parsed, analysed and optimised logical plans — where to look if Spark understood your query differently than you meant it; the optimiser is Catalyst, taught in Module 9 <span class="src">[S66]</span>. <code>cost</code> attaches statistics to the logical plan <span class="src">[S70]</span> — note the absurd size estimates here, since <code>createDataFrame</code> data carries no real statistics; the physical-plan part shown in this topic's trimmed output is a run-verified observational label, not part of what <span class="src">[S70]</span> documents for the mode. <code>formatted</code> numbers the nodes and lists inputs, outputs and arguments, most readable for wide plans. <code>codegen</code> adds generated code <span class="src">[S70]</span>; Practice 6 measures its volume. In every mode, find the Exchange first.</p></div><div class="page" hidden><h3>Parameters and defaults: explain</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>extended</code></td>
+<td>Older switch: <code>False</code> prints only the physical plan <span class="src">[S70]</span></td>
+<td><code>None</code></td>
+<td><code>extended=True</code> prints logical and physical plans; prefer <code>mode</code> for new code</td>
+</tr>
+<tr>
+<td><code>mode="simple"</code></td>
+<td>Physical plan only <span class="src">[S70]</span></td>
+<td>—</td>
+<td>Shortest output; the stage-boundary reading tool</td>
+</tr>
+<tr>
+<td><code>mode="extended"</code></td>
+<td>Logical and physical plans <span class="src">[S70]</span></td>
+<td>—</td>
+<td>Shows how the query was understood and optimised</td>
+</tr>
+<tr>
+<td><code>mode="cost"</code></td>
+<td>Logical plan with statistics <span class="src">[S70],</span> plus a physical-plan part (run-verified observational label in this topic's run)</td>
+<td>—</td>
+<td>Useful only when real statistics exist</td>
+</tr>
+<tr>
+<td><code>mode="formatted"</code></td>
+<td>Physical outline plus per-node details <span class="src">[S70]</span></td>
+<td>—</td>
+<td>Most readable for wide plans</td>
+</tr>
+<tr>
+<td><code>mode="codegen"</code></td>
+<td>Physical plan plus generated code <span class="src">[S70]</span></td>
+<td>—</td>
+<td>Very long output; for deep debugging, Module 9</td>
+</tr>
+</tbody>
+</table></div>
+<p>The signature is <code>explain(extended=None, mode=None)</code> <span class="src">[S70]</span>. Run-verified observation from this topic's session: bare <code>explain()</code> printed only the physical plan, so this course passes <code>mode</code> explicitly rather than relying on defaults. No mode runs your action for you or changes the result; <code>explain</code> is inspection, and the job still waits for an action.</p></div><div class="page" hidden><h3>Partitions become tasks</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>numbers = spark.range(0, 20, 1, 4)
+print(&quot;range partitions:&quot;, numbers.rdd.getNumPartitions())
+per_partition = (numbers.rdd
+                 .mapPartitions(lambda rows: [sum(1 for _ in rows)])
+                 .collect())
+print(&quot;rows per partition:&quot;, sorted(per_partition))
+print(&quot;grouped partitions:&quot;, by_branch.rdd.getNumPartitions())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>range partitions: 4
+rows per partition: [5, 5, 5, 5]
+grouped partitions: 1</pre>
+<p><code>spark.range(0, 20, 1, 4)</code> is controlled: twenty numbers, explicitly <strong>4</strong> partitions, <strong>5</strong> rows each, so a stage over it runs <strong>4</strong> tasks <span class="src">[S5]</span>. The last line is the promised surprise: the grouped DataFrame reports <strong>1</strong> partition after running, although its Exchange said <strong>4</strong>, because adaptive revision coalesced the small shuffle output. Your machine may report <strong>1</strong> or another small number. Do not memorise <strong>1</strong>; memorise why it is not <strong>4</strong>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: two filters, still one stage. Predict the Exchange count before reading the output.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>p1 = sales.filter(F.col(&quot;branch&quot;) != &quot;west&quot;).filter(F.col(&quot;amount&quot;) &gt; 60)
+p1.explain()
+print(&quot;rows:&quot;, p1.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(1) Filter ((isnotnull(branch#1) AND isnotnull(amount#2L)) AND (NOT (branch#1 = west) AND (amount#2L &gt; 60)))
++- *(1) Scan ExistingRDD[sale_id#0L,branch#1,amount#2L]
+
+
+rows: 5</pre>
+<p>No Exchange, <strong>1</strong> stage, <strong>5</strong> rows: north 120 and 80, south 200, east 70 and 130. Stacking narrow operations never adds a stage; only a meeting requirement does.</p>
+<p>Practice 2: a global ordering shuffles. The <code>orderBy</code> here is on the full sales table, not on a small grouped result.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>p2 = sales.orderBy(F.col(&quot;amount&quot;).desc(), F.col(&quot;sale_id&quot;))
+p2.explain()
+p2.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- Sort [amount#2L DESC NULLS LAST, sale_id#0L ASC NULLS FIRST], true, 0
+   +- Exchange rangepartitioning(amount#2L DESC NULLS LAST, sale_id#0L ASC NULLS FIRST, 4), ENSURE_REQUIREMENTS, [plan_id=582]
+      +- Scan ExistingRDD[sale_id#0L,branch#1,amount#2L]
+
+
++-------+------+------+
+|sale_id|branch|amount|
++-------+------+------+
+|      3| south|   200|
+|      6|  east|   130|
+|      1| north|   120|
+|      7|  west|    90|
+|      2| north|    80|
+|      5|  east|    70|
+|      8|  west|    60|
+|      4| south|    50|
++-------+------+------+</pre>
+<p>One Exchange with range partitioning into <strong>4</strong> partitions, then the final sort: <strong>2</strong> stages. Range partitioning is what makes the concatenation of partitions globally sorted rather than sorted only within each partition. The tie-break on <code>sale_id</code> keeps the order deterministic, though no amounts tie here.</p>
+<p>Practice 3: <code>distinct</code> must gather equal values, so it shuffles like a grouping with no aggregate.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>p3 = sales.select(&quot;branch&quot;).distinct()
+p3.explain()
+p3.orderBy(&quot;branch&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- HashAggregate(keys=[branch#1], functions=[])
+   +- Exchange hashpartitioning(branch#1, 4), ENSURE_REQUIREMENTS, [plan_id=607]
+      +- HashAggregate(keys=[branch#1], functions=[])
+         +- Project [branch#1]
+            +- Scan ExistingRDD[sale_id#0L,branch#1,amount#2L]
+
+
++------+
+|branch|
++------+
+|  east|
+| north|
+| south|
+|  west|
++------+</pre>
+<p>One Exchange, <strong>2</strong> stages, four branch names. The plan is the grouping plan with empty aggregate functions — recognising that family resemblance is plan-reading fluency.</p>
+<p>Practice 4: join then group by manager, the four-stage shape from Example 3.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>p4 = (joined.groupBy(&quot;manager&quot;)
+      .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+p4.explain()
+p4.orderBy(&quot;manager&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- HashAggregate(keys=[manager#42], functions=[sum(amount#2L)])
+   +- Exchange hashpartitioning(manager#42, 4), ENSURE_REQUIREMENTS, [plan_id=713]
+      +- HashAggregate(keys=[manager#42], functions=[partial_sum(amount#2L)])
+         +- Project [amount#2L, manager#42]
+            +- SortMergeJoin [branch#1], [branch#41], Inner
+               :- Sort [branch#1 ASC NULLS FIRST], false, 0
+               :  +- Exchange hashpartitioning(branch#1, 4), ENSURE_REQUIREMENTS, [plan_id=705]
+               :     +- Project [branch#1, amount#2L]
+               :        +- Filter isnotnull(branch#1)
+               :           +- Scan ExistingRDD[sale_id#0L,branch#1,amount#2L]
+               +- Sort [branch#41 ASC NULLS FIRST], false, 0
+                  +- Exchange hashpartitioning(branch#41, 4), ENSURE_REQUIREMENTS, [plan_id=706]
+                     +- Filter isnotnull(branch#41)
+                        +- Scan ExistingRDD[branch#41,manager#42]
+
+
++-------+-----+
+|manager|total|
++-------+-----+
+|  Elias|  200|
+|  Nadia|  200|
+|   Sara|  250|
+|   Wren|  150|
++-------+-----+</pre>
+<p>Three Exchanges: two parallel join inputs, then one grouping shuffle after the join — <strong>4</strong> stages in the job. Totals match Example 3: Elias <strong>200</strong>, Nadia <strong>200</strong>, Sara <strong>250</strong>, Wren <strong>150</strong>.</p>
+<p>Practice 5: controlled partitions again, with an uneven split to prove tasks follow partitions, not rows.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>p5 = spark.range(0, 10, 1, 3)
+print(&quot;partitions:&quot;, p5.rdd.getNumPartitions())
+print(&quot;counts:&quot;, sorted(p5.rdd.mapPartitions(
+    lambda rows: [sum(1 for _ in rows)]).collect()))
+print(&quot;total:&quot;, p5.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>partitions: 3
+counts: [3, 3, 4]
+total: 10</pre>
+<p>Ten rows in <strong>3</strong> partitions split <strong>3, 3, 4</strong> in some order — sorted here for determinism — so a stage over this data runs <strong>3</strong> tasks of slightly uneven size. The slowest task, with <strong>4</strong> rows, sets the stage's pace; scale that sentence up and you have the skew problem of Module 6.</p>
+<p>Practice 6: measure the explain modes instead of guessing their size, on the narrow pipeline.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import io
+from contextlib import redirect_stdout
+for mode in [&quot;simple&quot;, &quot;extended&quot;, &quot;formatted&quot;, &quot;codegen&quot;]:
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        narrow.explain(mode=mode)
+    print(mode, &quot;lines:&quot;, len(buffer.getvalue().splitlines()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>simple lines: 6
+extended lines: 21
+formatted lines: 19
+codegen lines: 72</pre>
+<p>For a three-operator plan, <code>simple</code> needs <strong>6</strong> lines and <code>codegen</code> needs <strong>72</strong> — generated code is an order of magnitude more text, which is why it is a deep-debugging mode, not a first look. Exact line counts can vary slightly by version; the ordering of the modes by volume is the durable fact.</p></div><div class="page" hidden><h3>Small topic project: predict the stages, then check</h3>
+<p>This topic can carry a small project, because prediction followed by checking is a complete skill by itself. Take the pipeline below — filter, group by branch, order by total — and before running it, write down your prediction: how many Exchanges, in sequence or in parallel, therefore how many stages, and what the result rows will be. Then run the code, compare the plan with your prediction line by line, and, if your session has the UI enabled, open it, find the job this <code>show()</code> spawned, and count its stages there. If the UI stage count or task counts differ from the plan, write down why — adaptive coalescing of small shuffle partitions is the expected explanation on data this size, and saying so with evidence is a pass, not a failure.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>project = (sales
+           .filter(F.col(&quot;amount&quot;) &gt;= 60)
+           .groupBy(&quot;branch&quot;)
+           .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;))
+           .orderBy(F.col(&quot;total&quot;).desc(), F.col(&quot;branch&quot;)))
+project.explain()
+project.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- Sort [total#112L DESC NULLS LAST, branch#1 ASC NULLS FIRST], true, 0
+   +- Exchange rangepartitioning(total#112L DESC NULLS LAST, branch#1 ASC NULLS FIRST, 4), ENSURE_REQUIREMENTS, [plan_id=1025]
+      +- HashAggregate(keys=[branch#1], functions=[sum(amount#2L)])
+         +- Exchange hashpartitioning(branch#1, 4), ENSURE_REQUIREMENTS, [plan_id=1022]
+            +- HashAggregate(keys=[branch#1], functions=[partial_sum(amount#2L)])
+               +- Project [branch#1, amount#2L]
+                  +- Filter (isnotnull(amount#2L) AND (amount#2L &gt;= 60))
+                     +- Scan ExistingRDD[sale_id#0L,branch#1,amount#2L]
+
+
++------+-----+
+|branch|total|
++------+-----+
+|  east|  200|
+| north|  200|
+| south|  200|
+|  west|  150|
++------+-----+</pre>
+<p>The check: two Exchanges in sequence — hash partitioning by branch for the grouping, then range partitioning by total for the ordering — so <strong>3</strong> stages, as Example 4 predicted. The filter removed south's 50, so south's total falls to <strong>200</strong>, level with east and north, and the branch tie-break orders the three <strong>200</strong> totals alphabetically before west's <strong>150</strong>. If your prediction said three stages and those four rows, your mental model of jobs, stages and shuffles is working. Extend the project by changing one thing at a time — remove the ordering, add the manager join, raise the shuffle partitions setting — predicting before each run. Prediction first, every time, is the whole discipline.</p>
+<p>Finally, stop the session, as in earlier modules:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: using job, stage and task as synonyms</b><p>A program runs many jobs, a job contains stages, a stage contains tasks, and tasks process partitions. Saying "the task was slow" when you mean a whole job, or "Spark ran one stage" about a grouping pipeline, makes UI readings and exam answers wrong in the same way. Nest the words correctly every time.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: counting transformations instead of shuffles</b><p>Ten filters are still one stage; one <code>groupBy</code> is two. Stage count follows shuffle boundaries and graph shape, not lines of code. Count Exchanges in the plan, then ask whether they sit in parallel or in sequence.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: expecting the plan's partition count to be the executed task count</b><p>The Exchange may say <strong>4</strong> while adaptive revision coalesces small partitions and the final stage runs fewer tasks, as the Code section demonstrated with a reported count of <strong>1</strong>. The plan is the starting shape; the UI shows what ran. Neither is lying.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: reading a plan top-down as execution order</b><p>Data flows upward in an <code>explain</code> tree: scans at the bottom, result at the top. Reading top-down inverts cause and effect and makes partial aggregates look like they run after final ones.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: treating internal numbers as meaning</b><p>Column suffixes such as <code>#1</code>, <code>plan_id</code> values and node numbers in formatted mode change between runs and sessions. Conclusions must rest on operator names, Exchange positions and partition counts you controlled — never on identifiers.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: forgetting that each action is a new job</b><p>Calling <code>count()</code>, <code>show()</code> and <code>count()</code> again on one grouped DataFrame runs the grouping three times. The UI job list proves it. Reuse is Topic 4's caching; until then, count your actions.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: assuming your configuration is everyone's</b><p>A plan produced with shuffle partitions set to <strong>4</strong> differs from one produced at the default of <strong>200</strong> <span class="src">[S68], and</span> join strategies can change with data size and statistics. Always state the configuration a plan came from, and never present one run's strategy as a guarantee.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><p>An action spawns a job <span class="src">[S6]</span>; a job is a DAG of stages built from the dataset's lineage <span class="src">[S30]</span>; stages split at shuffles; a stage runs one task per partition <span class="src">[S5]</span>. In a physical plan, an Exchange marks a shuffle boundary — a run-verified observation on Spark 4.3.0 — and counting Exchanges, then checking parallel against sequence, predicts the stage count.</p></div>
+<ul>
+<li>Filter, select and column arithmetic need no meeting and add no stage; grouping, distinct, global ordering and the join observed here shuffle and do.</li>
+<li>Grouping plans show partial aggregates before the Exchange and final aggregates after it; far fewer rows cross the shuffle than entered it.</li>
+<li><code>explain</code> modes trade volume for detail: <code>simple</code> for boundaries, <code>extended</code> for logical plans, <code>cost</code> for statistics, <code>formatted</code> for wide plans, <code>codegen</code> for generated code <span class="src">[S70]</span>. Pass the mode explicitly.</li>
+<li><code>AdaptiveSparkPlan isFinalPlan=false</code> means the starting plan may be revised while running; task counts can therefore differ from the plan, honestly and by design. The machinery is Module 6.</li>
+<li>The Spark UI, typically on port <strong>4040</strong> <span class="src">[S6],</span> is read job first, then stage, then task; its Storage tab shows levels, sizes and partitions for materialised persisted data <span class="src">[S68]</span>.</li>
+<li>Predict from the plan, then check against the run. That loop, not any single fact, is the skill this topic installs.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1: Define job, stage and task, and state how they nest.</p>
+<details class="written"><summary></summary><p>A job is a parallel computation consisting of multiple tasks, spawned in response to a Spark action <span class="src">[S6]</span>. A stage is a set of tasks within a job that execute in parallel, all performing the same computation on different partitions, with stages separated by shuffles <span class="src">[S5][S6]</span>. A task is a unit of work sent to one executor <span class="src">[S6],</span> one per partition the stage processes <span class="src">[S5]</span>. Nesting: a program runs many jobs, each job contains stages arranged as a DAG, and each stage contains tasks.</p></details>
+<p>Short question 2: A pipeline filters a table, groups by branch with a sum, and shows the result. How many stages do you predict, and what in the physical plan tells you?</p>
+<details class="written"><summary></summary><p>Two stages. The filter needs no data movement and stays in the first stage with the scan and the partial aggregate; grouping by branch requires all rows for a branch to meet, so the plan contains one Exchange hash-partitioning by branch, with the final aggregate after it. One shuffle boundary in sequence means two stages. The prediction is about the starting plan: adaptive revision may coalesce shuffle partitions at runtime, changing task counts without changing the boundary logic.</p></details>
+<p>Short question 3: In this topic's run, an Exchange was labelled with 4 shuffle partitions, yet the grouped DataFrame later reported 1 partition. Explain, and say what you would check to confirm your explanation.</p>
+<details class="written"><summary></summary><p>The session set <code>spark.sql.shuffle.partitions</code> to <strong>4</strong>, so the starting plan's Exchange specified <strong>4</strong> partitions, against a documented default of <strong>200</strong> <span class="src">[S68]</span>. The plan was headed <code>AdaptiveSparkPlan isFinalPlan=false</code>, signalling it could be revised during execution; on this tiny data the shuffle output was coalesced into <strong>1</strong> partition before the final stage, so fewer tasks ran than the plan suggested. To confirm, I would open the Spark UI for that job and compare the final stage's executed task count with the plan, rather than treating either number alone as the whole story.</p></details>
+<p>Long question: A colleague joins sales to branch managers, groups by manager, orders by total descending, and calls <code>show()</code>. They are surprised the job has more stages than the three transformations they wrote, and that running <code>count()</code> afterwards takes as long as the first run. Explain both surprises using jobs, stages, tasks, the DAG and <code>explain</code>, and describe how you would verify your explanation.</p>
+<details class="written"><summary></summary><p>Transformations do not map to stages; shuffle boundaries do. The join, in the configuration observed in this topic, shuffles both inputs by branch, giving two parallel input stages feeding a join stage. Grouping by manager then requires rows for each manager to meet, adding a further shuffle and stage, and a global ordering by total requires range-partitioned data, adding another shuffle and stage in sequence. So one action spawns one job whose stage DAG has roughly five stages — two in parallel, then three in sequence — even though only three transformation calls were written; the exact count is a property of the plan and configuration, not of the code's line count. Each stage runs one task per partition it processes <span class="src">[S5],</span> so task counts follow partition counts, including the shuffle-partitions setting, whose default is <strong>200</strong> <span class="src">[S68],</span> subject to adaptive coalescing revising the starting plan, as <code>AdaptiveSparkPlan isFinalPlan=false</code> warns. The second surprise has a different cause: <code>count()</code> is a new action, so it spawns a new job that recomputes the whole lineage — join, grouping and all — because nothing was cached. Verification is the predict-then-check loop: run <code>explain(mode="simple")</code> on the pipeline, count the Exchanges, note which sit in parallel and which in sequence, and predict the stage count; then run the action and open the Spark UI, typically on port <strong>4040</strong> <span class="src">[S6],</span> find the job the action spawned, and compare its stages and per-stage task counts with the prediction, expecting possible coalescing on small data. Finally, check the UI job list after the <code>count()</code> to confirm a second, separate job ran, which is the evidence for recomputation and the motivation for caching in Topic 4.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S5</b> RDD Programming Guide, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html">Open the source</a></li><li><b>S6</b> Cluster Mode Overview, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/cluster-overview.html">Open the source</a></li><li><b>S27</b> pyspark.sql.DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.html">Open the source</a></li><li><b>S30</b> Matei Zaharia, Mosharaf Chowdhury, Tathagata Das, Ankur Dave, Justin Ma, Murphy McCauley, Michael J. Franklin, Scott Shenker and Ion Stoica (University of California, Berkeley), "Resilient Distributed Datasets: A Fault-Tolerant Abstraction for In-Memory Cluster Computing", 9th USENIX Symposium on Networked Systems Design and Implementation (NSDI '12), 2012. Venue page. <a target="_blank" rel="noopener" href="https://www.usenix.org/conference/nsdi12/technical-sessions/presentation/zaharia">Open the source</a></li><li><b>S66</b> Michael Armbrust, Reynold S. Xin, Cheng Lian, Yin Huai, Davies Liu, Joseph K. Bradley, Xiangrui Meng, Tomer Kaftan, Michael J. Franklin, Ali Ghodsi and Matei Zaharia (Databricks Inc.; Kaftan and Franklin also AMPLab, UC Berkeley; Zaharia also MIT CSAIL), "Spark SQL: Relational Data Processing in Spark", SIGMOD 2015 (31 May-4 June 2015, Melbourne, Victoria, Australia). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf">Open the source</a></li><li><b>S67</b> Michael Armbrust, Tathagata Das, Aaron Davidson, Ali Ghodsi, Andrew Or, Josh Rosen, Ion Stoica, Patrick Wendell, Reynold Xin and Matei Zaharia (Databricks Inc.; Zaharia also MIT CSAIL), "Scaling Spark in the Real World: Performance and Usability", Proceedings of the VLDB Endowment, Vol. 8, No. 12, 2015 (articles in the volume invited to present at the 41st International Conference on Very Large Data Bases, 31 August-4 September 2015, Kohala Coast, Hawaii). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/vldb_spark.pdf">Open the source</a></li><li><b>S68</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li><li><b>S70</b> pyspark.sql.DataFrame.explain, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.explain.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

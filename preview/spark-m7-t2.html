@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Event time, watermarks and state · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m7-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how a streaming query groups events by <strong>event time</strong> — the time carried inside each row — rather than arrival time, using tumbling, sliding and session <strong>windows</strong>; what late and out-of-order data do to those windows; how a <strong>watermark</strong> bounds how long Spark keeps <strong>state</strong>; and why Append mode writes a window's final row only after the watermark passes the window's end, while Update mode shows counts changing as events arrive <span class="src">[S107]</span>. You will also learn where state lives, what the checkpoint location does, and how <code>dropDuplicates</code> on the event id together with the event-time column, after a watermark, removes exact repeats without remembering every event forever. By the end you should be able to predict the watermark at each step of a batch sequence, say which late events join and which are dropped, and justify a threshold as a trade-off between completeness and delay.</p>
+<p>You need Topic 1 of this module: streaming DataFrames, triggers, the Append, Complete and Update output modes, and the limits of the memory sink. This topic builds on those ideas and does not re-teach them. Production operation of state stores and checkpoints — deployment, security, monitoring and recovery runbooks — belongs to Module 8 and is only named here.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a weather station that sends one reading every few minutes, stamped with the time the reading was taken. The network is imperfect: a reading stamped <strong>12:04</strong> might arrive after a reading stamped <strong>12:21</strong>, because the station was briefly offline and then flushed its buffer. Now imagine you must report, for each <strong>10-minute</strong> block of the day, how many readings were taken in that block. If you grouped by arrival time, the 12:04 reading would land in whichever block was current when it turned up, and your report would describe the network's behaviour, not the weather. Grouping by the stamped time puts it in the 12:00–12:10 block where it belongs. That stamped time is the event time, and grouping by it is event-time aggregation <span class="src">[S107]</span>.</p>
+<p>The difficulty is knowing when a block is finished. In a batch job the input ends, so every block is final when the job ends. In a stream the input does not end, and a reading for the 12:00 block might always, in principle, still be on its way. Waiting forever would mean never reporting anything and remembering every block's partial count forever. Reporting immediately would mean the late 12:04 reading is lost. A watermark is the compromise you declare in advance: "I will wait for data up to this late, and no longer." Formally, Spark tracks the largest event time seen so far, subtracts your chosen threshold, and treats the result as a moving line: windows ending before that line are finished, their state is dropped, and later arrivals for them are dropped too <span class="src">[S107]</span>.</p>
+<p>The analogy stops in three places. The line is computed from the data, not a wall clock: if no new events arrive, the watermark does not advance. The decision is per window and grouping key, not once for the stream. And dropping is silent — a too-late event raises no error — which is why the code proves behaviour with controlled batches.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Event time and processing time</b><p>The <strong>event time</strong> of a row is the timestamp stored in the row itself, saying when the event happened. The <strong>processing time</strong> is when the streaming query processes the row. Event-time aggregation groups rows by windows over the event-time column <span class="src">[S107]</span>; the same row can belong to an old event-time window while being processed now.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Event-time window</b><p>An <strong>event-time window</strong> is a time interval, written here as $[start, end)$, to which rows are assigned by their event time: a row with event time $t$ belongs to the window when $start \le t &lt; end$. The start is included and the end is excluded, so an event stamped exactly <strong>12:10:00</strong> belongs to the 12:10–12:20 window, not the 12:00–12:10 window (verified in this topic's runs). <code>window(timeColumn, windowDuration, slideDuration, startTime)</code> builds such windows <span class="src">[S107]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Tumbling, sliding and session windows</b><p>A <strong>tumbling window</strong> has a fixed duration and advances by the same duration, so windows do not overlap and each event belongs to exactly one window. A <strong>sliding window</strong> has a fixed duration and advances by a smaller slide, so windows overlap and one event can belong to several windows: with duration <strong>10 minutes</strong> and slide <strong>5 minutes</strong>, an event at 12:07 belongs to both 12:00–12:10 and 12:05–12:15 <span class="src">[S107]</span>. A <strong>session window</strong> has no fixed duration: events for one grouping key that arrive within a gap duration of each other form one session, so the window's start and end depend on the data <span class="src">[S107]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Watermark</b><p>A <strong>watermark</strong> is a threshold on event time, declared with <code>withWatermark(eventTimeColumn, delayThreshold)</code> before aggregation <span class="src">[S107]</span>. At the start of a trigger, the watermark is the maximum event time seen so far minus the threshold. State for a window ending at time $T$ is kept until that watermark passes $T$; data arriving later for such a window is dropped <span class="src">[S107]</span>. <code>withWatermark</code> on a non-streaming DataFrame is a no-op <span class="src">[S107]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The watermark at the start of a trigger</b><p>$W = M - D$, where $W$ is the watermark used for the trigger, $M$ is the maximum event time seen in earlier triggers, and $D$ is the delay threshold given to <code>withWatermark</code>. The guide states the rule with a strict comparison: state for a window ending at $T$ is kept until the watermark passes $T$, that is while $W \le T$, and is finished once $W &gt; T$ <span class="src">[S107]</span>. Observed in this topic's Spark 4.3.0 run (Practice 8), Append finalisation already happens at equality, $W = T$: a largest event time of exactly 12:20 with $D$ = <strong>10 minutes</strong> gives $W$ = <strong>12:10</strong>, and the 12:00–12:10 window's final row is appended. So for Append finalisation in 4.3.0, read the boundary as $W \ge T$ (observed), while the guide's state formula is written $W &gt; T$ <span class="src">[S107]</span>; do not build a design that depends on the equality instant either way. In the running example, after a batch whose largest event time is 12:21 with $D$ = <strong>10 minutes</strong>, the next trigger starts with $W$ = 12:21 − 10 minutes = <strong>12:11</strong>, which has passed the 12:10 end of the first window.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>State</b><p><strong>State</strong> is what a stateful streaming operation remembers between triggers: for a windowed aggregation, the partial aggregate for each window and grouping key that is not yet finished; for deduplication, the keys already seen. Stateful operations keep this state in state stores on the executors, using memory and disk <span class="src">[S107]</span>. A watermark is what allows old state to be dropped, so state stays bounded instead of growing with the whole history of the stream <span class="src">[S107]</span>.</p></div>
+<p>Two warnings frame what follows. The watermark must be on the timestamp column the aggregation windows over, declared before aggregation, or Spark has nothing to clean state up with <span class="src">[S107]</span>. And the threshold is your promise about the data: too small drops genuine late data; too large delays final results and the state behind them.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram shows the running example. Top: three 10-minute tumbling windows, events at 12:01, 12:03, a late 12:04, then 12:21 and 12:22, and a dashed watermark at 12:11. Bottom: arrival order and what Append mode had written after each batch. The red cross at 12:05 arrives in batch 4, after the watermark passed its window's end, so it is dropped.</p>
+<figure class="figure"><img src="/preview/spark/m7/watermark-timeline.svg" alt="Timeline diagram. Three 10-minute tumbling windows on an event-time axis from 11:55 to 12:35: 12:00 to 12:10 with final count 3 appended, 12:10 to 12:20 with no events, and 12:20 to 12:30 with count 2 so far and state kept. Events at 12:01 and 12:03 are blue dots, a late 12:04 event is an orange ring marked late, accepted, and a 12:05 event is a red cross marked too late, dropped, arriving in batch 4. Events at 12:21 and 12:22 are green dots. A dashed watermark line at 12:11 is labelled watermark 12:11 after batch 2, with an arrow from max event time 12:21 minus the 10-minute threshold, noting 12:11 has passed window end 12:10 so state is dropped and the final row appended. Below, four arrival boxes: batch 1 brings 12:01 and 12:03, count held in state 2, Append output empty; batch 2 brings late 12:04 then 12:21, 12:04 joins making count 3, Append writes the 12:00 window as 3; batch 3 brings 12:22, the 12:20 window count becomes 2, Append output unchanged; batch 4 brings too-late 12:05, window state already gone, dropped, output unchanged." loading="lazy"><figcaption>Notice that the late 12:04 event and the too-late 12:05 event have almost the same event time but opposite fates: what separates them is not their stamps but when they arrived relative to the watermark. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The running example is imagined: one device, <code>sensor-a</code>, counted per 10-minute tumbling window with a 10-minute threshold, Append mode to the memory sink. Batches arrive one file at a time: 12:01 and 12:03; late 12:04 and 12:21; 12:22; too-late 12:05. The Code section runs exactly this, printing the reported watermark and memory table after each batch.</p></div><div class="page" hidden><h3>Event time versus processing time</h3>
+<p>Every streaming row has two times attached to it, and confusing them is the root of most streaming bugs. Event time is data: a timestamp column in the row, chosen by whoever produced the event. Processing time is circumstance: the moment a trigger runs and the row is processed. Topic 1's triggers were described in processing time — a trigger fires, a micro-batch runs — and that remains true here. What changes in this topic is the grouping: <code>groupBy(window("event_time", "10 minutes"), "device")</code> groups by where the event sits on the event-time axis, regardless of which micro-batch delivered it <span class="src">[S107]</span>.</p>
+<p>Consequences: arrival and event order can disagree, and aggregation follows event order — the 12:04 event in batch 2 joins the 12:01/12:03 window. The query's finalisation clock is the maximum event time seen, not the driver's clock; a quiet stream keeps its last watermark. And event time is only as trustworthy as producers: one far-future stamp can push the watermark forward and get honest events dropped, by the watermark formula alone.</p></div><div class="page" hidden><h3>Tumbling, sliding and session windows</h3>
+<p>The <code>window</code> function builds fixed windows over a timestamp column: <code>window("event_time", "10 minutes")</code> is a tumbling window, because with no slide given the slide defaults to the duration, so windows [12:00, 12:10), [12:10, 12:20), [12:20, 12:30) tile the axis without overlap <span class="src">[S107]</span>. Each event belongs to exactly one tumbling window, which makes tumbling windows the right tool for "how many per 10 minutes" reporting: the counts across windows sum to the total number of events. The boundary rule is start-inclusive, end-exclusive, verified in the runs: 12:00:00 and 12:09:59 fall in the first window, 12:10:00 falls in the second.</p>
+<p>A slide smaller than the duration overlaps windows: <code>window("event_time", "10 minutes", "5 minutes")</code> starts a 10-minute window every 5 minutes, so 12:07 belongs to both 12:00–12:10 and 12:05–12:15 <span class="src">[S107]</span>. The Code section verifies membership on a batch DataFrame, labelled as such. Costs: counts across sliding windows sum to more than the event total (each event counted once per window it belongs to), and more open windows means more state. The slide must not exceed the duration (error shown below); an optional start-time offset shifts boundaries (Practice 3).</p>
+<p>Session windows have no fixed grid: <code>session_window("event_time", "10 minutes")</code> groups one key's events arriving within the gap of each other, the session ending a gap after its last event <span class="src">[S107]</span>. In the batch run, <code>sensor-a</code> at 12:01/12:04 forms [12:01, 12:14), 12:20 starts [12:20, 12:30), and <code>sensor-b</code> has its own session. Restrictions to memorise: no Update mode, and a grouping column besides the session window is required <span class="src">[S107]</span>; both errors are run below. Sessions suit bursts — a visit, a machine's run — that no fixed grid matches.</p></div><div class="page" hidden><h3>Late and out-of-order data</h3>
+<p>Data is <strong>out of order</strong> when event times do not increase with arrival: batch 2 delivers 12:04 after batch 1 already delivered 12:03, a small disorder. Data is <strong>late</strong> relative to a window when it arrives after other data has already moved the stream's event-time frontier beyond its window. The distinction matters because out-of-order data is normal and harmless as long as its window's state is still kept, while late data is a race against the watermark. The 12:04 event is both out of order and late — it arrives after 12:03 and belongs to a window the stream has nominally moved past in processing terms — yet it is accepted, because when its trigger started, the watermark was 11:53 (maximum event time seen so far, 12:03, minus the 10-minute threshold), far behind the 12:10 window end. The 12:05 event in batch 4 is only one minute later in event time, but by then the watermark has advanced to 12:12, past the window end, the state is gone, and the event is dropped.</p>
+<p>The acceptance test compares the <strong>window's end</strong> with the watermark, because state is kept per window until the watermark passes its end <span class="src">[S107]</span>. An event at 12:09 arriving at watermark 12:05 still joins 12:00–12:10; once the watermark passes 12:10, every event for that window drops, even one stamped 12:09:59. Lateness tolerance is thus measured from the window's end, and lateness itself comes from buffering, retries and clock differences — the question is how late, how often, and what dropping the tail costs.</p></div><div class="page" hidden><h3>Watermarks and bounded state</h3>
+<p><code>withWatermark("event_time", "10 minutes")</code> declares two things: which column carries event time, and how much lateness to tolerate <span class="src">[S107]</span>. The mechanics, stated carefully, are these. At the start of each trigger, Spark computes the watermark as the maximum event time seen so far — in earlier triggers — minus the threshold <span class="src">[S107]</span>. During that trigger, incoming rows whose window has already ended before the watermark are dropped, and state for windows ending before the watermark is cleaned up. Rows processed in the trigger can raise the maximum event time, but that only affects the watermark computed at the start of the next trigger. This one-trigger lag is not a detail to gloss over: it is exactly why the late 12:04 event in batch 2 is safe. The batch-2 trigger starts with watermark 11:53, computed from batch 1's maximum of 12:03; the 12:21 event in the same batch does not retroactively endanger the 12:04 event sitting beside it. Only the next trigger starts with watermark 12:21 − 10 minutes = 12:11.</p>
+<p>The run shows the lag in reported progress: after each <code>processAllAvailable()</code>, the last micro-batch is an additional no-input one reporting a watermark but no maximum/minimum/average — a further trigger in which the advanced watermark took effect. Batch numbers advance by two per file until the too-late batch, which runs singly as batch 6. Treat numbering as observed; the rule is the trigger-start computation <span class="src">[S107]</span>.</p>
+<p>Bounded state is the payoff. Without a watermark every window's partial result must be kept forever. With one, state for a window ending at $T$ is kept only until the watermark passes $T$ <span class="src">[S107],</span> so open windows are roughly the threshold's worth plus the current one (Practice 6). Doubling the threshold roughly doubles retained windows: the memory side of the completeness trade-off.</p>
+<p>Placement is strict: same column as the window, before aggregation <span class="src">[S107]</span>. Declaring it afterwards does not rescue Append — the run shows rejection as an aggregation without a watermark. On a batch DataFrame it is a no-op <span class="src">[S107],</span> a trap in shared code: batch tests never exercise the lateness policy.</p></div><div class="page" hidden><h3>Append-mode finalisation and update-mode changes</h3>
+<p>Topic 1 taught the output modes; here they meet the watermark. For event-time aggregation with a watermark, all three modes are supported, but Append is delayed by the threshold <span class="src">[S107]</span>. In Append mode, a window's row is written once, with its final value, only after the watermark passes the window's end <span class="src">[S107]</span>. In the run, the memory table is empty after batch 1 even though the count for 12:00–12:10 already stands at 2 in state: nothing is final yet. After batch 2, the table contains exactly one row — window 12:00–12:10, <code>sensor-a</code>, count <strong>3</strong> — because the late 12:04 joined before finalisation, and the follow-on trigger starting with watermark 12:11 wrote the final row and dropped the state. Batch 3 changes nothing in the table: the 12:20 window's count rises to 2 in state, but its end, 12:30, is far ahead of the watermark 12:12, so nothing is appended. Batch 4 also changes nothing: the too-late 12:05 is dropped, and the appended row is never revised. Append consumers therefore see each window exactly once, complete but late by roughly the threshold.</p>
+<p>Update mode emits changed rows each trigger: counts visible early, revised as late data arrives, until the window is older than the watermark <span class="src">[S107]</span>. The same batches to the console sink show the 12:00 window at count 2, revised to 3 alongside the new 12:20 window at 1, then 12:20 revised to 2, then an empty too-late batch. Update consumers must handle revisions (upsert by key); Append suits append-only stores needing final rows. Complete mode rewrites the whole table and does not drop old state <span class="src">[S107],</span> giving up bounded output even with a watermark. Note also Append latency: a window ending 12:10 with a 10-minute threshold finalises only after an event at or beyond 12:20 is seen and a further trigger starts (equality observed in Practice 8; the guide writes the state rule as watermark passing the window end <span class="src">[S107]</span>); if events stop, it waits, because the watermark is data-driven.</p></div><div class="page" hidden><h3>State stores, checkpointing and deduplication</h3>
+<p>Partial counts live in <strong>state stores</strong> on executors, in memory and on disk, partitioned by grouping key; Spark prefers scheduling where state already is, but locality is a preference, not a requirement <span class="src">[S107]</span>. State scales with open windows × grouping keys — one device here, but a million devices is a million partial aggregates — and the watermark controls open windows. The <strong>checkpoint location</strong> in the <code>DataStreamWriter</code> (Topic 1) makes state and progress recoverable across restarts <span class="src">[S107]</span>; every query here sets one in a temporary directory. Production operation is Module 8.</p>
+<p>Deduplication applies the same idea to identity, and the subset you choose decides whether state is bounded. The documented bounded form deduplicates on <strong>both</strong> the unique identifier and the event-time column after a watermark: <code>withWatermark("event_time", ...).dropDuplicates(["event_id", "event_time"])</code>, so the watermark can remove old state for records no longer expected to be duplicated <span class="src">[S107]</span>. Deduplicating on <code>event_id</code> alone is <strong>not</strong> bounded by the watermark: with no event-time column in the subset, Spark must remember every id ever seen, and the run below shows a repeat of <code>a</code> stamped 12:32 still suppressed under the id-only form — state that never shrinks. The id-plus-event-time form treats a retry as a duplicate only when it carries the same id <strong>and</strong> the same event time, which is exactly what a resent record looks like. The run proves it: <code>a</code>, <code>b</code> appended; batch 2 repeats <code>a</code> at 12:01 beside new <code>c</code> and only <code>c</code> is appended; <code>d</code> follows; batch 4's <code>e</code> (12:05) is dropped as too late; batch 5's <code>a</code> at 12:32 is a new event under this identity and is appended. Limits: the subset must be a genuine identity (Practice 7), a duplicate re-stamped with a different event time is not recognised by this form, and recognition of an exact repeat lasts only while its event time is not yet behind the watermark.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The running example, worked by hand (imagined)</b><p>Imagine the four batches of the running example and predict each step before looking at the output. Batch 1 (12:01, 12:03): the trigger starts with no earlier maximum, both events join window 12:00–12:10, state count <strong>2</strong>, Append output empty; the next trigger would start with watermark 12:03 − 10 minutes = <strong>11:53</strong>. Batch 2 (late 12:04, then 12:21): the trigger starts at watermark 11:53, so 12:04 joins and the count becomes <strong>3</strong>; 12:21 opens window 12:20–12:30 at count 1; the follow-on trigger starts at watermark <strong>12:11</strong>, past the 12:10 end, so Append writes the final row (12:00–12:10, count 3) and the state is dropped. Batch 3 (12:22): the 12:20 window count becomes 2 in state, watermark advances to <strong>12:12</strong>, Append output unchanged. Batch 4 (12:05): the trigger starts at watermark 12:12, the 12:00 window's state is gone, the event is dropped, output unchanged. Every step matches the run.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: A sliding window counting the same event twice (imagined)</b><p>Imagine counting events in 10-minute windows sliding every 5 minutes over the batch events 12:00, 12:07, 12:09:59, 12:10 and 12:12. The 12:07 event belongs to 12:00–12:10 and 12:05–12:15 <span class="src">[S107], and</span> likewise each event belongs to two windows. The verified counts are <strong>1</strong> for 11:55–12:05, <strong>3</strong> for 12:00–12:10, <strong>4</strong> for 12:05–12:15 and <strong>2</strong> for 12:10–12:20, summing to <strong>10</strong> window memberships from <strong>5</strong> events. That doubling is correct for a rolling count and wrong for a total; the window type must match the question.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Sessions from bursts of activity (imagined)</b><p>Imagine <code>sensor-a</code> reporting at 12:01 and 12:04, then falling quiet until 12:20, while <code>sensor-b</code> reports once at 12:02. With a 10-minute gap, the verified sessions are <code>sensor-a</code> [12:01, 12:14) with <strong>2</strong> events, <code>sensor-a</code> [12:20, 12:30) with <strong>1</strong>, and <code>sensor-b</code> [12:02, 12:12) with <strong>1</strong>: each session ends one gap after its last event. Shrink the gap to 2 minutes and the first session splits, because 12:01 and 12:04 are more than 2 minutes apart — Practice 5 verifies the split. The gap is a modelling choice about what counts as one burst, not a property of the data.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Choosing a threshold from a lateness budget (imagined)</b><p>Imagine a pipeline whose events are known to arrive at most 8 minutes behind the newest event time, and whose consumers can tolerate final rows about 15 minutes after a window ends. A 10-minute threshold covers the observed lateness with margin and finalises a 12:00–12:10 window once an event at or beyond 12:20 is seen (equality observed, Practice 8). A 30-minute threshold would also be correct but would delay the same final row until an event at or beyond 12:40 and keep roughly three times as many windows' state. A 2-minute threshold would finalise quickly and silently drop the events arriving 8 minutes late. Practice 4 runs the arithmetic for thresholds of 0, 10 and 30 minutes at maximum event time 12:21: watermarks 12:21, 12:11 and 11:51, of which the first two pass the 12:10 window end and the third does not.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a factory whose machines buffer readings during network outages and flush them on reconnect, exactly the running example at scale. Engineers count readings per machine per 10-minute event-time window with a watermark threshold set from the measured reconnect delay, write final rows in Append mode to an append-only store, and monitor how many events arrive too late to count. The threshold is reviewed whenever the network changes, because it encodes an assumption about the plant, not about Spark.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a payments platform totalling transactions per account in 5-minute event-time windows for fraud monitoring. Update mode feeds a dashboard that upserts by window and account, so a late transaction revises the current total within seconds, while a separate Append query with a longer threshold writes the final totals used for reconciliation. The two queries share the window definition and differ only in when consumers are allowed to see the numbers.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine wearable monitors sending heart-rate events stamped at measurement time from wards with patchy coverage. Session windows with a chosen gap group each patient's measurements into monitoring sessions, separated by quiet periods when the device was off the patient. The team remembers the restrictions: sessions need the patient as a grouping column and do not support Update mode <span class="src">[S107],</span> so session summaries are written when finalised rather than revised live.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer counting checkouts per store in sliding 30-minute windows refreshed every 5 minutes during a sale, to see demand trend smoothly rather than jump at fixed boundaries. Analysts are warned that sliding counts double-count events across overlapping windows, so the sliding series is used for trend and a tumbling series for totals that must reconcile with the day's revenue.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university teaching streaming with the controlled-batch method of this topic: students add one file at a time, call <code>processAllAvailable()</code>, and read the reported watermark and the memory table after each step. Predicting the next watermark before running the batch — maximum event time seen so far minus threshold <span class="src">[S107]</span> — turns an invisible mechanism into something students can be wrong about, check, and correct.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><h3>Setting up: session, schema and controlled batches</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import json
+import os
+import re
+import shutil
+import tempfile
+from datetime import datetime, timedelta
+
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.types import StringType, StructField, StructType, TimestampType
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;event-time-watermarks-state&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .config(&quot;spark.sql.session.timeZone&quot;, &quot;UTC&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+print(&quot;Spark version:&quot;, spark.version)
+
+event_schema = StructType([
+    StructField(&quot;event_time&quot;, TimestampType()),
+    StructField(&quot;device&quot;, StringType()),
+])
+
+
+def make_dirs(tag):
+    base = tempfile.mkdtemp(prefix=tag)
+    paths = {}
+    for name in (&quot;input&quot;, &quot;staging&quot;, &quot;checkpoint&quot;):
+        paths[name] = os.path.join(base, name)
+        os.makedirs(paths[name])
+    return base, paths
+
+
+def add_batch(paths, name, rows):
+    tmp = os.path.join(paths[&quot;staging&quot;], name + &quot;.tmp&quot;)
+    with open(tmp, &quot;w&quot;) as handle:
+        for row in rows:
+            handle.write(json.dumps(row) + &quot;\n&quot;)
+    os.replace(tmp, os.path.join(paths[&quot;input&quot;], name + &quot;.json&quot;))
+
+
+def show_progress(query, label):
+    progress = query.lastProgress
+    print(f&quot;{label}: batchId={progress.batchId} &quot;
+          f&quot;eventTime={progress.eventTime}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Spark version: 4.3.0</pre>
+<p>All code was run on Spark 4.3.0 in local mode; outputs are the real outputs, trimmed only where labelled. The blocks form one program in order. Streaming examples are deterministic: file source with declared schema, one JSON file added at a time by atomic rename, <code>processAllAvailable()</code> after each, ordered reads after each step, queries stopped and temporary/checkpoint directories removed.</p>
+<p>Line by line: the session runs <code>local[1]</code>, caps driver memory at <strong>640m</strong> and disables the web UI (as in the other topics, so the examples run on a modest machine), sets shuffle partitions to <strong>4</strong>, and fixes the time zone to UTC so window boundaries match the stamps. <code>event_schema</code> declares <code>event_time</code> and <code>device</code>, because file streaming sources require a schema by default <span class="src">[S107]</span>. <code>add_batch</code> writes in staging then renames into input with <code>os.replace</code>, the atomic placement the guide requires <span class="src">[S107]</span>. <code>show_progress</code> prints the last micro-batch id and event-time information, including the watermark, so the run proves watermark values.</p></div><div class="page" hidden><h3>Tumbling, sliding and session windows: membership first</h3>
+<p>Window membership is easiest to verify without a stream, so this block uses a batch DataFrame and is labelled as such: it proves which windows an event belongs to, and says nothing about watermarks or state.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>events = spark.sql(&quot;&quot;&quot;
+    SELECT CAST(event_time AS TIMESTAMP) AS event_time FROM VALUES
+    (&#x27;2026-01-01 12:00:00&#x27;), (&#x27;2026-01-01 12:07:00&#x27;),
+    (&#x27;2026-01-01 12:09:59&#x27;), (&#x27;2026-01-01 12:10:00&#x27;),
+    (&#x27;2026-01-01 12:12:00&#x27;) AS t(event_time)&quot;&quot;&quot;)
+
+print(&quot;Tumbling windows, 10 minutes:&quot;)
+(events.select(&quot;event_time&quot;,
+               F.window(&quot;event_time&quot;, &quot;10 minutes&quot;).alias(&quot;w&quot;))
+       .select(&quot;event_time&quot;, F.col(&quot;w.start&quot;).alias(&quot;window_start&quot;),
+               F.col(&quot;w.end&quot;).alias(&quot;window_end&quot;))
+       .orderBy(&quot;event_time&quot;)
+       .show(truncate=False))
+
+print(&quot;Sliding windows, 10 minutes every 5 minutes:&quot;)
+(events.select(&quot;event_time&quot;,
+               F.window(&quot;event_time&quot;, &quot;10 minutes&quot;,
+                        &quot;5 minutes&quot;).alias(&quot;w&quot;))
+       .select(&quot;event_time&quot;, F.col(&quot;w.start&quot;).alias(&quot;window_start&quot;),
+               F.col(&quot;w.end&quot;).alias(&quot;window_end&quot;))
+       .orderBy(&quot;event_time&quot;, &quot;window_start&quot;)
+       .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Tumbling windows, 10 minutes:
++-------------------+-------------------+-------------------+
+|event_time         |window_start       |window_end         |
++-------------------+-------------------+-------------------+
+|2026-01-01 12:00:00|2026-01-01 12:00:00|2026-01-01 12:10:00|
+|2026-01-01 12:07:00|2026-01-01 12:00:00|2026-01-01 12:10:00|
+|2026-01-01 12:09:59|2026-01-01 12:00:00|2026-01-01 12:10:00|
+|2026-01-01 12:10:00|2026-01-01 12:10:00|2026-01-01 12:20:00|
+|2026-01-01 12:12:00|2026-01-01 12:10:00|2026-01-01 12:20:00|
++-------------------+-------------------+-------------------+
+
+Sliding windows, 10 minutes every 5 minutes:
++-------------------+-------------------+-------------------+
+|event_time         |window_start       |window_end         |
++-------------------+-------------------+-------------------+
+|2026-01-01 12:00:00|2026-01-01 11:55:00|2026-01-01 12:05:00|
+|2026-01-01 12:00:00|2026-01-01 12:00:00|2026-01-01 12:10:00|
+|2026-01-01 12:07:00|2026-01-01 12:00:00|2026-01-01 12:10:00|
+|2026-01-01 12:07:00|2026-01-01 12:05:00|2026-01-01 12:15:00|
+|2026-01-01 12:09:59|2026-01-01 12:00:00|2026-01-01 12:10:00|
+|2026-01-01 12:09:59|2026-01-01 12:05:00|2026-01-01 12:15:00|
+|2026-01-01 12:10:00|2026-01-01 12:05:00|2026-01-01 12:15:00|
+|2026-01-01 12:10:00|2026-01-01 12:10:00|2026-01-01 12:20:00|
+|2026-01-01 12:12:00|2026-01-01 12:05:00|2026-01-01 12:15:00|
+|2026-01-01 12:12:00|2026-01-01 12:10:00|2026-01-01 12:20:00|
++-------------------+-------------------+-------------------+</pre>
+<p>Read the boundary rows: 12:00:00 and 12:09:59 fall in [12:00, 12:10), 12:10:00 in [12:10, 12:20) — start included, end excluded. With a 5-minute slide each event produces two rows: 12:07 in both 12:00–12:10 and 12:05–12:15, matching the guide <span class="src">[S107]</span>. Grouping by a sliding window counts each event in every window it belongs to (Practice 2).</p></div><div class="page" hidden><h3>Watermarks and bounded state: the Append run</h3>
+<p>Now the running example as a stream. Batch 1's file is placed before the query starts, so the first micro-batch deterministically contains it; later batches are added one at a time.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>batches = [
+    (&quot;batch1&quot;, [&quot;2026-01-01T12:01:00.000Z&quot;,
+                &quot;2026-01-01T12:03:00.000Z&quot;]),
+    (&quot;batch2&quot;, [&quot;2026-01-01T12:04:00.000Z&quot;,
+                &quot;2026-01-01T12:21:00.000Z&quot;]),
+    (&quot;batch3&quot;, [&quot;2026-01-01T12:22:00.000Z&quot;]),
+    (&quot;batch4&quot;, [&quot;2026-01-01T12:05:00.000Z&quot;]),
+]
+
+
+def device_rows(times):
+    return [{&quot;event_time&quot;: t, &quot;device&quot;: &quot;sensor-a&quot;} for t in times]
+
+
+base, paths = make_dirs(&quot;watermark-append-&quot;)
+add_batch(paths, batches[0][0], device_rows(batches[0][1]))
+stream = spark.readStream.schema(event_schema).json(paths[&quot;input&quot;])
+counts = (stream.withWatermark(&quot;event_time&quot;, &quot;10 minutes&quot;)
+          .groupBy(F.window(&quot;event_time&quot;, &quot;10 minutes&quot;), &quot;device&quot;)
+          .agg(F.count(&quot;*&quot;).alias(&quot;events&quot;)))
+print(&quot;counts.isStreaming:&quot;, counts.isStreaming)
+query = (counts.writeStream
+         .outputMode(&quot;append&quot;)
+         .format(&quot;memory&quot;)
+         .queryName(&quot;window_counts&quot;)
+         .option(&quot;checkpointLocation&quot;, paths[&quot;checkpoint&quot;])
+         .start())
+for name, times in batches:
+    if name != &quot;batch1&quot;:
+        add_batch(paths, name, device_rows(times))
+    query.processAllAvailable()
+    show_progress(query, f&quot;Append after {name}&quot;)
+    spark.sql(&quot;&quot;&quot;
+        SELECT window.start AS window_start,
+               window.end AS window_end, device, events
+        FROM window_counts ORDER BY window_start, device
+        &quot;&quot;&quot;).show(truncate=False)
+query.stop()
+shutil.rmtree(base)
+print(&quot;Append query stopped, temporary directories removed&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>counts.isStreaming: True
+Append after batch1: batchId=1 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T11:53:00.000Z&#x27;}
++------------+----------+------+------+
+|window_start|window_end|device|events|
++------------+----------+------+------+
++------------+----------+------+------+
+
+Append after batch2: batchId=3 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T12:11:00.000Z&#x27;}
++-------------------+-------------------+--------+------+
+|window_start       |window_end         |device  |events|
++-------------------+-------------------+--------+------+
+|2026-01-01 12:00:00|2026-01-01 12:10:00|sensor-a|3     |
++-------------------+-------------------+--------+------+
+
+Append after batch3: batchId=5 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T12:12:00.000Z&#x27;}
++-------------------+-------------------+--------+------+
+|window_start       |window_end         |device  |events|
++-------------------+-------------------+--------+------+
+|2026-01-01 12:00:00|2026-01-01 12:10:00|sensor-a|3     |
++-------------------+-------------------+--------+------+
+
+Append after batch4: batchId=6 eventTime={&#x27;avg&#x27;: &#x27;2026-01-01T12:05:00.000Z&#x27;, &#x27;max&#x27;: &#x27;2026-01-01T12:05:00.000Z&#x27;, &#x27;min&#x27;: &#x27;2026-01-01T12:05:00.000Z&#x27;, &#x27;watermark&#x27;: &#x27;2026-01-01T12:12:00.000Z&#x27;}
++-------------------+-------------------+--------+------+
+|window_start       |window_end         |device  |events|
++-------------------+-------------------+--------+------+
+|2026-01-01 12:00:00|2026-01-01 12:10:00|sensor-a|3     |
++-------------------+-------------------+--------+------+
+
+Append query stopped, temporary directories removed</pre>
+<p>The query definition is the heart of the topic: <code>withWatermark("event_time", "10 minutes")</code> on the aggregate timestamp column <strong>before</strong> aggregation <span class="src">[S107],</span> then grouping by tumbling window and device. Batch 1's file is placed before the query starts so the first micro-batch deterministically contains it.</p>
+<p>Read the output as the proof of Example 1. After batch 1 the reported watermark is <strong>11:53</strong> and the table is empty: count 2 exists only in state. After batch 2 the watermark is <strong>12:11</strong> and the table holds the final row (12:00–12:10, count <strong>3</strong>): the late 12:04 joined, and finalisation happened in the follow-on trigger starting past the window end <span class="src">[S107]</span>. After batch 3 (watermark <strong>12:12</strong>) the table is unchanged, the 12:20 window not being final. After batch 4 a single micro-batch 6 reports the 12:05 event's statistics and the unchanged watermark, table unchanged: the too-late event was dropped. The watermark never moves backwards and advances only with new maximum event times.</p></div><div class="page" hidden><h3>Append-mode finalisation and update-mode changes: the same batches in Update mode</h3>
+<p>The memory sink does not support Update mode (Topic 1), so the same query is run to the console sink, a debugging sink that prints each micro-batch's output <span class="src">[S107]</span>. The batch headers are part of its output.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>base, paths = make_dirs(&quot;watermark-update-&quot;)
+add_batch(paths, batches[0][0], device_rows(batches[0][1]))
+stream = spark.readStream.schema(event_schema).json(paths[&quot;input&quot;])
+counts = (stream.withWatermark(&quot;event_time&quot;, &quot;10 minutes&quot;)
+          .groupBy(F.window(&quot;event_time&quot;, &quot;10 minutes&quot;), &quot;device&quot;)
+          .agg(F.count(&quot;*&quot;).alias(&quot;events&quot;)))
+query = (counts.writeStream
+         .outputMode(&quot;update&quot;)
+         .format(&quot;console&quot;)
+         .option(&quot;truncate&quot;, &quot;false&quot;)
+         .option(&quot;checkpointLocation&quot;, paths[&quot;checkpoint&quot;])
+         .start())
+for name, times in batches:
+    print(f&quot;Update step {name}:&quot;)
+    if name != &quot;batch1&quot;:
+        add_batch(paths, name, device_rows(times))
+    query.processAllAvailable()
+    show_progress(query, f&quot;Update after {name}&quot;)
+query.stop()
+shutil.rmtree(base)
+print(&quot;Update query stopped, temporary directories removed&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Update step batch1:
+-------------------------------------------
+Batch: 0
+-------------------------------------------
++------------------------------------------+--------+------+
+|window                                    |device  |events|
++------------------------------------------+--------+------+
+|{2026-01-01 12:00:00, 2026-01-01 12:10:00}|sensor-a|2     |
++------------------------------------------+--------+------+
+
+-------------------------------------------
+Batch: 1
+-------------------------------------------
++------+------+------+
+|window|device|events|
++------+------+------+
++------+------+------+
+
+Update after batch1: batchId=1 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T11:53:00.000Z&#x27;}
+Update step batch2:
+-------------------------------------------
+Batch: 2
+-------------------------------------------
++------------------------------------------+--------+------+
+|window                                    |device  |events|
++------------------------------------------+--------+------+
+|{2026-01-01 12:20:00, 2026-01-01 12:30:00}|sensor-a|1     |
+|{2026-01-01 12:00:00, 2026-01-01 12:10:00}|sensor-a|3     |
++------------------------------------------+--------+------+
+
+-------------------------------------------
+Batch: 3
+-------------------------------------------
++------+------+------+
+|window|device|events|
++------+------+------+
++------+------+------+
+
+Update after batch2: batchId=3 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T12:11:00.000Z&#x27;}
+Update step batch3:
+-------------------------------------------
+Batch: 4
+-------------------------------------------
++------------------------------------------+--------+------+
+|window                                    |device  |events|
++------------------------------------------+--------+------+
+|{2026-01-01 12:20:00, 2026-01-01 12:30:00}|sensor-a|2     |
++------------------------------------------+--------+------+
+
+-------------------------------------------
+Batch: 5
+-------------------------------------------
++------+------+------+
+|window|device|events|
++------+------+------+
++------+------+------+
+
+Update after batch3: batchId=5 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T12:12:00.000Z&#x27;}
+Update step batch4:
+-------------------------------------------
+Batch: 6
+-------------------------------------------
++------+------+------+
+|window|device|events|
++------+------+------+
++------+------+------+
+
+Update after batch4: batchId=6 eventTime={&#x27;avg&#x27;: &#x27;2026-01-01T12:05:00.000Z&#x27;, &#x27;max&#x27;: &#x27;2026-01-01T12:05:00.000Z&#x27;, &#x27;min&#x27;: &#x27;2026-01-01T12:05:00.000Z&#x27;, &#x27;watermark&#x27;: &#x27;2026-01-01T12:12:00.000Z&#x27;}
+Update query stopped, temporary directories removed</pre>
+<p>Batch 0 emits the 12:00 window at count <strong>2</strong> immediately; batch 2 emits the 12:20 window at count 1 and the 12:00 window revised to <strong>3</strong> by the late 12:04 (row order within a batch is not guaranteed); batch 4 revises the 12:20 window to 2; batch 6 is empty, the too-late event having changed nothing <span class="src">[S107]</span>. Append showed one row once, late and final; Update showed the same window twice, early and revised.</p></div><div class="page" hidden><h3>State stores, checkpointing and deduplication</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>id_schema = StructType([
+    StructField(&quot;event_id&quot;, StringType()),
+    StructField(&quot;event_time&quot;, TimestampType()),
+])
+dedup_batches = [
+    (&quot;batch1&quot;, [(&quot;a&quot;, &quot;2026-01-01T12:01:00.000Z&quot;),
+                (&quot;b&quot;, &quot;2026-01-01T12:03:00.000Z&quot;)]),
+    (&quot;batch2&quot;, [(&quot;a&quot;, &quot;2026-01-01T12:01:00.000Z&quot;),
+                (&quot;c&quot;, &quot;2026-01-01T12:21:00.000Z&quot;)]),
+    (&quot;batch3&quot;, [(&quot;d&quot;, &quot;2026-01-01T12:22:00.000Z&quot;)]),
+    (&quot;batch4&quot;, [(&quot;e&quot;, &quot;2026-01-01T12:05:00.000Z&quot;)]),
+    (&quot;batch5&quot;, [(&quot;a&quot;, &quot;2026-01-01T12:32:00.000Z&quot;)]),
+]
+base, paths = make_dirs(&quot;watermark-dedup-&quot;)
+add_batch(paths, dedup_batches[0][0],
+          [{&quot;event_id&quot;: i, &quot;event_time&quot;: t}
+           for i, t in dedup_batches[0][1]])
+stream = spark.readStream.schema(id_schema).json(paths[&quot;input&quot;])
+deduped = (stream.withWatermark(&quot;event_time&quot;, &quot;10 minutes&quot;)
+           .dropDuplicates([&quot;event_id&quot;, &quot;event_time&quot;]))
+query = (deduped.writeStream
+         .outputMode(&quot;append&quot;)
+         .format(&quot;memory&quot;)
+         .queryName(&quot;deduped_events&quot;)
+         .option(&quot;checkpointLocation&quot;, paths[&quot;checkpoint&quot;])
+         .start())
+for name, rows in dedup_batches:
+    if name != &quot;batch1&quot;:
+        add_batch(paths, name,
+                  [{&quot;event_id&quot;: i, &quot;event_time&quot;: t} for i, t in rows])
+    query.processAllAvailable()
+    show_progress(query, f&quot;Dedup after {name}&quot;)
+    spark.sql(&quot;&quot;&quot;
+        SELECT event_id, event_time FROM deduped_events
+        ORDER BY event_time, event_id
+        &quot;&quot;&quot;).show(truncate=False)
+query.stop()
+shutil.rmtree(base)
+print(&quot;Dedup query stopped, temporary directories removed&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Dedup after batch1: batchId=1 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T11:53:00.000Z&#x27;}
++--------+-------------------+
+|event_id|event_time         |
++--------+-------------------+
+|a       |2026-01-01 12:01:00|
+|b       |2026-01-01 12:03:00|
++--------+-------------------+
+
+Dedup after batch2: batchId=3 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T12:11:00.000Z&#x27;}
++--------+-------------------+
+|event_id|event_time         |
++--------+-------------------+
+|a       |2026-01-01 12:01:00|
+|b       |2026-01-01 12:03:00|
+|c       |2026-01-01 12:21:00|
++--------+-------------------+
+
+Dedup after batch3: batchId=5 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T12:12:00.000Z&#x27;}
++--------+-------------------+
+|event_id|event_time         |
++--------+-------------------+
+|a       |2026-01-01 12:01:00|
+|b       |2026-01-01 12:03:00|
+|c       |2026-01-01 12:21:00|
+|d       |2026-01-01 12:22:00|
++--------+-------------------+
+
+Dedup after batch4: batchId=6 eventTime={&#x27;avg&#x27;: &#x27;2026-01-01T12:05:00.000Z&#x27;, &#x27;max&#x27;: &#x27;2026-01-01T12:05:00.000Z&#x27;, &#x27;min&#x27;: &#x27;2026-01-01T12:05:00.000Z&#x27;, &#x27;watermark&#x27;: &#x27;2026-01-01T12:12:00.000Z&#x27;}
++--------+-------------------+
+|event_id|event_time         |
++--------+-------------------+
+|a       |2026-01-01 12:01:00|
+|b       |2026-01-01 12:03:00|
+|c       |2026-01-01 12:21:00|
+|d       |2026-01-01 12:22:00|
++--------+-------------------+
+
+Dedup after batch5: batchId=8 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T12:22:00.000Z&#x27;}
++--------+-------------------+
+|event_id|event_time         |
++--------+-------------------+
+|a       |2026-01-01 12:01:00|
+|b       |2026-01-01 12:03:00|
+|c       |2026-01-01 12:21:00|
+|d       |2026-01-01 12:22:00|
+|a       |2026-01-01 12:32:00|
++--------+-------------------+
+
+Dedup query stopped, temporary directories removed</pre>
+<p>After batch 1 the table holds <code>a</code> and <code>b</code>. Batch 2 repeats <code>a</code> with the same event time and adds <code>c</code>; only <code>c</code> is appended — the exact repeat was recognised from state. Batch 3 appends <code>d</code>. Batch 4's <code>e</code> (12:05) never appears: it arrived after the watermark (12:12) had passed its event time and was dropped as too late. Batch 5 appends <code>a</code> again, now stamped 12:32: under the identity (<code>event_id</code>, <code>event_time</code>) that is a different event, and the old (<code>a</code>, 12:01) state was free to be dropped once the watermark passed 12:01, which is what makes this form's state bounded <span class="src">[S107]</span>. Had the subset been <code>event_id</code> alone, batch 5's row would still have been suppressed — the id would be remembered forever. The checkpoint location is set as before, because dedup state must be recoverable on restart <span class="src">[S107]</span>.</p>
+<p>Session windows and the batch no-op close the code tour:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sessions_input = spark.sql(&quot;&quot;&quot;
+    SELECT device, CAST(ts AS TIMESTAMP) AS event_time FROM VALUES
+    (&#x27;sensor-a&#x27;, &#x27;2026-01-01 12:01:00&#x27;),
+    (&#x27;sensor-a&#x27;, &#x27;2026-01-01 12:04:00&#x27;),
+    (&#x27;sensor-a&#x27;, &#x27;2026-01-01 12:20:00&#x27;),
+    (&#x27;sensor-b&#x27;, &#x27;2026-01-01 12:02:00&#x27;) AS t(device, ts)&quot;&quot;&quot;)
+print(&quot;Session windows, 10 minute gap (batch DataFrame):&quot;)
+(sessions_input
+ .groupBy(&quot;device&quot;,
+          F.session_window(&quot;event_time&quot;, &quot;10 minutes&quot;).alias(&quot;session&quot;))
+ .agg(F.count(&quot;*&quot;).alias(&quot;events&quot;))
+ .select(&quot;device&quot;, F.col(&quot;session.start&quot;).alias(&quot;session_start&quot;),
+         F.col(&quot;session.end&quot;).alias(&quot;session_end&quot;), &quot;events&quot;)
+ .orderBy(&quot;device&quot;, &quot;session_start&quot;)
+ .show(truncate=False))
+
+batch_watermarked = sessions_input.withWatermark(&quot;event_time&quot;,
+                                                 &quot;10 minutes&quot;)
+print(&quot;batch isStreaming:&quot;, sessions_input.isStreaming,
+      &quot;| withWatermark count:&quot;, batch_watermarked.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Session windows, 10 minute gap (batch DataFrame):
++--------+-------------------+-------------------+------+
+|device  |session_start      |session_end        |events|
++--------+-------------------+-------------------+------+
+|sensor-a|2026-01-01 12:01:00|2026-01-01 12:14:00|2     |
+|sensor-a|2026-01-01 12:20:00|2026-01-01 12:30:00|1     |
+|sensor-b|2026-01-01 12:02:00|2026-01-01 12:12:00|1     |
++--------+-------------------+-------------------+------+
+
+batch isStreaming: False | withWatermark count: 4</pre>
+<p>Sessions match Example 3, each ending one gap after its last event. The final line proves the no-op: <code>withWatermark</code> on a non-streaming DataFrame leaves the count at <strong>4</strong> <span class="src">[S107]</span>. Streaming sessions need a grouping column and do not support Update mode <span class="src">[S107]</span>; both errors follow.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default or requirement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>window(timeColumn, windowDuration, slideDuration, startTime)</code></td>
+<td><code>windowDuration</code></td>
+<td>Length of each window, as an interval string such as <code>"10 minutes"</code> <span class="src">[S107]</span></td>
+<td>Required; must be positive (verified below)</td>
+</tr>
+<tr>
+<td><code>window(...)</code></td>
+<td><code>slideDuration</code></td>
+<td>How often a new window starts; smaller than the duration gives overlapping sliding windows <span class="src">[S107]</span></td>
+<td>Optional; defaults to the duration, giving tumbling windows; must not exceed the duration (verified below)</td>
+</tr>
+<tr>
+<td><code>window(...)</code></td>
+<td><code>startTime</code></td>
+<td>Offset shifting where window boundaries fall</td>
+<td>Optional; no offset by default (Practice 3)</td>
+</tr>
+<tr>
+<td><code>session_window(timeColumn, gapDuration)</code></td>
+<td><code>gapDuration</code></td>
+<td>Quiet period that ends a session for a grouping key <span class="src">[S107]</span></td>
+<td>Required; streaming use needs a grouping column besides the session window and does not support Update mode <span class="src">[S107]</span></td>
+</tr>
+<tr>
+<td><code>withWatermark(eventTime, delayThreshold)</code></td>
+<td><code>eventTime</code></td>
+<td>The event-time column; for cleanup it must be the aggregate timestamp column, declared before aggregation <span class="src">[S107]</span></td>
+<td>Required; a no-op on a non-streaming DataFrame <span class="src">[S107]</span></td>
+</tr>
+<tr>
+<td><code>withWatermark(...)</code></td>
+<td><code>delayThreshold</code></td>
+<td>Lateness tolerated: watermark = maximum event time seen so far − threshold, at trigger start <span class="src">[S107]</span></td>
+<td>Required; larger means later finalisation, more state, fewer dropped events</td>
+</tr>
+<tr>
+<td><code>dropDuplicates(subset)</code></td>
+<td><code>subset</code></td>
+<td>Columns forming the identity of an event; for bounded streaming state the subset must include the watermarked event-time column as well as the identifier <span class="src">[S107]</span></td>
+<td>Optional in batch, where without it whole rows are compared (Practice 7); identifier alone in a stream keeps unbounded state</td>
+</tr>
+<tr>
+<td><code>writeStream.outputMode(...)</code></td>
+<td>mode</td>
+<td>Append writes final rows after the watermark passes the window end; Update emits changed rows until the window is older than the watermark; Complete rewrites the whole table <span class="src">[S107]</span></td>
+<td>Append is the default (Topic 1); event-time aggregation with a watermark supports all three, Append delayed by the threshold <span class="src">[S107]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>For the threshold, measure how late events arrive relative to the newest event time, choose a value covering the lateness you will pay for, and check both costs: final rows delayed by roughly the threshold, state retained for roughly the threshold's worth of windows per key.</p></div><div class="page" hidden><h3>Common errors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>base, paths = make_dirs(&quot;watermark-errors-&quot;)
+add_batch(paths, &quot;batch1&quot;, device_rows([&quot;2026-01-01T12:01:00.000Z&quot;]))
+
+
+def attempt(label, action):
+    try:
+        action()
+        print(label, &quot;-&gt; no error&quot;)
+    except Exception as error:
+        message = str(error).strip().splitlines()[0]
+        message = re.sub(r&quot;[0-9a-f]{8}-[0-9a-f-]{27,}&quot;, &quot;&lt;id&gt;&quot;, message)
+        print(label, &quot;-&gt;&quot;, type(error).__name__ + &quot;:&quot;, message[:180])
+
+
+def start_and_stop(df, mode, name):
+    q = (df.writeStream.outputMode(mode).format(&quot;memory&quot;)
+         .queryName(name)
+         .option(&quot;checkpointLocation&quot;,
+                 os.path.join(paths[&quot;checkpoint&quot;], name))
+         .start())
+    q.processAllAvailable()
+    q.stop()
+
+
+def fresh_stream():
+    return spark.readStream.schema(event_schema).json(paths[&quot;input&quot;])
+
+
+attempt(&quot;session window, no grouping column, Append&quot;,
+        lambda: start_and_stop(
+            fresh_stream().withWatermark(&quot;event_time&quot;, &quot;10 minutes&quot;)
+            .groupBy(F.session_window(&quot;event_time&quot;, &quot;10 minutes&quot;))
+            .count(), &quot;append&quot;, &quot;session_no_group&quot;))
+attempt(&quot;session window with device, Update&quot;,
+        lambda: start_and_stop(
+            fresh_stream().withWatermark(&quot;event_time&quot;, &quot;10 minutes&quot;)
+            .groupBy(&quot;device&quot;,
+                     F.session_window(&quot;event_time&quot;, &quot;10 minutes&quot;))
+            .count(), &quot;update&quot;, &quot;session_update&quot;))
+attempt(&quot;watermark after aggregation, Append&quot;,
+        lambda: start_and_stop(
+            fresh_stream()
+            .groupBy(F.window(&quot;event_time&quot;, &quot;10 minutes&quot;), &quot;device&quot;)
+            .count().withWatermark(&quot;window&quot;, &quot;10 minutes&quot;),
+            &quot;append&quot;, &quot;watermark_after_agg&quot;))
+attempt(&quot;Append aggregation with no watermark&quot;,
+        lambda: start_and_stop(
+            fresh_stream()
+            .groupBy(F.window(&quot;event_time&quot;, &quot;10 minutes&quot;), &quot;device&quot;)
+            .count(), &quot;append&quot;, &quot;append_no_watermark&quot;))
+attempt(&quot;slide longer than window duration&quot;,
+        lambda: events.select(
+            F.window(&quot;event_time&quot;, &quot;10 minutes&quot;, &quot;20 minutes&quot;)).count())
+attempt(&quot;unparseable watermark threshold&quot;,
+        lambda: sessions_input.withWatermark(
+            &quot;event_time&quot;, &quot;ten minutes&quot;).count())
+shutil.rmtree(base)</pre></div>
+<p>Output (error messages trimmed to 180 characters by the code itself, with query ids replaced, and labelled as trimmed):</p>
+<pre>session window, no grouping column, Append -&gt; StreamingQueryException: [STREAM_FAILED] Query [id = &lt;id&gt;, runId = &lt;id&gt;] terminated with exception: Global aggregation with session window in streaming query is not supported. SQLSTATE: XXKST
+session window with device, Update -&gt; AnalysisException: [STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: update. This output mode is not supported for session window streaming aggregations on streaming DataFr
+watermark after aggregation, Append -&gt; AnalysisException: [STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming Dat
+Append aggregation with no watermark -&gt; AnalysisException: [STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming Dat
+slide longer than window duration -&gt; AnalysisException: [DATATYPE_MISMATCH.PARAMETER_CONSTRAINT_VIOLATION] Cannot resolve &quot;window(event_time, 600000000, 1200000000, 0)&quot; due to data type mismatch: The `slide_duration`(1200000000L) must b
+unparseable watermark threshold -&gt; AnalysisException: [CANNOT_PARSE_INTERVAL] Unable to parse &#x27;ten minutes&#x27;. Please ensure that the value provided is in a valid format for defining an interval. You can reference the documentation for</pre>
+<p>Session windows without a grouping column fail as an unsupported global aggregation <span class="src">[S107]</span>; with <code>device</code> in Update mode they are rejected at start <span class="src">[S107]</span>. Watermark-after-aggregation and no-watermark Append fail identically: no watermark on the aggregate timestamp column before aggregation <span class="src">[S107]</span>. Slide exceeding duration and the unparseable <code>"ten minutes"</code> are analysis errors. Fixes: group sessions by a key, use Append for sessions, declare the watermark before aggregating, write intervals as number plus unit.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: the boundary event. An event stamped exactly at a window end belongs to the next window.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Practice 1: the 12:10:00 boundary event&quot;)
+(events.filter(F.col(&quot;event_time&quot;) == &quot;2026-01-01 12:10:00&quot;)
+       .select(&quot;event_time&quot;,
+               F.window(&quot;event_time&quot;, &quot;10 minutes&quot;).alias(&quot;w&quot;))
+       .select(&quot;event_time&quot;, F.col(&quot;w.start&quot;).alias(&quot;window_start&quot;),
+               F.col(&quot;w.end&quot;).alias(&quot;window_end&quot;))
+       .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Practice 1: the 12:10:00 boundary event
++-------------------+-------------------+-------------------+
+|event_time         |window_start       |window_end         |
++-------------------+-------------------+-------------------+
+|2026-01-01 12:10:00|2026-01-01 12:10:00|2026-01-01 12:20:00|
++-------------------+-------------------+-------------------+</pre>
+<p>Start-inclusive, end-exclusive: adjacent tumbling windows partition the axis with no gap or overlap.</p>
+<p>Practice 2: sliding-window counts. Grouping by a sliding window counts each event in every window it belongs to.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Practice 2: sliding-window counts (batch)&quot;)
+(events.groupBy(F.window(&quot;event_time&quot;, &quot;10 minutes&quot;,
+                         &quot;5 minutes&quot;).alias(&quot;w&quot;))
+       .agg(F.count(&quot;*&quot;).alias(&quot;events&quot;))
+       .select(F.col(&quot;w.start&quot;).alias(&quot;window_start&quot;),
+               F.col(&quot;w.end&quot;).alias(&quot;window_end&quot;), &quot;events&quot;)
+       .orderBy(&quot;window_start&quot;)
+       .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Practice 2: sliding-window counts (batch)
++-------------------+-------------------+------+
+|window_start       |window_end         |events|
++-------------------+-------------------+------+
+|2026-01-01 11:55:00|2026-01-01 12:05:00|1     |
+|2026-01-01 12:00:00|2026-01-01 12:10:00|3     |
+|2026-01-01 12:05:00|2026-01-01 12:15:00|4     |
+|2026-01-01 12:10:00|2026-01-01 12:20:00|2     |
++-------------------+-------------------+------+</pre>
+<p>Counts 1, 3, 4, 2 sum to 10 memberships from 5 events: right for a rolling count, double-counting for a total.</p>
+<p>Practice 3: offset boundaries. The <code>startTime</code> argument shifts where tumbling boundaries fall.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Practice 3: tumbling windows offset by 5 minutes (batch)&quot;)
+(events.select(&quot;event_time&quot;,
+               F.window(&quot;event_time&quot;, &quot;10 minutes&quot;, &quot;10 minutes&quot;,
+                        &quot;5 minutes&quot;).alias(&quot;w&quot;))
+       .select(&quot;event_time&quot;, F.col(&quot;w.start&quot;).alias(&quot;window_start&quot;),
+               F.col(&quot;w.end&quot;).alias(&quot;window_end&quot;))
+       .orderBy(&quot;event_time&quot;)
+       .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Practice 3: tumbling windows offset by 5 minutes (batch)
++-------------------+-------------------+-------------------+
+|event_time         |window_start       |window_end         |
++-------------------+-------------------+-------------------+
+|2026-01-01 12:00:00|2026-01-01 11:55:00|2026-01-01 12:05:00|
+|2026-01-01 12:07:00|2026-01-01 12:05:00|2026-01-01 12:15:00|
+|2026-01-01 12:09:59|2026-01-01 12:05:00|2026-01-01 12:15:00|
+|2026-01-01 12:10:00|2026-01-01 12:05:00|2026-01-01 12:15:00|
+|2026-01-01 12:12:00|2026-01-01 12:05:00|2026-01-01 12:15:00|
++-------------------+-------------------+-------------------+</pre>
+<p>Windows become [11:55, 12:05), [12:05, 12:15), aligning boundaries to a business cut-off without changing length or watermark rules.</p>
+<p>Practice 4: watermark arithmetic. For maximum event time 12:21, which thresholds finalise the window ending 12:10?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Practice 4: watermark arithmetic for max event time 12:21&quot;)
+max_seen = datetime(2026, 1, 1, 12, 21)
+window_end = datetime(2026, 1, 1, 12, 10)
+for threshold in (0, 10, 30):
+    watermark = max_seen - timedelta(minutes=threshold)
+    print(f&quot;threshold={threshold} min watermark=&quot;
+          f&quot;{watermark:%H:%M} passes 12:10 window end: &quot;
+          f&quot;{watermark &gt; window_end}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Practice 4: watermark arithmetic for max event time 12:21
+threshold=0 min watermark=12:21 passes 12:10 window end: True
+threshold=10 min watermark=12:11 passes 12:10 window end: True
+threshold=30 min watermark=11:51 passes 12:10 window end: False</pre>
+<p>Watermarks 12:21 and 12:11 pass 12:10; 11:51 does not. This $W = M - D$ arithmetic <span class="src">[S107]</span> is the calculation to do when choosing a threshold.</p>
+<p>Practice 5: a smaller session gap. Shrinking the gap splits sessions whose events are further apart than the new gap.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Practice 5: session windows with a 2 minute gap (batch)&quot;)
+(sessions_input
+ .groupBy(&quot;device&quot;,
+          F.session_window(&quot;event_time&quot;, &quot;2 minutes&quot;).alias(&quot;session&quot;))
+ .agg(F.count(&quot;*&quot;).alias(&quot;events&quot;))
+ .select(&quot;device&quot;, F.col(&quot;session.start&quot;).alias(&quot;session_start&quot;),
+         F.col(&quot;session.end&quot;).alias(&quot;session_end&quot;), &quot;events&quot;)
+ .orderBy(&quot;device&quot;, &quot;session_start&quot;)
+ .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Practice 5: session windows with a 2 minute gap (batch)
++--------+-------------------+-------------------+------+
+|device  |session_start      |session_end        |events|
++--------+-------------------+-------------------+------+
+|sensor-a|2026-01-01 12:01:00|2026-01-01 12:03:00|1     |
+|sensor-a|2026-01-01 12:04:00|2026-01-01 12:06:00|1     |
+|sensor-a|2026-01-01 12:20:00|2026-01-01 12:22:00|1     |
+|sensor-b|2026-01-01 12:02:00|2026-01-01 12:04:00|1     |
++--------+-------------------+-------------------+------+</pre>
+<p>Four sessions instead of three: the gap defines what a session means, so changing it changes the answer.</p>
+<p>Practice 6: which windows still keep state. At watermark 12:11, state is kept exactly for windows ending after the watermark.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Practice 6: windows whose state is still kept&quot;)
+# Illustrative arithmetic: 10 minute windows, watermark 12:11.
+watermark = datetime(2026, 1, 1, 12, 11)
+for start_minute in (0, 10, 20):
+    end = datetime(2026, 1, 1, 12, start_minute + 10)
+    print(f&quot;window ending {end:%H:%M}: state kept = &quot;
+          f&quot;{end &gt; watermark}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Practice 6: windows whose state is still kept
+window ending 12:10: state kept = False
+window ending 12:20: state kept = True
+window ending 12:30: state kept = True</pre>
+<p>Bounded state in miniature: windows fall out of state as the watermark advances <span class="src">[S107]</span>.</p>
+<p>Practice 7: deduplication identity. Deduplicating by id and by whole row answer different questions.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Practice 7: batch deduplication by id versus whole row&quot;)
+ids = spark.sql(&quot;&quot;&quot;
+    SELECT event_id, CAST(ts AS TIMESTAMP) AS event_time FROM VALUES
+    (&#x27;a&#x27;, &#x27;2026-01-01 12:01:00&#x27;), (&#x27;a&#x27;, &#x27;2026-01-01 12:01:00&#x27;),
+    (&#x27;a&#x27;, &#x27;2026-01-01 12:25:00&#x27;), (&#x27;b&#x27;, &#x27;2026-01-01 12:03:00&#x27;)
+    AS t(event_id, ts)&quot;&quot;&quot;)
+print(&quot;dropDuplicates([&#x27;event_id&#x27;]) rows:&quot;,
+      ids.dropDuplicates([&quot;event_id&quot;]).count())
+print(&quot;dropDuplicates() whole-row rows:&quot;,
+      ids.dropDuplicates().count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Practice 7: batch deduplication by id versus whole row
+dropDuplicates([&#x27;event_id&#x27;]) rows: 2
+dropDuplicates() whole-row rows: 3</pre>
+<p><code>a</code> appears three times, <code>b</code> once. By id, <strong>2</strong> rows survive; by whole row, <strong>3</strong>. In streaming the subset must be a genuine identity and, for bounded state, must include the watermarked event-time column beside the identifier <span class="src">[S107]</span>; an exact repeat is recognised only while its event time is not yet behind the watermark.</p>
+<p>Practice 8: the equality boundary. Does Append finalise when the watermark exactly equals the window end?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Practice 8: watermark exactly at the window end&quot;)
+base, paths = make_dirs(&quot;watermark-equality-&quot;)
+add_batch(paths, &quot;batch1&quot;,
+          device_rows([&quot;2026-01-01T12:01:00.000Z&quot;,
+                       &quot;2026-01-01T12:03:00.000Z&quot;]))
+stream = spark.readStream.schema(event_schema).json(paths[&quot;input&quot;])
+counts = (stream.withWatermark(&quot;event_time&quot;, &quot;10 minutes&quot;)
+          .groupBy(F.window(&quot;event_time&quot;, &quot;10 minutes&quot;), &quot;device&quot;)
+          .agg(F.count(&quot;*&quot;).alias(&quot;events&quot;)))
+query = (counts.writeStream
+         .outputMode(&quot;append&quot;)
+         .format(&quot;memory&quot;)
+         .queryName(&quot;equality_counts&quot;)
+         .option(&quot;checkpointLocation&quot;, paths[&quot;checkpoint&quot;])
+         .start())
+query.processAllAvailable()
+show_progress(query, &quot;Equality after batch1&quot;)
+add_batch(paths, &quot;batch2&quot;,
+          device_rows([&quot;2026-01-01T12:20:00.000Z&quot;]))
+query.processAllAvailable()
+show_progress(query, &quot;Equality after batch2&quot;)
+spark.sql(&quot;&quot;&quot;
+    SELECT window.start AS window_start,
+           window.end AS window_end, device, events
+    FROM equality_counts ORDER BY window_start, device
+    &quot;&quot;&quot;).show(truncate=False)
+query.stop()
+shutil.rmtree(base)
+print(&quot;Equality query stopped, temporary directories removed&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Practice 8: watermark exactly at the window end
+Equality after batch1: batchId=1 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T11:53:00.000Z&#x27;}
+Equality after batch2: batchId=3 eventTime={&#x27;watermark&#x27;: &#x27;2026-01-01T12:10:00.000Z&#x27;}
++-------------------+-------------------+--------+------+
+|window_start       |window_end         |device  |events|
++-------------------+-------------------+--------+------+
+|2026-01-01 12:00:00|2026-01-01 12:10:00|sensor-a|2     |
++-------------------+-------------------+--------+------+
+
+Equality query stopped, temporary directories removed</pre>
+<p>The largest event time is exactly 12:20, so the watermark is exactly 12:10, the first window's end — and the final row (count <strong>2</strong>) is already appended. In Spark 4.3.0, Append finalisation is therefore observed at $W \ge T$, even though the guide states the state rule with a strict comparison, kept until the watermark passes $T$ <span class="src">[S107]</span>. Treat equality as observed behaviour of this version, not as a boundary to design around: choose thresholds with margin, as Example 4 does.</p>
+<p>Finally, stop the session you started:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;session stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>session stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: declaring the watermark after the aggregation, or on the wrong column</b><p>Cleanup needs the watermark on the aggregate timestamp column, called before the aggregation <span class="src">[S107]</span>. Declaring it afterwards leaves an Append query with no usable watermark, and Spark rejects it as an aggregation without a watermark — run in Common errors. The same applies to watermarking a different timestamp than the one <code>window</code> uses: state for the windowed column is then not bounded by that watermark.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: expecting Append output before the watermark passes the window end</b><p>An empty Append result after the first batch is not a broken query; the count exists in state and the final row is written only after the watermark passes the window end <span class="src">[S107]</span>. If consumers need early, revisable values, that is Update mode's contract, with upsert handling on the receiving side.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: treating the threshold as free insurance</b><p>A larger threshold drops fewer late events but delays every final row and retains more windows' state per key. A smaller threshold finalises sooner and silently drops more. There is no safe default to copy: measure your lateness, then choose, and monitor dropped late data after choosing.</p></div>
+<p>Also: grouping by arrival time when the question is event time; expecting wall-clock finalisation from a quiet stream; one far-future stamp pushing the watermark past honest data; summing sliding counts into a total; session windows in Update mode or without a grouping column <span class="src">[S107]</span>; deduplicating on a non-identity subset; and forgetting the batch no-op <span class="src">[S107]</span>.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: windows and lateness</b><p>Event time is the timestamp in the row; processing time is when a trigger handles it. Tumbling windows tile the axis with each event in exactly one window, sliding windows overlap so an event belongs to several (12:07 in both 12:00–12:10 and 12:05–12:15 at duration 10, slide 5 <span class="src">[S107]</span>), and session windows group bursts per key within a gap, requiring a grouping column and not supporting Update mode <span class="src">[S107]</span>. Windows are start-inclusive and end-exclusive. Late data joins its window while that window's state is kept, and is dropped silently afterwards.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: watermarks, modes and state</b><p>At trigger start the watermark is the maximum event time seen so far minus the threshold; state for a window ending at $T$ is kept until the watermark passes $T$ <span class="src">[S107]</span>. Declare <code>withWatermark</code> on the aggregate timestamp column before aggregating; on a batch DataFrame it is a no-op <span class="src">[S107]</span>. Append writes each window's final row once, after the watermark passes its end; Update emits changed rows early and revises them until the window is older than the watermark <span class="src">[S107]</span>. State lives in executor state stores, the checkpoint makes it recoverable, and deduplication on identifier plus event-time column after a watermark drops exact repeats with bounded state, while identifier alone remembers every id forever <span class="src">[S107]</span>.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. A query counts events in 10-minute tumbling windows with a 10-minute watermark threshold. Batches arrive with event times {12:02, 12:05}, then {12:03, 12:19}, then {12:06}. For each batch, state the watermark at the start of its trigger, which events join the 12:00–12:10 window, and when Append mode writes that window's row.</p>
+<details class="written"><summary></summary><p>Batch 1 starts with no earlier maximum, so no watermark restricts it; both events join, count 2 in state, nothing appended. Batch 2 starts with watermark 12:05 − 10 minutes = 11:55, so the late 12:03 joins, count 3, and 12:19 opens the 12:10–12:20 window; the follow-on trigger starts with watermark 12:19 − 10 minutes = 12:09, which has not passed the 12:10 end, so Append still writes nothing. Batch 3 starts with watermark 12:09, so 12:06 still joins, count 4. The window's final row is appended only once a trigger starts with a watermark past 12:10, which needs an earlier batch containing an event time at or beyond 12:20 (equality finalisation observed in 4.3.0, Practice 8; the guide writes the state rule as the watermark passing the window end <span class="src">[S107]</span>).</p></details>
+<p>Short question 2. Why does <code>withWatermark</code> have to be called before the aggregation, on the same column that <code>window</code> uses, and what happens if it is called after the aggregation in an Append query?</p>
+<details class="written"><summary></summary><p>State cleanup and Append finalisation are driven by the watermark on the aggregate timestamp column: state for a window ending at $T$ is kept until the watermark — maximum event time seen so far minus threshold, computed at trigger start — passes $T$ <span class="src">[S107]</span>. A watermark declared after aggregation, or on another column, gives Spark no such bound for the windowed aggregation, so an Append query is rejected as a streaming aggregation without a watermark, as run in this topic. On a non-streaming DataFrame the call is simply a no-op <span class="src">[S107]</span>.</p></details>
+<p>Short question 3. A sliding window has duration 30 minutes and slide 10 minutes. How many windows does one event belong to, what does that imply for summing the window counts, and how does the slide affect state compared with a 30-minute tumbling window?</p>
+<details class="written"><summary></summary><p>Each event belongs to duration ÷ slide = <strong>3</strong> windows, generalising the 10-minute/5-minute case where 12:07 belongs to two windows <span class="src">[S107]</span>. Summing counts across windows therefore counts each event three times, so the sum is not an event total. State is held per open window and key, and three times as many windows are open at once as with tumbling windows of the same duration, so retained state grows roughly in proportion.</p></details>
+<p><strong>Long question.</strong> A logistics company tracks parcel scans: each scan carries <code>parcel_id</code>, <code>hub_id</code> and the scan's event time. Scans from handheld devices can arrive up to about 20 minutes late after connectivity loss, and occasionally a device clock is wrong by hours. The company wants (a) a live dashboard of scans per hub per 15 minutes, updated as scans arrive, and (b) final per-hub 15-minute totals for billing that never change once written. It also sees duplicate scans when devices retry. Design the streaming queries: window type, watermark column and threshold, output modes, deduplication, and state/checkpoint considerations. Explain what happens to a scan arriving 25 minutes late, to a scan stamped 3 hours in the future, and how you would detect each problem.</p>
+<details class="written"><summary></summary><p>Both queries group by <code>window(event_time, "15 minutes")</code> and <code>hub_id</code> — tumbling windows, because totals must partition scans without double-counting — with <code>withWatermark("event_time", ...)</code> declared on the windowed timestamp column before aggregation <span class="src">[S107]</span>. Deduplication comes first: <code>dropDuplicates</code> after a watermark on a genuine scan identity that includes the event-time column — scan id plus scan time if a scan id exists, otherwise parcel, hub and scan time — so exact retries are dropped with state bounded by the watermark, as verified in this topic <span class="src">[S107]</span>; deduplicating on an id alone would remember every id forever, and <code>parcel_id</code> alone is not an identity at all, since one parcel is legitimately scanned at several hubs. For the dashboard, Update mode emits changed hub-window rows as scans arrive and revises them when late scans join, until the window is older than the watermark <span class="src">[S107]</span>; the dashboard upserts by window and hub. Its threshold can be shorter, trading completeness for freshness. For billing, Append mode writes each window's final row once, only after the watermark passes the window end <span class="src">[S107]</span>; its threshold must cover the observed 20-minute lateness with margin — say 30 minutes — accepting that final rows appear roughly a threshold after each window ends and that state for about two extra windows per hub is retained. A scan arriving 25 minutes late joins the billing window if its window end has not yet been passed by the watermark at its trigger's start — with a 30-minute threshold it normally does — but would be dropped by a dashboard query using, say, a 10-minute threshold once the watermark passed its window end; dropping is silent, so both queries need monitoring of late arrivals, for example by comparing event time with the reported watermark in query progress. A scan stamped 3 hours in the future is worse: the watermark is maximum event time seen so far minus threshold, computed at trigger start <span class="src">[S107],</span> so one such scan pushes the watermark hours forward at the next trigger, finalising windows early and causing honest scans to be dropped as too late. Defence is input validation on event time — rejecting or quarantining stamps implausibly ahead of processing time — plus alerting on sudden watermark jumps in query progress. State for both queries lives in executor state stores, partitioned by hub and window, and each query needs its own checkpoint location so state and progress survive restarts <span class="src">[S107]</span>; production operation of those checkpoints is a separate concern. The design's honesty condition is that the thresholds encode measured lateness: if connectivity loss worsens beyond the billing threshold, final totals silently lose scans, so lateness must be measured continuously and the threshold revisited.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S107</b> Structured Streaming Programming Guide, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

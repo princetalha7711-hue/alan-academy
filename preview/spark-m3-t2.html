@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Nulls, casts and data cleaning · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m3-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what <strong>null</strong> means in a Spark DataFrame, how to test for it correctly, and how to clean data that contains it: filling nulls with <code>fillna</code>, dropping rows with <code>dropna</code>, and falling back to another value with <code>coalesce</code>. You will also learn to convert values between types with <code>cast</code> and <code>try_cast</code>, why <strong>ANSI mode</strong> makes a bad conversion raise an error instead of quietly producing null, and how to remove duplicate rows with <code>distinct</code> and <code>dropDuplicates</code>.</p>
+<p>You need Module 2 Topic 2 first (schemas, types and the word <strong>nullable</strong>), Module 2 Topic 3 (<code>select</code>, <code>filter</code> and <code>withColumn</code>), and Module 3 Topic 1 (<code>col</code>, <code>lit</code>, and <code>when</code> — including the fact that a <code>when</code> without <code>otherwise</code> produces null when no condition matches). This topic stays with the DataFrame API on one table at a time. It does not teach grouping or aggregation (Topic 4 of this module), joins, window functions, Spark SQL or user-defined functions; where a count of nulls is needed, it uses <code>filter</code> followed by <code>count</code>, both of which you already know.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Think of a paper form. One box says "marks". A student who scored nothing has <strong>0</strong> written in the box: that is a real answer. A student who has not taken the test yet has the box left <strong>blank</strong>: that is not a score of zero, it is the absence of a score. Null is the blank box. It means "no value here" — unknown, missing, or not applicable — and Spark keeps it strictly separate from every real value, including <strong>0</strong>, the empty string <code>""</code>, and <code>false</code>.</p>
+<p>The analogy stops in one important place. A blank box on paper just sits there, but a null in Spark takes part in calculations according to formal rules. Ask "is the blank greater than 70?" and Spark does not guess yes or no; the answer is itself blank — null. That single rule, applied consistently, explains almost every surprising result in this topic, including rows that vanish from a filter and from the opposite filter too.</p>
+<p>Cleaning is then a matter of deciding, openly, what to do about the blanks: replace them with a value you can defend, remove the rows that have them, or fall back to another column that might have the value. Converting types is the companion skill: data often arrives as text (<code>"42"</code>, <code>"2026-01-15"</code>) and must become numbers and dates before it can be used, and you need to know what happens when the text cannot be converted.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Null</b><p><strong>Null</strong> is the marker for a missing or unknown value in a column. It is not a value of the column's type: null is not <strong>0</strong>, not the empty string <code>""</code>, and not <code>false</code>. A column may contain nulls only if its schema field is <strong>nullable</strong>; in a <code>StructField</code>, <code>nullable</code> defaults to true in Python <span class="src">[S14]</span>. Comparisons and arithmetic involving null produce null, not true or false, so null must be tested with <code>isNull()</code> or <code>isNotNull()</code> <span class="src">[S28],</span> never with <code>==</code>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Three-valued logic</b><p><strong>Three-valued logic</strong> is the rule set Spark uses for conditions that may involve null. A condition evaluates to one of three results — <strong>true</strong>, <strong>false</strong>, or <strong>null</strong> (unknown). <code>filter</code> keeps only the rows where the condition is true; rows where it is false <strong>or null</strong> are dropped. Negating an unknown gives an unknown: <code>NOT null</code> is null.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Cast</b><p>A <strong>cast</strong> converts a value from one data type to another, for example the string <code>"42"</code> to the integer <strong>42</strong>, written <code>col("qty_text").cast("int")</code> <span class="src">[S28]</span>. Casting null gives null. A cast that cannot be performed, such as <code>"abc"</code> to an integer, raises an error in ANSI mode; <code>try_cast</code> performs the same conversion but returns null instead of raising <span class="src">[S28] [S32]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>ANSI mode</b><p><strong>ANSI mode</strong> is Spark's strict behaviour for invalid operations, controlled by <code>spark.sql.ansi.enabled</code>, which is <strong>true by default</strong> <span class="src">[S32]</span>. With ANSI mode on, an invalid operation — casting an unparseable string, dividing by zero, overflowing a numeric type — throws a runtime exception instead of returning null or a wrapped-around value <span class="src">[S32]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below summarises the whole topic. Notice the path on the top row: a condition on a null value gives null, and <code>filter</code> keeps only true rows, so null-condition rows disappear unless you test for null directly.</p>
+<figure class="figure"><img src="/preview/spark/m3/null-cleaning-flow.svg" alt="Diagram showing that a comparison on a null value gives null rather than true or false, that filter keeps only true rows so false and null rows are dropped, that nulls are tested with isNull and isNotNull, that cleaning choices are fillna, dropna and coalesce, and that under ANSI mode a bad cast raises an error while try_cast returns null" loading="lazy"><figcaption>Caption: Notice that null flows through comparisons as "unknown", so the cleaning decision — fill, drop, or fall back — and the casting decision — strict <code>cast</code> or forgiving <code>try_cast</code> — are choices you make explicitly. Original diagram made for this course.</figcaption></figure>
+<p>The running example is a small class table of six students. Ayesha has <strong>82</strong> marks in Lahore; Bilal's marks are missing; Chen's city is missing; Dana has <strong>0</strong> marks and an empty-string city; Elias is missing both marks and city; Farah has <strong>77</strong> marks in Lahore. Dana's row is the one to watch: <strong>0</strong> and <code>""</code> are real values, present in the table, and they behave completely differently from Bilal's and Elias's nulls. Every result below can be checked against these six rows by hand, and the Code section sorts by <code>id</code> before showing rows so the output order is repeatable (<code>orderBy</code> is taught properly in Topic 4).</p></div><div class="page" hidden><h3>What null means and where nulls come from</h3>
+<p>Null means there is no value. It does not mean the value is zero, empty or false, and Spark never treats it as if it did:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Cell contains</th>
+<th>Meaning</th>
+<th>Is it null?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>0</code></td>
+<td>A measured amount of nothing, such as Dana's marks</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>""</code> (empty string)</td>
+<td>A text value of length zero, such as Dana's city</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>false</code></td>
+<td>A definite "no"</td>
+<td>No</td>
+</tr>
+<tr>
+<td>null</td>
+<td>No value recorded at all, such as Bilal's marks</td>
+<td>Yes</td>
+</tr>
+</tbody>
+</table></div>
+<p>Confusing the first row with the last is a data error, not a style choice. Averaging marks with Bilal counted as <strong>0</strong> punishes a student who may simply not have sat the test; the honest statement is that his marks are unknown.</p>
+<p>Where do nulls come from? The common sources at this stage of the course are:</p>
+<ul>
+<li><strong>The source data has gaps.</strong> A field was not supplied, not measured, or not applicable — a new customer with no previous order, a sensor that was offline. When Spark reads such data into a nullable column, the gap becomes null. Whether a column may hold nulls is part of its schema: a <code>StructField</code> carries a <code>nullable</code> flag, true by default in Python <span class="src">[S14]</span>.</li>
+<li><strong>An expression produces no value.</strong> In Topic 1, a <code>when</code> with no matching condition and no <code>otherwise</code> yields null. In this topic, <code>try_cast</code> yields null when a conversion fails <span class="src">[S28]</span>.</li>
+<li><strong>An operation touches an existing null.</strong> Arithmetic and comparison with null give null: null marks plus <strong>5</strong> is null, and "null marks greater than <strong>70</strong>" is null. Nulls propagate rather than quietly becoming zero.</li>
+</ul></div><div class="page" hidden><h3>Testing for null: isNull, isNotNull and three-valued logic</h3>
+<p>Because null is not a value, equality cannot find it. The expression <code>marks == null</code> is never true — not even for a row whose marks <strong>are</strong> null — because comparing anything with an unknown gives an unknown. The Code section runs this and shows a column of nulls. The correct tests are methods on the column <span class="src">[S28]</span>:</p>
+<ul>
+<li><code>df["marks"].isNull()</code> is true exactly where marks is null.</li>
+<li><code>df["marks"].isNotNull()</code> is true exactly where marks holds a real value, including <strong>0</strong>.</li>
+</ul>
+<p>There are also function spellings, <code>isnull</code> and <code>isnotnull</code>, in <code>pyspark.sql.functions</code> <span class="src">[S31]</span>; this course uses the method spellings. (For completeness, the Column API also offers <code>eqNullSafe</code>, a null-safe equality that treats two nulls as equal <span class="src">[S28]</span>; you do not need it in this topic.)</p>
+<p>Three-valued logic governs how conditions combine. Writing <strong>T</strong> for true, <strong>F</strong> for false and <strong>N</strong> for null (unknown), the rules are:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th><code>p</code></th>
+<th><code>q</code></th>
+<th><code>p AND q</code></th>
+<th><code>p OR q</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T</td>
+<td>T</td>
+<td>T</td>
+<td>T</td>
+</tr>
+<tr>
+<td>T</td>
+<td>F</td>
+<td>F</td>
+<td>T</td>
+</tr>
+<tr>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+</tr>
+<tr>
+<td>T</td>
+<td>N</td>
+<td>N</td>
+<td>T</td>
+</tr>
+<tr>
+<td>F</td>
+<td>N</td>
+<td>F</td>
+<td>N</td>
+</tr>
+<tr>
+<td>N</td>
+<td>N</td>
+<td>N</td>
+<td>N</td>
+</tr>
+</tbody>
+</table></div>
+<p>And for negation: <code>NOT T</code> is <strong>F</strong>, <code>NOT F</code> is <strong>T</strong>, and <code>NOT N</code> is <strong>N</strong>. Read the table with common sense: "true <strong>and</strong> unknown" is unknown, because the unknown might be false; "false <strong>and</strong> unknown" is safely false, because the result is false either way; "true <strong>or</strong> unknown" is safely true. In Spark code, <code>AND</code>, <code>OR</code> and <code>NOT</code> are written <code>&amp;</code>, <code>|</code> and <code>~</code>, as in Module 2 Topic 3.</p>
+<p>The practical consequence is the one beginners trip over. <code>df.filter(df["marks"] &gt; 70)</code> keeps Ayesha and Farah. Bilal and Elias are dropped not because their marks failed the test, but because the test itself returned null, and <code>filter</code> keeps only true. Worse, the opposite filter, <code>df.filter(~(df["marks"] &gt; 70))</code>, keeps Chen and Dana — and <strong>still</strong> drops Bilal and Elias, because <code>NOT null</code> is null. The two filters together do not cover the table. Whenever rows seem to vanish, check for nulls first: <code>df.filter(df["marks"].isNull()).count()</code> counts them with tools you already have.</p></div><div class="page" hidden><h3>Filling and dropping: fillna, dropna and coalesce</h3>
+<p>There are three standard responses to nulls, and choosing between them is a judgement about meaning, not a matter of which runs without error.</p>
+<p><strong>Fill</strong> with <code>fillna</code> replaces nulls with a value you supply <span class="src">[S27]</span>. <code>df.fillna(0, subset=["marks"])</code> fills only the <code>marks</code> column; <code>df.fillna({"marks": 0, "city": "Unknown"})</code> fills each named column with its own value. Without a subset, <code>df.fillna("Unknown")</code> fills nulls in string columns and leaves numeric nulls alone — the fill value's type decides which columns it can apply to, as the Code section shows. Filling is right when the replacement is genuinely true ("no discount recorded" really does mean a discount of <strong>0</strong>). It is wrong when it invents data: filling Bilal's marks with <strong>0</strong> asserts he scored nothing.</p>
+<p><strong>Drop</strong> with <code>dropna</code> removes rows containing nulls <span class="src">[S27]</span>. Its parameters decide how strict to be: <code>how="any"</code> (the default) drops a row if <strong>any</strong> considered column is null; <code>how="all"</code> drops a row only if <strong>all</strong> considered columns are null; <code>subset</code> restricts which columns are considered; and <code>thresh</code> keeps rows with at least that many non-null values. So <code>df.dropna()</code> keeps only Ayesha, Dana and Farah, while <code>df.dropna(how="all", subset=["marks", "city"])</code> drops only Elias, the one student missing both. Dropping is right when a row without the value is unusable; it is dangerous when the missing rows differ systematically from the kept ones, because the cleaned table then quietly misrepresents the whole. Note that <code>dropna</code> also omits rows containing NaN ("not a number", a special floating-point value distinct from null) <span class="src">[S27]</span>; NaN needs no further treatment in this topic.</p>
+<p><strong>Fall back</strong> with <code>coalesce</code>, which returns the first non-null value among its arguments <span class="src">[S31]</span>. <code>coalesce(df["marks"], lit(0))</code> gives the marks where present and <strong>0</strong> where null — like <code>fillna</code> for one column, but as an expression you can use inside <code>select</code> or <code>withColumn</code>, leaving the original column untouched. Its real strength is chaining columns: <code>coalesce(col("mobile"), col("backup"), lit("no phone"))</code> tries the mobile number, then a backup number, then a fixed message. <code>lit</code> from Topic 1 turns a plain Python value into a column expression so it can take part.</p>
+<p>A safe habit before any of the three: count the nulls per column with <code>filter(...isNull()).count()</code>, decide what they mean, apply one response, then count again to confirm the result is what you intended.</p></div><div class="page" hidden><h3>Casting between types with cast and try_cast</h3>
+<p>Data frequently arrives as text even when it represents numbers or dates: a CSV column read without a schema, a form field, a log line. A <strong>cast</strong> converts a column's values to another type <span class="src">[S28]</span>: <code>col("qty_text").cast("int")</code> turns <code>"42"</code> into the integer <strong>42</strong>, <code>cast("double")</code> turns <code>"3.5"</code> into a double-precision number, and <code>cast("date")</code> turns <code>"2026-01-15"</code> into a date value (year, month and day, with no time zone <span class="src">[S14]</span>). The argument is a type name as a string, such as <code>"int"</code>, <code>"double"</code>, <code>"string"</code> or <code>"date"</code>; the underlying Spark types — integer, long, double, string, boolean, date — were introduced in Module 2 Topic 2 <span class="src">[S14]</span>.</p>
+<p>Three cast behaviours must be known cold:</p>
+<ul>
+<li><strong>Null stays null.</strong> Casting a null gives null, whatever the target type. A missing quantity does not become <strong>0</strong> by being cast.</li>
+<li><strong>Narrowing a decimal truncates.</strong> Casting a double to an integer discards the fractional part, towards zero: <strong>82.9</strong> becomes <strong>82</strong> and <strong>-82.9</strong> becomes <strong>-82</strong>, verified by running it in the Code section. It does not round. If you want rounding, that is a different operation (Topic 1's <code>round</code>), applied before or instead of the cast.</li>
+<li><strong>Unconvertible text is an error, or a null, depending on the method.</strong> <code>cast</code> on <code>"abc"</code> to an integer raises an error under ANSI mode (next subtopic). <code>try_cast</code> performs the same conversion but returns null instead of raising <span class="src">[S28] [S32]</span>. That makes <code>try_cast</code> the tool for dirty input — provided you then count and inspect the nulls it produced, rather than letting failed conversions blend in with genuinely missing values.</li>
+</ul>
+<p>Choose deliberately: <code>cast</code> when bad input should stop the job loudly because it signals a broken upstream system; <code>try_cast</code> when some bad input is expected, you have a plan for the resulting nulls, and you will measure how many there are.</p></div><div class="page" hidden><h3>ANSI mode: when bad casts raise errors</h3>
+<p>ANSI mode, controlled by <code>spark.sql.ansi.enabled</code>, is <strong>true by default</strong> in Spark 4.3.0 <span class="src">[S32]</span>. With it on, invalid operations throw runtime exceptions instead of returning null <span class="src">[S32]</span>. For this topic the cases that matter are:</p>
+<ul>
+<li>Casting an unparseable string, such as <code>"abc"</code> or <code>"12x"</code>, to a number raises a <code>CAST_INVALID_INPUT</code> error <span class="src">[S32]</span>. The Code section runs this and shows the real error, trimmed and labelled.</li>
+<li>Dividing by zero raises an error rather than producing null or infinity; this too is run in the Code section.</li>
+<li>Numeric overflow — a value too large for its target type — raises an error (<code>CAST_OVERFLOW</code> for casts, <code>ARITHMETIC_OVERFLOW</code> for arithmetic) instead of wrapping around to a wrong value <span class="src">[S32]</span>.</li>
+</ul>
+<p><code>try_cast</code> is the sanctioned escape hatch for the first case: it tolerates the bad input and returns null <span class="src">[S32],</span> at the exact place you choose, leaving ANSI protection in force everywhere else.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>A setting exists to turn ANSI mode off, and with it off a bad cast returns null and overflow wraps around — the older, pre-ANSI behaviour <span class="src">[S32]</span>. Do <strong>not</strong> turn ANSI mode off to make an error go away. That does not fix the data; it converts a loud, findable failure into silent nulls and wrong numbers spread through every later result. Fix the input, or use <code>try_cast</code> at the one place where failure is expected and then inspect the nulls it creates.</p></div>
+<p>Note the timing, connecting back to Module 2: the cast is a transformation, so the error appears when an action such as <code>show</code> or <code>count</code> runs the plan, not when the <code>cast</code> expression is written. The failing line in a traceback may therefore be the action, while the cause is the cast expression built earlier.</p></div><div class="page" hidden><h3>Cleaning duplicates: distinct and dropDuplicates</h3>
+<p>Duplicate rows come in two kinds, and Spark has a tool for each <span class="src">[S27]</span>:</p>
+<ul>
+<li><strong>Exact duplicates</strong>: every column value identical. <code>distinct()</code> returns the DataFrame with duplicate rows removed, and <code>dropDuplicates()</code> with no arguments does the same.</li>
+<li><strong>Key duplicates</strong>: rows that agree on some columns but differ on others — the same order <code>id</code> appearing twice with different quantities. <code>dropDuplicates(["id"])</code> keeps one row per <code>id</code>.</li>
+</ul>
+<p>The second kind carries a trap. When rows share the subset values but differ elsewhere, <strong>which row survives is arbitrary</strong> — Spark does not promise the first, the last, the largest or any other particular survivor, and the survivor can change between runs or cluster sizes. The Code section shows one run's survivor and labels it as not guaranteed. If the surviving row matters — and with differing quantities it usually does — <code>dropDuplicates(subset)</code> alone is not a cleaning rule; you must first decide, from the meaning of the data, which row should win, and only then remove the rest. Deciding that with ordering tools comes later in the course; recognising the danger belongs here.</p>
+<p>Counting before and after keeps duplicate removal honest: compare <code>df.count()</code>, <code>df.distinct().count()</code> and <code>df.dropDuplicates(["id"]).count()</code> so you know how many exact duplicates and how many key duplicates were present, rather than silently shrinking the table by an unknown amount.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Hospital laboratory results (imagined)</b><p>Imagine a hospital table of blood-test results with columns for patient, test and result value. A result of <strong>0</strong> can be a genuine measurement; a null result means the sample was not analysed or the result has not arrived. A filter for results above a danger threshold drops the null rows without comment, and the opposite filter drops them too — so a safety report built from those two filters alone would never mention the patients still waiting. The correct first step is <code>filter(col("result").isNull()).count()</code> to count pending results explicitly, and only then to report high, low and pending as three separate groups. Filling the nulls with <strong>0</strong> would be clinically wrong: it would record untested patients as measured.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Bank customer contact details (imagined)</b><p>Imagine a bank's customer table with <code>mobile</code>, <code>landline</code> and <code>email</code> columns, each sometimes null. A reminder campaign needs one contact route per customer, in that order of preference: <code>coalesce(col("mobile"), col("landline"), col("email"), lit("no contact route"))</code>. Customers with no route at all get the explicit message rather than a null, so they can be counted and handled by letter instead. Dropping every row with any null contact column would discard most of the customer base; filling with a fake number would be worse. The fallback chain matches the business rule exactly.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A retail product feed (imagined)</b><p>Imagine a shop receiving a daily product feed where prices arrive as text: <code>"250"</code>, <code>"199.50"</code>, occasionally <code>"free"</code>, and sometimes blank. Casting the column straight to double with <code>cast</code> stops the whole load on the first <code>"free"</code> under ANSI mode — loud, but perhaps too loud if one bad row should not block ten thousand good ones. Using <code>try_cast</code> converts the good prices, turns <code>"free"</code> and blanks into null, and then a <code>filter(...isNull()).count()</code> measures exactly how many prices failed, so the shop can report the feed's quality instead of guessing. The same feed may list one product code twice with different prices; <code>dropDuplicates(["product_code"])</code> would keep an arbitrary one of the two prices, so the duplicates must be investigated, not silently collapsed.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Class marks, fill or drop? (imagined)</b><p>Imagine the six-student table from this topic used to report how the class is doing. Dropping rows with null marks (<code>dropna(how="any", subset=["marks"])</code>) reports on the four students who sat the test — honest, but it hides that <strong>2</strong> of <strong>6</strong> students have no marks yet. Filling null marks with <strong>0</strong> reports on all six but asserts two failures that never happened. Neither is "the clean data"; each answers a different question. The defensible report states both numbers: marks present for <strong>4</strong> students, missing for <strong>2</strong>, with the missing counted by <code>filter(col("marks").isNull()).count()</code> before any filling or dropping is chosen.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Medical: a hospital team counts null laboratory results separately from zero results, so pending tests are never reported as measured values. Finance: a bank builds one contact route per customer with a <code>coalesce</code> fallback chain and counts customers with no route, instead of dropping them. Business and marketing: a retailer loads a product feed with <code>try_cast</code> for prices, measures the failed conversions as nulls, and investigates duplicate product codes before removing any. Tech industry: an engineer keeps ANSI mode on so a broken upstream feed fails loudly at the cast, rather than spreading silent nulls through downstream reports <span class="src">[S32]</span>. Research and education: a university group reports how many survey answers are missing before deciding whether to fill, drop, or analyse around them. Illustrative uses, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks below are in program order, but they are <strong>not</strong> one file you can run top to bottom unchanged: several blocks deliberately raise errors (the ANSI cast and division errors, and the common-errors blocks) so you can see the real error text, and a script stops at the first unhandled error. Run the blocks in order as separate notebook cells, or run the non-error blocks as one file and the error blocks separately, expecting each error block to fail with the output shown and then continuing with the next block in the same session. Rows are sorted with <code>orderBy</code> before <code>show</code> so that the printed order is repeatable.</p></div><div class="page" hidden><h3>Setting up the example table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql.functions import col, coalesce, lit
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;nulls-casts-cleaning&quot;)
+         .getOrCreate())
+
+df = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;, 82, &quot;Lahore&quot;),
+     (2, &quot;Bilal&quot;, None, &quot;Karachi&quot;),
+     (3, &quot;Chen&quot;, 64, None),
+     (4, &quot;Dana&quot;, 0, &quot;&quot;),
+     (5, &quot;Elias&quot;, None, None),
+     (6, &quot;Farah&quot;, 77, &quot;Lahore&quot;)],
+    [&quot;id&quot;, &quot;name&quot;, &quot;marks&quot;, &quot;city&quot;])
+df.orderBy(&quot;id&quot;).show()
+df.printSchema()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+-------+
+| id|  name|marks|   city|
++---+------+-----+-------+
+|  1|Ayesha|   82| Lahore|
+|  2| Bilal| NULL|Karachi|
+|  3|  Chen|   64|   NULL|
+|  4|  Dana|    0|       |
+|  5| Elias| NULL|   NULL|
+|  6| Farah|   77| Lahore|
++---+------+-----+-------+
+
+root
+ |-- id: long (nullable = true)
+ |-- name: string (nullable = true)
+ |-- marks: long (nullable = true)
+ |-- city: string (nullable = true)</pre>
+<p>Line by line: the imports bring in <code>SparkSession</code> (Module 2 Topic 1) and three functions from <code>pyspark.sql.functions</code> <span class="src">[S31]</span>: <code>col</code> and <code>lit</code> from Topic 1, and <code>coalesce</code>, new in this topic. In the Python data, <code>None</code> is how you write a null when creating a DataFrame. Note Dana's row: <code>0</code> marks and <code>""</code> city are present values. In the printed table, nulls appear as the word <code>NULL</code>, while Dana's empty string appears as a blank cell — look closely, because on screen they are easy to confuse, and in the data they are entirely different. The schema shows every column as <code>nullable = true</code>, so nulls are permitted in all of them <span class="src">[S14]</span>.</p></div><div class="page" hidden><h3>Null is not zero, and not empty</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.filter(df[&quot;marks&quot;] == 0).orderBy(&quot;id&quot;).show()
+df.filter(df[&quot;city&quot;] == &quot;&quot;).orderBy(&quot;id&quot;).show()
+print(df.filter(df[&quot;marks&quot;].isNull()).count())
+df.filter(df[&quot;marks&quot;].isNull()).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----+-----+----+
+| id|name|marks|city|
++---+----+-----+----+
+|  4|Dana|    0|    |
++---+----+-----+----+
+
++---+----+-----+----+
+| id|name|marks|city|
++---+----+-----+----+
+|  4|Dana|    0|    |
++---+----+-----+----+
+
+2
++---+-----+-----+-------+
+| id| name|marks|   city|
++---+-----+-----+-------+
+|  2|Bilal| NULL|Karachi|
+|  5|Elias| NULL|   NULL|
++---+-----+-----+-------+</pre>
+<p>The filter for marks equal to <strong>0</strong> finds Dana alone — Bilal and Elias, whose marks are null, are not counted as zero. The filter for an empty-string city also finds Dana alone; Chen and Elias, whose city is null, are not counted as empty. Only <code>isNull()</code> finds the truly missing marks: <strong>2</strong> rows, Bilal and Elias. Three different questions, three different answers, on the same six rows.</p></div><div class="page" hidden><h3>Testing for null, and the <code>== null</code> trap</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(df.filter(df[&quot;marks&quot;] == None).count())
+df.select(&quot;name&quot;, (df[&quot;marks&quot;] == lit(None)).alias(&quot;marks_eq_null&quot;),
+          df[&quot;marks&quot;].isNull().alias(&quot;marks_is_null&quot;),
+          df[&quot;marks&quot;].isNotNull().alias(&quot;marks_is_not_null&quot;)).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0
++------+-------------+-------------+-----------------+
+|  name|marks_eq_null|marks_is_null|marks_is_not_null|
++------+-------------+-------------+-----------------+
+|Ayesha|         NULL|        false|             true|
+| Bilal|         NULL|         true|            false|
+|  Chen|         NULL|        false|             true|
+|  Dana|         NULL|        false|             true|
+| Elias|         NULL|         true|            false|
+| Farah|         NULL|        false|             true|
++------+-------------+-------------+-----------------+</pre>
+<p>Filtering with <code>== None</code> keeps <strong>0</strong> rows — not even Bilal and Elias. The <code>marks_eq_null</code> column is null for <strong>every</strong> row, including Bilal and Elias whose marks are null. Equality with null never gives true; it gives unknown. The two real tests behave as expected: <code>isNull()</code> is true exactly for Bilal and Elias, <code>isNotNull()</code> is true for the other four — including Dana, whose <strong>0</strong> marks are a real value. (<code>lit(None)</code> is how a null literal is written as a column expression; you write it here only to prove it does not work as a test.)</p></div><div class="page" hidden><h3>Three-valued logic in a filter</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.filter(df[&quot;marks&quot;] &gt; 70).orderBy(&quot;id&quot;).show()
+df.filter(~(df[&quot;marks&quot;] &gt; 70)).orderBy(&quot;id&quot;).show()
+df.select(&quot;name&quot;, &quot;marks&quot;, (df[&quot;marks&quot;] &gt; 70).alias(&quot;over_70&quot;)).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+------+
+| id|  name|marks|  city|
++---+------+-----+------+
+|  1|Ayesha|   82|Lahore|
+|  6| Farah|   77|Lahore|
++---+------+-----+------+
+
++---+----+-----+----+
+| id|name|marks|city|
++---+----+-----+----+
+|  3|Chen|   64|NULL|
+|  4|Dana|    0|    |
++---+----+-----+----+
+
++------+-----+-------+
+|  name|marks|over_70|
++------+-----+-------+
+|Ayesha|   82|   true|
+| Bilal| NULL|   NULL|
+|  Chen|   64|  false|
+|  Dana|    0|  false|
+| Elias| NULL|   NULL|
+| Farah|   77|   true|
++------+-----+-------+</pre>
+<p>The first filter keeps Ayesha (<strong>82</strong>) and Farah (<strong>77</strong>). The negated filter keeps Chen (<strong>64</strong>) and Dana (<strong>0</strong>) — but Bilal and Elias appear in <strong>neither</strong>, because <code>marks &gt; 70</code> is null for them and <code>NOT null</code> is still null. The third block shows the condition itself as a column: true, false, or null, row by row. Whenever two opposite filters fail to cover a table, nulls in the condition are the reason.</p>
+<p>The combination rules from the table in "How it works" can be run directly, with a tiny table of true, false and null values:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>logic = spark.createDataFrame(
+    [(1, True, True), (2, True, False), (3, True, None),
+     (4, False, None), (5, None, None)],
+    [&quot;id&quot;, &quot;p&quot;, &quot;q&quot;])
+logic.select(&quot;id&quot;, &quot;p&quot;, &quot;q&quot;,
+             (col(&quot;p&quot;) &amp; col(&quot;q&quot;)).alias(&quot;p_and_q&quot;),
+             (col(&quot;p&quot;) | col(&quot;q&quot;)).alias(&quot;p_or_q&quot;),
+             (~col(&quot;p&quot;)).alias(&quot;not_p&quot;)).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+-----+-----+-------+------+-----+
+| id|    p|    q|p_and_q|p_or_q|not_p|
++---+-----+-----+-------+------+-----+
+|  1| true| true|   true|  true|false|
+|  2| true|false|  false|  true|false|
+|  3| true| NULL|   NULL|  true|false|
+|  4|false| NULL|  false|  NULL| true|
+|  5| NULL| NULL|   NULL|  NULL| NULL|
++---+-----+-----+-------+------+-----+</pre>
+<p>Check the interesting rows against the table: true <code>&amp;</code> null is null (row 3), false <code>&amp;</code> null is false (row 4), true <code>|</code> null is true (row 3), and <code>~null</code> is null (row 5). Spark's <code>&amp;</code>, <code>|</code> and <code>~</code> follow three-valued logic exactly.</p></div><div class="page" hidden><h3>Counting nulls with filter and count</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;null marks:&quot;, df.filter(df[&quot;marks&quot;].isNull()).count())
+print(&quot;null city:&quot;, df.filter(df[&quot;city&quot;].isNull()).count())
+print(&quot;non-null marks:&quot;, df.filter(df[&quot;marks&quot;].isNotNull()).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>null marks: 2
+null city: 2
+non-null marks: 4</pre>
+<p>This is the counting method for this topic: filter to the rows you mean, then <code>count</code>. (Grouping and aggregation in Topic 4 will count nulls for many columns at once; the meaning will be the same.) Count before you clean, so you know the size of the problem you are about to solve.</p></div><div class="page" hidden><h3>Filling nulls with fillna</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.fillna(0, subset=[&quot;marks&quot;]).orderBy(&quot;id&quot;).show()
+df.fillna({&quot;marks&quot;: 0, &quot;city&quot;: &quot;Unknown&quot;}).orderBy(&quot;id&quot;).show()
+df.fillna(&quot;Unknown&quot;).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+-------+
+| id|  name|marks|   city|
++---+------+-----+-------+
+|  1|Ayesha|   82| Lahore|
+|  2| Bilal|    0|Karachi|
+|  3|  Chen|   64|   NULL|
+|  4|  Dana|    0|       |
+|  5| Elias|    0|   NULL|
+|  6| Farah|   77| Lahore|
++---+------+-----+-------+
+
++---+------+-----+-------+
+| id|  name|marks|   city|
++---+------+-----+-------+
+|  1|Ayesha|   82| Lahore|
+|  2| Bilal|    0|Karachi|
+|  3|  Chen|   64|Unknown|
+|  4|  Dana|    0|       |
+|  5| Elias|    0|Unknown|
+|  6| Farah|   77| Lahore|
++---+------+-----+-------+
+
++---+------+-----+-------+
+| id|  name|marks|   city|
++---+------+-----+-------+
+|  1|Ayesha|   82| Lahore|
+|  2| Bilal| NULL|Karachi|
+|  3|  Chen|   64|Unknown|
+|  4|  Dana|    0|       |
+|  5| Elias| NULL|Unknown|
+|  6| Farah|   77| Lahore|
++---+------+-----+-------+</pre>
+<p>The first call fills null marks with <strong>0</strong> and leaves null cities untouched, because <code>subset</code> names only <code>marks</code>. The second call uses a dictionary to fill each column with its own value. The third call has no subset: the string <code>"Unknown"</code> fills the string column <code>city</code>, and the numeric <code>marks</code> nulls remain null, because a string fill value does not apply to a numeric column. In all three cases <code>df</code> itself is unchanged — <code>fillna</code> is a transformation returning a new DataFrame <span class="src">[S27]</span> — so assign the result if you want to keep it. And remember Example 4: filling Bilal's marks with <strong>0</strong> is a claim about Bilal, not a neutral repair.</p></div><div class="page" hidden><h3>Dropping rows with dropna</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;dropna():&quot;, df.dropna().count())
+df.dropna().orderBy(&quot;id&quot;).show()
+df.dropna(how=&quot;any&quot;, subset=[&quot;marks&quot;]).orderBy(&quot;id&quot;).show()
+df.dropna(how=&quot;all&quot;, subset=[&quot;marks&quot;, &quot;city&quot;]).orderBy(&quot;id&quot;).show()
+df.dropna(thresh=3).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>dropna(): 3
++---+------+-----+------+
+| id|  name|marks|  city|
++---+------+-----+------+
+|  1|Ayesha|   82|Lahore|
+|  4|  Dana|    0|      |
+|  6| Farah|   77|Lahore|
++---+------+-----+------+
+
++---+------+-----+------+
+| id|  name|marks|  city|
++---+------+-----+------+
+|  1|Ayesha|   82|Lahore|
+|  3|  Chen|   64|  NULL|
+|  4|  Dana|    0|      |
+|  6| Farah|   77|Lahore|
++---+------+-----+------+
+
++---+------+-----+-------+
+| id|  name|marks|   city|
++---+------+-----+-------+
+|  1|Ayesha|   82| Lahore|
+|  2| Bilal| NULL|Karachi|
+|  3|  Chen|   64|   NULL|
+|  4|  Dana|    0|       |
+|  6| Farah|   77| Lahore|
++---+------+-----+-------+
+
++---+------+-----+-------+
+| id|  name|marks|   city|
++---+------+-----+-------+
+|  1|Ayesha|   82| Lahore|
+|  2| Bilal| NULL|Karachi|
+|  3|  Chen|   64|   NULL|
+|  4|  Dana|    0|       |
+|  6| Farah|   77| Lahore|
++---+------+-----+-------+</pre>
+<p>Plain <code>dropna()</code> uses <code>how="any"</code> over all columns, so any row with a null anywhere is dropped: only Ayesha, Dana and Farah remain — Dana survives because <strong>0</strong> and <code>""</code> are not null. Restricting to <code>subset=["marks"]</code> keeps Chen, whose city is null but whose marks are present. <code>how="all"</code> over marks and city drops only Elias, missing both. <code>thresh=3</code> keeps rows with at least <strong>3</strong> non-null values among the four columns, which drops only Elias, who has just <strong>2</strong>. Four parameter choices, four different tables: the parameters are the cleaning rule, so choose them from the meaning of the data <span class="src">[S27]</span>.</p></div><div class="page" hidden><h3>Falling back with coalesce</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;name&quot;,
+          coalesce(df[&quot;marks&quot;], lit(0)).alias(&quot;marks_or_zero&quot;),
+          coalesce(df[&quot;city&quot;], lit(&quot;Unknown&quot;)).alias(&quot;city_or_unknown&quot;)).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+------+-------------+---------------+
+|  name|marks_or_zero|city_or_unknown|
++------+-------------+---------------+
+|Ayesha|           82|         Lahore|
+| Bilal|            0|        Karachi|
+|  Chen|           64|        Unknown|
+|  Dana|            0|               |
+| Elias|            0|        Unknown|
+| Farah|           77|         Lahore|
++------+-------------+---------------+</pre>
+<p><code>coalesce</code> returns its first non-null argument <span class="src">[S31],</span> so each student shows their real marks or city where present, and the fallback where null. Unlike <code>fillna</code>, this is an expression: it builds new columns in a <code>select</code> (or <code>withColumn</code>) and leaves the original <code>marks</code> and <code>city</code> columns available alongside, which is useful when you want both the cleaned value and the evidence of what was missing. Note Dana's city: her empty string is a real value, not null, so <code>coalesce</code> leaves it empty rather than substituting <code>"Unknown"</code> — the same distinction as in the <code>fillna</code> output above.</p></div><div class="page" hidden><h3>Casting text to numbers and dates</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>raw = spark.createDataFrame(
+    [(1, &quot;42&quot;, &quot;3.5&quot;, &quot;2026-01-15&quot;),
+     (2, &quot;7&quot;, &quot;2.0&quot;, &quot;2026-02-01&quot;),
+     (3, None, None, None)],
+    [&quot;id&quot;, &quot;qty_text&quot;, &quot;price_text&quot;, &quot;day_text&quot;])
+typed = raw.select(
+    &quot;id&quot;,
+    col(&quot;qty_text&quot;).cast(&quot;int&quot;).alias(&quot;qty&quot;),
+    col(&quot;price_text&quot;).cast(&quot;double&quot;).alias(&quot;price&quot;),
+    col(&quot;day_text&quot;).cast(&quot;date&quot;).alias(&quot;day&quot;))
+typed.orderBy(&quot;id&quot;).show()
+typed.printSchema()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----+-----+----------+
+| id| qty|price|       day|
++---+----+-----+----------+
+|  1|  42|  3.5|2026-01-15|
+|  2|   7|  2.0|2026-02-01|
+|  3|NULL| NULL|      NULL|
++---+----+-----+----------+
+
+root
+ |-- id: long (nullable = true)
+ |-- qty: integer (nullable = true)
+ |-- price: double (nullable = true)
+ |-- day: date (nullable = true)</pre>
+<p>The text <code>"42"</code> became the integer <strong>42</strong>, <code>"3.5"</code> became the double <strong>3.5</strong>, and <code>"2026-01-15"</code> became a date. The schema confirms the new types: <code>qty</code> is an integer, <code>price</code> a double, <code>day</code> a date <span class="src">[S14]</span>. Row 3 shows that casting null gives null in every target type. Dates are treated properly in Topic 3; here the point is only that the conversion exists and is typed.</p>
+<p>Casting in the other direction, and narrowing a decimal:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>scores = spark.createDataFrame([(82.9,), (-82.9,), (64.1,)], [&quot;score&quot;])
+scores.select(&quot;score&quot;, col(&quot;score&quot;).cast(&quot;int&quot;).alias(&quot;score_int&quot;),
+              col(&quot;score&quot;).cast(&quot;string&quot;).alias(&quot;score_text&quot;)).orderBy(&quot;score&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----+---------+----------+
+|score|score_int|score_text|
++-----+---------+----------+
+|-82.9|      -82|     -82.9|
+| 64.1|       64|      64.1|
+| 82.9|       82|      82.9|
++-----+---------+----------+</pre>
+<p><strong>82.9</strong> cast to int is <strong>82</strong>, and <strong>-82.9</strong> cast to int is <strong>-82</strong>: the fractional part is discarded, truncating towards zero. It is not rounding — <strong>82.9</strong> does not become <strong>83</strong>. Casting to string gives the text form of the number, ready for combining with other text (Topic 3) but no longer usable in arithmetic until cast back.</p></div><div class="page" hidden><h3>ANSI mode: a bad cast raises, try_cast returns null</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(spark.conf.get(&quot;spark.sql.ansi.enabled&quot;))
+bad = spark.createDataFrame([(1, &quot;42&quot;), (2, &quot;abc&quot;), (3, &quot;12x&quot;)], [&quot;id&quot;, &quot;qty_text&quot;])
+bad.select(&quot;id&quot;, col(&quot;qty_text&quot;).cast(&quot;int&quot;).alias(&quot;qty&quot;)).orderBy(&quot;id&quot;).show()</pre></div>
+<p>Output (the printed setting, then an error, trimmed to its first line):</p>
+<pre>true
+NumberFormatException: [CAST_INVALID_INPUT] The value &#x27;abc&#x27; of the type &quot;STRING&quot; cannot be cast to &quot;INT&quot; because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018</pre>
+<p>ANSI mode is on by default <span class="src">[S32],</span> so casting <code>"abc"</code> to an integer raises <code>CAST_INVALID_INPUT</code> when the <code>show</code> action runs the plan. One bad row fails the whole action; no partial table is printed. That loudness is the point: a broken feed cannot slip through as quietly wrong numbers.</p>
+<p>The same data with <code>try_cast</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>bad.select(&quot;id&quot;, &quot;qty_text&quot;,
+           col(&quot;qty_text&quot;).try_cast(&quot;int&quot;).alias(&quot;qty&quot;)).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+--------+----+
+| id|qty_text| qty|
++---+--------+----+
+|  1|      42|  42|
+|  2|     abc|NULL|
+|  3|     12x|NULL|
++---+--------+----+</pre>
+<p><code>"42"</code> converts to <strong>42</strong>; <code>"abc"</code> and <code>"12x"</code> become null instead of raising <span class="src">[S28] [S32]</span>. Now the responsibility is yours: those nulls look exactly like genuinely missing quantities, so count them — for example with <code>filter(col("qty").isNull()).count()</code> on the result — and report or investigate them. <code>try_cast</code> without that follow-up is just a quieter way to lose data.</p>
+<p>Division by zero is protected the same way:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.createDataFrame([(10, 0), (10, 2)], [&quot;a&quot;, &quot;b&quot;]).select(
+    &quot;a&quot;, &quot;b&quot;, (col(&quot;a&quot;) / col(&quot;b&quot;)).alias(&quot;a_div_b&quot;)).orderBy(&quot;b&quot;).show()</pre></div>
+<p>Output (error, trimmed to its first line):</p>
+<pre>ArithmeticException: [DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set &quot;spark.sql.ansi.enabled&quot; to &quot;false&quot; to bypass this error. SQLSTATE: 22012</pre>
+<p>With ANSI mode on, dividing by zero raises an error instead of returning null <span class="src">[S32]</span>. If zero denominators are possible in your data, handle them explicitly — for example with <code>when</code> from Topic 1 to produce a chosen value or null for those rows — rather than weakening the protection for the whole session. Note that Spark's own error message mentions bypassing the error by turning ANSI mode off; that is exactly the shortcut the warning above tells you not to take — the message describes what the setting does, not what you should do.</p></div><div class="page" hidden><h3>Removing duplicates</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>dup = spark.createDataFrame(
+    [(1, &quot;pen&quot;, 3), (2, &quot;book&quot;, 2), (1, &quot;pen&quot;, 3),
+     (3, &quot;pen&quot;, 5), (2, &quot;book&quot;, 9)],
+    [&quot;id&quot;, &quot;item&quot;, &quot;qty&quot;])
+dup.orderBy(&quot;id&quot;, &quot;qty&quot;).show()
+print(&quot;distinct:&quot;, dup.distinct().count())
+dup.distinct().orderBy(&quot;id&quot;, &quot;qty&quot;).show()
+print(&quot;dropDuplicates():&quot;, dup.dropDuplicates().count())
+print(&quot;dropDuplicates id:&quot;, dup.dropDuplicates([&quot;id&quot;]).count())
+dup.dropDuplicates([&quot;id&quot;]).orderBy(&quot;id&quot;).show()
+dup.dropDuplicates([&quot;item&quot;]).orderBy(&quot;item&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----+---+
+| id|item|qty|
++---+----+---+
+|  1| pen|  3|
+|  1| pen|  3|
+|  2|book|  2|
+|  2|book|  9|
+|  3| pen|  5|
++---+----+---+
+
+distinct: 4
++---+----+---+
+| id|item|qty|
++---+----+---+
+|  1| pen|  3|
+|  2|book|  2|
+|  2|book|  9|
+|  3| pen|  5|
++---+----+---+
+
+dropDuplicates(): 4
+dropDuplicates id: 3
++---+----+---+
+| id|item|qty|
++---+----+---+
+|  1| pen|  3|
+|  2|book|  2|
+|  3| pen|  5|
++---+----+---+
+
++---+----+---+
+| id|item|qty|
++---+----+---+
+|  2|book|  2|
+|  1| pen|  3|
++---+----+---+</pre>
+<p>The table has <strong>5</strong> rows. <code>distinct()</code> removes the exact duplicate <code>(1, "pen", 3)</code>, leaving <strong>4</strong> rows, and <code>dropDuplicates()</code> with no arguments does the same <span class="src">[S27]</span>. <code>dropDuplicates(["id"])</code> leaves <strong>3</strong> rows, one per id — but look at id <strong>2</strong>: the two candidate rows had quantities <strong>2</strong> and <strong>9</strong>, and the survivor shown here is simply the one this run happened to keep. Spark does not guarantee that choice; another run or a larger cluster may keep the other row. <code>dropDuplicates(["item"])</code> likewise keeps one arbitrary row per item. Use the subset form only when any survivor is genuinely acceptable, or after you have made the rows agree on the columns that matter.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<p>These signatures were verified against the installed Spark 4.3.0 API. "No default" means you must supply the argument.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Default</th>
+<th>What changing it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>col.isNull()</code> / <code>col.isNotNull()</code></td>
+<td>None</td>
+<td>—</td>
+<td>True exactly where the value is null / is a real value (including <strong>0</strong> and <code>""</code>) <span class="src">[S28]</span></td>
+</tr>
+<tr>
+<td><code>fillna(value, subset=None)</code></td>
+<td>The fill value (or a dictionary of column to value), and optionally the columns to fill</td>
+<td><code>subset</code> is <code>None</code>: all columns the value's type applies to</td>
+<td>A subset restricts filling to named columns; a dictionary gives each column its own fill value <span class="src">[S27]</span></td>
+</tr>
+<tr>
+<td><code>dropna(how="any", thresh=None, subset=None)</code></td>
+<td><code>how</code> is <code>"any"</code> or <code>"all"</code>; <code>thresh</code> is a minimum count of non-null values; <code>subset</code> names the columns considered</td>
+<td><code>how="any"</code>, no threshold, all columns</td>
+<td><code>"all"</code> drops only rows null in every considered column; <code>thresh=3</code> keeps rows with at least <strong>3</strong> non-null values <span class="src">[S27]</span></td>
+</tr>
+<tr>
+<td><code>coalesce(*cols)</code></td>
+<td>Two or more column expressions, in order of preference</td>
+<td>No default</td>
+<td>Returns the first non-null value; more arguments mean more fallbacks before the final <code>lit(...)</code> <span class="src">[S31]</span></td>
+</tr>
+<tr>
+<td><code>col.cast(dataType)</code></td>
+<td>Target type, as a name such as <code>"int"</code>, <code>"double"</code>, <code>"string"</code>, <code>"date"</code> (a Spark type object is also accepted)</td>
+<td>No default</td>
+<td>Converts values to that type; null stays null; unconvertible input raises under ANSI mode <span class="src">[S28] [S32]</span></td>
+</tr>
+<tr>
+<td><code>col.try_cast(dataType)</code></td>
+<td>Target type, as for <code>cast</code></td>
+<td>No default</td>
+<td>Same conversion, but unconvertible input becomes null instead of raising <span class="src">[S28]</span></td>
+</tr>
+<tr>
+<td><code>distinct()</code></td>
+<td>None</td>
+<td>—</td>
+<td>Removes rows that are exact duplicates across all columns <span class="src">[S27]</span></td>
+</tr>
+<tr>
+<td><code>dropDuplicates(subset=None)</code></td>
+<td>Optionally, the columns that define a duplicate</td>
+<td><code>None</code>: all columns, like <code>distinct()</code></td>
+<td>With a subset, keeps one row per combination of subset values — an arbitrary survivor when other columns differ <span class="src">[S27]</span></td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors, from real runs</h3>
+<p>The ANSI errors above — <code>CAST_INVALID_INPUT</code> from a bad cast and the division-by-zero error — are the two errors this topic is built around; both were produced by running the code shown, trimmed to the first line and labelled. Two more, also from real runs:</p>
+<p>An invalid <code>how</code> value for <code>dropna</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.dropna(how=&quot;sometimes&quot;).count()</pre></div>
+<p>Output (error, trimmed to its first line):</p>
+<pre>PySparkValueError: [VALUE_NOT_ALLOWED] Value for `how` has to be amongst the following values: [&#x27;any&#x27;, &#x27;all&#x27;].</pre>
+<p><code>how</code> accepts only <code>"any"</code> or <code>"all"</code>. The fix is to decide which rule you mean — drop a row with any null among the considered columns, or only a row null in all of them — and write that word.</p>
+<p>Filling a numeric column with a string value:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.fillna(&quot;Unknown&quot;, subset=[&quot;marks&quot;]).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+-------+
+| id|  name|marks|   city|
++---+------+-----+-------+
+|  1|Ayesha|   82| Lahore|
+|  2| Bilal| NULL|Karachi|
+|  3|  Chen|   64|   NULL|
+|  4|  Dana|    0|       |
+|  5| Elias| NULL|   NULL|
+|  6| Farah|   77| Lahore|
++---+------+-----+-------+</pre>
+<p>No error is raised — and nothing is filled. A string fill value simply does not apply to the numeric <code>marks</code> column, so Bilal's and Elias's marks stay null and the program carries on as if the cleaning had happened. This silent no-op is why the count-after-cleaning habit matters: recount the nulls, and a fill that did nothing is caught immediately. The fix is a fill value of the column's type, <code>fillna(0, subset=["marks"])</code>, or a dictionary giving each column a value of its own type.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: count the students whose city is missing.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(df.filter(df[&quot;city&quot;].isNull()).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>2</pre>
+<p>Chen and Elias: <strong>2</strong> students. The same pattern counts nulls in any column.</p>
+<p>Practice 2: fill first, then filter — and notice what the fill decided.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>clean = df.fillna({&quot;marks&quot;: 0, &quot;city&quot;: &quot;Unknown&quot;})
+clean.filter(clean[&quot;marks&quot;] &gt;= 70).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+------+
+| id|  name|marks|  city|
++---+------+-----+------+
+|  1|Ayesha|   82|Lahore|
+|  6| Farah|   77|Lahore|
++---+------+-----+------+</pre>
+<p>Ayesha and Farah pass the filter, as before. The fill changed nothing for this question, because <strong>0</strong> is below <strong>70</strong> just as null was excluded — but it would change a count of students with marks recorded, or any average computed later. A fill that is harmless for one question can be wrong for the next; that is why the decision belongs in the open.</p>
+<p>Practice 3: a fallback chain over two columns, from Example 2's pattern.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>contacts = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;, &quot;0300-111&quot;, None),
+     (2, &quot;Bilal&quot;, None, &quot;0321-222&quot;),
+     (3, &quot;Chen&quot;, None, None)],
+    [&quot;id&quot;, &quot;name&quot;, &quot;mobile&quot;, &quot;backup&quot;])
+contacts.select(&quot;name&quot;,
+                coalesce(col(&quot;mobile&quot;), col(&quot;backup&quot;), lit(&quot;no phone&quot;)).alias(&quot;phone&quot;)).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+------+--------+
+|  name|   phone|
++------+--------+
+|Ayesha|0300-111|
+| Bilal|0321-222|
+|  Chen|no phone|
++------+--------+</pre>
+<p>Ayesha's mobile is used; Bilal falls back to his backup number; Chen, with neither, gets the explicit <code>"no phone"</code> message instead of a null, so he can be found and handled rather than silently skipped.</p>
+<p>Practice 4: convert dirty prices with <code>try_cast</code>, then measure the failures.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>prices = spark.createDataFrame(
+    [(1, &quot;250&quot;), (2, &quot;free&quot;), (3, None)], [&quot;id&quot;, &quot;price_text&quot;])
+prices.select(&quot;id&quot;, col(&quot;price_text&quot;).try_cast(&quot;int&quot;).alias(&quot;price&quot;)).orderBy(&quot;id&quot;).show()
+print(prices.filter(col(&quot;price_text&quot;).try_cast(&quot;int&quot;).isNull()).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+-----+
+| id|price|
++---+-----+
+|  1|  250|
+|  2| NULL|
+|  3| NULL|
++---+-----+
+
+2</pre>
+<p><code>"250"</code> becomes <strong>250</strong>; <code>"free"</code> and the missing price both become null, and the count says <strong>2</strong> of <strong>3</strong> rows have no usable price. That count is the difference between cleaning and hiding: report it, and the feed's owner can fix <code>"free"</code> at the source.</p>
+<p>Practice 5: measure duplicates before removing them.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;rows:&quot;, dup.count(), &quot;distinct rows:&quot;, dup.distinct().count(),
+      &quot;distinct ids:&quot;, dup.dropDuplicates([&quot;id&quot;]).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rows: 5 distinct rows: 4 distinct ids: 3</pre>
+<p><strong>5</strong> rows contain <strong>4</strong> distinct rows and <strong>3</strong> distinct ids: one exact duplicate and one id appearing with two different quantities. Those three numbers tell you which kind of duplication you have before you choose a removal rule.</p>
+<p>Finally, stop the session, as in Module 2 Topic 1:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()</pre></div></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Treating null as zero, empty or false.</strong> Null is the absence of a value. Dana's <strong>0</strong> marks and <code>""</code> city are real values; Bilal's null marks are unknown. Filling or filtering as if they were the same invents data.</li>
+<li><strong>Testing with <code>== null</code>.</strong> Equality with null is never true, not even where the value is null. Use <code>isNull()</code> and <code>isNotNull()</code> <span class="src">[S28]</span>.</li>
+<li><strong>Expecting opposite filters to cover the table.</strong> <code>marks &gt; 70</code> and <code>~(marks &gt; 70)</code> both drop null-marks rows, because <code>NOT null</code> is null. Count nulls explicitly when rows must all be accounted for.</li>
+<li><strong>Filling or dropping without counting first.</strong> Count nulls per column with <code>filter(...isNull()).count()</code>, decide what they mean, then clean and count again. Cleaning blind hides both the size and the nature of the problem.</li>
+<li><strong>Filling with a value that asserts something false.</strong> <code>fillna(0)</code> on missing marks claims the student scored nothing. Fill only when the replacement is genuinely true; otherwise drop, fall back with <code>coalesce</code>, or keep the null and report it.</li>
+<li><strong>Dropping with the default <code>dropna()</code> without thinking.</strong> The default drops a row for a null in <strong>any</strong> column, including columns your question does not use. Name a <code>subset</code>, or choose <code>how="all"</code> or a <code>thresh</code>, to match the rule you actually mean <span class="src">[S27]</span>.</li>
+<li><strong>Expecting <code>cast</code> to round.</strong> Double to int truncates towards zero: <strong>82.9</strong> becomes <strong>82</strong>. Round first with Topic 1's <code>round</code> if rounding is what you mean.</li>
+<li><strong>Turning ANSI mode off to silence a cast error.</strong> That converts a loud failure into silent nulls and wrapped values everywhere <span class="src">[S32]</span>. Fix the input, or use <code>try_cast</code> at the one expected failure point and inspect the nulls it creates.</li>
+<li><strong>Using <code>try_cast</code> and never looking at the nulls.</strong> Failed conversions and genuinely missing values become indistinguishable. Count the nulls after a <code>try_cast</code> and report them.</li>
+<li><strong>Trusting the survivor of <code>dropDuplicates(subset)</code>.</strong> When rows agree on the subset but differ elsewhere, the kept row is arbitrary and may change between runs. Decide which row should win before removing the others.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: null and three-valued logic</b><ul>
+<li>Null means no value: it is not <strong>0</strong>, not <code>""</code>, and not <code>false</code>, and a column holds nulls only if its schema field is nullable <span class="src">[S14]</span>.</li>
+<li>Comparisons and arithmetic involving null produce null. <code>== null</code> is never true; test with <code>isNull()</code> and <code>isNotNull()</code> <span class="src">[S28]</span>.</li>
+<li>Conditions are true, false or null. <code>filter</code> keeps only true, so null-condition rows are dropped by a filter and by its negation alike.</li>
+<li>Count nulls before cleaning: <code>df.filter(df["marks"].isNull()).count()</code>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: cleaning and casting</b><ul>
+<li><code>fillna(value, subset)</code> replaces nulls, <code>dropna(how, thresh, subset)</code> removes rows, and <code>coalesce(a, b, ...)</code> returns the first non-null value <span class="src">[S27] [S31]</span>. Choose by meaning, and count before and after.</li>
+<li><code>cast</code> converts between types; null stays null, and double-to-int truncates towards zero <span class="src">[S28]</span>.</li>
+<li>ANSI mode is on by default: a bad cast raises <code>CAST_INVALID_INPUT</code> and division by zero raises, instead of returning null <span class="src">[S32]</span>. <code>try_cast</code> returns null instead of raising — then inspect those nulls <span class="src">[S28]</span>.</li>
+<li>Never turn ANSI mode off to make an error disappear; that trades a findable failure for silent wrong data <span class="src">[S32]</span>.</li>
+<li><code>distinct()</code> and <code>dropDuplicates()</code> remove exact duplicates; <code>dropDuplicates(subset)</code> keeps an arbitrary survivor when other columns differ <span class="src">[S27]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A DataFrame has a <code>marks</code> column containing 82, null, 64 and 0. Which rows does <code>df.filter(df["marks"] &gt; 70)</code> keep, which does <code>df.filter(~(df["marks"] &gt; 70))</code> keep, and why do the two results not cover all four rows?
+</summary><p>The first filter keeps only the <strong>82</strong> row. The second keeps the <strong>64</strong> and <strong>0</strong> rows. The null row appears in neither: <code>marks &gt; 70</code> is null (unknown) for it, <code>filter</code> keeps only rows where the condition is true, and negating the unknown still gives unknown, since <code>NOT null</code> is null in three-valued logic. The null row must be found with <code>isNull()</code> <span class="src">[S28]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Explain the difference between <code>cast</code> and <code>try_cast</code> for converting a text column containing <code>"42"</code> and <code>"abc"</code> to integers, including the role of ANSI mode.
+</summary><p><code>cast("int")</code> converts <code>"42"</code> to <strong>42</strong>, but <code>"abc"</code> cannot be converted, and because ANSI mode (<code>spark.sql.ansi.enabled</code>) is true by default, the invalid cast raises a <code>CAST_INVALID_INPUT</code> error when an action runs, failing the whole operation <span class="src">[S32]</span>. <code>try_cast("int")</code> converts <code>"42"</code> to <strong>42</strong> and returns null for <code>"abc"</code> instead of raising <span class="src">[S28] [S32]</span>. The <code>try_cast</code> result must then be checked — for example by counting its nulls — because failed conversions are indistinguishable from genuinely missing values.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> <code>df.dropna()</code>, <code>df.dropna(how="all", subset=["marks", "city"])</code> and <code>df.dropna(thresh=3)</code> are applied to the six-student table of this topic (four columns; Bilal missing marks, Chen missing city, Elias missing both). How many rows does each keep, and why?
+</summary><p><code>dropna()</code> uses <code>how="any"</code> over all columns, dropping Bilal, Chen and Elias, so it keeps <strong>3</strong> rows. <code>how="all"</code> over marks and city drops only a row null in both, which is Elias alone, so it keeps <strong>5</strong> rows. <code>thresh=3</code> keeps rows with at least <strong>3</strong> non-null values among the four columns; only Elias, with <strong>2</strong>, is dropped, so it also keeps <strong>5</strong> rows <span class="src">[S27]</span>. Dana is kept by all three because <strong>0</strong> and <code>""</code> are real values, not nulls.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A retailer receives a daily product feed as text columns: <code>product_code</code>, <code>price_text</code> and <code>stock_text</code>. Some prices read <code>"free"</code>, some stock fields are blank, and some product codes appear twice with different prices. Describe a cleaning plan using only the tools of this topic, stating what you would count at each step, which operations you would use and why, and which tempting shortcuts you would refuse.
+</summary><p>Start by measuring, not cleaning: count all rows, count nulls in each column with <code>filter(col(...).isNull()).count()</code>, and compare <code>count()</code>, <code>distinct().count()</code> and <code>dropDuplicates(["product_code"]).count()</code> to separate exact duplicates from repeated codes with differing values <span class="src">[S27]</span>. Convert <code>price_text</code> and <code>stock_text</code> with <code>try_cast</code> rather than <code>cast</code>, because some bad values are expected and one <code>"free"</code> should not fail the whole load; ANSI mode is on by default and a plain <code>cast</code> would raise <code>CAST_INVALID_INPUT</code> <span class="src">[S32],</span> while <code>try_cast</code> returns null for unconvertible text <span class="src">[S28]</span>. Immediately count the nulls the conversions produced, per column, and report them: those counts are the feed-quality measure, and the affected rows must be investigated or explicitly excluded, for example with <code>dropna(how="any", subset=[...])</code> naming only the columns the load truly requires. Refuse three shortcuts. First, do not turn ANSI mode off to silence cast errors: that spreads silent nulls and wrapped values through all later results instead of failing loudly <span class="src">[S32]</span>. Second, do not <code>fillna(0)</code> on failed prices, because that asserts the product is free — the very claim the bad data made — and do not fill missing stock with <strong>0</strong> unless "blank" is known to mean "none in stock". Third, do not resolve repeated product codes with <code>dropDuplicates(["product_code"])</code> alone, because the surviving price would be arbitrary and could change between runs <span class="src">[S27]</span>; the duplicates must be reported back or resolved by a stated business rule before one row per code is kept. Finish by recounting rows and nulls after cleaning, so the difference between what arrived and what was loaded is a set of stated numbers, not a surprise.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S14</b> Data Types, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-ref-datatypes.html">Open the source</a></li><li><b>S27</b> pyspark.sql.DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.html">Open the source</a></li><li><b>S28</b> pyspark.sql.Column, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.Column.html">Open the source</a></li><li><b>S31</b> Functions (pyspark.sql.functions index), PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/functions.html">Open the source</a></li><li><b>S32</b> ANSI Compliance, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-ref-ansi-compliance.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

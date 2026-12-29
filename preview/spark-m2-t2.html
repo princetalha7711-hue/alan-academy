@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Reading data and schemas · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m2-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what a <strong>schema</strong> is, the beginner Spark SQL data types, two ways to declare a schema yourself, and how to read <strong>CSV</strong> (comma-separated values: one row per line, values separated by commas), <strong>JSON</strong> (JavaScript Object Notation: text made of named values) and <strong>Parquet</strong> files into a DataFrame. You need Module 2 Topic 1 first: starting a <code>SparkSession</code>, <code>createDataFrame</code>, <code>show()</code>, <code>printSchema()</code>, <code>columns</code> and <code>spark.stop()</code>. This topic only reads data; writing data is Topic 4, and handling missing values in depth is Module 3.</p>
+<p>By the end you should be able to look at a small file, predict the schema Spark will give it, and check your prediction with <code>printSchema()</code> before you trust the data.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a paper form with labelled boxes. One box says "id: a whole number, must be filled in". Another says "name: text, may be left blank". The form does not hold anyone's answers yet; it describes what answers are allowed, box by box.</p>
+<p>A schema is that form for a DataFrame. It lists every column, the kind of value each column may hold, and whether a value may be missing. The rows are the filled-in forms; the schema is the blank form they all follow.</p>
+<p>Reading a file is then two jobs, not one. Spark must read the values, and it must decide the schema: the column names, their types, and whether missing values are allowed. Different file formats help with the second job to very different degrees, and most beginner surprises in this topic come from forgetting that.</p>
+<p>The analogy stops here: a paper form is checked by a person who can use judgement. Spark follows the schema mechanically. If the schema says a column is text, Spark treats <code>82</code> as the text <code>"82"</code>, even when a human can see it is really a number.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Schema</b><p>A <strong>schema</strong> is the description of a DataFrame's columns: for each column, its <strong>name</strong>, its <strong>data type</strong> (the kind of value it may hold) and its <strong>nullable</strong> flag (whether the value may be missing, shown as <code>null</code>). In PySpark a schema is a <code>StructType</code> made of <code>StructField</code> entries, one per column <span class="src">[S14]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Reading data</b><p><strong>Reading data</strong> means using <code>spark.read</code> with a format such as <code>csv</code>, <code>json</code> or <code>parquet</code> and a path, to produce a DataFrame whose rows come from the file and whose schema is declared by you, inferred by Spark, or stored in the file, depending on the format and options <span class="src">[S9][S10][S12][S13]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Schemas: names, types and nullable</h3>
+<p>Every column in a schema answers <strong>three</strong> questions. What is it called? What type of value may it hold? May the value be missing? A missing value is written <code>null</code> in Spark output. In Python, the matching idea is <code>None</code>; how to clean up <code>null</code> values properly is Module 3, so here you only need to recognise them.</p>
+<p>The diagram below draws a schema as a table. Notice that each row of the diagram is one column of the DataFrame, and that <code>printSchema()</code> prints the same three facts as a tree.</p>
+<figure class="figure"><img src="/preview/spark/m2/schema-as-table.svg" alt="Schema drawn as a table with columns Name, Type and Nullable, and rows id integer false, name string true, marks integer true, with side notes explaining each column" loading="lazy"><figcaption>Caption: Notice that a schema is itself a small table: one row per DataFrame column, giving its name, its type and whether it may be null. Original diagram made for this course.</figcaption></figure>
+<p>In PySpark, that table is a <code>StructType</code> containing one <code>StructField</code> per column, and each <code>StructField</code> holds a name, a data type and a nullable flag, which defaults to <code>True</code> in Python <span class="src">[S14]</span>. Duplicate field names are not allowed in a <code>StructType</code> <span class="src">[S14],</span> which makes sense: two columns with the same name would be impossible to tell apart by name.</p>
+<p><code>nullable = false</code> is a promise that the column should never hold <code>null</code>. Treat it as documentation of intent, not as a guarantee you can stop checking: later in this topic you will see a reader report <code>nullable = true</code> for a column declared <code>False</code>, so always read what <code>printSchema()</code> actually says.</p></div><div class="page" hidden><h3>Spark SQL data types for beginners</h3>
+<p>Spark SQL has many data types; beginners need <strong>seven</strong>. The types live in <code>pyspark.sql.types</code> <span class="src">[S14]</span>. The "Python type" column shows the kind of Python value that matches each Spark type <span class="src">[S14]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Spark type</th>
+<th>Shown by <code>printSchema()</code> as</th>
+<th>Python type</th>
+<th>Example value</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>StringType</code></td>
+<td><code>string</code></td>
+<td><code>str</code></td>
+<td><code>"Ayesha"</code></td>
+<td>Text of any length <span class="src">[S14]</span></td>
+</tr>
+<tr>
+<td><code>IntegerType</code></td>
+<td><code>integer</code></td>
+<td><code>int</code></td>
+<td><code>82</code></td>
+<td>Whole numbers, stored in <strong>4 bytes</strong> <span class="src">[S14]</span></td>
+</tr>
+<tr>
+<td><code>LongType</code></td>
+<td><code>long</code></td>
+<td><code>int</code></td>
+<td><code>9000000000</code></td>
+<td>Bigger whole numbers, stored in <strong>8 bytes</strong> <span class="src">[S14]</span></td>
+</tr>
+<tr>
+<td><code>DoubleType</code></td>
+<td><code>double</code></td>
+<td><code>float</code></td>
+<td><code>82.5</code></td>
+<td>Decimal numbers, <strong>8-byte</strong> double-precision <span class="src">[S14]</span></td>
+</tr>
+<tr>
+<td><code>BooleanType</code></td>
+<td><code>boolean</code></td>
+<td><code>bool</code></td>
+<td><code>True</code></td>
+<td>Only true or false <span class="src">[S14]</span></td>
+</tr>
+<tr>
+<td><code>DateType</code></td>
+<td><code>date</code></td>
+<td><code>datetime.date</code></td>
+<td><code>2026-12-28</code></td>
+<td>Year, month and day, with no time and no time zone <span class="src">[S14]</span></td>
+</tr>
+<tr>
+<td><code>TimestampType</code></td>
+<td><code>timestamp</code></td>
+<td><code>datetime.datetime</code></td>
+<td><code>2026-12-28 09:30:00</code></td>
+<td>A point in time, shown in the session's local time zone <span class="src">[S14]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Two choices deserve attention. First, <code>IntegerType</code> versus <code>LongType</code>: both hold whole numbers, but a long holds much larger ones because it uses twice as many bytes <span class="src">[S14]</span>. When Spark infers a schema for you, as JSON reading does, whole numbers commonly arrive as <code>long</code>, as you will see in the code. Second, <code>DateType</code> versus <code>TimestampType</code>: use a date when only the day matters, such as a date of birth, and a timestamp when the moment matters, such as when an order was placed. Date and timestamp handling in depth is Module 3.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>A number stored as <code>string</code> is text, not a number. It may look identical in <code>show()</code> output, but Spark will not treat it as a number in arithmetic. Always check types with <code>printSchema()</code>, not by eye.</p></div></div><div class="page" hidden><h3>Declaring a schema: DDL string and StructType</h3>
+<p>You can declare a schema yourself instead of letting Spark guess. There are <strong>two</strong> beginner ways, and they describe the same thing.</p>
+<p>The first is a <strong>DDL string</strong>: a short text description such as <code>"id INT, name STRING, marks INT"</code>. DDL is the data-definition language style borrowed from SQL, and the CSV reader accepts a schema given either as a <code>StructType</code> or as a DDL string like <code>"col0 INT, col1 DOUBLE"</code> <span class="src">[S11]</span>. It is quick to write and easy to read.</p>
+<p>The second is building a <code>StructType</code> in Python from <code>StructField</code> entries, importing the types from <code>pyspark.sql.types</code> <span class="src">[S14]</span>. It is longer, but it is the only one of the two where you set the nullable flag column by column, and it can be reused as a Python variable wherever a schema is needed, including <code>createDataFrame</code>, whose schema argument also accepts an explicit description instead of inferring one from a sample of the data <span class="src">[S8]</span>.</p>
+<p>Declaring the schema yourself has a practical benefit beyond clarity: for CSV it removes the need for Spark to scan the data to guess types, which the next section explains <span class="src">[S11]</span>.</p></div><div class="page" hidden><h3>Reading CSV: header, separator and inferSchema</h3>
+<p>A <strong>CSV</strong> file is plain text: one row per line, with values separated by a character. You read it with <code>spark.read.csv(path)</code>, and the path may be a single file or a directory of files <span class="src">[S10]</span>. Three options decide most of what happens, and all three have defaults that surprise beginners:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>What it means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>header</code></td>
+<td><code>false</code> <span class="src">[S10]</span></td>
+<td>When <code>true</code>, the first line gives the column names. When <code>false</code>, the first line is treated as data and columns are named <code>_c0</code>, <code>_c1</code>, and so on</td>
+</tr>
+<tr>
+<td><code>sep</code></td>
+<td><code>,</code> (comma) <span class="src">[S10]</span></td>
+<td>The separator character between values. Many European exports use <code>;</code> instead</td>
+</tr>
+<tr>
+<td><code>inferSchema</code></td>
+<td><code>false</code> <span class="src">[S10]</span></td>
+<td>When <code>false</code>, every column is <code>string</code>. When <code>true</code>, Spark inspects the data and guesses types</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>inferSchema</code> is not free: it requires <strong>one extra pass</strong> over the data so Spark can look at the values before deciding types <span class="src">[S10][S11]</span>. On a small file that costs nothing you will notice. On a large file it means reading everything an extra time, which is why the documentation suggests avoiding it by specifying the schema explicitly <span class="src">[S11]</span>. Inference is also a guess: it can only judge from the values it sees, so a column of codes that happen to look like numbers may be typed as numbers when you wanted text.</p>
+<p>A sensible beginner habit is: use <code>header=True</code> plus <code>inferSchema=True</code> while exploring a new file, then declare the schema explicitly once you know what the columns should be.</p></div><div class="page" hidden><h3>Reading JSON: JSON Lines and multiLine</h3>
+<p><strong>JSON</strong> is a text format of named values, such as <code>{"id": 1, "name": "Ayesha", "marks": 82}</code>. Spark SQL infers the schema of JSON data automatically when you call <code>spark.read.json(path)</code>, and the path may be a file or a directory <span class="src">[S12]</span>. There is no <code>header</code> or <code>inferSchema</code> decision to make: names and types come from the data itself.</p>
+<p>The catch is the layout. By default Spark expects <strong>JSON Lines</strong> (also called newline-delimited JSON): think one record per line, where that line on its own is a complete JSON object <span class="src">[S12]</span>. There are no surrounding brackets and no commas between lines.</p>
+<p>Many tools instead produce one pretty-printed JSON array spread over many lines. For that layout you must set the <code>multiLine</code> option to <code>true</code>; its default is <code>false</code> <span class="src">[S12]</span>. If you forget, Spark reads each line on its own, the bracket lines fail to parse as records, and you get extra rows with <code>null</code> values and a <code>_corrupt_record</code> column. Spark's default mode for such corrupt records is named <code>PERMISSIVE</code> <span class="src">[S10][S12]</span>; what the modes do in detail is deferred to Module 3.</p></div><div class="page" hidden><h3>Reading Parquet: a self-describing format</h3>
+<p><strong>Parquet</strong> is a <strong>columnar</strong> format: instead of keeping each row together, it groups the values of each column together, and tools beyond Spark can read it too <span class="src">[S13]</span>. You read it with <code>spark.read.parquet(path)</code> <span class="src">[S13]</span>.</p>
+<p>Its beginner-friendly property is that Parquet files are <strong>self-describing</strong>: the schema is stored inside the file, so reading preserves the original schema with no options and no guessing <span class="src">[S13]</span>. There is no header line to declare, no separator to match, and no extra inference pass. One detail to know: when reading Parquet, all columns are automatically converted to nullable for compatibility <span class="src">[S13],</span> so a column declared <code>nullable = false</code> before writing comes back as <code>nullable = true</code>.</p>
+<p>Parquet is also Spark's default data source format <span class="src">[S9],</span> which is one reason you will meet it constantly in later modules. Writing Parquet, and choosing between formats for output, is Topic 4.</p>
+<p>The table below compares the <strong>three</strong> formats on the questions this topic has raised:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>CSV</th>
+<th>JSON</th>
+<th>Parquet</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Where do column names come from?</td>
+<td>Header line if <code>header=True</code>, else <code>_c0</code>, <code>_c1</code>, ... <span class="src">[S10]</span></td>
+<td>The field names in each record <span class="src">[S12]</span></td>
+<td>Stored in the file <span class="src">[S13]</span></td>
+</tr>
+<tr>
+<td>Where do types come from?</td>
+<td>All <code>string</code>, unless <code>inferSchema=True</code> or you declare a schema <span class="src">[S10][S11]</span></td>
+<td>Inferred automatically <span class="src">[S12]</span></td>
+<td>Stored in the file, preserved on read <span class="src">[S13]</span></td>
+</tr>
+<tr>
+<td>Layout trap</td>
+<td>Wrong <code>sep</code> merges everything into one column <span class="src">[S10]</span></td>
+<td>Pretty array needs <code>multiLine=True</code> <span class="src">[S12]</span></td>
+<td>None of these; schema travels with the data <span class="src">[S13]</span></td>
+</tr>
+<tr>
+<td>Extra cost to learn the schema</td>
+<td>One extra pass if <code>inferSchema=True</code> <span class="src">[S10]</span></td>
+<td>Inference from the records themselves <span class="src">[S12]</span></td>
+<td>None; the schema is read from the file <span class="src">[S13]</span></td>
+</tr>
+<tr>
+<td>Human-readable as plain text?</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>No, it is a binary columnar format <span class="src">[S13]</span></td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>CSV makes you supply the schema knowledge, JSON lets Spark infer it from the records, and Parquet carries the schema inside the file. In all <strong>three</strong> cases, check the result with <code>printSchema()</code> before using the data.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: A bank export with semicolons (imagined)</b><p>Imagine a finance team receiving a CSV export where values are separated by semicolons, because commas are used as decimal points in their locale. Read with the comma default, the whole line becomes one <code>string</code> column. Read with <code>sep=";"</code> and <code>header=True</code>, the same file gives separate named columns. The file did not change; the schema knowledge you supplied did.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Hospital device readings as JSON Lines (imagined)</b><p>Imagine a medical device that emits one JSON object per reading, one per line: patient id, heart rate, and the time of the reading. That is exactly JSON Lines, so <code>spark.read.json(path)</code> infers names and types with no options <span class="src">[S12]</span>. If the same readings were later exported as one pretty-printed array, the read would need <code>multiLine=True</code> instead <span class="src">[S12]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A retailer's nightly Parquet snapshot (imagined)</b><p>Imagine a retailer whose sales system writes a Parquet snapshot every night. An analyst reads it with <code>spark.read.parquet(path)</code> and gets the original column names and types back, because the schema is preserved in the file <span class="src">[S13]</span>. Nobody has to remember a header flag or a separator, and no inference pass is needed.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Declaring the schema for a marks file (imagined)</b><p>Imagine a school office that sends the same marks CSV every term. Exploring the first file with <code>inferSchema=True</code> is fine, but for the repeated job the team declares <code>"id INT, name STRING, marks INT"</code> explicitly. That avoids the extra inference pass <span class="src">[S10][S11] and</span> means a future file with a stray text value in <code>marks</code> is caught against a known schema instead of silently changing the guessed type.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: a bank reads semicolon-separated CSV exports from a payments provider, declaring the schema so account ids stay text. Medical: a hospital ingests JSON Lines from monitoring devices, where each line is one reading. Business and marketing: a retailer reads nightly Parquet snapshots of sales, trusting the stored schema. Tech industry: a platform team standardises on Parquet between systems because it is columnar, self-describing and widely supported <span class="src">[S13]</span>. Research and education: a university group reads survey CSVs with <code>header</code> and <code>inferSchema</code> while exploring, then fixes an explicit schema for the final analysis. Illustrative uses, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>Run the blocks in order in one Python file or one notebook session. Block 1 creates tiny sample files with ordinary Python file writing, starts Spark as in Topic 1, and reads CSV. Later blocks reuse that session and those files, and the last block stops Spark. Outputs below are real output from running exactly this code.</p></div><div class="page" hidden><h3>Block 1: Sample files and reading CSV</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import shutil
+from pyspark.sql import SparkSession
+
+with open(&quot;students.csv&quot;, &quot;w&quot;) as f:
+    f.write(&quot;id,name,marks\n1,Ayesha,82\n2,Bilal,91\n3,Chen,77\n&quot;)
+with open(&quot;scores.csv&quot;, &quot;w&quot;) as f:
+    f.write(&quot;id;name;marks\n1;Ayesha;82\n2;Bilal;91\n&quot;)
+with open(&quot;students.json&quot;, &quot;w&quot;) as f:
+    f.write(&#x27;{&quot;id&quot;: 1, &quot;name&quot;: &quot;Ayesha&quot;, &quot;marks&quot;: 82}\n&#x27;)
+    f.write(&#x27;{&quot;id&quot;: 2, &quot;name&quot;: &quot;Bilal&quot;, &quot;marks&quot;: 91}\n&#x27;)
+with open(&quot;students_pretty.json&quot;, &quot;w&quot;) as f:
+    f.write(&quot;[\n&quot;)
+    f.write(&#x27;  {&quot;id&quot;: 1, &quot;name&quot;: &quot;Ayesha&quot;, &quot;marks&quot;: 82},\n&#x27;)
+    f.write(&#x27;  {&quot;id&quot;: 2, &quot;name&quot;: &quot;Bilal&quot;, &quot;marks&quot;: 91}\n&#x27;)
+    f.write(&quot;]\n&quot;)
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;reading-data&quot;)
+         .getOrCreate())
+
+print(&quot;CSV, all defaults:&quot;)
+df = spark.read.csv(&quot;students.csv&quot;)
+df.printSchema()
+df.show()
+
+print(&quot;CSV, header=True only:&quot;)
+df = spark.read.option(&quot;header&quot;, True).csv(&quot;students.csv&quot;)
+df.printSchema()
+df.show()
+
+print(&quot;CSV, header=True and inferSchema=True:&quot;)
+df = (spark.read.option(&quot;header&quot;, True)
+      .option(&quot;inferSchema&quot;, True)
+      .csv(&quot;students.csv&quot;))
+df.printSchema()
+df.show()
+
+print(&quot;Semicolon file read with the comma default:&quot;)
+df = spark.read.option(&quot;header&quot;, True).csv(&quot;scores.csv&quot;)
+df.printSchema()
+df.show()
+
+print(&quot;Semicolon file read with sep=&#x27;;&#x27;:&quot;)
+df = (spark.read.option(&quot;header&quot;, True)
+      .option(&quot;sep&quot;, &quot;;&quot;)
+      .option(&quot;inferSchema&quot;, True)
+      .csv(&quot;scores.csv&quot;))
+df.printSchema()
+df.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>CSV, all defaults:
+root
+ |-- _c0: string (nullable = true)
+ |-- _c1: string (nullable = true)
+ |-- _c2: string (nullable = true)
+
++---+------+-----+
+|_c0|   _c1|  _c2|
++---+------+-----+
+| id|  name|marks|
+|  1|Ayesha|   82|
+|  2| Bilal|   91|
+|  3|  Chen|   77|
++---+------+-----+
+
+CSV, header=True only:
+root
+ |-- id: string (nullable = true)
+ |-- name: string (nullable = true)
+ |-- marks: string (nullable = true)
+
++---+------+-----+
+| id|  name|marks|
++---+------+-----+
+|  1|Ayesha|   82|
+|  2| Bilal|   91|
+|  3|  Chen|   77|
++---+------+-----+
+
+CSV, header=True and inferSchema=True:
+root
+ |-- id: integer (nullable = true)
+ |-- name: string (nullable = true)
+ |-- marks: integer (nullable = true)
+
++---+------+-----+
+| id|  name|marks|
++---+------+-----+
+|  1|Ayesha|   82|
+|  2| Bilal|   91|
+|  3|  Chen|   77|
++---+------+-----+
+
+Semicolon file read with the comma default:
+root
+ |-- id;name;marks: string (nullable = true)
+
++-------------+
+|id;name;marks|
++-------------+
+|  1;Ayesha;82|
+|   2;Bilal;91|
++-------------+
+
+Semicolon file read with sep=&#x27;;&#x27;:
+root
+ |-- id: integer (nullable = true)
+ |-- name: string (nullable = true)
+ |-- marks: integer (nullable = true)
+
++---+------+-----+
+| id|  name|marks|
++---+------+-----+
+|  1|Ayesha|   82|
+|  2| Bilal|   91|
++---+------+-----+</pre>
+<p>What each part does:</p>
+<ul>
+<li>The <code>with open(...)</code> blocks are plain Python: they write the four tiny files this topic reads, so the example needs no downloads. In real work the files would already exist.</li>
+<li><code>SparkSession.builder...getOrCreate()</code> starts the session from Topic 1. <code>local[1]</code> means one local thread, plenty for files this small.</li>
+<li><code>spark.read.csv("students.csv")</code> uses every default: <code>header=false</code>, <code>sep=","</code>, <code>inferSchema=false</code> <span class="src">[S10]</span>. Notice the header line appearing as a data row, the <code>_c0</code> names, and every type being <code>string</code>.</li>
+<li><code>.option("header", True)</code> takes the column names from the first line <span class="src">[S10],</span> but types stay <code>string</code> because <code>inferSchema</code> is still <code>false</code>.</li>
+<li>Adding <code>.option("inferSchema", True)</code> makes Spark take an extra pass over the data and guess <code>integer</code> for <code>id</code> and <code>marks</code> <span class="src">[S10][S11]</span>. The <code>show()</code> output looks the same; only <code>printSchema()</code> reveals the change.</li>
+<li>The semicolon file read with the comma default collapses into one column named <code>id;name;marks</code>. Setting <code>.option("sep", ";")</code> splits it correctly <span class="src">[S10]</span>.</li>
+</ul></div><div class="page" hidden><h3>Block 2: Declaring a schema two ways</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;CSV with a DDL string schema:&quot;)
+df = (spark.read.option(&quot;header&quot;, True)
+      .schema(&quot;id INT, name STRING, marks INT&quot;)
+      .csv(&quot;students.csv&quot;))
+df.printSchema()
+df.show()
+
+from pyspark.sql.types import (StructType, StructField,
+                               IntegerType, StringType)
+
+schema = StructType([
+    StructField(&quot;id&quot;, IntegerType(), False),
+    StructField(&quot;name&quot;, StringType(), True),
+    StructField(&quot;marks&quot;, IntegerType(), True),
+])
+print(&quot;The schema object itself:&quot;)
+print(schema)
+
+print(&quot;CSV with a StructType schema:&quot;)
+df = spark.read.option(&quot;header&quot;, True).schema(schema).csv(&quot;students.csv&quot;)
+df.printSchema()
+df.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>CSV with a DDL string schema:
+root
+ |-- id: integer (nullable = true)
+ |-- name: string (nullable = true)
+ |-- marks: integer (nullable = true)
+
++---+------+-----+
+| id|  name|marks|
++---+------+-----+
+|  1|Ayesha|   82|
+|  2| Bilal|   91|
+|  3|  Chen|   77|
++---+------+-----+
+
+The schema object itself:
+StructType([StructField(&#x27;id&#x27;, IntegerType(), False), StructField(&#x27;name&#x27;, StringType(), True), StructField(&#x27;marks&#x27;, IntegerType(), True)])
+CSV with a StructType schema:
+root
+ |-- id: integer (nullable = true)
+ |-- name: string (nullable = true)
+ |-- marks: integer (nullable = true)
+
++---+------+-----+
+| id|  name|marks|
++---+------+-----+
+|  1|Ayesha|   82|
+|  2| Bilal|   91|
+|  3|  Chen|   77|
++---+------+-----+</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>.schema("id INT, name STRING, marks INT")</code> declares names and types in one DDL string <span class="src">[S11]</span>. No <code>inferSchema</code> is needed, so there is no extra pass <span class="src">[S11]</span>.</li>
+<li><code>StructType([...])</code> builds the same schema from <code>StructField(name, type, nullable)</code> entries <span class="src">[S14]</span>. Here <code>id</code> is declared <code>False</code> for nullable: the promise that every row has an id.</li>
+<li>Notice the honest surprise in the last <code>printSchema()</code>: the CSV reader reports <code>id</code> as <code>nullable = true</code> even though the schema object says <code>False</code>. The declaration records your intent; the reader's reported schema is what later steps will see, which is why you check with <code>printSchema()</code> instead of assuming.</li>
+</ul></div><div class="page" hidden><h3>Block 3: Reading JSON, both layouts</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;JSON Lines:&quot;)
+df = spark.read.json(&quot;students.json&quot;)
+df.printSchema()
+df.show()
+
+print(&quot;Pretty JSON array, multiLine left at its default:&quot;)
+df = spark.read.json(&quot;students_pretty.json&quot;)
+df.printSchema()
+df.show()
+
+print(&quot;Pretty JSON array, multiLine=True:&quot;)
+df = spark.read.option(&quot;multiLine&quot;, True).json(&quot;students_pretty.json&quot;)
+df.printSchema()
+df.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>JSON Lines:
+root
+ |-- id: long (nullable = true)
+ |-- marks: long (nullable = true)
+ |-- name: string (nullable = true)
+
++---+-----+------+
+| id|marks|  name|
++---+-----+------+
+|  1|   82|Ayesha|
+|  2|   91| Bilal|
++---+-----+------+
+
+Pretty JSON array, multiLine left at its default:
+root
+ |-- _corrupt_record: string (nullable = true)
+ |-- id: long (nullable = true)
+ |-- marks: long (nullable = true)
+ |-- name: string (nullable = true)
+
++---------------+----+-----+------+
+|_corrupt_record|  id|marks|  name|
++---------------+----+-----+------+
+|              [|NULL| NULL|  NULL|
+|           NULL|   1|   82|Ayesha|
+|           NULL|   2|   91| Bilal|
+|              ]|NULL| NULL|  NULL|
++---------------+----+-----+------+
+
+Pretty JSON array, multiLine=True:
+root
+ |-- id: long (nullable = true)
+ |-- marks: long (nullable = true)
+ |-- name: string (nullable = true)
+
++---+-----+------+
+| id|marks|  name|
++---+-----+------+
+|  1|   82|Ayesha|
+|  2|   91| Bilal|
++---+-----+------+</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>spark.read.json("students.json")</code> infers the schema automatically <span class="src">[S12]</span>. Notice two things in the output: whole numbers became <code>long</code>, not <code>integer</code>, and the column order is <code>id</code>, <code>marks</code>, <code>name</code>, not the order inside the file. Do not rely on inferred column order; refer to columns by name.</li>
+<li>Reading the pretty array without <code>multiLine</code> treats each line as its own record <span class="src">[S12]</span>. The two record lines parse, the bracket lines become <code>_corrupt_record</code> rows full of <code>NULL</code>, under the default <code>PERMISSIVE</code> mode <span class="src">[S12]</span>. No error is raised, which makes this trap easy to miss if you never look at the data.</li>
+<li><code>.option("multiLine", True)</code> tells Spark the whole file is one JSON document <span class="src">[S12], and</span> the same file reads cleanly as two rows.</li>
+</ul></div><div class="page" hidden><h3>Block 4: Reading Parquet</h3>
+<p>Writing is Topic 4. The single <code>write.parquet</code> line below is setup only, so that there is a Parquet file to read; everything else in the block is reading.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>students = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;, 82), (2, &quot;Bilal&quot;, 91), (3, &quot;Chen&quot;, 77)],
+    schema=schema)
+print(&quot;Before Parquet:&quot;)
+students.printSchema()
+shutil.rmtree(&quot;students.parquet&quot;, ignore_errors=True)
+students.write.parquet(&quot;students.parquet&quot;)  # setup only
+
+print(&quot;Read back from Parquet, no schema given:&quot;)
+df = spark.read.parquet(&quot;students.parquet&quot;)
+df.printSchema()
+df.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Before Parquet:
+root
+ |-- id: integer (nullable = false)
+ |-- name: string (nullable = true)
+ |-- marks: integer (nullable = true)
+
+Read back from Parquet, no schema given:
+root
+ |-- id: integer (nullable = true)
+ |-- name: string (nullable = true)
+ |-- marks: integer (nullable = true)
+
++---+------+-----+
+| id|  name|marks|
++---+------+-----+
+|  1|Ayesha|   82|
+|  2| Bilal|   91|
+|  3|  Chen|   77|
++---+------+-----+</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>createDataFrame(..., schema=schema)</code> reuses the <code>StructType</code> from Block 2, so this DataFrame really does report <code>id</code> as <code>nullable = false</code> <span class="src">[S8][S14]</span>.</li>
+<li><code>shutil.rmtree(...)</code> deletes any Parquet output from a previous run, so the setup line can run again. <code>students.write.parquet(...)</code> is the flagged setup line; writing properly is Topic 4.</li>
+<li><code>spark.read.parquet("students.parquet")</code> needs no schema, header or separator options: Parquet is self-describing and the schema is preserved <span class="src">[S13]</span>. Names and types match the original exactly. The one change is <code>id</code> becoming <code>nullable = true</code>, because Parquet reading converts all columns to nullable for compatibility <span class="src">[S13]</span>.</li>
+</ul></div><div class="page" hidden><h3>Block 5: Beginner types in one DataFrame, then stop</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from datetime import date, datetime
+
+rows = [(1, &quot;Ayesha&quot;, 82.5, True,
+         date(2026, 12, 28), datetime(2026, 12, 28, 9, 30))]
+df = spark.createDataFrame(
+    rows, [&quot;id&quot;, &quot;name&quot;, &quot;score&quot;, &quot;passed&quot;, &quot;day&quot;, &quot;seen_at&quot;])
+df.printSchema()
+df.show()
+
+spark.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>root
+ |-- id: long (nullable = true)
+ |-- name: string (nullable = true)
+ |-- score: double (nullable = true)
+ |-- passed: boolean (nullable = true)
+ |-- day: date (nullable = true)
+ |-- seen_at: timestamp (nullable = true)
+
++---+------+-----+------+----------+-------------------+
+| id|  name|score|passed|       day|            seen_at|
++---+------+-----+------+----------+-------------------+
+|  1|Ayesha| 82.5|  true|2026-12-28|2026-12-28 09:30:00|
++---+------+-----+------+----------+-------------------+</pre>
+<p>What each part does:</p>
+<ul>
+<li>With no schema argument, <code>createDataFrame</code> infers types from the Python values <span class="src">[S8]</span>: <code>int</code> becomes <code>long</code>, <code>str</code> becomes <code>string</code>, <code>float</code> becomes <code>double</code>, <code>bool</code> becomes <code>boolean</code>, <code>datetime.date</code> becomes <code>date</code> and <code>datetime.datetime</code> becomes <code>timestamp</code> <span class="src">[S14]</span>.</li>
+<li><code>spark.stop()</code> ends the session, as in Topic 1. Always stop when you are done.</li>
+</ul></div><div class="page" hidden><h3>Parameters at a glance</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Raising or changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>header</code> (CSV)</td>
+<td><code>false</code> <span class="src">[S10]</span></td>
+<td><code>true</code> uses the first line as column names instead of a data row</td>
+</tr>
+<tr>
+<td><code>sep</code> (CSV)</td>
+<td><code>,</code> <span class="src">[S10]</span></td>
+<td>Set it to the file's real separator, such as <code>;</code>, or everything lands in one column</td>
+</tr>
+<tr>
+<td><code>inferSchema</code> (CSV)</td>
+<td><code>false</code> <span class="src">[S10]</span></td>
+<td><code>true</code> guesses types but costs one extra pass over the data <span class="src">[S10][S11]</span></td>
+</tr>
+<tr>
+<td><code>schema</code> (CSV, <code>createDataFrame</code>)</td>
+<td>none; types are strings or inferred <span class="src">[S8][S11]</span></td>
+<td>A DDL string or <code>StructType</code> fixes names and types and removes the inference pass <span class="src">[S11]</span></td>
+</tr>
+<tr>
+<td><code>multiLine</code> (JSON)</td>
+<td><code>false</code> <span class="src">[S12]</span></td>
+<td><code>true</code> reads one JSON document spread over many lines instead of JSON Lines <span class="src">[S12]</span></td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Practice examples</h3>
+<ol>
+<li>In Block 1, remove <code>.option("inferSchema", True)</code> from the semicolon read and predict the schema before running. Check with <code>printSchema()</code>.</li>
+<li>In Block 2, change the DDL string to <code>"id INT, name STRING, marks STRING"</code>. Predict which line of <code>printSchema()</code> changes, then run and check.</li>
+<li>In Block 3, read <code>students.json</code> (the JSON Lines file) with <code>multiLine=True</code>. Predict what happens, run it, and explain the result using the layout rules from this topic.</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li>Forgetting <code>header=True</code> on CSV, so the header line becomes a data row and columns are named <code>_c0</code>, <code>_c1</code>, <code>_c2</code>. The defaults are <code>header=false</code> and <code>inferSchema=false</code> <span class="src">[S10]</span>.</li>
+<li>Reading CSV with <code>header=True</code> only, then wondering why arithmetic on <code>marks</code> misbehaves: without <code>inferSchema</code> or a declared schema, every column is <code>string</code> <span class="src">[S10]</span>.</li>
+<li>Leaving <code>sep</code> at the comma default for a semicolon file, producing one wide <code>string</code> column instead of separate columns <span class="src">[S10]</span>.</li>
+<li>Using <code>inferSchema=True</code> on large or repeated jobs without thinking: it costs one extra pass over the data, and an explicit schema avoids it <span class="src">[S10][S11]</span>.</li>
+<li>Reading a pretty-printed JSON array without <code>multiLine=True</code>. Spark raises no error; it quietly adds <code>_corrupt_record</code> rows of <code>NULL</code> values under the default <code>PERMISSIVE</code> mode <span class="src">[S12]</span>. Always <code>show()</code> a few rows after reading.</li>
+<li>Assuming inferred JSON columns keep the order they had in the file. In Block 3 they did not. Refer to columns by name.</li>
+<li>Supplying a schema when reading Parquet out of habit, or expecting <code>nullable = false</code> to survive the round trip. Parquet preserves names and types itself, and converts columns to nullable on read <span class="src">[S13]</span>.</li>
+<li>Trusting a declared <code>nullable = false</code> without checking. Block 2 showed a CSV reader reporting <code>nullable = true</code> for such a column; <code>printSchema()</code> shows the schema you actually have.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>The most dangerous reading mistakes raise no error at all: a header row treated as data, numbers typed as text, corrupt JSON rows padded with <code>NULL</code>. Your defence is a habit, not a setting: after every read, run <code>printSchema()</code> and <code>show()</code> and compare them with what the file should contain.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: schemas and types</b><ul>
+<li>A schema gives each column a name, a type and a nullable flag; in PySpark it is a <code>StructType</code> of <code>StructField</code> entries <span class="src">[S14]</span>.</li>
+<li>Beginner types: <code>StringType</code>, <code>IntegerType</code> (<strong>4 bytes</strong>), <code>LongType</code> (<strong>8 bytes</strong>), <code>DoubleType</code>, <code>BooleanType</code>, <code>DateType</code>, <code>TimestampType</code>, matching Python <code>str</code>, <code>int</code>, <code>int</code>, <code>float</code>, <code>bool</code>, <code>datetime.date</code>, <code>datetime.datetime</code> <span class="src">[S14]</span>.</li>
+<li>Declare a schema with a DDL string for speed or a <code>StructType</code> when you need nullable flags and reuse <span class="src">[S11][S14]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: reading the three formats</b><ul>
+<li>CSV defaults: <code>header=false</code>, <code>sep=","</code>, <code>inferSchema=false</code>, so all columns start as <code>string</code>; <code>inferSchema=True</code> guesses types at the cost of one extra pass <span class="src">[S10][S11]</span>.</li>
+<li>JSON is inferred automatically, expects JSON Lines by default, and needs <code>multiLine=True</code> for a pretty-printed array <span class="src">[S12]</span>.</li>
+<li>Parquet is columnar and self-describing: the schema is preserved on read, with columns converted to nullable <span class="src">[S13]</span>.</li>
+<li>After every read, check <code>printSchema()</code> and <code>show()</code> before trusting the data.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A CSV file begins with the line <code>id,name,marks</code>. You read it with <code>spark.read.csv(path)</code> and no options. What schema do you get, and what is the first row?
+</summary><p>The defaults are <code>header=false</code>, <code>sep=","</code> and <code>inferSchema=false</code> <span class="src">[S10],</span> so the columns are <code>_c0</code>, <code>_c1</code> and <code>_c2</code>, all of type <code>string</code> and nullable. The header line is treated as data, so the first row is the text values <code>id</code>, <code>name</code>, <code>marks</code>. Adding <code>header=True</code> names the columns from that line, and adding <code>inferSchema=True</code> or an explicit schema gives <code>id</code> and <code>marks</code> numeric types <span class="src">[S10][S11]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Why might a team prefer an explicit schema over <code>inferSchema=True</code> for a large CSV read every night?
+</summary><p><code>inferSchema</code> requires one extra pass over the data to guess types, so a large file is read an extra time on every run <span class="src">[S10][S11]</span>. An explicit DDL string or <code>StructType</code> states the names and types directly, avoiding that pass <span class="src">[S11], and</span> it also fixes the expected types so a changed input file cannot silently change the schema.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A JSON file contains one pretty-printed array of objects spread over many lines. What happens if you read it with <code>spark.read.json(path)</code> and no options, and how do you fix it?
+</summary><p>By default Spark expects JSON Lines, where each line is a separate self-contained object, and <code>multiLine</code> defaults to <code>false</code> <span class="src">[S12]</span>. The bracket lines fail to parse and appear as <code>_corrupt_record</code> rows with <code>NULL</code> values under the default <code>PERMISSIVE</code> mode, while the object lines still parse. Setting <code>.option("multiLine", True)</code> makes Spark read the file as one JSON document, giving exactly the array's objects as rows <span class="src">[S12]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> Compare reading the same student data from CSV, JSON Lines and Parquet. For each format, say where the column names and types come from, one option or property that matters, and one trap for beginners.
+</summary><p>From CSV, names come from the header line only if <code>header=True</code>, otherwise columns are <code>_c0</code>, <code>_c1</code>, and so on, and types are all <code>string</code> unless <code>inferSchema=True</code> guesses them at the cost of one extra pass or an explicit schema declares them <span class="src">[S10][S11]</span>; the trap is forgetting <code>header</code> or the separator, so the header becomes data or everything merges into one column. From JSON Lines, Spark infers names and types automatically from the records <span class="src">[S12],</span> with whole numbers arriving as <code>long</code>; the trap is feeding it a pretty-printed array without <code>multiLine=True</code>, which silently produces <code>_corrupt_record</code> rows of <code>NULL</code> values <span class="src">[S12]</span>. From Parquet, names and types are stored in the file itself because the format is self-describing and columnar, so the original schema is preserved with no options <span class="src">[S13]</span>; the trap is expecting <code>nullable = false</code> to survive, when reading converts all columns to nullable for compatibility <span class="src">[S13]</span>. In every case the safe habit is to check <code>printSchema()</code> and <code>show()</code> immediately after reading.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S8</b> Quickstart: DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/getting_started/quickstart_df.html">Open the source</a></li><li><b>S9</b> Generic Load/Save Functions, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-load-save-functions.html">Open the source</a></li><li><b>S10</b> CSV Files, Spark 4.3.0 Documentation, Apache Spark (pinned page opened 2026-12-28; an Apache mirror copy was opened earlier). <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-csv.html">Open the source</a></li><li><b>S11</b> pyspark.sql.DataFrameReader.csv, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrameReader.csv.html">Open the source</a></li><li><b>S12</b> JSON Files, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-json.html">Open the source</a></li><li><b>S13</b> Parquet Files, Spark 4.3.0 Documentation, Apache Spark (pinned page opened and. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-parquet.html">Open the source</a></li><li><b>S14</b> Data Types, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-ref-datatypes.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

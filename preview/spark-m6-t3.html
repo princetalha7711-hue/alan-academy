@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>File formats and table layout · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m6-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how the physical layout of data on disk — the file format, the directory structure, and the way rows are grouped into files — decides what a later read has to open and what it can skip. You will compare <strong>row formats</strong> such as CSV with <strong>columnar formats</strong> such as Parquet and ORC, write the same table in all three and read it back, and see exactly what each format preserves. You will use <code>partitionBy</code> to lay data out in <code>key=value</code> directories, use a filter on the partition columns to prune whole directories away, and judge when a partition column has too many distinct values to be useful. You will use <code>bucketBy</code> and <code>sortBy</code> with a persistent table, and finish able to choose a layout deliberately instead of accepting whatever a default write happens to produce.</p>
+<p>You need Module 2's reading and writing (<code>spark.read</code>, <code>df.write</code>, save modes), Module 3's <code>filter</code> and aggregation, Module 5's <code>explain</code> plan reading (Topics 1–2 of that module), and Topic 1 of this module: <strong>in-memory partitions</strong>, <code>repartition</code> and <code>coalesce</code>. This topic reuses the word "partition" for something different — directories on disk — and contrasts the two explicitly. Delta Lake and Apache Iceberg are named once, as deferred material; nothing here depends on them.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a warehouse of paper order forms. In the first warehouse, every form is a complete sheet: order number, region, year and amount on one line, sheet after sheet in boxes. To answer "what was the total amount?" someone must handle every sheet, reading past the fields they do not need to reach the one they do. In the second warehouse, the same information is stored as separate ledgers: one ledger listing only order numbers, one only regions, one only years, one only amounts, each in the same row order. Now the total-amount question opens one ledger. The region question opens another. Nothing about the information changed; only its arrangement did.</p>
+<p>That is the row-versus-columnar choice. A row format keeps each record whole, which suits writing records as they arrive and reading whole records back. A columnar format keeps each column together, which suits analytical questions that touch a few columns of a wide table — the common case in Spark work. On top of the format sits a second arrangement decision: which box a record is filed in. If the warehouse has a labelled aisle per region and a shelf per year within each aisle, then "north, 2025" is one shelf, and every other shelf can be left untouched. That is <code>partitionBy</code>. And a third decision is how many sheets go in each box: thousands of boxes each holding one sheet makes every stocktake slow, however good the labels are. That is the small-files problem.</p>
+<p>The analogy stops in three places. First, nobody reads paper ledgers in parallel, but Spark reads files with many tasks at once, so the number and size of files also decide how much parallelism a read can use — layout is about skipping work <em>and</em> about dividing it. Second, the ledgers carry no labels of their own, while Parquet and ORC files describe their own schema, so a reader does not need to be told the column names and types <span class="src">[S13][S92]</span>. Third, a shelf label in the analogy is just a label; in Spark the directory name <code>region=north</code> is data — the partition column's values live in the path, not inside the files, and are reconstructed from the path when the data is read back <span class="src">[S88]</span>. Each of those three stops becomes a concrete behaviour in the Code section.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Row format and columnar format</b><p>A <strong>row format</strong> stores the fields of each record together, record after record, so reading any field of a record means reading past the record's other fields. A <strong>columnar format</strong> stores the values of each column together, column after column, so a query that needs only some columns can read only those columns' data. Parquet is a columnar format <span class="src">[S13] and</span> Apache ORC is a columnar format <span class="src">[S92]</span>; CSV and JSON are built-in row-oriented formats in Spark <span class="src">[S9]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Partitioning on disk: partitionBy</b><p>To <strong>partition by</strong> a column with <code>partitionBy(*cols)</code> is to write the output into a Hive-like directory layout on the file system, one directory per distinct combination of the partition columns' values, named <code>column=value</code> <span class="src">[S88]</span>. When the data is read back, Spark discovers the partition columns from those directory names and restores them as columns <span class="src">[S13][S88]</span>. Partitioning works with both <code>save</code> and <code>saveAsTable</code> <span class="src">[S90]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Partition pruning and cardinality</b><p><strong>Partition pruning</strong> is the reader using a filter on partition columns to decide, from the directory names alone, which directories cannot contain matching rows, and not opening them. The <strong>cardinality</strong> of a column is its number of distinct values. Directory partitioning has limited applicability to high-cardinality columns, because each distinct value becomes a directory <span class="src">[S90]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Bucketing and sorting: bucketBy and sortBy</b><p>To <strong>bucket by</strong> a column with <code>bucketBy(numBuckets, col, *cols)</code> is to divide a persistent table's rows into a fixed number of buckets by a hash of the bucket columns, in a Hive-like scheme whose hash is not Hive-compatible <span class="src">[S89]</span>. <code>sortBy</code> sorts rows within each bucket. Bucketing and sorting apply only to persistent tables written with <code>saveAsTable</code>, not to plain <code>save</code> <span class="src">[S90]</span>. Because the bucket count is fixed, bucketing remains usable when the number of distinct values is unbounded <span class="src">[S90]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the layout this topic builds and the pruning it enables: <code>partitionBy("region", "year")</code> produces <strong>4</strong> region directories, each holding <strong>2</strong> year directories with Parquet part files inside, and a filter on both partition columns leaves exactly <strong>1</strong> of the <strong>8</strong> leaf directories to open. Notice that the skipped directories are not opened and found wanting — their names alone disqualify them, which is why the filter must be on the partition columns for pruning to happen.</p>
+<figure class="figure"><img src="/preview/spark/m6/partition-directory-layout.svg" alt="Directory tree for partitionBy region then year: a root directory orders_by_region_year containing region=north, region=south, region=east and region=west, each containing year=2024 and year=2025 directories with a Parquet part file. A filter region equals north and year equals 2025 highlights only region=north/year=2025 as read, with the other seven leaf directories marked skipped, so partition pruning opens 1 of the 8 leaf directories." loading="lazy"><figcaption>Caption: Notice that only the highlighted leaf, <code>region=north/year=2025</code>, is read under the filter <code>region = "north" AND year = 2025</code>; the other seven leaf directories are skipped from their names alone. Original diagram made for this course.</figcaption></figure>
+<p>The running example is imagined and small: <strong>12</strong> orders with an <code>order_id</code>, a <code>region</code> (north, south, east, west — <strong>4</strong> distinct values), a <code>year</code> (2024 or 2025 — <strong>2</strong> distinct values) and an <code>amount</code>, totalling <strong>1020</strong>. Every layout in this topic is built from those twelve rows, so every directory count, row count and total below can be checked by hand, and the Code section runs all of it for real.</p></div><div class="page" hidden><h3>Row formats and columnar formats</h3>
+<p>A row format writes each record as a unit. CSV is the familiar case: one line per record, fields separated by commas, optionally with a header line naming the columns. JSON lines are the other built-in row format, one self-contained object per line. Spark's built-in short format names are <code>json</code>, <code>parquet</code>, <code>jdbc</code>, <code>orc</code>, <code>libsvm</code>, <code>csv</code> and <code>text</code>, and the default data source when none is named is Parquet <span class="src">[S9]</span>. Row formats have real virtues: they are human-readable, every tool can produce and consume them, and appending new records is natural. Their costs appear at analytical scale: no reliable type information travels with the data, and a query needing one column must still read through every field of every record.</p>
+<p>A columnar format inverts the arrangement: all the values of one column are stored together, then all the values of the next. Two consequences follow from the arrangement alone, without any claim about a particular implementation's speed. First, a query that selects or filters on a few columns reads only those columns' stored data; the other columns are not read at all. Second, values of one type sitting together compress and encode far better than mixed fields do — a column of years holding only 2024 and 2025, or a column of regions holding four repeated strings, is mostly repetition. No size or speedup number is claimed in this topic: how much either effect is worth depends on the data, and the honest way to find out is to write your own table both ways and measure, which the Code section sets up.</p>
+<p>The choice is therefore about the access pattern, and the following is course advice built from the mechanism. Land raw data in whatever format it arrives in — CSV and JSON are interchange formats, and fighting that buys nothing. Convert data you will query repeatedly into a columnar format, because repeated analytical reads are exactly the pattern columnar storage serves. Keep a row format when records are always read whole, when a human must inspect the file directly, or when another system outside Spark is the main consumer. Converting between formats is a read followed by a write in the new format <span class="src">[S9],</span> so the conversion step is cheap to add to a pipeline.</p></div><div class="page" hidden><h3>Parquet and ORC in Spark</h3>
+<p>Parquet and ORC are Spark's two built-in columnar formats, and for most work in this course they are interchangeable: the same <code>partitionBy</code>, save modes and read-back behaviour apply to both. What differs is documented defaults and features, and those are worth knowing precisely because they are the kind of detail an exam — and a production incident — turns on.</p>
+<p>Parquet is the default data source: <code>df.write.save(path)</code> with no format named writes Parquet, because <code>spark.sql.sources.default</code> defaults to <code>parquet</code> <span class="src">[S9]</span>. Reading and writing Parquet automatically preserves the original schema; the files are self-describing, and columns are converted to nullable on read for compatibility <span class="src">[S13]</span>. Schema merging — reconciling files whose schemas differ, as happens when a column is added over time — is off by default because it is relatively expensive, and is enabled with the <code>mergeSchema</code> option or <code>spark.sql.parquet.mergeSchema</code> <span class="src">[S13]</span>. Partition discovery from <code>key=value</code> directory paths applies to the built-in file sources, with partition column type inference on by default <span class="src">[S13]</span> — the Code section shows that inference turning the written <code>year</code> values back into an integer column.</p>
+<p>ORC is Apache ORC, a columnar format with native zstd compression, bloom filters and columnar encryption among its features <span class="src">[S92]</span>. Spark's native ORC implementation has been the default since Spark 2.3, its vectorized reader is on by default, filter pushdown is on by default, and the compression write option defaults to <code>zstd</code> <span class="src">[S92]</span>. Schema merging is likewise off by default for ORC, enabled with the <code>mergeSchema</code> option or <code>spark.sql.orc.mergeSchema</code> <span class="src">[S92]</span>. The Code section prints these configuration values from a real session rather than asking you to trust the table.</p>
+<p>Choosing between them, as course advice: default to Parquet unless you have a specific reason not to — it is Spark's default source <span class="src">[S9],</span> so it is the path with the fewest surprises in Spark-centred work. Choose ORC when your wider ecosystem is built around it, for example when other tools in the pipeline already standardise on ORC. Do not choose by folklore about which is "faster": no source here states such a number, and layout usually matters more than the container.</p>
+<p>One behaviour both formats share deserves emphasis because students misread it as data loss. When you write with <code>partitionBy</code>, the partition columns are not stored inside the data files; their values are in the directory names, and the reader restores them from the path <span class="src">[S88]</span>. The read-back schema therefore shows the partition columns moved to the end, after the stored columns, and a partition column's type comes from type inference over the directory names <span class="src">[S13],</span> which need not match the type you wrote. The Code section's <code>year</code> goes in as a long and comes back as an integer. Nothing was lost; the column simply travelled by a different route.</p></div><div class="page" hidden><h3>partitionBy: directories on disk</h3>
+<p><code>df.write.partitionBy("region", "year").parquet(path)</code> writes a directory tree: one top-level directory per region value, named <code>region=north</code>, <code>region=south</code>, <code>region=east</code> and <code>region=west</code>, and inside each, one directory per year value, named <code>year=2024</code> and <code>year=2025</code>, with the data files inside the leaf directories <span class="src">[S88]</span>. This is the Hive-like layout the documentation names <span class="src">[S88]</span>. With <strong>4</strong> regions and <strong>2</strong> years present in the data, the tree has <strong>8</strong> leaf directories and <strong>12</strong> directories in total counting the <strong>4</strong> region directories above them — the Code section lists all twelve names in sorted order. The order of columns in <code>partitionBy</code> is the nesting order of the tree: <code>partitionBy("year", "region")</code> builds year directories containing region directories instead, which the small project at the end of the Code section uses. Choose the nesting order to match how queries filter: a filter on the first partition column prunes at the top level, while a filter only on the second must still look inside every top-level directory to find its matches — pruning still applies to the leaf names, but the directory listing itself is larger.</p>
+<p>Now the contrast this module has been building towards. Topic 1's <strong>in-memory partitions</strong> are how a DataFrame's rows are divided among tasks while a job runs: they exist for the duration of the computation, they are counted with <code>df.rdd.getNumPartitions()</code>, and <code>repartition</code> and <code>coalesce</code> change them <span class="src">[S85][S86]</span>. This topic's <strong>on-disk partitions</strong> are how written rows are divided among directories: they persist after the job ends, they are counted by listing the directory tree, and <code>partitionBy</code> decides them. The two interact — the in-memory partitioning of the DataFrame being written influences how many files land in each leaf directory — but neither is the other. Repartitioning a DataFrame does not create <code>region=north</code> directories, and <code>partitionBy</code> does not change how many tasks the next transformation runs. Confusing them is the single most common layout mistake, and the Common mistakes section returns to it.</p>
+<p>Reading back is symmetric. <code>spark.read.parquet(path)</code> on the root of the tree discovers the partition columns from the directory names and restores them <span class="src">[S13][S88],</span> so the read-back table has all <strong>12</strong> rows and all four columns, with <code>region</code> and <code>year</code> at the end. Reading one directory directly, such as the <code>region=north</code> directory, gives only that region's rows, and the <code>region</code> column is then absent — the reader was pointed below the level where that name appears — while <code>year</code> is still discovered from the directories beneath <span class="src">[S88]</span>. The Code section runs both reads so the difference is observed, not asserted.</p></div><div class="page" hidden><h3>Partition pruning and cardinality</h3>
+<p>Pruning is the payoff. When a query filters on partition columns — <code>region = "north" AND year = 2025</code> — the reader can decide from directory names alone that only <code>region=north/year=2025</code> can contain matching rows, and the other <strong>7</strong> leaf directories are not opened. In the physical plan this appears as <code>PartitionFilters</code> on the file scan, separate from any filters on the stored columns, and the scan's read schema excludes the partition columns because their values come from the path. That plan wording is an observation from the Code section's run on Spark 4.3.0, shown trimmed and labelled there; the mechanism it evidences — filter on partition columns, skip directories — is the documented purpose of the layout <span class="src">[S88][S90]</span>. Two conditions are essential. The filter must be on the partition columns themselves: filtering on <code>amount</code> prunes nothing at the directory level, however selective it is, because amount values are inside the files, not in their names. And the filter must be expressible against the directory values: equality on <code>region</code> prunes cleanly, while a filter that wraps the column in a function the reader cannot evaluate against path names may not.</p>
+<p>Cardinality decides whether the layout helps or hurts. Directory partitioning has limited applicability to high-cardinality columns <span class="src">[S90], and</span> the arithmetic is unforgiving: each distinct combination of partition values becomes a leaf directory, so partitioning by a column with <strong>12</strong> distinct values over <strong>12</strong> rows — the Code section partitions by <code>order_id</code> — produces <strong>12</strong> directories holding one row each. Every directory still has to be listed, opened and scheduled, so the overhead that pruning was meant to save is instead multiplied. The same failure arrives more slowly with combinations: region alone gives <strong>4</strong> directories, region and year give <strong>8</strong> leaves, and adding a third column multiplies again. As course advice, partition by columns that queries actually filter on, with a modest number of distinct values each, and check the resulting directory count against the row count before committing: if directories are a substantial fraction of rows, the layout is wrong. Date-like columns are the classic good choice because queries filter by time constantly and the value count grows slowly; identifier columns are the classic bad choice because every value is nearly unique.</p>
+<p>Skew is the quieter trap: if one region holds most rows, pruning to it still reads most of the table — Topic 2's skew thinking applies to directories too.</p></div><div class="page" hidden><h3>bucketBy and sortBy: persistent tables</h3>
+<p>Bucketing answers the high-cardinality problem from the other side. Instead of a directory per value, <code>bucketBy(numBuckets, col)</code> divides rows into a fixed number of buckets by hashing the bucket column <span class="src">[S89],</span> so a column with unbounded distinct values still produces exactly the number of buckets you asked for <span class="src">[S90]</span>. <code>sortBy</code> additionally sorts rows within each bucket, so each bucket's data is ordered by the sort column. The restriction is absolute and worth memorising: bucketing and sorting are applicable only to persistent tables — they must be combined with <code>saveAsTable</code>, and using <code>bucketBy</code> with plain <code>save</code> is an error <span class="src">[S90]</span>. The Code section runs that error for real: <code>AnalysisException: 'save' does not support bucketBy right now.</code> Partitioning, by contrast, works with both <code>save</code> and <code>saveAsTable</code>, and partitioning and bucketing can be combined in one table <span class="src">[S90]</span>.</p>
+<p>A persistent table is a table registered in a metastore — by default a local Derby database, with no existing Hive installation needed — so it survives a restart as long as the same metastore is used, and is read back with <code>spark.table(name)</code> <span class="src">[S90]</span>. Where the data lives depends on how the table was created: with a custom <code>path</code> option the table is external and dropping it leaves the data in place, while a table in the default warehouse directory has its data removed when dropped <span class="src">[S90]</span>. The Code section writes a bucketed, sorted table into a temporary warehouse and metastore, reads it back with <code>spark.table</code>, lists the catalog, drops the table and lists again — the full life cycle, cleaned up. Its hash differs from Hive's, so the layout is not Hive-compatible <span class="src">[S89], and</span> changing the bucket count means rewriting the table.</p>
+<p>When is bucketing the right tool, as course advice? When queries repeatedly join or filter on a high-cardinality column — a customer or account identifier — where directory partitioning would explode, and where a fixed number of hash buckets keeps the layout bounded <span class="src">[S90]</span>. When the column is low-cardinality and queries filter on it, <code>partitionBy</code> is simpler and prunes by name. The two compose: partition by year for pruning, bucket by customer within each year for the join key <span class="src">[S90]</span>. What bucketing does not do is prune by value the way directories do: a filter for one customer still consults the bucket that customer's hash selects, which is a real saving, but the saving comes from the hash, not from a readable name, and it only helps queries that use the bucket column.</p></div><div class="page" hidden><h3>Small files and layout choices</h3>
+<p>The third layout decision is file size and count, and it is where good intentions most often produce bad layouts. Every file a read opens carries fixed overhead — listing, opening, scheduling a task — so a table stored as very many very small files makes reads spend their time on overhead rather than data. This is the <strong>small-files problem</strong>, and <code>partitionBy</code> on a high-cardinality column is its most direct cause, but it also arrives through the in-memory side: a DataFrame with many in-memory partitions, written as-is, tends to produce many files, because each writing task produces its own part files. Topic 1's tools are the controls: <code>coalesce</code> merges in-memory partitions without a shuffle <span class="src">[S86] and</span> <code>repartition</code> redistributes them with one <span class="src">[S85], and</span> the performance-tuning documentation likewise names coalesce, repartition and related hints as the way to control output files <span class="src">[S84]</span>. The Code section demonstrates the controlled end of this: <code>coalesce(1)</code> before writing produces exactly <strong>1</strong> part file, a count that is only asserted because the code controls it.</p>
+<p>On the read side, Spark packs files into read partitions up to <code>spark.sql.files.maxPartitionBytes</code>, whose default is <strong>134217728</strong> bytes — <strong>128 MB</strong> — with an open cost of <strong>4194304</strong> bytes, <strong>4 MB</strong>, charged per file when packing <span class="src">[S84]</span>. Those defaults tell you the scale Spark's designers had in mind: files far below the megabyte range are mostly overhead, and a layout producing thousands of them is fighting the reader. No universal target file size is claimed here; the defaults are the documented reference point, and the right count for a table depends on its size and how it is read.</p>
+<p>Pulling the topic together as a decision sequence, which is course advice: first choose the format — columnar for repeated analytical reads, Parquet by default <span class="src">[S9],</span> ORC where the ecosystem dictates <span class="src">[S92]</span>. Then choose directory partitioning by the low-cardinality columns queries filter on, checking the directory arithmetic before writing <span class="src">[S90]</span>. Then, if a high-cardinality join or filter column needs layout help, bucket it in a persistent table <span class="src">[S89][S90]</span>. Finally, control the file count with <code>coalesce</code> or <code>repartition</code> so leaf directories hold a sane number of reasonably sized files <span class="src">[S84][S86]</span>. And verify: list the directories, read the table back, reconcile the row count and a total against the source, and check the plan for <code>PartitionFilters</code> under your typical filter. Layout is a claim about future queries; verification is how you know the claim was actually written to disk.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The same twelve orders, three formats (imagined)</b><p>Imagine writing the <strong>12</strong> orders as CSV, Parquet and ORC and reading each back. All three return <strong>12</strong> rows and the same total amount, <strong>1020</strong>, so the data survives every format. The schemas differ: the CSV read-back has four string columns, because the file carried text and a header, while Parquet and ORC return the original types, because their files describe their own schema <span class="src">[S13][S92]</span>. Same rows, same total, different knowledge — that difference is what the Code section reconciles first.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Pruning eight directories to one (imagined)</b><p>Imagine the orders written with <code>partitionBy("region", "year")</code>: <strong>8</strong> leaf directories under <strong>4</strong> region directories. A query for north in 2025 filters on both partition columns, so only <code>region=north/year=2025</code> is opened and the other <strong>7</strong> leaves are skipped from their names. The answer is <strong>2</strong> rows totalling <strong>280</strong>. A query filtering only on <code>amount &gt;= 100</code> prunes nothing, because amount lives inside the files, not in their names.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The identifier that ate the directory tree (imagined)</b><p>Imagine partitioning the same orders by <code>order_id</code> instead. There are <strong>12</strong> distinct values over <strong>12</strong> rows, so the write produces <strong>12</strong> directories of one row each — every read now lists and opens twelve directories to fetch twelve rows. This is the high-cardinality failure the documentation warns about <span class="src">[S90]</span>. Partitioning by <code>region</code> (<strong>4</strong> directories) or <code>region</code> and <code>year</code> (<strong>8</strong> leaves) keeps the count modest because those columns repeat their values.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Bucketing the column you cannot partition by (imagined)</b><p>Imagine orders carrying a customer identifier with a distinct value for nearly every row, joined daily against a customer table. Directory partitioning by customer would create a directory per customer <span class="src">[S90]</span>. Instead the table is written once as a persistent table with <code>bucketBy</code> into a fixed number of hash buckets on the customer column and <code>sortBy</code> on the order date <span class="src">[S89][S90]</span>: the layout stays bounded however many customers arrive, at the price of living in the metastore as a named table rather than a plain directory.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank landing daily transaction extracts as CSV from upstream systems, then converting them to Parquet partitioned by booking date for the analysts who query them repeatedly. Date filters prune whole day directories, the columnar files let a balance query read only the amount and account columns, and the original CSVs are kept untouched as the record of what arrived. Conversion is a read and a write in the new format <span class="src">[S9]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital research store holding de-identified encounter records, written as Parquet partitioned by year and department — both low-cardinality columns that cohort queries filter on constantly. A study of one department in one year prunes to a single leaf directory. Patient identifiers are never partition columns: near-unique values would create a directory per patient <span class="src">[S90] and</span> scatter the data beyond use.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer whose orders table is partitioned by region and year, exactly the running example at scale, because every regional report filters that way. Campaign analysis joining orders to a customer table uses a bucketed persistent table on the customer key instead, since customer cardinality is unbounded and bucketing keeps a fixed layout <span class="src">[S90]</span>. The two layouts coexist because they serve two different questions.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: tech industry (imagined)</b><p>Imagine a platform team discovering that a pipeline writing with <code>partitionBy</code> on a session identifier has produced a directory tree with more directories than rows, and every downstream read has slowed under listing overhead. The fix is layout, not hardware: partition by date, coalesce before writing so leaf directories hold few files <span class="src">[S86], and</span> verify the directory count and read-back totals before the new layout replaces the old.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university group publishing a cleaned dataset for other researchers: Parquet files partitioned by year, schema preserved in the files themselves <span class="src">[S13],</span> so a reader in any tool gets typed columns without a separate schema document. A small CSV sample is published alongside for humans who want to eyeball the data — row format for inspection, columnar format for analysis, each doing the job it suits.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code was run on Spark 4.3.0 in local mode; outputs are the real outputs. The blocks form one program in order, ending with <code>spark.stop()</code> in the small project. Everything is written under a fresh temporary directory, including warehouse and metastore. Every <code>show</code> has an <code>orderBy</code> and every listing is sorted. Trimmed outputs are labelled: <code>explain</code> plans (IDs and temporary paths vary) and one error containing a temporary path. No file-size or timing claim is made.</p></div><div class="page" hidden><h3>Setting up the example table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import os
+import tempfile
+
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+tmp = tempfile.mkdtemp(prefix=&quot;layout-&quot;)
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;file-formats-table-layout&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .config(&quot;spark.sql.warehouse.dir&quot;, os.path.join(tmp, &quot;warehouse&quot;))
+         .config(&quot;spark.hadoop.javax.jdo.option.ConnectionURL&quot;,
+                 f&quot;jdbc:derby:;databaseName={tmp}/metastore_db;create=true&quot;)
+         .getOrCreate())
+
+orders = spark.createDataFrame(
+    [(101, &quot;north&quot;, 2024, 120), (102, &quot;north&quot;, 2025, 80),
+     (103, &quot;north&quot;, 2025, 200), (104, &quot;south&quot;, 2024, 50),
+     (105, &quot;south&quot;, 2025, 70), (106, &quot;south&quot;, 2025, 30),
+     (107, &quot;east&quot;, 2024, 90), (108, &quot;east&quot;, 2025, 110),
+     (109, &quot;east&quot;, 2025, 60), (110, &quot;west&quot;, 2024, 40),
+     (111, &quot;west&quot;, 2025, 150), (112, &quot;west&quot;, 2025, 20)],
+    [&quot;order_id&quot;, &quot;region&quot;, &quot;year&quot;, &quot;amount&quot;])
+orders.orderBy(&quot;order_id&quot;).show()
+print(&quot;rows:&quot;, orders.count())
+orders.printSchema()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+------+----+------+
+|order_id|region|year|amount|
++--------+------+----+------+
+|     101| north|2024|   120|
+|     102| north|2025|    80|
+|     103| north|2025|   200|
+|     104| south|2024|    50|
+|     105| south|2025|    70|
+|     106| south|2025|    30|
+|     107|  east|2024|    90|
+|     108|  east|2025|   110|
+|     109|  east|2025|    60|
+|     110|  west|2024|    40|
+|     111|  west|2025|   150|
+|     112|  west|2025|    20|
++--------+------+----+------+
+
+rows: 12
+root
+ |-- order_id: long (nullable = true)
+ |-- region: string (nullable = true)
+ |-- year: long (nullable = true)
+ |-- amount: long (nullable = true)</pre>
+<p>The two extra configuration lines point the warehouse and Derby metastore into the temporary directory, keeping the example self-contained. Note the starting types: <code>order_id</code>, <code>year</code> and <code>amount</code> are longs, <code>region</code> is a string.</p></div><div class="page" hidden><h3>The same data as CSV, Parquet and ORC</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for fmt in [&quot;csv&quot;, &quot;parquet&quot;, &quot;orc&quot;]:
+    path = os.path.join(tmp, &quot;orders_&quot; + fmt)
+    writer = orders.write.mode(&quot;overwrite&quot;)
+    if fmt == &quot;csv&quot;:
+        writer.option(&quot;header&quot;, &quot;true&quot;).csv(path)
+    elif fmt == &quot;parquet&quot;:
+        writer.parquet(path)
+    else:
+        writer.orc(path)
+    if fmt == &quot;csv&quot;:
+        back = spark.read.option(&quot;header&quot;, &quot;true&quot;).csv(path)
+    else:
+        back = getattr(spark.read, fmt)(path)
+    print(fmt, &quot;count:&quot;, back.count())
+    print(fmt, &quot;schema:&quot;,
+          [(f.name, f.dataType.simpleString()) for f in back.schema.fields])
+    print(fmt, &quot;total amount:&quot;,
+          back.agg(F.sum(F.col(&quot;amount&quot;).cast(&quot;long&quot;))).collect()[0][0])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>csv count: 12
+csv schema: [(&#x27;order_id&#x27;, &#x27;string&#x27;), (&#x27;region&#x27;, &#x27;string&#x27;), (&#x27;year&#x27;, &#x27;string&#x27;), (&#x27;amount&#x27;, &#x27;string&#x27;)]
+csv total amount: 1020
+parquet count: 12
+parquet schema: [(&#x27;order_id&#x27;, &#x27;bigint&#x27;), (&#x27;region&#x27;, &#x27;string&#x27;), (&#x27;year&#x27;, &#x27;bigint&#x27;), (&#x27;amount&#x27;, &#x27;bigint&#x27;)]
+parquet total amount: 1020
+orc count: 12
+orc schema: [(&#x27;order_id&#x27;, &#x27;bigint&#x27;), (&#x27;region&#x27;, &#x27;string&#x27;), (&#x27;year&#x27;, &#x27;bigint&#x27;), (&#x27;amount&#x27;, &#x27;bigint&#x27;)]
+orc total amount: 1020</pre>
+<p>All three formats reconcile: <strong>12</strong> rows and a total of <strong>1020</strong> each. The <code>cast("long")</code> in the total makes the three comparable — for Parquet and ORC it changes nothing, while for CSV it converts the text amounts back to numbers, which is exactly the work a row format leaves to the reader. The schemas are the lesson. CSV returns four string columns: the header supplied the names, but no types travelled with the data. Parquet and ORC return <code>bigint</code> and <code>string</code> as written, because the files describe their own schema <span class="src">[S13][S92]</span>. Converting between formats is just this read-and-write pattern <span class="src">[S9]</span>; a landing pipeline that converts CSV to Parquet is this block with real paths.</p></div><div class="page" hidden><h3>partitionBy: writing the directory tree</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>partitioned_path = os.path.join(tmp, &quot;orders_by_region_year&quot;)
+orders.write.mode(&quot;overwrite&quot;).partitionBy(&quot;region&quot;, &quot;year&quot;).parquet(partitioned_path)
+
+directories = sorted(
+    os.path.relpath(d, partitioned_path)
+    for d, subdirs, files in os.walk(partitioned_path)
+    if d != partitioned_path)
+print(&quot;directories:&quot;)
+for d in directories:
+    print(d)
+print(&quot;directory count:&quot;, len(directories))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>directories:
+region=east
+region=east/year=2024
+region=east/year=2025
+region=north
+region=north/year=2024
+region=north/year=2025
+region=south
+region=south/year=2024
+region=south/year=2025
+region=west
+region=west/year=2024
+region=west/year=2025
+directory count: 12</pre>
+<p>The listing is the layout made visible: <strong>4</strong> region directories, each with <strong>2</strong> year directories, <strong>12</strong> in total, <strong>8</strong> leaves holding data files. The names are deterministic — they come from data values, not task scheduling — unlike part-file counts inside the leaves. Listing the tree and checking the count against the distinct-value arithmetic is the cheapest layout verification there is.</p></div><div class="page" hidden><h3>Reading back: partition columns restored</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>back = spark.read.parquet(partitioned_path)
+print(&quot;read back count:&quot;, back.count())
+back.printSchema()
+back.orderBy(&quot;order_id&quot;).show()
+print(&quot;columns:&quot;, back.columns)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>read back count: 12
+root
+ |-- order_id: long (nullable = true)
+ |-- amount: long (nullable = true)
+ |-- region: string (nullable = true)
+ |-- year: integer (nullable = true)
+
++--------+------+------+----+
+|order_id|amount|region|year|
++--------+------+------+----+
+|     101|   120| north|2024|
+|     102|    80| north|2025|
+|     103|   200| north|2025|
+|     104|    50| south|2024|
+|     105|    70| south|2025|
+|     106|    30| south|2025|
+|     107|    90|  east|2024|
+|     108|   110|  east|2025|
+|     109|    60|  east|2025|
+|     110|    40|  west|2024|
+|     111|   150|  west|2025|
+|     112|    20|  west|2025|
++--------+------+------+----+
+
+columns: [&#x27;order_id&#x27;, &#x27;amount&#x27;, &#x27;region&#x27;, &#x27;year&#x27;]</pre>
+<p>All <strong>12</strong> rows return, with the partition columns restored from the directory names <span class="src">[S88]</span> — and two changes to notice, both expected. The partition columns <code>region</code> and <code>year</code> now sit at the end, after the stored columns <code>order_id</code> and <code>amount</code>, because they were reconstructed from the path rather than read from the files. And <code>year</code> is now an integer, not the long that was written: partition column type inference is on by default <span class="src">[S13], and</span> inference over the names <code>2024</code> and <code>2025</code> produces an integer. Code that depends on the exact type or position of a partition column after a round trip is code that will break; select columns by name and cast deliberately if a type matters.</p></div><div class="page" hidden><h3>Filtering on partition columns: pruning in the plan</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>north_2025 = back.filter((F.col(&quot;region&quot;) == &quot;north&quot;) &amp; (F.col(&quot;year&quot;) == 2025))
+print(&quot;north 2025 count:&quot;, north_2025.count())
+north_2025.orderBy(&quot;order_id&quot;).show()
+north_2025.explain()</pre></div>
+<p>Output (the temporary path is shown as <code>&lt;your temp path&gt;</code>; internal column IDs vary between runs):</p>
+<pre>north 2025 count: 2
++--------+------+------+----+
+|order_id|amount|region|year|
++--------+------+------+----+
+|     102|    80| north|2025|
+|     103|   200| north|2025|
++--------+------+------+----+
+
+== Physical Plan ==
+*(1) ColumnarToRow
++- FileScan parquet [order_id#113L,amount#114L,region#115,year#116] Batched: true, DataFilters: [], Format: Parquet, Location: InMemoryFileIndex(1 paths)[file:&lt;your temp path&gt;/orders_by_region_year], PartitionFilters: [isnotnull(region#115), isnotnull(year#116), (region#115 = north), (year#116 = 2025)], PushedFilters: [], ReadSchema: struct&lt;order_id:bigint,amount:bigint&gt;</pre>
+<p>The answer is <strong>2</strong> rows, and the plan shows why only one leaf directory needed opening. The presence to check for is <code>PartitionFilters</code> on the <code>FileScan</code>, carrying both conditions, <code>(region = north)</code> and <code>(year = 2025)</code>: those are the conditions the reader evaluates against directory names to prune the other <strong>7</strong> leaves. This is an observational claim about the plan wording on Spark 4.3.0 — the IDs after the column names will differ in your run — but the check itself is the habit to build: filter on partition columns, then confirm <code>PartitionFilters</code> is present and carries your conditions. Note also <code>ReadSchema: struct&lt;order_id:bigint,amount:bigint&gt;</code>: only the stored columns are read from the files, because <code>region</code> and <code>year</code> come from the path. And <code>DataFilters</code> and <code>PushedFilters</code> are empty here, because the filter touched only partition columns; a filter on <code>amount</code> would appear there instead, and would prune no directories.</p></div><div class="page" hidden><h3>High cardinality: a directory per row</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>high_path = os.path.join(tmp, &quot;orders_by_order_id&quot;)
+orders.write.mode(&quot;overwrite&quot;).partitionBy(&quot;order_id&quot;).parquet(high_path)
+high_dirs = sorted(d for d in os.listdir(high_path) if d.startswith(&quot;order_id=&quot;))
+print(&quot;order_id directories:&quot;, len(high_dirs))
+print(high_dirs[:3], &quot;...&quot;)
+print(&quot;rows:&quot;, orders.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>order_id directories: 12
+[&#x27;order_id=101&#x27;, &#x27;order_id=102&#x27;, &#x27;order_id=103&#x27;] ...
+rows: 12</pre>
+<p>Partitioning by <code>order_id</code> creates <strong>12</strong> directories for <strong>12</strong> rows, counted from the listing itself. Nothing failed; the write succeeded and the data is correct. The layout is simply useless: no query prunes its way to less overhead than it creates, and at real scale this is the small-files problem in its purest form. This is the documented limited applicability of directory partitioning to high-cardinality columns <span class="src">[S90],</span> observed at toy scale. The check that catches it is the one this block performs — count the directories, compare with the rows.</p></div><div class="page" hidden><h3>bucketBy and sortBy: a persistent table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>(orders.write.mode(&quot;overwrite&quot;)
+ .bucketBy(4, &quot;region&quot;).sortBy(&quot;amount&quot;)
+ .saveAsTable(&quot;orders_bucketed&quot;))
+
+bucketed = spark.table(&quot;orders_bucketed&quot;)
+print(&quot;bucketed count:&quot;, bucketed.count())
+bucketed.printSchema()
+bucketed.orderBy(&quot;order_id&quot;).show(4)
+print(&quot;tables:&quot;, [t.name for t in spark.catalog.listTables()])
+spark.catalog.dropTable(&quot;orders_bucketed&quot;)
+print(&quot;after drop tables:&quot;, [t.name for t in spark.catalog.listTables()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>bucketed count: 12
+root
+ |-- order_id: long (nullable = true)
+ |-- region: string (nullable = true)
+ |-- year: long (nullable = true)
+ |-- amount: long (nullable = true)
+
++--------+------+----+------+
+|order_id|region|year|amount|
++--------+------+----+------+
+|     101| north|2024|   120|
+|     102| north|2025|    80|
+|     103| north|2025|   200|
+|     104| south|2024|    50|
++--------+------+----+------+
+only showing top 4 rows
+tables: [&#x27;orders_bucketed&#x27;]
+after drop tables: []</pre>
+<p>The table is written to the temporary warehouse, registered in the metastore, read back by name with <code>spark.table</code> <span class="src">[S90], and</span> dropped, leaving the catalog empty. Unlike the partitioned write, column order and types are exactly as written (<code>year</code> still a long), because the metastore records the schema. <code>sortBy("amount")</code> ordered rows within buckets at write time — a storage property, not a promise about query return order, which is why <code>orderBy</code> still precedes <code>show</code>. The bucket count, <strong>4</strong>, is fixed at write time <span class="src">[S89]</span>.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<p>The defaults that govern this topic, with the configuration values printed from the running session where a configuration exists:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for key in [&quot;spark.sql.files.maxPartitionBytes&quot;,
+            &quot;spark.sql.parquet.mergeSchema&quot;,
+            &quot;spark.sql.orc.mergeSchema&quot;,
+            &quot;spark.sql.orc.compression.codec&quot;,
+            &quot;spark.sql.sources.default&quot;]:
+    print(key, &quot;=&quot;, spark.conf.get(key))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>spark.sql.files.maxPartitionBytes = 134217728b
+spark.sql.parquet.mergeSchema = false
+spark.sql.orc.mergeSchema = false
+spark.sql.orc.compression.codec = zstd
+spark.sql.sources.default = parquet</pre>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter or option</th>
+<th>Default</th>
+<th>Meaning, and what changing it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spark.sql.sources.default</code></td>
+<td><code>parquet</code> <span class="src">[S9]</span></td>
+<td>Format used when a write names none. Changing it changes every unnamed write in the session, which is why explicit formats are safer in shared code.</td>
+</tr>
+<tr>
+<td>save mode</td>
+<td><code>error</code> <span class="src">[S9]</span></td>
+<td>Writing to an existing path fails. <code>overwrite</code> replaces, <code>append</code> adds, <code>ignore</code> silently keeps the old data — the Errors block shows the default failure.</td>
+</tr>
+<tr>
+<td><code>spark.sql.files.maxPartitionBytes</code></td>
+<td><strong>134217728</strong> bytes (<strong>128 MB</strong>) <span class="src">[S84]</span></td>
+<td>Largest amount of file data packed into one read partition. Raising it means fewer, larger read tasks; lowering it means more parallelism and more per-file overhead, with an open cost of <strong>4194304</strong> bytes (<strong>4 MB</strong>) charged per file <span class="src">[S84]</span>.</td>
+</tr>
+<tr>
+<td><code>mergeSchema</code> (Parquet)</td>
+<td><code>false</code> <span class="src">[S13]</span></td>
+<td>Off because merging is relatively expensive <span class="src">[S13]</span>. Enable it, per read or via <code>spark.sql.parquet.mergeSchema</code>, when files written at different times have different schemas.</td>
+</tr>
+<tr>
+<td><code>mergeSchema</code> (ORC)</td>
+<td><code>false</code> <span class="src">[S92]</span></td>
+<td>The same choice for ORC, via the option or <code>spark.sql.orc.mergeSchema</code> <span class="src">[S92]</span>.</td>
+</tr>
+<tr>
+<td>ORC <code>compression</code> write option</td>
+<td><code>zstd</code> <span class="src">[S92]</span></td>
+<td>ORC's native compression <span class="src">[S92]</span>. The printed <code>spark.sql.orc.compression.codec = zstd</code> is the session-level value behind the option.</td>
+</tr>
+<tr>
+<td>partition column type inference</td>
+<td>on <span class="src">[S13]</span></td>
+<td>Directory values such as <code>year=2025</code> are inferred as integers on read. Turning inference off would return partition columns as strings.</td>
+</tr>
+<tr>
+<td>ORC vectorized reader, filter pushdown</td>
+<td>both on <span class="src">[S92]</span></td>
+<td>Documented ORC reader defaults <span class="src">[S92]</span>; leave them on unless diagnosing a specific problem.</td>
+</tr>
+<tr>
+<td><code>bucketBy(numBuckets, col)</code></td>
+<td>no default; you choose</td>
+<td>Fixed bucket count <span class="src">[S89]</span>. More buckets spread rows thinner and create more files; fewer concentrate them. Changing the count means rewriting the table.</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Errors and how to fix them</h3>
+<p>Three errors cover most layout work. Each was run for real; the third is trimmed where it contains the temporary path.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    orders.write.mode(&quot;overwrite&quot;).bucketBy(4, &quot;region&quot;) \
+        .format(&quot;parquet&quot;).save(os.path.join(tmp, &quot;bucket_save&quot;))
+except Exception as e:
+    print(type(e).__name__, e)
+
+try:
+    orders.write.mode(&quot;overwrite&quot;).partitionBy(&quot;continent&quot;) \
+        .parquet(os.path.join(tmp, &quot;bad&quot;))
+except Exception as e:
+    print(type(e).__name__, e)
+
+try:
+    orders.write.parquet(partitioned_path)
+except Exception as e:
+    print(type(e).__name__, e)</pre></div>
+<p>Output (the temporary path is shown as <code>&lt;your temp path&gt;</code>):</p>
+<pre>AnalysisException &#x27;save&#x27; does not support bucketBy right now.
+AnalysisException Partition column `continent` not found in schema struct&lt;order_id:bigint,region:string,year:bigint,amount:bigint&gt;.
+AnalysisException [PATH_ALREADY_EXISTS] Path file:&lt;your temp path&gt;/orders_by_region_year already exists. Set mode as &quot;overwrite&quot; to overwrite the existing path. SQLSTATE: 42K04</pre>
+<p>The first error is the documented rule enforcing itself: bucketing applies only to persistent tables, so <code>bucketBy</code> with <code>save</code> is rejected <span class="src">[S90]</span> — the fix is <code>saveAsTable</code>, as in the bucketing block, or dropping the bucketing if a plain directory was what you wanted. The second is a partition column that does not exist; the message helpfully prints the schema it searched, and the fix is a real column name. The third is the default save mode, <code>error</code>, refusing to overwrite an existing path <span class="src">[S9]</span>; the fix is to choose a mode deliberately — <code>overwrite</code> to replace, <code>append</code> to add — rather than discovering later that <code>ignore</code> silently kept stale data. Note that none of these errors corrupts anything: layout mistakes are usually loud, which is precisely why the silent ones — high cardinality, small files, a filter that prunes nothing — deserve the verification habits this topic teaches.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1 partitions by <code>region</code> alone and reads one region directory directly, observing which columns survive.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>region_path = os.path.join(tmp, &quot;orders_by_region&quot;)
+orders.write.mode(&quot;overwrite&quot;).partitionBy(&quot;region&quot;).parquet(region_path)
+print(&quot;region dirs:&quot;, sorted(d for d in os.listdir(region_path) if &quot;=&quot; in d))
+
+north_only = spark.read.parquet(os.path.join(partitioned_path, &quot;region=north&quot;))
+print(&quot;region=north direct count:&quot;, north_only.count())
+north_only.printSchema()
+north_only.orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>region dirs: [&#x27;region=east&#x27;, &#x27;region=north&#x27;, &#x27;region=south&#x27;, &#x27;region=west&#x27;]
+region=north direct count: 3
+root
+ |-- order_id: long (nullable = true)
+ |-- amount: long (nullable = true)
+ |-- year: integer (nullable = true)
+
++--------+------+----+
+|order_id|amount|year|
++--------+------+----+
+|     101|   120|2024|
+|     102|    80|2025|
+|     103|   200|2025|
++--------+------+----+</pre>
+<p>Region alone gives <strong>4</strong> directories. Reading <code>region=north</code> directly returns north's <strong>3</strong> rows, with <code>year</code> discovered below but <code>region</code> absent <span class="src">[S88]</span>. If a query needs <code>region</code>, read from the root and filter; pruning does the same work without losing the column.</p>
+<p>Practice 2 controls the file count with <code>coalesce</code> and filters on one partition column only.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>one_file_path = os.path.join(tmp, &quot;orders_one_file&quot;)
+orders.coalesce(1).write.mode(&quot;overwrite&quot;).parquet(one_file_path)
+print(&quot;coalesce(1) part files:&quot;,
+      len([f for f in os.listdir(one_file_path) if f.startswith(&quot;part-&quot;)]))
+print(&quot;year 2025 count:&quot;, back.filter(F.col(&quot;year&quot;) == 2025).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>coalesce(1) part files: 1
+year 2025 count: 8</pre>
+<p><code>coalesce(1)</code> merges the in-memory partitions into one without a shuffle <span class="src">[S86],</span> so one writing task produces exactly <strong>1</strong> part file — a count asserted only because the code controls it. This is the small-files lever: coalesce or repartition before writing to decide how many files each directory receives <span class="src">[S84]</span>. The year-only filter returns <strong>8</strong> rows and prunes the four <code>year=2024</code> leaves, but must look inside every region directory to do so, which is the nesting-order cost discussed earlier.</p>
+<p>Practice 3 writes ORC with an explicit compression option instead of the <code>zstd</code> default <span class="src">[S92]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orc_snappy_path = os.path.join(tmp, &quot;orders_orc_snappy&quot;)
+orders.write.mode(&quot;overwrite&quot;).option(&quot;compression&quot;, &quot;snappy&quot;).orc(orc_snappy_path)
+print(&quot;orc snappy count:&quot;, spark.read.orc(orc_snappy_path).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>orc snappy count: 12</pre>
+<p>The read-back reconciles at <strong>12</strong> rows. Which compression to prefer is a measurement question on your own data; only the <code>zstd</code> default <span class="src">[S92]</span> is claimed.</p></div><div class="page" hidden><h3>Small topic project: partitioned write, prune, read back, reconcile</h3>
+<p>This topic can carry a complete small project by itself: lay the orders out for the queries they will actually receive, then prove the layout is correct. The brief: write the orders partitioned by <code>year</code> then <code>region</code> (the opposite nesting from earlier, because the imagined reporting queries filter by year first), list and count the directories, read the table back, reconcile row count and total amount against the source, answer one pruned query — west in 2025 — and confirm pruning in the plan.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>project_path = os.path.join(tmp, &quot;project_orders&quot;)
+orders.write.mode(&quot;overwrite&quot;).partitionBy(&quot;year&quot;, &quot;region&quot;).parquet(project_path)
+
+project_back = spark.read.parquet(project_path)
+print(&quot;project dirs:&quot;,
+      len([d for d, subdirs, files in os.walk(project_path)]) - 1)
+print(&quot;reconcile count:&quot;, project_back.count(), orders.count(),
+      project_back.count() == orders.count())
+print(&quot;reconcile total:&quot;,
+      project_back.agg(F.sum(&quot;amount&quot;)).collect()[0][0],
+      orders.agg(F.sum(&quot;amount&quot;)).collect()[0][0])
+
+west_2025 = project_back.filter(
+    (F.col(&quot;year&quot;) == 2025) &amp; (F.col(&quot;region&quot;) == &quot;west&quot;))
+west_2025.orderBy(&quot;order_id&quot;).show()
+print(&quot;west 2025 total:&quot;, west_2025.agg(F.sum(&quot;amount&quot;)).collect()[0][0])
+west_2025.explain()
+
+spark.stop()</pre></div>
+<p>Output (the temporary path is shown as <code>&lt;your temp path&gt;</code>; internal column IDs vary between runs):</p>
+<pre>project dirs: 10
+reconcile count: 12 12 True
+reconcile total: 1020 1020
++--------+------+----+------+
+|order_id|amount|year|region|
++--------+------+----+------+
+|     111|   150|2025|  west|
+|     112|    20|2025|  west|
++--------+------+----+------+
+
+west 2025 total: 170
+== Physical Plan ==
+*(1) ColumnarToRow
++- FileScan parquet [order_id#295L,amount#296L,year#297,region#298] Batched: true, DataFilters: [], Format: Parquet, Location: InMemoryFileIndex(1 paths)[file:&lt;your temp path&gt;/project_orders], PartitionFilters: [isnotnull(year#297), isnotnull(region#298), (year#297 = 2025), (region#298 = west)], PushedFilters: [], ReadSchema: struct&lt;order_id:bigint,amount:bigint&gt;</pre>
+<p>The project checks itself: <strong>10</strong> directories (<strong>2</strong> year plus <strong>8</strong> region leaves) match the distinct-value arithmetic; count and total reconcile exactly (<strong>12</strong> rows, <strong>1020</strong>); the pruned query returns west's <strong>2</strong> orders of 2025 totalling <strong>170</strong>, with both conditions in <code>PartitionFilters</code>, confirming only <code>year=2025/region=west</code> needed opening. To extend it: add a third partition column and predict the directory count before running; then partition by <code>order_id</code> and explain from the listing why that layout would be rejected in review.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><p>The deepest confusion is between the two partitions. In-memory partitions divide rows among tasks during a job and are changed by <code>repartition</code> and <code>coalesce</code> <span class="src">[S85][S86]</span>; on-disk partitions divide written rows among directories and are decided by <code>partitionBy</code> <span class="src">[S88]</span>. Calling <code>repartition(4)</code> does not create four directories, and calling <code>partitionBy("region")</code> does not give the next transformation four tasks. When a layout conversation uses the word "partition" without saying which kind, stop and disambiguate.</p>
+<p>Second, partitioning by a high-cardinality column — an identifier, a timestamp to the second, a free-text field — because it feels precise. Each distinct value becomes a directory <span class="src">[S90],</span> so precision here is overhead: the Code section's <strong>12</strong> directories for <strong>12</strong> rows is the shape of the failure at every scale. Partition by the low-cardinality columns queries filter on, and count the directories afterwards.</p>
+<p>Third, expecting pruning from a filter on a stored column. A filter on <code>amount</code> is evaluated inside the files; only filters on partition columns prune directories, and the plan shows the difference — <code>PartitionFilters</code> for the directory conditions, other filter fields for the rest. If your typical query filters on a column that is not a partition column, the layout is not serving that query, however tidy the tree looks.</p>
+<p>Fourth, assuming the read-back schema is the written schema. Partition columns return at the end of the schema, with types inferred from directory names <span class="src">[S13][S88]</span> — <code>year</code> came back as an integer, not a long. Selecting by position, or asserting exact types after a round trip, breaks on this. Select by name; cast on purpose.</p>
+<p>Fifth, reaching for <code>bucketBy</code> with <code>save</code>, or expecting a bucketed table to be a directory you can point a path at. Bucketing and sorting exist only on persistent tables <span class="src">[S90],</span> read back by name through the metastore; the error <code>'save' does not support bucketBy right now</code> is the rule announcing itself. Relatedly, dropping a warehouse table removes its data, while dropping an external table with a custom path leaves the data <span class="src">[S90]</span> — know which kind you created before you drop it.</p>
+<p>Sixth, ignoring file count until reads hurt. A partitioned write from a DataFrame with many in-memory partitions can leave many small files in every leaf directory, and the reader's defaults — <strong>128 MB</strong> read partitions, <strong>4 MB</strong> open cost per file <span class="src">[S84]</span> — say plainly that tiny files are mostly overhead. Coalesce or repartition before writing <span class="src">[S84][S86],</span> then list the result.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>A successful write proves nothing about layout quality. High-cardinality partitioning, small files and a filter that prunes nothing all write without error and read back with correct results. Verify every layout the same way: list the directories, reconcile count and a total against the source, and check <code>PartitionFilters</code> under a typical filter.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: formats</b><p>Row formats keep each record whole and carry little type information; columnar formats store each column together, so queries read only the columns they need. Parquet is Spark's default data source <span class="src">[S9] and</span> preserves schema in self-describing files <span class="src">[S13]</span>. ORC is the other built-in columnar format, with <code>zstd</code> compression by default, vectorized reading and filter pushdown on <span class="src">[S92]</span>. Schema merging is off by default for both <span class="src">[S13][S92]</span>. Convert landing data to columnar for repeated analytical reads; claim no size or speed number you have not measured.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: layout</b><p><code>partitionBy</code> writes a Hive-like <code>key=value</code> directory tree <span class="src">[S88]</span>; partition columns are restored from the path on read, at the end of the schema, with inferred types <span class="src">[S13]</span>. Filters on partition columns prune directories, visible as <code>PartitionFilters</code> in the plan; filters on stored columns do not. High-cardinality partition columns explode the directory count <span class="src">[S90]</span>. <code>bucketBy</code> and <code>sortBy</code> apply only to persistent tables via <code>saveAsTable</code> <span class="src">[S90],</span> with a fixed bucket count that suits unbounded cardinality <span class="src">[S89][S90]</span>. Control file counts with <code>coalesce</code> and <code>repartition</code> <span class="src">[S84][S86],</span> against read defaults of <strong>128 MB</strong> per read partition and <strong>4 MB</strong> open cost per file <span class="src">[S84]</span>. In-memory partitions and on-disk partitions are different things that share a word.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short question 1.</strong> A table is written with <code>partitionBy("region", "year")</code>. A query filters on <code>amount &gt;= 100</code> only. Does partition pruning occur, and what would you check in the physical plan to confirm your answer?</p>
+<details class="written"><summary></summary><p>No directory pruning occurs, because <code>amount</code> is a stored column inside the files, not a partition column in the directory names; pruning decides from names alone, so only filters on <code>region</code> or <code>year</code> can skip directories <span class="src">[S88]</span>. In the plan, the <code>FileScan</code> would show no <code>PartitionFilters</code> carrying the amount condition — that condition appears among the data or pushed filters instead — whereas a filter on the partition columns appears under <code>PartitionFilters</code>, as the Code section's plan showed for <code>region = north</code> and <code>year = 2025</code>.</p></details>
+<p><strong>Short question 2.</strong> The same table is written as CSV with a header and as Parquet, then read back. Both reads return the same row count and total, but the schemas differ. Explain why, and state which read preserves the original types.</p>
+<details class="written"><summary></summary><p>CSV is a row format carrying text; the header supplies column names but no types, so the read-back schema is all strings and numeric work requires casting or inference. Parquet is a columnar, self-describing format: reading and writing it automatically preserves the original schema <span class="src">[S13],</span> so the read-back returns the written types, with columns converted to nullable for compatibility <span class="src">[S13]</span>. The Parquet read preserves the types; the CSV read preserves only the values as text.</p></details>
+<p><strong>Short question 3.</strong> A colleague writes <code>df.write.bucketBy(8, "customer_id").parquet(path)</code> and it fails. State the error, the rule behind it, and the corrected approach, including how the result is read back.</p>
+<details class="written"><summary></summary><p>The error is <code>AnalysisException: 'save' does not support bucketBy right now</code>, run for real in the Code section. Bucketing and sorting are applicable only to persistent tables <span class="src">[S90], and</span> <code>bucketBy</code> is for file-based sources in combination with <code>saveAsTable</code> <span class="src">[S89]</span>. The correction is <code>df.write.bucketBy(8, "customer_id").sortBy(...).saveAsTable("name")</code>, after which the table lives in the metastore and is read back with <code>spark.table("name")</code> <span class="src">[S90]</span> — by name, not by path.</p></details>
+<p><strong>Long question.</strong> A retailer's orders table has columns <code>order_id</code> (near-unique), <code>customer_id</code> (very many distinct values), <code>region</code> (<strong>4</strong> values), <code>year</code> (growing by one per year) and <code>amount</code>. Queries almost always filter by year and region, and a daily job joins orders to a customer table on <code>customer_id</code>. Design the on-disk layout: format, directory partitioning, any bucketing, and file-count control. Justify each choice, state what you would verify after writing, and name one layout you rejected and why.</p>
+<details class="written"><summary></summary><p>Format: Parquet, Spark's default data source <span class="src">[S9],</span> columnar and schema-preserving <span class="src">[S13],</span> suited to repeated analytical reads that touch a few columns; ORC would also serve, with <code>zstd</code> compression by default <span class="src">[S92],</span> but nothing in the scenario favours it over the default. Directory partitioning: <code>partitionBy("year", "region")</code>, because those are the columns queries filter on, both are low-cardinality, and the leaf count is the product of distinct years and <strong>4</strong> regions — modest and growing slowly. Year first, since every query filters by year, so pruning starts at the top level. Bucketing: the daily join key, <code>customer_id</code>, has unbounded cardinality, so directory partitioning by it would create a directory per customer — the documented high-cardinality failure <span class="src">[S90]</span>. Instead, write a persistent table combining the year/region partitioning with <code>bucketBy</code> into a fixed number of hash buckets on <code>customer_id</code> and <code>sortBy</code> on the order date within buckets; partitioning and bucketing can be combined in one table <span class="src">[S90], and</span> the fixed bucket count stays bounded as customers grow <span class="src">[S90]</span>. File-count control: coalesce or repartition before writing so leaf directories hold few, reasonably sized files rather than many small ones <span class="src">[S84][S86],</span> judged against the reader defaults of <strong>128 MB</strong> per read partition and <strong>4 MB</strong> open cost per file <span class="src">[S84]</span>. Verification: list the directory tree and check the count against the distinct-value arithmetic; read the table back and reconcile row count and total amount against the source; run a typical year-and-region filter and confirm <code>PartitionFilters</code> in the plan carries both conditions; confirm the bucketed table reads back by name with <code>spark.table</code> <span class="src">[S90]</span>. Rejected layout: <code>partitionBy("customer_id")</code> or <code>partitionBy("order_id")</code> — near-unique values produce roughly a directory per row, as the Code section showed with <strong>12</strong> directories for <strong>12</strong> rows, multiplying listing and opening overhead instead of pruning it <span class="src">[S90]</span>. Also rejected: leaving the landing CSV as the queried format, since every read would re-pay text parsing and type inference that a one-time conversion to Parquet avoids <span class="src">[S9][S13]</span>.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S9</b> Generic Load/Save Functions, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-load-save-functions.html">Open the source</a></li><li><b>S13</b> Parquet Files, Spark 4.3.0 Documentation, Apache Spark (pinned page opened and. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-parquet.html">Open the source</a></li><li><b>S84</b> tags in Module 6 banks: [S84] supports the mechanism, configuration names and defaults a question rests on; where a stem or explanation labels a judgement as course advice or a course technique, that judgement is course guidance, not a claim made by [S84].</li><li><b>S85</b> pyspark.sql.DataFrame.repartition, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.repartition.html">Open the source</a></li><li><b>S86</b> pyspark.sql.DataFrame.coalesce, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.coalesce.html">Open the source</a></li><li><b>S88</b> pyspark.sql.DataFrameWriter.partitionBy, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrameWriter.partitionBy.html">Open the source</a></li><li><b>S89</b> pyspark.sql.DataFrameWriter.bucketBy, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrameWriter.bucketBy.html">Open the source</a></li><li><b>S90</b> Generic Load/Save Functions, Spark 4.3.0 Documentation (bucketing/sorting/partitioning and persistent-table sections re-read for Module 6; extends [S9]). <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-load-save-functions.html">Open the source</a></li><li><b>S92</b> ORC Files, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-orc.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

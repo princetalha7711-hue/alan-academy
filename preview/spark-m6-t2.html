@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Skew: diagnosis, salting and broadcast · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m6-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what <strong>data skew</strong> is, why one overloaded task can hold up a whole stage even when every other task finished long ago, and how to diagnose skew from counts of rows per key before changing anything. You will learn two fixes and when each applies: a <strong>broadcast join</strong>, which copies a small table to every executor so the large side never has to shuffle by key, and <strong>salting</strong>, a course technique that splits one hot key into several artificial sub-keys so its rows spread across tasks. You will also learn how skew shows up in aggregation, why partial aggregation already softens it for sums and counts, and how to check that a fix changed the work but not the answer, by reconciling row counts and totals against the unfixed version.</p>
+<p>You need Topic 1 of this module — counting rows per partition, <code>repartition</code> by columns as hash partitioning, and choosing a partition count — plus Module 5 on shuffles, stages and reading <code>explain</code> plans, Module 4 joins, and Module 3 <code>groupBy</code> and aggregation. Adaptive Query Execution (AQE) can also split skewed join partitions at run time; that is named here only and taught in Topic 4 of this module, so nothing in this topic depends on it.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a warehouse with ten packing benches, and imagine orders arriving in boxes labelled by customer. The rule of the warehouse is strict: all boxes for one customer must be packed at the same bench, because each customer's shipment is sealed as one parcel. The manager assigns customers to benches by a fixed rule, so every box for customer 1 goes to bench 3, every box for customer 2 goes to bench 7, and so on. If customers order similar amounts, the benches finish at similar times and the warehouse ships on schedule.</p>
+<p>Now imagine one customer is a large retailer who orders more than all the other customers combined. Bench 3 receives a mountain of boxes while the other benches receive a handful each. Nine benches finish quickly and sit idle. The warehouse still cannot ship until bench 3 finishes, because the retailer's parcel is not sealed. Adding more benches does not help: the rule sends every retailer box to the same bench no matter how many benches exist. The total work is unchanged; the <em>distribution</em> of work is the problem. That uneven distribution, caused by one key value occurring far more often than the others, is skew, and the retailer is the <strong>hot key</strong>.</p>
+<p>The analogy stops in two places. First, Spark's benches are <strong>tasks</strong>, one task per partition, running on <strong>executors</strong>, the processes that run computations and store data <span class="src">[S6]</span>; a stage finishes only when its slowest task finishes, which is why one hot partition sets the pace for all. Second, unlike the warehouse, Spark gives you ways to break the strict rule safely: copy the small customer table to every bench so boxes never need to travel to a customer's bench (broadcast), or relabel the retailer's boxes with sub-labels — retailer-0, retailer-1, retailer-2, retailer-3 — so four benches share them, then combine the four partial parcels at the end (salting). Both fixes are this topic.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Skew and hot key</b><p><strong>Skew</strong> is a severe imbalance in how rows are distributed across the partitions or tasks of a stage, typically because one value of the partitioning or grouping key occurs far more often than the others. That over-represented value is a <strong>hot key</strong>. Because a stage completes only when its slowest task completes, the task holding the hot key's rows dominates the stage's running time and memory use, while other tasks idle.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Broadcast join</b><p>A <strong>broadcast join</strong> is a join strategy in which the small side is copied in full to every executor, so each task matches its share of the large side locally, without shuffling the large side by the join key. Spark may choose it automatically below <code>spark.sql.autoBroadcastJoinThreshold</code>, default <strong>10485760</strong> bytes (<strong>10 MB</strong>); <strong>-1</strong> disables that automatic choice <span class="src">[S84]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Salting</b><p><strong>Salting</strong> is a course technique, not a Spark feature with its own API: an extra <strong>salt</strong> column spreads a hot key's rows over artificial sub-keys — <code>(customer_id = 1, salt = 0)</code> to <code>(customer_id = 1, salt = 3)</code> — processed by different tasks. In a join the small side's hot row is replicated per salt and the condition includes the salt; in an aggregation, per-sub-key partials are combined in a second stage.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>How dominant is the hot key?</b><p>Two ratios summarise a key-count table. The hot key's <strong>share</strong> is $\text{share} = n_{\max} / N$, where $n_{\max}$ is the row count of the most frequent key and $N$ is the total row count. The <strong>max-to-median ratio</strong> is $n_{\max} / \text{median}(n_k)$, where $n_k$ are the per-key counts. In this topic's made-up example $n_{\max} = 24$, $N = 31$ and the median count is $2$, so the share is $24/31 \approx$ <strong>77.4%</strong> and the ratio is <strong>12</strong>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The running example is imagined and small enough to check by hand. There are <strong>31</strong> orders: customer 1 has <strong>24</strong> orders of amount 10 each, customer 2 has <strong>3</strong> orders (20, 30, 40), customer 3 has <strong>2</strong> (50, 60), customer 4 has <strong>1</strong> (70) and customer 5 has <strong>1</strong> (80). The amount total is <strong>590</strong>. The customers table has one row per customer: 1 Ayesha, 2 Bilal, 3 Chen, 4 Dina, 5 Eli. Customer 1 is the hot key, holding <strong>24</strong> of <strong>31</strong> rows, a <strong>77.4%</strong> share. The Code section builds exactly these rows deterministically and runs every claim made below.</p>
+<p>The chart below plots those per-key counts. Notice that customer 1's bar is longer than all the other bars combined — <strong>24</strong> against <strong>7</strong> — so any operation that must bring all of customer 1's rows together gives one task at least <strong>77.4%</strong> of the rows, however many partitions the stage has.</p>
+<figure class="figure"><img src="/preview/spark/m6/skewed-key-tasks.svg" alt="Horizontal bar chart of the topic&#x27;s made-up example: orders per customer key. Customer 1 has 24 orders and is labelled the hot key, 24 of 31 rows, 77.4 percent. Customer 2 has 3 orders, customer 3 has 2, and customers 4 and 5 have 1 each. The bar for customer 1 is far longer than all the others combined." loading="lazy"><figcaption>Caption: Notice that one key holds most of the rows, so co-locating rows by that key concentrates most of the work in one task. Original diagram made for this course, from the made-up example counts run in the Code section.</figcaption></figure></div><div class="page" hidden><h3>What skew is and why one task dominates</h3>
+<p>Recall from Module 5 why skew bites at all. A <code>groupBy</code>, a shuffle join, a <code>distinct</code> or a window partitioned by a key needs rows with equal keys co-located, so Spark hash-partitions by that key in a shuffle: equal keys are sent to the same partition, by construction. Hash partitioning balances <em>keys</em> across partitions only in the sense that different keys usually land in different partitions. It cannot split one key. If one key value accounts for most rows, the partition that receives that key receives most rows, and the task processing that partition does most of the stage's work: most of the reading, most of the hash-table entries, most of the memory pressure, and — when memory runs out — the spilling to disk that the guide warns shuffles can cause <span class="src">[S5]</span>.</p>
+<p>Three consequences follow, and recognising them is half of diagnosis. First, the stage's duration is set by the slowest task, so adding partitions does not fix skew: repartitioning into <strong>200</strong> partitions instead of <strong>4</strong> still sends all <strong>24</strong> hot rows to one partition, now surrounded by emptier ones. Partition count (Topic 1) fixes <em>uniform</em> overload; it cannot fix <em>concentrated</em> overload. Second, the hot task is where memory failures and spills appear first, because its hash table or sort buffer holds the hot key's data. Third, skew is often invisible in totals: <strong>31</strong> rows is tiny, and a billion-row table with evenly spread keys may run beautifully, while a far smaller table with one dominant key stalls.</p>
+<p>Skew also has look-alikes that must not be confused with it. A stage can be slow because there are too few partitions for uniformly spread data, because one operation is simply expensive per row, or because a single partition was huge before any key-based operation — for example after <code>coalesce(1)</code>.</p></div><div class="page" hidden><h3>Diagnosing skew from key counts</h3>
+<p>Diagnosis is course advice built from Topic 1 tools, in three measurements, cheapest first. The first measurement is rows per key: <code>groupBy</code> the suspected key, count, and order by count descending. In the example this returns <strong>24, 3, 2, 1, 1</strong> — the hot key is obvious at a glance, with a <strong>77.4%</strong> share and a max-to-median ratio of <strong>12</strong>. On real data you would look at the top few keys, their share of the total, and how sharply counts fall after them. A gentle slope (100, 95, 90, 88 …) is ordinary variation; a cliff (24, then 3) is skew.</p>
+<p>The second measurement is rows per partition after partitioning by the key, using <code>spark_partition_id()</code> as in Topic 1. This confirms that key imbalance becomes task imbalance: after <code>repartition(4, "customer_id")</code> in the Code section, one partition holds all <strong>24</strong> hot rows, while the others hold <strong>5</strong>, <strong>2</strong> and <strong>0</strong> rows in this run (the empty partition does not appear in a <code>groupBy</code> count). The exact partition id of the hot key is a hash artefact and carries no meaning; the <em>shape</em> — one huge count, the rest small — is the finding. Contrast this with <code>repartition(4)</code> without columns, which spreads rows round-robin and produces near-equal partitions: the data is not inherently unbalanced, the <em>key</em> is. That contrast is the cleanest proof that you have skew rather than a partitioning mistake.</p>
+<p>The third measurement is the plan. Read <code>explain</code> for the operation that hurts: is there an <code>Exchange</code> hash-partitioning by the suspected key, a <code>SortMergeJoin</code> shuffling both sides, a <code>HashAggregate</code> whose final stage must combine the hot group? Diagnosis is complete only when the three measurements agree: unequal key counts, unequal rows per partition after key partitioning, and a plan that co-locates by that key.</p>
+<p>One more diagnostic habit: check for the <em>null or placeholder key</em>. In real data the hot key is often not a genuine customer but a default value — customer_id 0, an empty string, "unknown", or null — collecting every row whose real key was missing. The fix then may be data cleaning or filtering the placeholder out of the join and handling it separately, rather than salting a value that should never have matched anything.</p></div><div class="page" hidden><h3>Broadcast joins for a small side</h3>
+<p>When skew appears in a join and one side is small, the cleanest fix removes the co-location requirement altogether. In a broadcast join the small side is copied to every executor <span class="src">[S84][S91], and</span> each task matches its own share of the large side against the full copy locally. The large side keeps whatever partitioning it already had — ideally a balanced one — and the hot key's rows are processed wherever they happen to sit, spread across tasks, instead of being shuffled to one partition. No salt column, no replication bookkeeping, no second stage: the join condition and the result are exactly as before.</p>
+<p>Spark chooses this automatically when a side's estimated size is below <code>spark.sql.autoBroadcastJoinThreshold</code>, default <strong>10485760</strong> bytes (<strong>10 MB</strong>); setting it to <strong>-1</strong> disables the automatic choice, and <code>spark.sql.broadcastTimeout</code> defaults to <strong>300</strong> seconds for the broadcast itself <span class="src">[S84]</span>. Two cautions follow from the documentation. First, the threshold compares <em>estimated</em> size, and statistics can be missing or stale, so the automatic choice is not guaranteed — the plan is the authority, as Module 5 taught. Second, join hints exist (<code>BROADCAST</code> among them) with a priority order, but the documentation states there is no guarantee a hint is chosen <span class="src">[S84]</span>. The function form, <code>F.broadcast(customers)</code>, marks that DataFrame as small enough for broadcast joins <span class="src">[S91]</span>. In every case, verify: capture the <code>explain</code> output and check that <code>BroadcastHashJoin</code> is present, exactly as the Code section asserts, rather than trusting that the mark was honoured.</p>
+<p>In the Code section the threshold is first set to <strong>-1</strong>, and the plain join's plan shows a <code>SortMergeJoin</code> with no <code>BroadcastHashJoin</code> — both sides shuffled by <code>customer_id</code>, hot rows converging on one task. The same join with <code>F.broadcast(customers)</code> then shows <code>BroadcastHashJoin</code> even with automatic broadcasting disabled (observed in this topic's run), and returns the same <strong>31</strong> rows totalling <strong>590</strong>.</p>
+<p>Broadcast has limits, and exceeding them trades one problem for another. The small side must fit comfortably in executor memory on <em>every</em> executor, because every executor receives a full copy; broadcasting the large side by mistake copies the big table everywhere, which Practice 2 demonstrates still "works" and still returns correct rows — correctness does not protect you. As course advice: broadcast when the small side is genuinely small (a dimension or lookup table), mark it explicitly, assert <code>BroadcastHashJoin</code> in the plan during development, and never broadcast the side whose hot key you are trying to escape.</p></div><div class="page" hidden><h3>Salting a hot key</h3>
+<p>Salting is for the joins broadcast cannot save: both sides are large, or the small side is not small enough to copy everywhere, yet one key dominates. The idea is to pretend the hot key is several keys. Add a salt column to the large side: hot rows get <code>salt</code> values cycling through <strong>0</strong> to <code>salt_factor - 1</code> (here <strong>4</strong> salts, assigned by <code>order_id % 4</code>, so each salt receives <strong>6</strong> of the <strong>24</strong> hot rows), and non-hot rows get salt <strong>0</strong>. Replicate the small side's hot-key row once per salt value, leaving other rows at salt <strong>0</strong>, so the customers table grows from <strong>5</strong> rows to <strong>8</strong>: four copies of Ayesha, one each for salts 0–3, plus Bilal, Chen, Dina and Eli at salt 0. Then join on <em>both</em> <code>customer_id</code> and <code>salt</code>. Each hot order now matches exactly one copy of Ayesha — the copy with its salt — so the result has the same <strong>31</strong> rows and <strong>590</strong> total as the unsalted join, while the four sub-keys <code>(1, 0)</code> to <code>(1, 3)</code> can hash to different partitions, so several tasks can share the hot work instead of one.</p>
+<p>Every clause of that recipe is load-bearing, and the two classic errors in the Code section break one clause each. Salt the orders but join against customers that only have salt <strong>0</strong>, and hot rows with salts 1–3 match nothing: the result silently drops to <strong>13</strong> rows — <strong>6</strong> hot rows plus <strong>7</strong> others — with no error raised. Replicate the customers but forget to include <code>salt</code> in the join condition, and each hot order matches all four Ayesha copies: the result silently inflates to <strong>103</strong> rows. Both wrong results look plausible; only reconciliation against the unsalted count and total exposes them. This is why salting is labelled a course technique whose correctness is proved by reconciliation runs, not a switch Spark validates for you.</p>
+<p>Choosing the salt factor is a trade-off, as course advice. Too small and each sub-key is still hot: a factor of <strong>2</strong> leaves <strong>12</strong> hot rows per sub-key here. Too large and you pay for replication and bookkeeping while splitting into pieces smaller than ordinary keys: a factor of <strong>8</strong> leaves <strong>3</strong> hot rows per sub-key, comparable to customer 2's <strong>3</strong> rows, at the cost of eight copies of the hot small-side row. A reasonable starting point is to aim for sub-key counts near the size of a typical large-but-normal key, then re-measure rows per partition. Salt only the hot keys you diagnosed — salting every key replicates the whole small side and shuffles on a wider key for no benefit — and assign salts deterministically (a modulo of a row id, as here) so runs are reproducible and reconciliation is meaningful.</p>
+<p>AQE, taught in Topic 4, can split skewed sort-merge join partitions automatically at run time <span class="src">[S84]</span>.</p></div><div class="page" hidden><h3>Skew in aggregation</h3>
+<p>Aggregation by a hot key looks like the same problem — one group with <strong>24</strong> rows, others with <strong>1</strong> to <strong>3</strong> — but Spark already has a partial defence, and understanding it prevents unnecessary salting. For <code>groupBy("customer_id").agg(count, sum)</code>, the plan in the Code section shows a partial <code>HashAggregate</code> <em>before</em> the <code>Exchange</code>: each input partition combines its rows into partial counts and sums per customer, and only those partials cross the shuffle to be combined by the final aggregate. This is the partial-aggregation idea the Spark authors contrast with shipping every value to one place <span class="src">[S67]</span>. If the hot rows are spread across many input partitions, the final task for customer 1 receives one partial per partition, not <strong>24</strong> rows — the hot group is far cheaper than the key counts suggest.</p>
+<p>The defence has boundaries. It helps only for aggregates that combine from partials — sums, counts, minima, maxima, and averages carried as sum-and-count pairs. It does not reduce the work of <em>producing</em> the partials if the input itself is already concentrated, for example if an earlier shuffle by <code>customer_id</code> already sent all hot rows to one partition; then that partition's partial aggregate does all <strong>24</strong> rows of work and the skew was paid upstream. And operations that need the actual values together — collecting a list per group, exact distinct counts over the hot group, a window ranking within the hot key — cannot partial-aggregate their way out; the hot group's rows genuinely meet.</p>
+<p>Where salting aggregation is warranted, it is a two-stage aggregation. Stage one groups by <code>(customer_id, salt)</code> with the same salt assignment as the join, producing partial counts and sums per sub-key: here, four partials of <strong>6</strong> rows and <strong>60</strong> amount for customer 1, plus one partial per other customer. Stage two groups those partials by <code>customer_id</code> alone and sums them, returning <strong>24</strong> rows and <strong>240</strong> for customer 1 and matching the plain aggregation exactly, as the Code section asserts. The average trap belongs here: stage two must divide total sum by total count, never average the per-salt averages, because salts may hold unequal counts in real data. Practice 5 runs that check. As course advice, salt an aggregation only after reading the plan and confirming partial aggregation is not already solving it — salting a sum that partials already handle adds a shuffle and a reconciliation burden for nothing.</p></div><div class="page" hidden><h3>Checking the fix without changing results</h3>
+<p>Every fix in this topic is a claim that the work changed and the answer did not, and both halves need evidence. This checking discipline is course advice, applied the same way to broadcast, salting and two-stage aggregation. First, capture the baseline before fixing: row count, a total over a numeric column, and ideally the full result sorted deterministically, from the unfixed version. Here the baseline is <strong>31</strong> rows and <strong>590</strong> total for the join, and the five per-customer totals <strong>240, 90, 110, 70, 80</strong> for the aggregation. Second, apply exactly one fix and reconcile: same count, same total, and for small results the same sorted rows, asserted in code rather than eyeballed. The Code section asserts count equality for the salted join and full row equality for the salted aggregation.</p>
+<p>Third, verify the work actually changed, in the plan or the partition counts — not by timing, which this course never uses as evidence on tiny local data. For broadcast, that is <code>BroadcastHashJoin</code> present in <code>explain</code> where <code>SortMergeJoin</code> was before. For salting, it is per-salt counts of <strong>6</strong> each plus rows per partition after partitioning by <code>(customer_id, salt)</code> — read with care, because sub-keys can still hash-collide into one partition, as the Code section's <strong>17, 8, 6</strong> split shows; balanced sub-keys with too few partitions re-concentrate. A fix that reconciles but does not change the plan was not a fix; a fix that changes the plan but does not reconcile is a bug, however fast it looks. The two salting errors — <strong>13</strong> rows and <strong>103</strong> rows — both change the plan and both fail reconciliation, which is exactly the discrimination the check exists to make.</p>
+<p>Finally, re-run the diagnosis after the fix. Key counts will still show customer 1 with <strong>24</strong> rows — salting and broadcast do not change the data — but rows per partition for the fixed operation should no longer show one dominant task, and the next operation downstream should be checked for inheriting the hot key in a new form, such as a grouping after a broadcast join. Skew is fixed operation by operation, not once for the pipeline. Keep the reconciliation in the code, not just in your head: an <code>assert</code> comparing counts costs nothing and converts a silent wrong answer into a loud failure.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Reading a key-count table (imagined)</b><p>Imagine the diagnosis query on the imagined orders returns counts <strong>24, 3, 2, 1, 1</strong>. The share is $24/31 \approx$ <strong>77.4%</strong> and the max-to-median ratio is $24/2 =$ <strong>12</strong>. The cliff after the first row, not the total of <strong>31</strong>, is the finding: any shuffle by <code>customer_id</code> gives one task at least <strong>24</strong> rows while others get at most a few. Diagnosis: skew, hot key customer 1.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Broadcast removes the meeting point (imagined)</b><p>Imagine joining the imagined orders to the <strong>5</strong>-row customers table. Shuffled, all <strong>24</strong> of Ayesha's orders converge on one task to meet her single customer row. With <code>F.broadcast(customers)</code>, her row is copied to every executor <span class="src">[S91] and</span> each task matches the orders it already holds. The result is unchanged — <strong>31</strong> rows, <strong>590</strong> total — but no task is assigned the hot key's rows as a block.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Salting by hand (imagined)</b><p>Imagine salt factor <strong>4</strong> on the imagined orders. Ayesha's orders take salts 0, 1, 2, 3 in cycle, <strong>6</strong> orders per salt. Her customer row is replicated four times, once per salt, and the join matches on <code>(customer_id, salt)</code>. Each order still matches exactly one Ayesha copy, so <strong>31</strong> rows come out; the hot work is now four sub-keys of <strong>6</strong> instead of one key of <strong>24</strong>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Aggregation that partials already save (imagined)</b><p>Imagine the imagined orders arrive spread across many input partitions and you total amount per customer. Each partition partial-sums Ayesha's orders it holds, and only partials cross the shuffle <span class="src">[S67]</span>. The final task adds a handful of partials, not <strong>24</strong> rows. Salting this aggregation would add work; the plan's partial <code>HashAggregate</code> is the evidence to check first.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank joining transactions to an account table where one internal settlement account holds most rows. Key counts expose the hot account; because the account table is small, the team broadcasts it and asserts <code>BroadcastHashJoin</code> in the plan, reconciling transaction count and amount total before and after.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital counting appointments per clinic, where one central clinic dominates. Partial aggregation already shrinks what crosses the shuffle, so the team checks the plan before salting, and salts only a later exact distinct-patient count per clinic, reconciling against the unsalted result.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer joining click events to a product catalogue, where one promoted product attracts most clicks. The catalogue is too large to broadcast, so the team salts the promoted product's key, replicates its catalogue row per salt, and reconciles joined row counts to catch missing or duplicated matches.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: tech industry (imagined)</b><p>Imagine a platform whose event join stalls on one tenant that generates most events. Diagnosis shows the tenant key's share; the team salts that tenant only, re-measures rows per partition, and keeps the reconciliation assert in the pipeline so a future salt change cannot silently drop rows.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university joining enrolments to courses, where one large introductory course dominates. Students first count rows per course, then compare a shuffled join, a broadcast join of the small course table, and a salted join, verifying that all three return identical counts and totals.</p></div>
+<p>These are illustrative uses, not claims about named organisations. The pattern is constant: count keys, identify the hot key, choose broadcast for a small side or salting when both sides are large, and reconcile.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><h3>Setting up: skewed data built deterministically</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;skew-diagnosis-salting-broadcast&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .config(&quot;spark.sql.adaptive.enabled&quot;, &quot;false&quot;)
+         .getOrCreate())
+
+print(&quot;shuffle.partitions:&quot;,
+      spark.conf.get(&quot;spark.sql.shuffle.partitions&quot;))
+print(&quot;autoBroadcastJoinThreshold:&quot;,
+      spark.conf.get(&quot;spark.sql.autoBroadcastJoinThreshold&quot;))
+
+hot = [(i, 1, 10) for i in range(1, 25)]
+others = [(25, 2, 20), (26, 2, 30), (27, 2, 40),
+          (28, 3, 50), (29, 3, 60),
+          (30, 4, 70), (31, 5, 80)]
+orders = spark.createDataFrame(
+    hot + others, [&quot;order_id&quot;, &quot;customer_id&quot;, &quot;amount&quot;])
+customers = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;), (2, &quot;Bilal&quot;), (3, &quot;Chen&quot;),
+     (4, &quot;Dina&quot;), (5, &quot;Eli&quot;)],
+    [&quot;customer_id&quot;, &quot;name&quot;])
+print(&quot;orders:&quot;, orders.count())
+print(&quot;order amount total:&quot;,
+      orders.agg(F.sum(&quot;amount&quot;).alias(&quot;t&quot;)).collect()[0][&quot;t&quot;])
+customers.orderBy(&quot;customer_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shuffle.partitions: 4
+autoBroadcastJoinThreshold: 10485760b
+orders: 31
+order amount total: 590
++-----------+------+
+|customer_id|  name|
++-----------+------+
+|          1|Ayesha|
+|          2| Bilal|
+|          3|  Chen|
+|          4|  Dina|
+|          5|   Eli|
++-----------+------+</pre>
+<p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order. Every <code>show</code> is preceded by an <code>orderBy</code>, so displayed order is guaranteed rather than shuffle luck <span class="src">[S5]</span>. Two configurations are deliberate: <code>spark.sql.shuffle.partitions</code> is <strong>4</strong>, below the documented default <strong>200</strong> <span class="src">[S84],</span> so partition counts stay readable; and <code>spark.sql.adaptive.enabled</code> is <code>false</code>, because AQE (Topic 4) can revise plans and split skewed partitions at run time, and switching it off makes the printed plan the executed plan and keeps the assertions below about <em>this topic's</em> techniques. The prints read configuration back: <strong>4</strong> shuffle partitions, and <code>10485760b</code>, the <strong>10 MB</strong> broadcast threshold default in bytes <span class="src">[S84]</span>. The data is built, not sampled: <strong>24</strong> hot orders for customer 1 generated by a list comprehension, <strong>7</strong> explicit orders for the other customers, <strong>31</strong> rows totalling <strong>590</strong>, and a <strong>5</strong>-row customers table.</p></div><div class="page" hidden><h3>Key counts in code</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>total_orders = orders.count()
+key_counts = (orders.groupBy(&quot;customer_id&quot;)
+              .agg(F.count(&quot;*&quot;).alias(&quot;n&quot;))
+              .withColumn(&quot;share_pct&quot;,
+                          F.round(F.col(&quot;n&quot;) * 100.0 / total_orders, 1)))
+key_counts.orderBy(F.col(&quot;n&quot;).desc(), &quot;customer_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+---+---------+
+|customer_id|  n|share_pct|
++-----------+---+---------+
+|          1| 24|     77.4|
+|          2|  3|      9.7|
+|          3|  2|      6.5|
+|          4|  1|      3.2|
+|          5|  1|      3.2|
++-----------+---+---------+</pre>
+<p>This is the first diagnostic measurement: count rows per key, add each key's share of the total, and sort descending with the key as tie-breaker. Customer 1 holds <strong>24</strong> rows, <strong>77.4%</strong> of all orders; the next key holds <strong>3</strong>. That cliff is the diagnosis.</p></div><div class="page" hidden><h3>Rows per partition: the key, not the data, is unbalanced</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_key = orders.repartition(4, &quot;customer_id&quot;)
+print(&quot;partitions after repartition by key:&quot;,
+      by_key.rdd.getNumPartitions())
+(by_key.groupBy(F.spark_partition_id().alias(&quot;partition&quot;))
+       .agg(F.count(&quot;*&quot;).alias(&quot;rows&quot;))
+       .orderBy(&quot;partition&quot;).show())
+round_robin = orders.repartition(4)
+(round_robin.groupBy(F.spark_partition_id().alias(&quot;partition&quot;))
+            .agg(F.count(&quot;*&quot;).alias(&quot;rows&quot;))
+            .orderBy(&quot;partition&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>partitions after repartition by key: 4
++---------+----+
+|partition|rows|
++---------+----+
+|        0|   5|
+|        1|  24|
+|        3|   2|
++---------+----+
+
++---------+----+
+|partition|rows|
++---------+----+
+|        0|   7|
+|        1|   8|
+|        2|   8|
+|        3|   8|
++---------+----+</pre>
+<p>The second measurement confirms that key imbalance becomes task imbalance. After <code>repartition(4, "customer_id")</code> — hash partitioning by the key <span class="src">[S85]</span> — partition 1 holds all <strong>24</strong> hot rows, partitions 0 and 3 hold <strong>5</strong> and <strong>2</strong> rows, and partition 2 is empty — absent from the output because <code>groupBy</code> only counts partitions that have rows. Which id holds the hot key is a hash artefact; read the shape, not the id. The contrast is <code>repartition(4)</code> with no columns, which spreads the same <strong>31</strong> rows as <strong>7, 8, 8, 8</strong>. Same data, same partition count: partitioning <em>by the skewed key</em> concentrates, partitioning round-robin balances. That is the proof that adding partitions cannot fix this stage — the hot key always lands whole in one partition.</p></div><div class="page" hidden><h3>Broadcast join: mark the small side, assert the strategy</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import io
+from contextlib import redirect_stdout
+
+def plan_text(df):
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        df.explain()
+    return buffer.getvalue()
+
+spark.conf.set(&quot;spark.sql.autoBroadcastJoinThreshold&quot;, &quot;-1&quot;)
+print(&quot;threshold now:&quot;,
+      spark.conf.get(&quot;spark.sql.autoBroadcastJoinThreshold&quot;))
+plain_join = orders.join(customers, on=&quot;customer_id&quot;)
+plain_plan = plan_text(plain_join)
+print(&quot;plain join BroadcastHashJoin:&quot;,
+      &quot;BroadcastHashJoin&quot; in plain_plan)
+print(&quot;plain join SortMergeJoin:&quot;,
+      &quot;SortMergeJoin&quot; in plain_plan)
+
+broadcast_join = orders.join(F.broadcast(customers),
+                             on=&quot;customer_id&quot;)
+broadcast_plan = plan_text(broadcast_join)
+print(&quot;broadcast join BroadcastHashJoin:&quot;,
+      &quot;BroadcastHashJoin&quot; in broadcast_plan)
+assert &quot;BroadcastHashJoin&quot; in broadcast_plan
+for line in broadcast_plan.splitlines():
+    if &quot;Broadcast&quot; in line:
+        print(line.strip())
+print(&quot;broadcast join rows:&quot;, broadcast_join.count())
+print(&quot;broadcast join amount total:&quot;,
+      broadcast_join.agg(F.sum(&quot;amount&quot;).alias(&quot;t&quot;))
+      .collect()[0][&quot;t&quot;])
+spark.conf.set(&quot;spark.sql.autoBroadcastJoinThreshold&quot;, &quot;10485760&quot;)
+print(&quot;threshold restored:&quot;,
+      spark.conf.get(&quot;spark.sql.autoBroadcastJoinThreshold&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>threshold now: -1
+plain join BroadcastHashJoin: False
+plain join SortMergeJoin: True
+broadcast join BroadcastHashJoin: True
++- *(2) BroadcastHashJoin [customer_id#1L], [customer_id#3L], Inner, BuildRight, false, false
++- BroadcastExchange HashedRelationBroadcastMode(List(input[0, bigint, false]),false), [plan_id=346]
+broadcast join rows: 31
+broadcast join amount total: 590
+threshold restored: 10485760</pre>
+<p>Read this block as an experiment with a control. The threshold is set to <strong>-1</strong>, disabling automatic broadcasting <span class="src">[S84], and</span> the plain join's plan contains <code>SortMergeJoin</code> and no <code>BroadcastHashJoin</code>: both sides shuffle by <code>customer_id</code>, and the hot rows converge. The <code>plan_text</code> helper captures <code>explain</code> output so the code can <em>check</em> the strategy instead of assuming it. Then <code>F.broadcast(customers)</code> marks the small side <span class="src">[S91],</span> the captured plan contains <code>BroadcastHashJoin</code> — asserted, so the program fails loudly if a future version chooses otherwise — and the printed lines are a trimmed excerpt of the plan, only the lines naming the broadcast nodes, labelled as trimmed here. The join returns <strong>31</strong> rows totalling <strong>590</strong>, reconciling with the baseline. Finally the threshold is restored to <strong>10485760</strong> so later blocks start from the documented default. Note the observational detail: the explicit broadcast mark was honoured even with the automatic threshold disabled, in this run; the assert is what makes that safe to rely on.</p></div><div class="page" hidden><h3>Salting in code: split, replicate, join on both columns</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(&quot;spark.sql.autoBroadcastJoinThreshold&quot;, &quot;-1&quot;)
+unsalted = orders.join(customers, on=&quot;customer_id&quot;)
+print(&quot;unsalted rows:&quot;, unsalted.count())
+print(&quot;unsalted amount total:&quot;,
+      unsalted.agg(F.sum(&quot;amount&quot;).alias(&quot;t&quot;)).collect()[0][&quot;t&quot;])
+
+salt_factor = 4
+salted_orders = orders.withColumn(
+    &quot;salt&quot;,
+    F.when(F.col(&quot;customer_id&quot;) == 1,
+           F.col(&quot;order_id&quot;) % salt_factor)
+     .otherwise(F.lit(0)))
+salted_customers = customers.withColumn(
+    &quot;salt&quot;,
+    F.explode(F.when(F.col(&quot;customer_id&quot;) == 1,
+                     F.array([F.lit(s)
+                              for s in range(salt_factor)]))
+               .otherwise(F.array(F.lit(0)))))
+salted_customers.orderBy(&quot;customer_id&quot;, &quot;salt&quot;).show()
+salted_join = (salted_orders
+               .join(salted_customers,
+                     on=[&quot;customer_id&quot;, &quot;salt&quot;])
+               .drop(&quot;salt&quot;))
+print(&quot;salted rows:&quot;, salted_join.count())
+print(&quot;salted amount total:&quot;,
+      salted_join.agg(F.sum(&quot;amount&quot;).alias(&quot;t&quot;))
+      .collect()[0][&quot;t&quot;])
+assert salted_join.count() == unsalted.count()
+(salted_orders.repartition(4, &quot;customer_id&quot;, &quot;salt&quot;)
+              .groupBy(F.spark_partition_id().alias(&quot;partition&quot;))
+              .agg(F.count(&quot;*&quot;).alias(&quot;rows&quot;))
+              .orderBy(&quot;partition&quot;).show())
+spark.conf.set(&quot;spark.sql.autoBroadcastJoinThreshold&quot;, &quot;10485760&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>unsalted rows: 31
+unsalted amount total: 590
++-----------+------+----+
+|customer_id|  name|salt|
++-----------+------+----+
+|          1|Ayesha|   0|
+|          1|Ayesha|   1|
+|          1|Ayesha|   2|
+|          1|Ayesha|   3|
+|          2| Bilal|   0|
+|          3|  Chen|   0|
+|          4|  Dina|   0|
+|          5|   Eli|   0|
++-----------+------+----+
+
+salted rows: 31
+salted amount total: 590
++---------+----+
+|partition|rows|
++---------+----+
+|        0|  17|
+|        2|   8|
+|        3|   6|
++---------+----+</pre>
+<p>Automatic broadcasting is disabled again so the salted join is a genuine shuffle join, and the unsalted baseline is captured first: <strong>31</strong> rows, <strong>590</strong> total. The salt assignment uses <code>F.when</code> so only customer 1 is salted, cycling <code>order_id % 4</code> for <strong>6</strong> hot rows per salt; every other row gets salt <strong>0</strong>. The customers side replicates only Ayesha, via <code>explode</code> over an array of salt values, growing from <strong>5</strong> to <strong>8</strong> rows as the output shows. The join condition lists both <code>customer_id</code> and <code>salt</code>, the salt column is dropped afterwards, and the result reconciles exactly: <strong>31</strong> rows, <strong>590</strong> total, asserted against the baseline count. The final rows-per-partition table is the honest complication: after repartitioning by <code>(customer_id, salt)</code> into only <strong>4</strong> partitions, the counts are <strong>17, 8, 6</strong> (and one empty partition), not four even shares. Salting balanced the sub-keys at <strong>6</strong> hot rows each, but hash collisions placed more than one sub-key — plus non-hot rows — in the same partition. Salting and partition count must be chosen together: enough partitions for the sub-keys to land apart, verified by this measurement, not assumed.</p></div><div class="page" hidden><h3>Aggregation in code: partials first, then two stages</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>plain_agg = (orders.groupBy(&quot;customer_id&quot;)
+             .agg(F.count(&quot;*&quot;).alias(&quot;n&quot;),
+                  F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+plain_agg.orderBy(&quot;customer_id&quot;).show()
+agg_plan = plan_text(plain_agg)
+for line in agg_plan.splitlines():
+    if &quot;HashAggregate&quot; in line or &quot;Exchange&quot; in line:
+        print(line.strip())
+
+stage1 = (salted_orders.groupBy(&quot;customer_id&quot;, &quot;salt&quot;)
+          .agg(F.count(&quot;*&quot;).alias(&quot;partial_n&quot;),
+               F.sum(&quot;amount&quot;).alias(&quot;partial_total&quot;)))
+stage1.orderBy(&quot;customer_id&quot;, &quot;salt&quot;).show()
+stage2 = (stage1.groupBy(&quot;customer_id&quot;)
+          .agg(F.sum(&quot;partial_n&quot;).alias(&quot;n&quot;),
+               F.sum(&quot;partial_total&quot;).alias(&quot;total&quot;)))
+stage2.orderBy(&quot;customer_id&quot;).show()
+print(&quot;salted aggregation matches plain:&quot;,
+      stage2.orderBy(&quot;customer_id&quot;).collect()
+      == plain_agg.orderBy(&quot;customer_id&quot;).collect())
+assert (stage2.orderBy(&quot;customer_id&quot;).collect()
+        == plain_agg.orderBy(&quot;customer_id&quot;).collect())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+---+-----+
+|customer_id|  n|total|
++-----------+---+-----+
+|          1| 24|  240|
+|          2|  3|   90|
+|          3|  2|  110|
+|          4|  1|   70|
+|          5|  1|   80|
++-----------+---+-----+
+
+*(2) HashAggregate(keys=[customer_id#1L], functions=[count(1), sum(amount#2L)])
++- Exchange hashpartitioning(customer_id#1L, 4), ENSURE_REQUIREMENTS, [plan_id=1282]
++- *(1) HashAggregate(keys=[customer_id#1L], functions=[partial_count(1), partial_sum(amount#2L)])
++-----------+----+---------+-------------+
+|customer_id|salt|partial_n|partial_total|
++-----------+----+---------+-------------+
+|          1|   0|        6|           60|
+|          1|   1|        6|           60|
+|          1|   2|        6|           60|
+|          1|   3|        6|           60|
+|          2|   0|        3|           90|
+|          3|   0|        2|          110|
+|          4|   0|        1|           70|
+|          5|   0|        1|           80|
++-----------+----+---------+-------------+
+
++-----------+---+-----+
+|customer_id|  n|total|
++-----------+---+-----+
+|          1| 24|  240|
+|          2|  3|   90|
+|          3|  2|  110|
+|          4|  1|   70|
+|          5|  1|   80|
++-----------+---+-----+
+
+salted aggregation matches plain: True</pre>
+<p>The plain aggregation returns the five totals — <strong>240, 90, 110, 70, 80</strong> — and the trimmed plan lines (only <code>HashAggregate</code> and <code>Exchange</code> lines, labelled trimmed here) show the partial aggregate below the <code>Exchange</code>: partial counts and sums cross the shuffle, not raw rows <span class="src">[S67]</span>. That is why this aggregation is less skewed than the key counts suggest, provided the input partitions each hold some hot rows. The two-stage salted version then groups by <code>(customer_id, salt)</code> first — four partials of <strong>6</strong> rows and <strong>60</strong> for customer 1 — and combines partials by <code>customer_id</code> in stage two. The final rows match the plain aggregation exactly, asserted on the full sorted result, not just a total.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes as it rises or falls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spark.sql.autoBroadcastJoinThreshold</code></td>
+<td>Estimated size below which a join side may be broadcast automatically instead of shuffled <span class="src">[S84]</span></td>
+<td><strong>10485760</strong> bytes (<strong>10 MB</strong>) <span class="src">[S84]</span>; <strong>-1</strong> disables the automatic choice <span class="src">[S84]</span></td>
+<td>Higher: more joins may broadcast, avoiding a shuffle of the large side but copying more data to every executor, where it must fit in memory. Lower, or <strong>-1</strong>: fewer or no automatic broadcasts, more shuffle joins — and more exposure to hot-key convergence. Explicit <code>F.broadcast</code> marking <span class="src">[S91]</span> plus a plan assert is the controlled alternative.</td>
+</tr>
+<tr>
+<td><code>spark.sql.broadcastTimeout</code></td>
+<td>Time allowed for the broadcast of the small side to complete <span class="src">[S84]</span></td>
+<td><strong>300</strong> seconds <span class="src">[S84]</span></td>
+<td>Higher: a slow broadcast is given longer before the job fails. Lower: failures surface sooner. It does not make an oversized broadcast side safe; size is the real constraint.</td>
+</tr>
+<tr>
+<td><code>spark.sql.shuffle.partitions</code></td>
+<td>Number of partitions a shuffle produces for joins and aggregations <span class="src">[S84]</span></td>
+<td><strong>200</strong> <span class="src">[S84]</span>; set to <strong>4</strong> in this topic's code</td>
+<td>Higher: more, smaller tasks for evenly spread keys, but the hot key still lands whole in one partition. Lower: fewer, larger tasks. It tunes uniform load (Topic 1); it does not fix skew, and results never change.</td>
+</tr>
+<tr>
+<td>Salt factor (course technique, no Spark default)</td>
+<td>Number of sub-keys a hot key is split into</td>
+<td>Chosen per hot key; <strong>4</strong> in this topic</td>
+<td>Higher: smaller sub-keys and more replication of the small side's hot row. Lower: less replication but each sub-key stays hotter. Aim for sub-key counts near a typical large key, then re-measure rows per partition.</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Predict each answer before reading the output. Every block was run; outputs are verbatim.</p>
+<p>Practice 1: summarise the key counts as sorted counts, median and max-to-median ratio. Predict the ratio from <strong>24, 3, 2, 1, 1</strong> before running.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import statistics
+counts = sorted(row[&quot;n&quot;] for row in key_counts.collect())
+print(&quot;sorted key counts:&quot;, counts)
+print(&quot;median key count:&quot;, statistics.median(counts))
+print(&quot;max / median:&quot;, max(counts) / statistics.median(counts))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>sorted key counts: [1, 1, 2, 3, 24]
+median key count: 2
+max / median: 12.0</pre>
+<p>Sorted counts are <strong>1, 1, 2, 3, 24</strong>, the median is <strong>2</strong>, and the ratio is <strong>12.0</strong>.</p>
+<p>Practice 2: broadcast the <em>large</em> side by mistake. Predict whether it errors, and what the plan check says.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>wrong_side = F.broadcast(orders).join(customers,
+                                       on=&quot;customer_id&quot;)
+wrong_plan = plan_text(wrong_side)
+print(&quot;broadcasting orders, BroadcastHashJoin:&quot;,
+      &quot;BroadcastHashJoin&quot; in wrong_plan)
+print(&quot;rows:&quot;, wrong_side.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>broadcasting orders, BroadcastHashJoin: True
+rows: 31</pre>
+<p>It does not error: the plan contains <code>BroadcastHashJoin</code> and the result still has <strong>31</strong> rows. Broadcasting <code>orders</code> copies the large side to every executor — harmless at <strong>31</strong> rows, a memory and network hazard at scale. The plan assert proves a broadcast happened; only judgement about which side is small proves it was the right one. Correct output is not evidence of a good strategy.</p>
+<p>Practice 3: change the salt factor to <strong>2</strong> and to <strong>8</strong>, and count hot rows per salt. Predict both distributions.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for factor in [2, 8]:
+    salted = orders.withColumn(
+        &quot;salt&quot;,
+        F.when(F.col(&quot;customer_id&quot;) == 1,
+               F.col(&quot;order_id&quot;) % factor)
+         .otherwise(F.lit(0)))
+    print(&quot;salt factor:&quot;, factor)
+    (salted.filter(F.col(&quot;customer_id&quot;) == 1)
+           .groupBy(&quot;salt&quot;).agg(F.count(&quot;*&quot;).alias(&quot;hot_rows&quot;))
+           .orderBy(&quot;salt&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>salt factor: 2
++----+--------+
+|salt|hot_rows|
++----+--------+
+|   0|      12|
+|   1|      12|
++----+--------+
+
+salt factor: 8
++----+--------+
+|salt|hot_rows|
++----+--------+
+|   0|       3|
+|   1|       3|
+|   2|       3|
+|   3|       3|
+|   4|       3|
+|   5|       3|
+|   6|       3|
+|   7|       3|
++----+--------+</pre>
+<p>Factor <strong>2</strong> leaves <strong>12</strong> hot rows per sub-key — still four times the next key's <strong>3</strong> rows. Factor <strong>8</strong> leaves <strong>3</strong> per sub-key, level with customer 2, at the cost of eight replicated Ayesha rows. Factor <strong>4</strong>, with <strong>6</strong> per sub-key, sits between.</p>
+<p>Practice 4: a left join where an order's customer is missing. An extra order for customer 9 is unioned in, salted (salt <strong>0</strong>, since only customer 1 is hot), and left-joined to the salted customers. Predict the row count and customer 9's name.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>extra = spark.createDataFrame([(32, 9, 90)],
+                              [&quot;order_id&quot;, &quot;customer_id&quot;, &quot;amount&quot;])
+orders_extra = orders.union(extra)
+salted_extra = orders_extra.withColumn(
+    &quot;salt&quot;,
+    F.when(F.col(&quot;customer_id&quot;) == 1,
+           F.col(&quot;order_id&quot;) % salt_factor)
+     .otherwise(F.lit(0)))
+left_salted = (salted_extra
+               .join(salted_customers,
+                     on=[&quot;customer_id&quot;, &quot;salt&quot;], how=&quot;left&quot;)
+               .drop(&quot;salt&quot;))
+print(&quot;left salted rows:&quot;, left_salted.count())
+(left_salted.filter(F.col(&quot;customer_id&quot;) == 9)
+            .orderBy(&quot;order_id&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>left salted rows: 32
++-----------+--------+------+----+
+|customer_id|order_id|amount|name|
++-----------+--------+------+----+
+|          9|      32|    90|NULL|
++-----------+--------+------+----+</pre>
+<p>The left join keeps all <strong>32</strong> rows, and customer 9's row survives with a null name, because non-hot rows carry salt <strong>0</strong> and match the replicated table's salt-<strong>0</strong> rows or, here, match nothing and are preserved by the left join. Salting must be checked against outer joins explicitly: the reconciliation baseline is the unsalted <em>left</em> join, not the inner join.</p>
+<p>Practice 5: average amount per customer, plain versus two-stage salted. Predict customer 2's average, and say why stage two must not average per-salt averages.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>plain_avg = (orders.groupBy(&quot;customer_id&quot;)
+             .agg(F.round(F.avg(&quot;amount&quot;), 2).alias(&quot;avg_amount&quot;)))
+avg_stage1 = (salted_orders.groupBy(&quot;customer_id&quot;, &quot;salt&quot;)
+              .agg(F.count(&quot;*&quot;).alias(&quot;partial_n&quot;),
+                   F.sum(&quot;amount&quot;).alias(&quot;partial_total&quot;)))
+avg_stage2 = (avg_stage1.groupBy(&quot;customer_id&quot;)
+              .agg(F.round(F.sum(&quot;partial_total&quot;)
+                           / F.sum(&quot;partial_n&quot;), 2)
+                   .alias(&quot;avg_amount&quot;)))
+plain_avg.orderBy(&quot;customer_id&quot;).show()
+avg_stage2.orderBy(&quot;customer_id&quot;).show()
+print(&quot;averages match:&quot;,
+      avg_stage2.orderBy(&quot;customer_id&quot;).collect()
+      == plain_avg.orderBy(&quot;customer_id&quot;).collect())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+----------+
+|customer_id|avg_amount|
++-----------+----------+
+|          1|      10.0|
+|          2|      30.0|
+|          3|      55.0|
+|          4|      70.0|
+|          5|      80.0|
++-----------+----------+
+
++-----------+----------+
+|customer_id|avg_amount|
++-----------+----------+
+|          1|      10.0|
+|          2|      30.0|
+|          3|      55.0|
+|          4|      70.0|
+|          5|      80.0|
++-----------+----------+
+
+averages match: True</pre>
+<p>Averages match exactly: <strong>10.0, 30.0, 55.0, 70.0, 80.0</strong>. Stage two divides summed partial totals by summed partial counts. Averaging per-salt averages would weight a salt with few rows equally with a salt holding many — equal here by construction, wrong in general. Carry sums and counts through stage one; divide once, at the end.</p>
+<p>Practice 6: filter to the hot key alone and count rows per partition <em>without</em> repartitioning. Predict the shape, and what it tells you about where skew is created.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>only_hot = orders.filter(F.col(&quot;customer_id&quot;) == 1)
+print(&quot;hot orders:&quot;, only_hot.count())
+(only_hot.groupBy(F.spark_partition_id().alias(&quot;partition&quot;))
+         .agg(F.count(&quot;*&quot;).alias(&quot;rows&quot;))
+         .orderBy(&quot;partition&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>hot orders: 24
++---------+----+
+|partition|rows|
++---------+----+
+|        0|  24|
++---------+----+</pre>
+<p>All <strong>24</strong> hot rows sit in the single input partition the tiny example started with, because nothing has redistributed them yet. Skew is not created by the filter; it is exposed when an operation co-locates by the key or when one partition's task must process the concentrated rows. On real data the hot rows usually arrive spread out, and it is the shuffle by key that concentrates them — which is why broadcast, avoiding that shuffle, works.</p></div><div class="page" hidden><h3>Common errors: salting one clause short</h3>
+<p>Error 1: salt the orders, but join against customers carrying only salt <strong>0</strong> — the replication step forgotten. Predict the row count before reading.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>customers_salt0 = customers.withColumn(&quot;salt&quot;, F.lit(0))
+missing = salted_orders.join(customers_salt0,
+                             on=[&quot;customer_id&quot;, &quot;salt&quot;])
+print(&quot;salted orders, unsalted customers, rows:&quot;,
+      missing.count())
+(missing.groupBy(&quot;customer_id&quot;)
+        .agg(F.count(&quot;*&quot;).alias(&quot;n&quot;))
+        .orderBy(&quot;customer_id&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>salted orders, unsalted customers, rows: 13
++-----------+---+
+|customer_id|  n|
++-----------+---+
+|          1|  6|
+|          2|  3|
+|          3|  2|
+|          4|  1|
+|          5|  1|
++-----------+---+</pre>
+<p>Only <strong>13</strong> rows survive: the <strong>6</strong> hot orders with salt 0, plus the <strong>7</strong> non-hot orders. The <strong>18</strong> hot orders with salts 1–3 matched nothing and vanished silently — no error, no warning, a plausible-looking result. The per-customer counts expose it (customer 1 drops from <strong>24</strong> to <strong>6</strong>), and so does reconciliation against the <strong>31</strong>-row baseline. The fix is the replication step: the small side's hot row must exist once per salt value.</p>
+<p>Error 2: replicate the customers, but join on <code>customer_id</code> only — the salt forgotten in the condition. Predict the row count.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>duplicated = salted_orders.join(salted_customers,
+                                on=&quot;customer_id&quot;)
+print(&quot;replicated customers, join on customer only, rows:&quot;,
+      duplicated.count())
+(duplicated.groupBy(&quot;customer_id&quot;)
+           .agg(F.count(&quot;*&quot;).alias(&quot;n&quot;))
+           .orderBy(&quot;customer_id&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>replicated customers, join on customer only, rows: 103
++-----------+---+
+|customer_id|  n|
++-----------+---+
+|          1| 96|
+|          2|  3|
+|          3|  2|
+|          4|  1|
+|          5|  1|
++-----------+---+</pre>
+<p>Now <strong>103</strong> rows come out: each of the <strong>24</strong> hot orders matches all <strong>4</strong> Ayesha copies, giving <strong>96</strong> rows for customer 1, plus <strong>7</strong> others. Again silent, again exposed instantly by reconciliation. The fix is joining on both columns. Together the two errors are the whole argument for this topic's discipline: salting's failure modes are wrong answers, not crashes, so the baseline count and total must be captured before the fix and asserted after it.</p>
+<p>Finally, stop the session, as in earlier modules:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li>Adding partitions to fix skew. More partitions divide evenly spread keys more finely, but the hot key still lands whole in one partition. Partition count fixes uniform overload (Topic 1); skew needs broadcast, salting, or removing the co-location.</li>
+<li>Tuning before counting keys. Without the per-key counts you cannot distinguish skew from too few partitions, an expensive expression, or a placeholder key such as 0 or "unknown" collecting missing values. Count first; the fix depends on which problem the counts show.</li>
+<li>Assuming the small side broadcast. The automatic choice rests on estimated size against the <strong>10 MB</strong> threshold <span class="src">[S84], and</span> hints carry no guarantee <span class="src">[S84]</span>. Mark the small side with <code>F.broadcast</code> <span class="src">[S91] and</span> assert <code>BroadcastHashJoin</code> in the plan.</li>
+<li>Broadcasting the large side, or raising the threshold until everything broadcasts. Every executor receives a full copy, which must fit in memory; a correct result, as Practice 2 showed, does not mean the strategy was safe.</li>
+<li>Salting only one side, or forgetting the salt in the join condition. The first silently drops rows (<strong>13</strong> instead of <strong>31</strong> here), the second silently duplicates them (<strong>103</strong> instead of <strong>31</strong>). Both are caught by reconciling count and total against the unsalted baseline, and by nothing else.</li>
+<li>Salting every key, or choosing the factor by habit. Only diagnosed hot keys need splitting; salting everything replicates the whole small side. Compare sub-key counts with ordinary key sizes and re-measure rows per partition.</li>
+<li>Salting an aggregation that partial aggregation already handles. For sums and counts, partials cross the shuffle instead of raw rows <span class="src">[S67]</span>. Read the plan first; salt only when partials cannot help or the input is already concentrated.</li>
+<li>Averaging per-salt averages. Stage two must divide total sum by total count. Averaging averages weights unequal salts equally and is wrong whenever salt counts differ.</li>
+<li>Declaring victory from a faster-looking run. This topic's evidence is reconciliation plus plan or partition-count change, never timing on small data. A fix that changes the answer is a bug, however quick it looks.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Skew fixes fail silently. A salted join missing its replication step returns fewer rows with no error; a forgotten salt in the condition returns duplicated rows, also with no error. Capture the baseline count and total before fixing, and assert them after — reconciliation is not optional bookkeeping, it is the correctness proof.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: skew and diagnosis</b><ul>
+<li><strong>Skew</strong> is imbalance from one key value occurring far more often than others; that <strong>hot key</strong>'s rows land in one partition, and its task dominates the stage while others idle. Adding partitions cannot split one key.</li>
+<li>Diagnose in order: rows per key (here <strong>24, 3, 2, 1, 1</strong>; share <strong>77.4%</strong>, max-to-median ratio <strong>12</strong>), rows per partition after partitioning by the key, and the <code>explain</code> plan's co-location by that key. Watch for placeholder keys collecting missing values.</li>
+<li>Skew is a data-shape problem the Spark authors list among real deployment difficulties <span class="src">[S67]</span>; totals alone never reveal it.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: broadcast and salting</b><ul>
+<li><strong>Broadcast</strong> copies the small side to every executor so the large side never shuffles by key. Automatic below <code>spark.sql.autoBroadcastJoinThreshold</code>, default <strong>10485760</strong> bytes (<strong>10 MB</strong>); <strong>-1</strong> disables the automatic choice <span class="src">[S84]</span>. Mark explicitly with <code>F.broadcast</code> <span class="src">[S91] and</span> assert <code>BroadcastHashJoin</code> in the plan.</li>
+<li><strong>Salting</strong> (course technique) splits a hot key into sub-keys, replicates the small side's hot row per salt, and joins on key and salt together. Salt only diagnosed hot keys, with enough partitions that sub-keys do not hash-collide back together.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: aggregation and checking</b><ul>
+<li><strong>Aggregation</strong> skew is softened by partial aggregation for sums and counts <span class="src">[S67]</span>; two-stage salted aggregation carries partial sums and counts and divides once for averages.</li>
+<li><strong>Check every fix</strong> by reconciling count, total and ideally full sorted results against the unfixed baseline, and by verifying the plan or partition counts changed. AQE skew splitting is Topic 4 <span class="src">[S84]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary>Short question 1. A stage has <strong>200</strong> shuffle partitions and one task runs far longer than the rest. Key counts for the grouping key are 900000, 4000, 3000, 2000, … . Explain why raising shuffle partitions to 1000 will not fix the stage, and name the two fixes from this topic with the condition for choosing each.
+</summary><p>Hash partitioning sends all rows with the hot key to one partition by construction, so the hot task still receives <strong>900000</strong> rows however many partitions exist; partition count divides evenly spread keys, not one key. If one join side is small, broadcast it — automatically below the <strong>10 MB</strong> threshold default <span class="src">[S84]</span> or marked with <code>F.broadcast</code> <span class="src">[S91] and</span> verified as <code>BroadcastHashJoin</code> — so the large side never shuffles by key. If both sides are large, salt the hot key: split it into sub-keys, replicate the small side's hot row per salt, and join on key and salt, reconciling counts and totals against the unsalted result.</p></details>
+<details class="written"><summary>Short question 2. A salted join returns fewer rows than the unsalted join, with no error. A second attempt returns more rows than the unsalted join, also with no error. Give the likely cause of each and the check that catches both.
+</summary><p>Fewer rows means the small side was not replicated per salt value — hot rows whose salt has no matching small-side row match nothing and drop out, as in this topic's <strong>13</strong> rows instead of <strong>31</strong>. More rows means the salt was omitted from the join condition, so each hot row matches every replicated copy, as in <strong>103</strong> instead of <strong>31</strong>. Both are caught by reconciling row count and a numeric total against the unsalted baseline captured before the fix, ideally asserted in code; neither raises an error, so reconciliation is the only safeguard.</p></details>
+<details class="written"><summary>Short question 3. Explain why <code>groupBy</code> sum over a hot key is usually less skewed than a shuffle join on the same key, and state two situations where aggregation skew still bites.
+</summary><p>The aggregation plan partial-aggregates in each input partition before the <code>Exchange</code>, so partial sums cross the shuffle and the final task combines one partial per partition rather than every hot row <span class="src">[S67]</span>; a shuffle join must co-locate the actual rows. Aggregation skew still bites when the input is already concentrated in one partition, so one partial aggregate does all the hot work, and when the operation needs the values themselves together — collecting lists, exact distinct counts, or ranking within the hot group — where partials cannot substitute.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A nightly pipeline joins a large events table to a large users table on <code>user_id</code>, then groups by <code>user_id</code> to total event value. It has become slow, with one task dominating the join stage. Describe your diagnosis, the fixes you would consider in order, how you would prove each fix correct, and what you would check afterwards. Include the relevant configuration defaults.
+</summary><p>Diagnose before changing anything: count rows per <code>user_id</code> ordered descending, compute the top key's share and max-to-median ratio, check rows per partition after partitioning by <code>user_id</code>, and read the plan for the join's <code>Exchange</code> and strategy. A cliff in key counts — one user holding a large share — confirms skew; check whether the hot value is a genuine user or a placeholder for missing IDs, since cleaning may be the real fix. First consider broadcast: if the users table is genuinely small, it may broadcast automatically below <code>spark.sql.autoBroadcastJoinThreshold</code>, default <strong>10485760</strong> bytes (<strong>10 MB</strong>), with <strong>-1</strong> disabling the automatic choice <span class="src">[S84]</span>; mark it with <code>F.broadcast</code> <span class="src">[S91] and</span> assert <code>BroadcastHashJoin</code> in the plan, because hints are not guaranteed <span class="src">[S84] and</span> every executor must hold the copy in memory. If both tables are large, salt the hot user: assign salts to that user's event rows only, replicate the user's row once per salt, join on <code>(user_id, salt)</code>, and choose the factor so sub-key counts resemble ordinary large keys. For the grouping, read the plan for partial aggregation before salting the aggregation; sums are already partialled <span class="src">[S67], and</span> a two-stage salted aggregation is needed only if partials cannot help. Prove correctness by capturing the unfixed baseline — joined row count, total event value, and per-user totals — and asserting the fixed version matches exactly; the known silent failures are dropped rows from missing replication and duplicated rows from omitting the salt in the join condition. Afterwards re-measure rows per partition for the fixed operation, confirm no single task dominates — allowing for hash collisions among sub-keys if partitions are few — and check the downstream grouping for inheriting the hot key. AQE's automatic skew splitting <span class="src">[S84]</span> is Topic 4 and should be named, not relied on unexplained.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S5</b> RDD Programming Guide, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html">Open the source</a></li><li><b>S6</b> Cluster Mode Overview, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/cluster-overview.html">Open the source</a></li><li><b>S67</b> Michael Armbrust, Tathagata Das, Aaron Davidson, Ali Ghodsi, Andrew Or, Josh Rosen, Ion Stoica, Patrick Wendell, Reynold Xin and Matei Zaharia (Databricks Inc.; Zaharia also MIT CSAIL), "Scaling Spark in the Real World: Performance and Usability", Proceedings of the VLDB Endowment, Vol. 8, No. 12, 2015 (articles in the volume invited to present at the 41st International Conference on Very Large Data Bases, 31 August-4 September 2015, Kohala Coast, Hawaii). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/vldb_spark.pdf">Open the source</a></li><li><b>S84</b> tags in Module 6 banks: [S84] supports the mechanism, configuration names and defaults a question rests on; where a stem or explanation labels a judgement as course advice or a course technique, that judgement is course guidance, not a claim made by [S84].</li><li><b>S85</b> pyspark.sql.DataFrame.repartition, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.repartition.html">Open the source</a></li><li><b>S91</b> pyspark.sql.functions.broadcast, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.functions.broadcast.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

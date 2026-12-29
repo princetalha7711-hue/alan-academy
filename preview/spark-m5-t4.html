@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Caching, persistence and checkpointing · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m5-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn when keeping a computed result is worth doing, and the three different ways Spark lets you keep one. You will use <code>cache()</code> and <code>persist()</code> to mark a DataFrame for reuse, choose a <strong>storage level</strong> that says where its blocks live, check with <code>is_cached</code> and <code>storageLevel</code> whether it is marked, and release it with <code>unpersist()</code> when the reuse is over. You will use <code>checkpoint()</code> to cut a long plan short by saving the data to files, meet <code>localCheckpoint()</code> and learn why it is not reliable, and finish able to choose between caching, checkpointing and simply writing the result out to files you name.</p>
+<p>You need Topic 1 of this module — transformations are lazy, actions trigger computation, and by default every action recomputes the plan from the start — because caching exists precisely to break that recomputation for results you use more than once. You need Topic 3's shuffle cost, because an expensive shuffle is the classic thing worth not repeating. From earlier modules you need <code>filter</code>, <code>withColumn</code>, <code>groupBy</code>/<code>agg</code>, <code>orderBy</code> and <code>show</code> (Modules 2 and 3) and reading a physical plan with <code>explain</code> (Topic 2 of this module).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a cook who follows a long recipe to make a stock: chop, simmer for hours, strain, reduce. Three different dishes tonight all start from that stock. Making it three times from raw ingredients would be wasteful, so the cook makes it once and keeps the pot on the stove, ladling from it as each dish needs it. That is caching: compute once, keep the result close at hand, reuse it.</p>
+<p>Now imagine the recipe itself has grown absurd — the cook has been adding a step, tasting, adding another step, hundreds of times, and the written recipe is a scroll that takes longer to read than to cook from. At some point the sensible move is to write a new card that says simply "start from the pot of stock in the pantry" and throw the scroll away. That is checkpointing: save the current result to files and replace the long history of how you got it with a short reference to those files.</p>
+<p>And if the stock must be used tomorrow, by a different cook, in a different kitchen, neither the pot on the stove nor the pantry card is the right answer: you bottle it, label it, and put it where the other cook can find it by name. That is writing the result out.</p>
+<p>The analogy stops in three places, and each stop is a real trap. First, the pot on the stove can be taken away without asking: if the kitchen runs out of space, Spark may evict cached blocks to make room, and the next ladleful is quietly recomputed from the recipe. A cache is a hint, not a promise. Second, putting the pot on the stove does nothing until the stock is actually made: marking a DataFrame with <code>cache()</code> computes nothing; the first action afterwards does the cooking and fills the pot. Third, the pantry card only makes sense inside this kitchen's system: checkpoint files belong to the running job's plan, while a labelled bottle — a written file — belongs to whoever you give the name to.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Cache and persist</b><p>To <strong>cache</strong> or <strong>persist</strong> a DataFrame is to mark it so that, after it is first computed by an action, Spark keeps its contents for reuse by later actions instead of recomputing them from the plan <span class="src">[S69]</span>. For a DataFrame, <code>cache()</code> persists with the default storage level <code>MEMORY_AND_DISK_DESER</code> <span class="src">[S69], and</span> <code>persist(storageLevel)</code> lets you choose the level; a new level can only be assigned if no level is set yet <span class="src">[S69]</span>. Marking computes nothing by itself: the data is <strong>materialised</strong> — actually computed and stored — by the first action that needs it.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Storage level</b><p>A <strong>storage level</strong> states where persisted blocks live and in what form: in memory, on disk, or both; serialised or deserialised; and with how many replicas. The RDD guide's table includes <code>MEMORY_ONLY</code>, <code>MEMORY_AND_DISK</code>, their serialised forms <code>MEMORY_ONLY_SER</code> and <code>MEMORY_AND_DISK_SER</code>, <code>DISK_ONLY</code>, replicated forms such as <code>MEMORY_ONLY_2</code>, and <code>OFF_HEAP</code> <span class="src">[S5]</span>. <code>StorageLevel.NONE</code> means not persisted at all <span class="src">[S68]</span>. PySpark's <code>StorageLevel</code> constants are a smaller set than the RDD table, as the Code section shows from a real run.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Checkpoint</b><p>A <strong>checkpoint</strong> saves a DataFrame's data to files in a checkpoint directory and returns a new DataFrame whose logical plan is truncated to reading those files, discarding the history of transformations that produced them <span class="src">[S71]</span>. The directory is set with <code>SparkContext.setCheckpointDir()</code> or the configuration <code>spark.checkpoint.dir</code>, <code>checkpoint(eager=True)</code> is the default and means the checkpoint happens immediately, and the API is marked experimental <span class="src">[S71]</span>. <code>localCheckpoint()</code> also truncates the plan but stores the data in executors through the caching subsystem, so it is not reliable <span class="src">[S71]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Materialise, evict, unpersist</b><p>A marked DataFrame is <strong>materialised</strong> when an action first computes it and its blocks are stored. Cached blocks may be <strong>evicted</strong> — dropped to free memory, least-recently-used first for RDD persistence <span class="src">[S5]</span> — after which they are recomputed from the plan when next needed, which is what makes caching fault-tolerant <span class="src">[S5]</span>. To <strong>unpersist</strong> is to mark a DataFrame non-persistent and remove all its blocks from memory and disk <span class="src">[S69]</span>; <code>unpersist(blocking)</code> can wait until the removal has finished <span class="src">[S5]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below is the decision this whole topic teaches, asked in order: used more than once, needed by someone else later, plan grown too long, recompute costly. Notice that only the last path ends at caching — three of the four questions lead somewhere else, which is why "cache everything" is never the right habit.</p>
+<figure class="figure"><img src="/preview/spark/m5/cache-checkpoint-write-decision.svg" alt="Decision flow for cache, checkpoint or write out: if a result is used only once, do not cache; if another job or person must read it later by name, write it out; if the plan has grown very long or the result must survive executor loss inside this job, checkpoint it; if recomputing is cheap, do not cache; otherwise cache or persist it, materialise with an action, and unpersist when finished. A note adds that a cache is a hint, not a promise, because blocks can be evicted and recomputed." loading="lazy"><figcaption>Caption: Notice that caching is the last answer, not the first: single use, sharing by name, an over-long plan and cheap recomputation each point to a different choice. Original diagram made for this course.</figcaption></figure>
+<p>The running example is imagined and small: <strong>8</strong> orders with an <code>order_id</code>, a <code>branch</code> (north, south, east, west) and an <code>amount</code>, exactly the table the Code section builds. Filtering to orders of at least 50 and adding a tax column gives <strong>6</strong> rows; that filtered, enriched table is the result we will cache, reuse, release, checkpoint and write out, so every number in this topic can be checked against those eight rows.</p></div><div class="page" hidden><h3>Reuse is the reason to cache</h3>
+<p>Topic 1 established the default: Spark is lazy, and each action runs the plan again from the beginning. If a program filters and enriches a table once and then asks three questions of the result — totals by branch, how many large orders, the grand total — the filter and enrichment run three times, once per action, unless something is kept. No general speedup number is claimed in this topic; the mechanism is what matters. Caching is the deliberate exception to recomputation: keep the intermediate result so the second and third actions read it instead of rebuilding it <span class="src">[S69]</span>.</p>
+<p>That sentence contains the whole justification, and its limits. The reason to cache is <strong>reuse</strong>: the same result, needed again, where rebuilding it costs something worth avoiding. The classic costly rebuild is one containing a shuffle (Topic 3): a grouped or joined table that several later questions all start from. An iterative algorithm that passes over the same prepared data many times is the other classic case; the RDD paper's motivation was exactly working sets reused across iterations, where reloading from disk each round dominated the cost <span class="src">[S30]</span>.</p>
+<p>The mirror image matters as much: <strong>when not to cache</strong>. The following is course advice, built from the mechanism rather than quoted from documentation. Do not cache a result used only once: you pay to store it and never read it back, and the storing itself takes memory from work that needs it. Do not cache a result that is cheap to recompute — a light filter over a small table rebuilds faster than the bookkeeping of keeping it. And do not cache when memory is already under pressure: every block you insist on keeping competes with the memory execution itself needs, and blocks evicted under pressure give you the storage cost with none of the reuse benefit. The RDD guide makes the related point for disk: persisting to disk is only worthwhile when recomputing is expensive, because reading from disk can be as slow as rebuilding <span class="src">[S5]</span>. Cache the expensive, reused middle of a program; leave the cheap and the single-use alone.</p></div><div class="page" hidden><h3>cache and persist: marking, then materialising</h3>
+<p><code>cache()</code> and <code>persist()</code> do the same job with different amounts of choice. <code>df.cache()</code> marks the DataFrame to be persisted at the default level, which for a DataFrame is <code>MEMORY_AND_DISK_DESER</code> <span class="src">[S69]</span>. <code>df.persist(storageLevel)</code> marks it at a level you choose, and <code>df.persist()</code> with no argument uses the same default <span class="src">[S69]</span>. Both return the DataFrame so calls can be chained, and neither computes anything: like a transformation, marking is a statement of intent that takes effect when an action runs. The Code section proves this by printing <code>is_cached</code> and <code>storageLevel</code> before marking, after marking, and after the first action: the level is set immediately by the marking call, but no data exists until the action materialises it.</p>
+<p>Two defaults must never be confused, because the documentation uses both. A <strong>DataFrame</strong> cached with <code>cache()</code> gets <code>MEMORY_AND_DISK_DESER</code> <span class="src">[S69]</span>. An <strong>RDD</strong> cached with <code>cache()</code> gets <code>MEMORY_ONLY</code> <span class="src">[S5]</span>. Same method name, different default, different API. In this course you work with DataFrames, so your default is memory-and-disk, deserialised; when you read RDD material — including the storage-level table in the next subtopic, which comes from the RDD guide — remember its default is not yours.</p>
+<p>What is actually stored for a DataFrame is worth knowing. Spark SQL caches tables in an <strong>in-memory columnar format</strong>, and when a later query reads the cache it scans only the columns that query requires, with compression tuned to minimise memory use and garbage-collection pressure <span class="src">[S68]</span>. Two consequences follow. First, caching a wide table and then querying two columns of it does not force reading all its columns back. Second, the stored form is Spark SQL's own, not your rows as Python objects — one more reason the DataFrame default can be deserialised in Spark's sense while still being compact. The same caching can be applied to a named table or view with <code>spark.catalog.cacheTable</code>, and removed with <code>spark.catalog.uncacheTable</code> <span class="src">[S68]</span>; the DataFrame calls in this topic are the same mechanism reached through the DataFrame instead of the catalog.</p>
+<p>One more documented property surprises people: cached data is <strong>shared across all Spark sessions on the cluster</strong> <span class="src">[S69]</span>. A cache is not private to the session that created it.</p>
+<p>Finally, the fault-tolerance story, because it explains why eviction is safe. A cache does not replace the plan; it sits in front of it. If a cached block is lost — evicted for memory, or on an executor that fails — Spark recomputes that block from the lineage, the recorded transformations, exactly as it would have without the cache <span class="src">[S5]</span>. Caching therefore never changes results, only where the numbers come from; a program that gives a different answer because of a cache has a bug elsewhere, most likely a non-deterministic transformation upstream being recomputed differently.</p></div><div class="page" hidden><h3>Storage levels and choosing one</h3>
+<p>The storage level answers three questions about each block: where does it live (memory, disk, or both), in what form (deserialised objects, or serialised bytes), and how many copies exist (replication). The RDD guide's table is the reference <span class="src">[S5]</span>:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Where</th>
+<th>Form</th>
+<th>If it does not fit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MEMORY_ONLY</code></td>
+<td>memory</td>
+<td>deserialised</td>
+<td>partitions that do not fit are not cached and are recomputed when needed <span class="src">[S5]</span></td>
+</tr>
+<tr>
+<td><code>MEMORY_AND_DISK</code></td>
+<td>memory, then disk</td>
+<td>deserialised</td>
+<td>partitions that do not fit in memory spill to disk <span class="src">[S5]</span></td>
+</tr>
+<tr>
+<td><code>MEMORY_ONLY_SER</code></td>
+<td>memory</td>
+<td>serialised</td>
+<td>smaller footprint, more CPU to read back <span class="src">[S5]</span></td>
+</tr>
+<tr>
+<td><code>MEMORY_AND_DISK_SER</code></td>
+<td>memory, then disk</td>
+<td>serialised</td>
+<td>spills to disk, serialised <span class="src">[S5]</span></td>
+</tr>
+<tr>
+<td><code>DISK_ONLY</code></td>
+<td>disk</td>
+<td>serialised</td>
+<td>nothing held in memory <span class="src">[S5]</span></td>
+</tr>
+<tr>
+<td><code>MEMORY_ONLY_2</code>, <code>MEMORY_AND_DISK_2</code>, and kin</td>
+<td>as above</td>
+<td>as above</td>
+<td>each partition replicated on <strong>2</strong> nodes <span class="src">[S5]</span></td>
+</tr>
+<tr>
+<td><code>OFF_HEAP</code></td>
+<td>off-heap memory</td>
+<td>serialised</td>
+<td>experimental in the RDD guide's table <span class="src">[S5]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Read that table with two warnings. First, it is the RDD guide's table: the names with <code>_SER</code> exist there, but PySpark's <code>StorageLevel</code> class does not offer <code>MEMORY_ONLY_SER</code> or <code>MEMORY_AND_DISK_SER</code> as constants — the Code section prints the constants PySpark actually has, from a real run, and they are <code>DISK_ONLY</code>, <code>DISK_ONLY_2</code>, <code>DISK_ONLY_3</code>, <code>MEMORY_AND_DISK</code>, <code>MEMORY_AND_DISK_2</code>, <code>MEMORY_AND_DISK_DESER</code>, <code>MEMORY_ONLY</code>, <code>MEMORY_ONLY_2</code>, <code>NONE</code> and <code>OFF_HEAP</code>. The RDD guide itself notes that Python's levels differ in form from the JVM ones <span class="src">[S5]</span>; in PySpark, <code>MEMORY_ONLY</code> prints as "Memory Serialized 1x Replicated" in the Code section's run, because Python objects are stored pickled. Second, the DataFrame default <code>MEMORY_AND_DISK_DESER</code> is the one deserialised level in the PySpark list, which fits the in-memory columnar storage described above <span class="src">[S68]</span>: Spark SQL's own format, kept in memory, spilling to disk rather than vanishing.</p>
+<p>Choosing is then a short argument, and the following guidance is course advice unless a source is named. Start from the default: <code>cache()</code> with <code>MEMORY_AND_DISK_DESER</code> keeps what fits in memory and spills the rest to disk instead of dropping it, which suits most reused DataFrames. Choose <code>MEMORY_ONLY</code> when you would rather recompute than read from disk — the RDD guide's disk guidance cuts both ways: if recomputation is cheap, a disk read buys nothing <span class="src">[S5]</span>. Choose <code>DISK_ONLY</code> when memory is precious and recomputation is genuinely expensive, so even a disk copy beats rebuilding. Choose a <code>_2</code> replicated level only when losing an executor and recomputing is a cost you specifically want to insure against; replication spends twice the space on every block, always, to save a recomputation that may never happen. And whatever you choose, remember the level is assigned once: <code>persist</code> can only set a level if none is set yet <span class="src">[S69],</span> so changing your mind means unpersisting first — the Code section runs a second <code>persist</code> at a different level and shows the original level surviving, with no error raised.</p>
+<p>Eviction is the pressure valve behind all of this. When memory fills, Spark drops cached blocks in least-recently-used order for RDD persistence <span class="src">[S5], and</span> a dropped block is recomputed on next use. A cache that is constantly evicted and rebuilt is worse than no cache: you pay storage and recomputation.</p></div><div class="page" hidden><h3>Checking and releasing a cache</h3>
+<p>You check a DataFrame's marking from the DataFrame itself. <code>df.is_cached</code> reports whether it is marked for persistence, and <code>df.storageLevel</code> reports the level, returning <code>StorageLevel.NONE</code> when the DataFrame is not cached <span class="src">[S68]</span>. The Code section prints both at every stage, and one printed form needs warning about in advance: in PySpark, <code>StorageLevel.NONE</code> prints as <code>Serialized 1x Replicated</code>, which looks like a real level and is not — the Code section therefore also prints the equality check <code>storageLevel == StorageLevel.NONE</code>, and <code>is_cached</code> is the check to trust at a glance. For a named table or view, <code>spark.catalog.isCached</code> answers the same question <span class="src">[S68]</span>.</p>
+<p>Marking is not materialisation, and the Spark UI respects the difference: the <strong>Storage tab</strong> of the web UI (typically port <strong>4040</strong> <span class="src">[S6]</span>) shows persisted relations with their storage levels, sizes and partition counts once an action has materialised them <span class="src">[S68]</span>. Before the first action there is nothing to show, because nothing is stored yet — the same lazy gap the Code section demonstrates with <code>is_cached</code> flipping to <code>True</code> at marking time while no data exists.</p>
+<p>Releasing is <code>df.unpersist()</code>: it marks the DataFrame non-persistent and removes all its blocks from memory and disk <span class="src">[S69]</span>. The optional <code>blocking</code> argument, <code>unpersist(blocking=True)</code>, waits until the blocks have actually been removed before returning; the RDD guide documents the same blocking choice for RDDs <span class="src">[S5]</span>. After unpersisting, <code>is_cached</code> is <code>False</code>, <code>storageLevel</code> is <code>NONE</code> again, and the next action recomputes from the plan and gets the same answer — the Code section runs exactly that sequence and the count is <strong>6</strong> before and after. Unpersisting is not optional housekeeping in a long program: a cache you have finished with holds memory against every later stage, and since cached data is shared across sessions on the cluster <span class="src">[S69],</span> it holds it against other people's work too. The habit to build is symmetrical: every <code>cache()</code> you write gets its <code>unpersist()</code> written at the point where reuse ends, in the same sitting, before you forget.</p>
+<p>A subtle point about identity: <code>cache()</code> and <code>persist()</code> mark the DataFrame you call them on and return it, so <code>cached = enriched.cache()</code> and <code>enriched</code> are the same marked DataFrame, not a copy.</p></div><div class="page" hidden><h3>Checkpointing: truncating the plan to files</h3>
+<p>Caching keeps data; checkpointing keeps data <strong>and cuts history</strong>. <code>df.checkpoint()</code> saves the DataFrame to files in the checkpoint directory and returns a new DataFrame whose logical plan is truncated — the long chain of transformations that produced it is replaced by reading the checkpoint files <span class="src">[S71]</span>. The documentation gives the motivating case: iterative algorithms, where each round adds transformations to the plan and the plan may grow exponentially, so truncating it is what keeps the program manageable <span class="src">[S71]</span>. The RDD paper made the same point from the lineage side: very long lineage chains make recovery expensive, and checkpointing bounds them <span class="src">[S30]</span>. The Code section builds a small version — filter, then add 1 to <code>amount</code> three times in a loop — checkpoints it, and shows the physical plan afterwards: a single scan of the checkpointed data, with the filter and the three additions gone from the plan entirely. That plan output is trimmed and its internal column IDs vary between runs; what to notice is the absence of everything upstream, which is the truncation made visible.</p>
+<p>The mechanics have four parts, all documented <span class="src">[S71]</span>. First, a checkpoint directory must be set, with <code>spark.sparkContext.setCheckpointDir(path)</code> or the configuration <code>spark.checkpoint.dir</code>; the Code section uses a fresh temporary directory from <code>tempfile.mkdtemp</code> so the program runs anywhere without preparation. Second, <code>checkpoint(eager=True)</code> is the default: the checkpoint is written immediately, by an action Spark runs for you, rather than waiting for your next action. With <code>eager=False</code> the writing waits until an action needs the data — Practice 5 runs that form. Third, the API is marked <strong>experimental</strong> <span class="src">[S71],</span> which is a reason to use it where it is the right tool and not as a casual habit. Fourth, the files remain in the checkpoint directory after the program ends unless something removes them; the Code section checks that the directory has files and leaves them there, and a production program owes its checkpoint directory the same housekeeping as any other storage it writes.</p>
+<p><code>localCheckpoint()</code> looks similar and is not. It also truncates the plan, but it stores the data in the executors through the caching subsystem, and the documentation states plainly that it is therefore <strong>not reliable</strong> <span class="src">[S71]</span>: lose the executor and the checkpoint is lost, with no lineage left to recompute from, because truncating the plan threw the lineage away.</p>
+<p>One name to keep separate: <strong>streaming checkpointing</strong>, configured with a <code>checkpointLocation</code> option on a streaming query, is a different feature for a different kind of program. It is Module 7 material and is named here only so that the similar words do not merge in your mind: this topic's <code>checkpoint()</code> truncates a batch DataFrame's plan to files; it does not make a stream resumable, and a streaming checkpoint location does not truncate your batch plan.</p>
+<p>When is checkpointing the right choice over caching? Course advice, from the mechanisms: when the plan itself has become the problem — long iterative chains, where every action re-plans and any recovery replays a huge lineage <span class="src">[S30][S71]</span>; when the result must survive executor loss inside this job without recomputation from a long history; or when an upstream source is not safely re-readable, so recomputation might not reproduce the same data. If none of those holds and you simply reuse a result a few times, caching is the lighter tool: no files, no directory to manage, and eviction degrades it gracefully instead of failing.</p></div><div class="page" hidden><h3>Cache, checkpoint or write out: choosing</h3>
+<p>The third option is the plainest: <strong>write the result out</strong> to files you name, and read it back when needed. Writing is not a Spark-internal mechanism at all — the files are yours, named by you, readable by other jobs, other tools and other people, and they survive the end of the program because they were never tied to its plan. Practice 7 runs it: write the orders table to a Parquet path in a temporary directory, read it back, count <strong>8</strong> rows.</p>
+<p>So the choice, as the diagram states it, is a sequence of questions. Used once? Compute it and move on — no cache, no checkpoint, no file. Needed later by another job or person, by name? Write it out; neither a cache (tied to the cluster's memory and shared only within it <span class="src">[S69]</span>) nor a checkpoint (tied to this job's plan <span class="src">[S71]</span>) is an interface you hand to someone else. Plan grown very long, or the result must survive executor loss without replaying history? Checkpoint, and manage the directory. Reused within this program and costly to recompute? Cache or persist, materialise with an action, unpersist when done. Reused but cheap to recompute? Let it recompute; laziness is already doing the right thing.</p>
+<p>Two worked contrasts fix the boundaries. A cleaned, joined table feeding five report questions in one program is the textbook cache: expensive to build (a shuffle inside it), reused immediately, worthless tomorrow. The same table feeding tomorrow's program as well is a write: the reuse crosses a program boundary, so the result needs a name and a home. And an iterative computation whose plan grows each round is neither: caching keeps the data but keeps the ever-lengthening plan too, while checkpointing is the tool that cuts the plan <span class="src">[S71]</span>.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: One cleaned table, three questions (imagined)</b><p>Imagine a shop program that filters <strong>8</strong> orders to the <strong>6</strong> worth at least 50, adds a tax column, then asks for totals by branch, the count of large orders, and the grand total. Without a cache the filter and tax column are recomputed for each of the three actions. Marking the enriched table with <code>cache()</code> and materialising it with the first action lets the other two read the stored blocks; <code>unpersist()</code> afterwards releases them. This is the Code section's running example, run for real below.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The iterative plan that ate the program (imagined)</b><p>Imagine a risk program that refines a table in a loop, each round adding transformations that reference the previous round's result. After many rounds the plan is enormous, planning each action is slow, and recovering a lost partition would replay the whole history. Caching the current table keeps the data but keeps the plan too. Checkpointing it writes files and truncates the plan to reading them <span class="src">[S71],</span> so the next rounds start from a short plan; the checkpoint directory then needs housekeeping like any storage the program writes.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The cache that should have been a file (imagined)</b><p>Imagine an analyst who builds a cleaned customer table every morning inside a notebook, caches it, and answers questions all day — then a colleague's separate program needs the same table and rebuilds it from raw data, because a cache lives in the cluster's storage for the running work, shared across sessions on that cluster <span class="src">[S69]</span> but not a named dataset anyone can open tomorrow. Writing the cleaned table to a named path once, and reading it in both programs, is the right boundary: reuse across programs means files.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Caching everything, helping nothing (imagined)</b><p>Imagine a program that caches every intermediate table "just in case", including single-use filters and cheap projections, on a cluster whose memory is already tight. The marked blocks compete with execution memory, the least recently used are evicted <span class="src">[S5], and</span> later actions recompute what was evicted — storage paid, reuse never collected. Removing the single-use and cheap caches, keeping only the expensive joined table that five questions share, is the fix: reuse plus costly recomputation is the whole justification.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank's end-of-day program that joins transactions to accounts once — a shuffle — then runs balance, exception and regulatory totals from the joined table. Caching the joined result serves all three questions from one build, and <code>unpersist()</code> frees the memory before the next stage. The regulatory extract itself is written to named files, because auditors read it later, by name, outside the program.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital research program that builds a de-identified cohort table through several joins and filters, then computes counts by ward, by month and by diagnosis group. The cohort table is cached for the three aggregations and released afterwards. A long iterative record-linkage refinement, whose plan grows each round, is checkpointed instead, so recovery does not replay every round <span class="src">[S71]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer's weekly program that cleans and enriches orders once, then produces branch totals, large-order counts and campaign segments from the same enriched table — the running example at real scale. Caching the enriched table is the win; caching each single-use report table as well would only pressure memory. The segment list handed to the marketing tool is written out, not cached.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: tech industry (imagined)</b><p>Imagine a platform team's feature-building program that derives a wide event table and trains several model variants from it in one run. The derived table is persisted, checked in the Storage tab after the first action materialises it <span class="src">[S68], and</span> unpersisted when training ends. The feature table other teams consume is written to a named path with an owner, because a cache is not an interface.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university group running an iterative simulation refinement where each iteration transforms the previous table, the setting checkpointing was documented for <span class="src">[S71]</span>. They checkpoint every few rounds to bound the plan, keep the checkpoint directory under the same retention rules as their other outputs, and cache only the prepared input table that every iteration reads. <code>localCheckpoint</code> is avoided for results they cannot afford to lose, because it is not reliable <span class="src">[S71]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks below form one program in order: run them top to bottom in one file or notebook session. Every <code>show</code> is preceded by an <code>orderBy</code>, so the row order you see is guaranteed, not luck. The table is the imagined <strong>8</strong> orders from How it works. Two outputs are trimmed and labelled where they appear: <code>explain</code> plans, whose internal column IDs vary between runs.</p></div><div class="page" hidden><h3>Setting up the example table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import inspect
+import os
+import tempfile
+
+from pyspark import StorageLevel
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;caching-persistence-checkpointing&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .getOrCreate())
+
+orders = spark.createDataFrame(
+    [(101, &quot;north&quot;, 120), (102, &quot;north&quot;, 80), (103, &quot;south&quot;, 200),
+     (104, &quot;south&quot;, 50), (105, &quot;east&quot;, 70), (106, &quot;east&quot;, 30),
+     (107, &quot;north&quot;, 40), (108, &quot;west&quot;, 90)],
+    [&quot;order_id&quot;, &quot;branch&quot;, &quot;amount&quot;])
+orders.orderBy(&quot;order_id&quot;).show()
+print(&quot;rows:&quot;, orders.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+------+------+
+|order_id|branch|amount|
++--------+------+------+
+|     101| north|   120|
+|     102| north|    80|
+|     103| south|   200|
+|     104| south|    50|
+|     105|  east|    70|
+|     106|  east|    30|
+|     107| north|    40|
+|     108|  west|    90|
++--------+------+------+
+
+rows: 8</pre></div><div class="page" hidden><h3>Marking, then materialising</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>enriched = (orders.filter(F.col(&quot;amount&quot;) &gt;= 50)
+            .withColumn(&quot;amount_with_tax&quot;, F.col(&quot;amount&quot;) * 1.1))
+print(&quot;before cache, is_cached:&quot;, enriched.is_cached)
+print(&quot;before cache, storageLevel:&quot;, enriched.storageLevel)
+print(&quot;level is NONE:&quot;, enriched.storageLevel == StorageLevel.NONE)
+cached = enriched.cache()
+print(&quot;after cache(), is_cached:&quot;, cached.is_cached)
+print(&quot;after cache(), storageLevel:&quot;, cached.storageLevel)
+print(&quot;first action, count:&quot;, cached.count())
+print(&quot;after action, is_cached:&quot;, cached.is_cached)
+print(&quot;after action, storageLevel:&quot;, cached.storageLevel)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>before cache, is_cached: False
+before cache, storageLevel: Serialized 1x Replicated
+level is NONE: True
+after cache(), is_cached: True
+after cache(), storageLevel: Disk Memory Deserialized 1x Replicated
+first action, count: 6
+after action, is_cached: True
+after action, storageLevel: Disk Memory Deserialized 1x Replicated</pre>
+<p>Read the sequence carefully, because it is the topic in miniature. Before marking, <code>is_cached</code> is <code>False</code> and the level is <code>NONE</code> — printed, confusingly, as <code>Serialized 1x Replicated</code>, which is why the equality check is printed beside it. <code>cache()</code> flips <code>is_cached</code> to <code>True</code> and sets the DataFrame default level, <code>MEMORY_AND_DISK_DESER</code>, printed as "Disk Memory Deserialized 1x Replicated" <span class="src">[S69]</span>. No data exists yet at that point: the count action that follows is what materialises the <strong>6</strong> rows (amounts 120, 80, 200, 50, 70 and 90; the 30 and the 40 are filtered out). <code>is_cached</code> cannot tell you whether materialisation has happened — it reports the marking — which is why the Storage tab, which shows sizes only after an action <span class="src">[S68],</span> is the materialisation check.</p>
+<p>The plan shows the cache in place. This output is trimmed to its first three lines, and the internal column IDs (such as <code>#0L</code>) vary between runs; what to notice is <code>InMemoryTableScan</code> reading an <code>InMemoryRelation</code>, the observational signature of a cached DataFrame in the physical plan, matching the documented example where <code>explain</code> after <code>persist</code> shows <code>InMemoryTableScan</code> <span class="src">[S69]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>cached.explain()</pre></div>
+<p>Output (trimmed to the first three lines; column IDs vary between runs):</p>
+<pre>== Physical Plan ==
+InMemoryTableScan [order_id#0L, branch#1, amount#2L, amount_with_tax#20]
+   +- InMemoryRelation [order_id#0L, branch#1, amount#2L, amount_with_tax#20], StorageLevel(disk, memory, deserialized, 1 replicas)</pre></div><div class="page" hidden><h3>Reusing the cached table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>(cached.groupBy(&quot;branch&quot;)
+ .agg(F.count(&quot;*&quot;).alias(&quot;orders&quot;), F.sum(&quot;amount&quot;).alias(&quot;total&quot;))
+ .orderBy(&quot;branch&quot;).show())
+print(&quot;large orders:&quot;, cached.filter(F.col(&quot;amount&quot;) &gt;= 100).count())
+print(&quot;total amount:&quot;, cached.agg(F.sum(&quot;amount&quot;).alias(&quot;s&quot;)).collect()[0][&quot;s&quot;])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+------+------+-----+
+|branch|orders|total|
++------+------+-----+
+|  east|     1|   70|
+| north|     2|  200|
+| south|     2|  250|
+|  west|     1|   90|
++------+------+-----+
+
+large orders: 2
+total amount: 610</pre>
+<p>Three actions, one materialisation: branch totals (east 70, north 120 + 80 = 200, south 200 + 50 = 250, west 90), <strong>2</strong> large orders of at least 100 (120 and 200), and a grand total of <strong>610</strong>. Each action reads the cached blocks — scanning only the columns it needs from the columnar cache <span class="src">[S68]</span> — instead of re-running the filter and tax column.</p></div><div class="page" hidden><h3>Choosing a storage level with persist</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>disk_only = orders.filter(F.col(&quot;branch&quot;) == &quot;north&quot;).persist(StorageLevel.DISK_ONLY)
+print(&quot;disk_only level:&quot;, disk_only.storageLevel)
+print(&quot;disk_only count:&quot;, disk_only.count())
+memory_only = orders.filter(F.col(&quot;branch&quot;) == &quot;south&quot;).persist(StorageLevel.MEMORY_ONLY)
+print(&quot;memory_only level:&quot;, memory_only.storageLevel)
+print(&quot;memory_only count:&quot;, memory_only.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>disk_only level: Disk Serialized 1x Replicated
+disk_only count: 3
+memory_only level: Memory Serialized 1x Replicated
+memory_only count: 2</pre>
+<p><code>persist(level)</code> marks at the level you choose <span class="src">[S69]</span>: north's <strong>3</strong> orders on disk only, south's <strong>2</strong> in memory only. Notice <code>MEMORY_ONLY</code> printing as "Memory Serialized": PySpark's level stores Python-side data serialised, one of the Python differences from the RDD guide's table <span class="src">[S5]</span>. The counts are the materialising actions; before them, both DataFrames were marked but empty, exactly as with <code>cache()</code>.</p>
+<p>A level, once set, cannot be changed by persisting again — a new level can only be assigned if none is set yet <span class="src">[S69]</span>. What that looks like in practice, run for real and wrapped so the program continues either way:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    disk_only.persist(StorageLevel.MEMORY_ONLY)
+    print(&quot;second persist returned without error&quot;)
+except Exception as e:
+    print(&quot;second persist raised:&quot;, type(e).__name__)
+print(&quot;disk_only level after second persist:&quot;, disk_only.storageLevel)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>second persist returned without error
+disk_only level after second persist: Disk Serialized 1x Replicated</pre>
+<p>No error, and no change: the second <code>persist</code> is silently ignored and <code>DISK_ONLY</code> survives.</p></div><div class="page" hidden><h3>Checking and releasing</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;before unpersist, is_cached:&quot;, cached.is_cached)
+cached.unpersist()
+print(&quot;after unpersist, is_cached:&quot;, cached.is_cached)
+print(&quot;after unpersist, storageLevel:&quot;, cached.storageLevel)
+print(&quot;level is NONE:&quot;, cached.storageLevel == StorageLevel.NONE)
+print(&quot;count after unpersist (recomputed):&quot;, cached.count())
+memory_only.unpersist(blocking=True)
+print(&quot;memory_only after blocking unpersist, is_cached:&quot;, memory_only.is_cached)
+disk_only.unpersist()
+print(&quot;disk_only after unpersist, is_cached:&quot;, disk_only.is_cached)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>before unpersist, is_cached: True
+after unpersist, is_cached: False
+after unpersist, storageLevel: Serialized 1x Replicated
+level is NONE: True
+count after unpersist (recomputed): 6
+memory_only after blocking unpersist, is_cached: False
+disk_only after unpersist, is_cached: False</pre>
+<p><code>unpersist()</code> removes the blocks and the marking <span class="src">[S69]</span>; the level returns to <code>NONE</code> with its misleading printed form, and the next count recomputes from the plan and still returns <strong>6</strong> — caching never changed the answer, only where it came from.</p></div><div class="page" hidden><h3>Checkpointing to files</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>checkpoint_dir = tempfile.mkdtemp(prefix=&quot;spark-checkpoint-&quot;)
+spark.sparkContext.setCheckpointDir(checkpoint_dir)
+step = orders.filter(F.col(&quot;amount&quot;) &gt;= 50)
+for _ in range(3):
+    step = step.withColumn(&quot;amount&quot;, F.col(&quot;amount&quot;) + 1)
+checkpointed = step.checkpoint()
+print(&quot;checkpointed count:&quot;, checkpointed.count())
+checkpointed.orderBy(&quot;order_id&quot;).show()
+print(&quot;checkpoint directory has files:&quot;, len(os.listdir(checkpoint_dir)) &gt; 0)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>checkpointed count: 6
++--------+------+------+
+|order_id|branch|amount|
++--------+------+------+
+|     101| north|   123|
+|     102| north|    83|
+|     103| south|   203|
+|     104| south|    53|
+|     105|  east|    73|
+|     108|  west|    93|
++--------+------+------+
+
+checkpoint directory has files: True</pre>
+<p>The loop adds 1 to <code>amount</code> three times, so every surviving amount is 3 more than the original: 120 becomes 123 and 50 becomes 53. <code>setCheckpointDir</code> names the directory — here a fresh temporary one, so the program runs anywhere — and <code>checkpoint()</code> with its default <code>eager=True</code> writes the files immediately and returns the truncated DataFrame <span class="src">[S71]</span>.</p>
+<p>The plan afterwards is the point. Trimmed to two lines, with column IDs that vary between runs:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>checkpointed.explain()</pre></div>
+<p>Output (trimmed; column IDs vary between runs):</p>
+<pre>== Physical Plan ==
+*(1) Scan ExistingRDD[order_id#0L,branch#1,amount#757L]</pre>
+<p>One scan, and nothing else: no filter, no three additions, no orders table. The logical plan was truncated to reading the checkpoint files <span class="src">[S71],</span> which is exactly what bounds an iterative program's history.</p></div><div class="page" hidden><h3>localCheckpoint, and why it is not the same</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>local = orders.filter(F.col(&quot;branch&quot;) == &quot;east&quot;).localCheckpoint()
+print(&quot;local count:&quot;, local.count())
+local.orderBy(&quot;order_id&quot;).show()
+print(&quot;local is_cached:&quot;, local.is_cached)
+print(&quot;local storageLevel:&quot;, local.storageLevel)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>local count: 2
++--------+------+------+
+|order_id|branch|amount|
++--------+------+------+
+|     105|  east|    70|
+|     106|  east|    30|
++--------+------+------+
+
+local is_cached: False
+local storageLevel: Serialized 1x Replicated</pre>
+<p>East's <strong>2</strong> orders, plan truncated the same way — but stored in executors through the caching subsystem, and therefore not reliable <span class="src">[S71]</span>. <code>is_cached</code> is <code>False</code> and the level is <code>NONE</code>: the returned DataFrame is a truncated plan, not a marked cache, so there is nothing to unpersist and nothing protecting the data if an executor is lost. Both checkpoint calls are experimental <span class="src">[S71]</span>; use the file-backed one when the data matters.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>fresh = orders.filter(F.col(&quot;branch&quot;) == &quot;west&quot;)
+print(&quot;persist() default level:&quot;, fresh.persist().storageLevel)
+print(&quot;cache signature:&quot;, inspect.signature(orders.cache))
+print(&quot;persist signature:&quot;, inspect.signature(orders.persist))
+print(&quot;unpersist signature:&quot;, inspect.signature(orders.unpersist))
+print(&quot;checkpoint signature:&quot;, inspect.signature(orders.checkpoint))
+print(&quot;localCheckpoint signature:&quot;, inspect.signature(orders.localCheckpoint))
+for name in [&quot;NONE&quot;, &quot;DISK_ONLY&quot;, &quot;DISK_ONLY_2&quot;, &quot;DISK_ONLY_3&quot;,
+             &quot;MEMORY_ONLY&quot;, &quot;MEMORY_ONLY_2&quot;, &quot;MEMORY_AND_DISK&quot;,
+             &quot;MEMORY_AND_DISK_2&quot;, &quot;MEMORY_AND_DISK_DESER&quot;, &quot;OFF_HEAP&quot;]:
+    print(name, getattr(StorageLevel, name))
+fresh.unpersist()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>persist() default level: Disk Memory Deserialized 1x Replicated
+cache signature: () -&gt; pyspark.sql.dataframe.DataFrame
+persist signature: (storageLevel: pyspark.storagelevel.StorageLevel = StorageLevel(True, True, False, True, 1)) -&gt; pyspark.sql.dataframe.DataFrame
+unpersist signature: (blocking: bool = False) -&gt; pyspark.sql.dataframe.DataFrame
+checkpoint signature: (eager: bool = True) -&gt; pyspark.sql.dataframe.DataFrame
+localCheckpoint signature: (eager: bool = True, storageLevel: Optional[pyspark.storagelevel.StorageLevel] = None) -&gt; pyspark.sql.dataframe.DataFrame
+NONE Serialized 1x Replicated
+DISK_ONLY Disk Serialized 1x Replicated
+DISK_ONLY_2 Disk Serialized 2x Replicated
+DISK_ONLY_3 Disk Serialized 3x Replicated
+MEMORY_ONLY Memory Serialized 1x Replicated
+MEMORY_ONLY_2 Memory Serialized 2x Replicated
+MEMORY_AND_DISK Disk Memory Serialized 1x Replicated
+MEMORY_AND_DISK_2 Disk Memory Serialized 2x Replicated
+MEMORY_AND_DISK_DESER Disk Memory Deserialized 1x Replicated
+OFF_HEAP Disk Memory OffHeap Serialized 1x Replicated</pre>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>What changes when you change it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.cache()</code></td>
+<td>none</td>
+<td>Mark for persistence at the DataFrame default <code>MEMORY_AND_DISK_DESER</code> <span class="src">[S69]</span></td>
+<td>Nothing to tune; use <code>persist</code> when the default level is wrong for you. RDD <code>cache()</code> defaults to <code>MEMORY_ONLY</code> instead <span class="src">[S5]</span></td>
+</tr>
+<tr>
+<td><code>df.persist(storageLevel)</code></td>
+<td><code>storageLevel</code>, default <code>MEMORY_AND_DISK_DESER</code> <span class="src">[S69]</span></td>
+<td>Where blocks live, in what form, how many replicas</td>
+<td>Memory levels risk eviction and recomputation; disk levels trade speed for not holding memory; <code>_2</code> doubles space to insure against executor loss. Only assignable if no level is set yet <span class="src">[S69]</span></td>
+</tr>
+<tr>
+<td><code>df.unpersist(blocking)</code></td>
+<td><code>blocking</code>, default <code>False</code></td>
+<td>Remove blocks and marking <span class="src">[S69]</span>; <code>True</code> waits for removal to finish <span class="src">[S5]</span></td>
+<td><code>True</code> when the next step needs the memory actually free; otherwise the default returns sooner</td>
+</tr>
+<tr>
+<td><code>df.checkpoint(eager)</code></td>
+<td><code>eager</code>, default <code>True</code> <span class="src">[S71]</span></td>
+<td>Write checkpoint files and truncate the logical plan; <code>eager</code> writes immediately</td>
+<td><code>eager=False</code> defers writing to the next action. Needs a checkpoint directory set first <span class="src">[S71]</span>; experimental <span class="src">[S71]</span></td>
+</tr>
+<tr>
+<td><code>df.localCheckpoint(eager, storageLevel)</code></td>
+<td><code>eager</code> default <code>True</code>, <code>storageLevel</code> default <code>None</code> <span class="src">[S71]</span></td>
+<td>Truncate the plan, storing data in executors via the caching subsystem</td>
+<td>Not reliable <span class="src">[S71]</span>: executor loss loses the data with no lineage to rebuild from. Experimental <span class="src">[S71]</span></td>
+</tr>
+<tr>
+<td><code>spark.sparkContext.setCheckpointDir(path)</code></td>
+<td><code>path</code></td>
+<td>Directory checkpoint files are written to; or set <code>spark.checkpoint.dir</code> <span class="src">[S71]</span></td>
+<td>The files remain there afterwards; the path is yours to manage and clean</td>
+</tr>
+<tr>
+<td><code>df.is_cached</code>, <code>df.storageLevel</code></td>
+<td>properties, not calls</td>
+<td>Whether marked, and at what level; <code>NONE</code> when unmarked <span class="src">[S68]</span></td>
+<td>They report marking, not materialisation; the Storage tab shows materialised sizes <span class="src">[S68]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>The default to distrust is not a parameter value but a silence: persisting an already-persisted DataFrame at a new level does nothing and says nothing, as run above. The other silence is <code>cache()</code> itself — it marks and returns, and a program that never runs an action on the marked DataFrame has cached nothing at all.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: cache the large orders, count and show them, then release. Predict the rows first — which amounts are at least 100?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>big = orders.filter(F.col(&quot;amount&quot;) &gt;= 100).cache()
+print(&quot;big count:&quot;, big.count())
+big.orderBy(&quot;order_id&quot;).show()
+big.unpersist()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>big count: 2
++--------+------+------+
+|order_id|branch|amount|
++--------+------+------+
+|     101| north|   120|
+|     103| south|   200|
++--------+------+</pre>
+<p>Orders 101 (120) and 103 (200). The count materialises the cache and the <code>show</code> reuses it; <code>unpersist</code> ends the arrangement. Two uses is the minimum that justifies the marking, and this is that minimum done properly.</p>
+<p>Practice 2: persist at a replicated level. Predict the printed level's wording before running.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>rep = orders.filter(F.col(&quot;amount&quot;) &gt;= 90).persist(StorageLevel.MEMORY_AND_DISK_2)
+print(&quot;level:&quot;, rep.storageLevel, &quot;count:&quot;, rep.count())
+rep.unpersist()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>level: Disk Memory Serialized 2x Replicated count: 3</pre>
+<p>Amounts 120, 200 and 90: <strong>3</strong> rows, each block held twice, serialised, memory-and-disk. Replication is insurance bought with space on every block, whether or not an executor ever fails — choose it for a stated reason, not by default.</p>
+<p>Practice 3: mark, materialise, release, checking at each step. Predict all four printed values.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>tmp = orders.filter(F.col(&quot;amount&quot;) &lt; 50).cache()
+print(&quot;cached:&quot;, tmp.is_cached, tmp.storageLevel, &quot;count:&quot;, tmp.count())
+tmp.unpersist()
+print(&quot;after unpersist:&quot;, tmp.is_cached, tmp.storageLevel)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>cached: True Disk Memory Deserialized 1x Replicated count: 2
+after unpersist: False Serialized 1x Replicated</pre>
+<p>The amounts under 50 are 30 and 40: count <strong>2</strong>. After unpersist the level prints as <code>Serialized 1x Replicated</code>, the <code>NONE</code> disguise from earlier — <code>is_cached: False</code> is the trustworthy half of that line.</p>
+<p>Practice 4: cache an aggregation, not a filter. The grouped table is the expensive, shuffle-bearing result; two questions read it.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_branch = orders.groupBy(&quot;branch&quot;).agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;)).cache()
+by_branch.orderBy(&quot;branch&quot;).show()
+print(&quot;branches over 150:&quot;, by_branch.filter(F.col(&quot;total&quot;) &gt; 150).count())
+by_branch.unpersist()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+------+-----+
+|branch|total|
++------+-----+
+|  east|  100|
+| north|  240|
+| south|  250|
+|  west|   90|
++------+-----+
+
+branches over 150: 2</pre>
+<p>All <strong>8</strong> orders this time: east 70 + 30 = 100, north 120 + 80 + 40 = 240, south 250, west 90; north and south exceed 150. Caching after the shuffle means the second question never re-shuffles — the strongest form of the reuse argument.</p>
+<p>Practice 5: checkpoint with <code>eager=False</code>, so the writing waits for an action. The checkpoint directory from earlier is still set.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>lazy_cp = orders.filter(F.col(&quot;branch&quot;) == &quot;west&quot;).checkpoint(eager=False)
+print(&quot;created lazy checkpoint&quot;)
+print(&quot;count:&quot;, lazy_cp.count())
+lazy_cp.orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>created lazy checkpoint
+count: 1
++--------+------+------+
+|order_id|branch|amount|
++--------+------+------+
+|     108|  west|    90|
++--------+------+</pre>
+<p>West has one order, 108. With <code>eager=True</code> (the default <span class="src">[S71]</span>) the files would be written at the <code>checkpoint()</code> call; here the count action triggers the writing. Either way the returned DataFrame's plan is truncated to the checkpoint files.</p>
+<p>Practice 6: checkpoint, then keep transforming. The new plan builds on the checkpoint scan, not on the original history.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>cp2 = orders.filter(F.col(&quot;amount&quot;) &gt;= 70).checkpoint()
+(cp2.groupBy(&quot;branch&quot;).agg(F.count(&quot;*&quot;).alias(&quot;n&quot;))
+ .orderBy(&quot;branch&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+------+---+
+|branch|  n|
++------+---+
+|  east|  1|
+| north|  2|
+| south|  1|
+|  west|  1|
++------+---+</pre>
+<p>Amounts of at least 70: 120, 80, 200, 70, 90 — north <strong>2</strong>, the rest <strong>1</strong> each. Transformations after a checkpoint are ordinary transformations on a short plan; that is the iterative pattern, one bounded round at a time.</p>
+<p>Practice 7: write out and read back — the choice when the result needs a name and a future beyond this program.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>out_dir = tempfile.mkdtemp(prefix=&quot;spark-write-&quot;)
+path = os.path.join(out_dir, &quot;orders.parquet&quot;)
+orders.write.mode(&quot;overwrite&quot;).parquet(path)
+back = spark.read.parquet(path)
+print(&quot;read back count:&quot;, back.count())
+back.orderBy(&quot;order_id&quot;).show(3)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>read back count: 8
++--------+------+------+
+|order_id|branch|amount|
++--------+------+------+
+|     101| north|   120|
+|     102| north|    80|
+|     103| south|   200|
++--------+------+------+
+only showing top 3 rows</pre>
+<p>All <strong>8</strong> rows round-trip through files you named. Unlike a cache, these files answer to no session and no plan; unlike a checkpoint, they are an interface other programs can open. File formats and layout are Module 6; the decision to write is this topic's.</p>
+<p>Practice 8: cache twice, and confirm the level does not move — then stop the session.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>twice = orders.filter(F.col(&quot;branch&quot;) == &quot;east&quot;).cache()
+print(&quot;level 1:&quot;, twice.storageLevel)
+twice.cache()
+print(&quot;level after second cache():&quot;, twice.storageLevel, &quot;count:&quot;, twice.count())
+twice.unpersist()
+spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>level 1: Disk Memory Deserialized 1x Replicated
+level after second cache(): Disk Memory Deserialized 1x Replicated count: 2
+stopped</pre>
+<p>East's <strong>2</strong> orders, level unchanged by the second marking, for the same reason the second <code>persist</code> did nothing: a level is assigned only when none is set <span class="src">[S69]</span>. Marking is idempotent; materialisation is what costs, and it happens once, at the first action.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Caching a single-use or cheap result.</strong> Storage paid, reuse never collected, memory taken from execution. Reuse plus costly recomputation is the justification; anything else is course-advice territory, and the advice is no.</li>
+<li><strong>Expecting <code>cache()</code> to compute.</strong> Marking is lazy; the first action materialises. A marked DataFrame no action touches has stored nothing, and the Storage tab stays empty until an action runs <span class="src">[S68]</span>.</li>
+<li><strong>Confusing the defaults.</strong> DataFrame <code>cache()</code> is <code>MEMORY_AND_DISK_DESER</code> <span class="src">[S69]</span>; RDD <code>cache()</code> is <code>MEMORY_ONLY</code> <span class="src">[S5]</span>. Quoting one for the other is the classic exam and interview error.</li>
+<li><strong>Re-persisting to change the level.</strong> A level is assigned only if none is set <span class="src">[S69], and</span> the second call fails silently, as run above. Unpersist first, then persist, then materialise again.</li>
+<li><strong>Reading <code>Serialized 1x Replicated</code> as a real level.</strong> That is <code>StorageLevel.NONE</code> printed <span class="src">[S68]</span>. Trust <code>is_cached</code>, or compare against <code>StorageLevel.NONE</code> explicitly.</li>
+<li><strong>Treating a cache as a promise.</strong> Blocks are evicted under memory pressure, least-recently-used first <span class="src">[S5], and</span> recomputed from the plan. Results never change; timing does. A constantly evicted cache is worse than none.</li>
+<li><strong>Never unpersisting.</strong> Finished caches hold memory against later stages and, since cached data is shared across sessions on the cluster <span class="src">[S69],</span> against other people's work. Write the <code>unpersist()</code> when you write the <code>cache()</code>.</li>
+<li><strong>Using <code>localCheckpoint</code> where reliability matters.</strong> It truncates the plan but stores in executors through the caching subsystem, so it is not reliable <span class="src">[S71]</span>: lose the executor, lose the data, with no lineage left.</li>
+<li><strong>Checkpointing without a directory, or abandoning the files.</strong> A checkpoint directory must be set <span class="src">[S71], and</span> the files remain afterwards. Both are yours to manage.</li>
+<li><strong>Caching what should be written, writing what should be cached.</strong> Reuse across programs needs named files; reuse inside one program needs a cache; a plan outgrowing itself needs a checkpoint <span class="src">[S71]</span>. Boundary errors, all three.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>The dangerous errors here are silent: a second <code>persist</code> ignored, a cache evicted and recomputed, a marking never materialised, <code>NONE</code> wearing a convincing printed disguise. Check <code>is_cached</code> and <code>storageLevel</code>, watch the Storage tab after an action <span class="src">[S68], and</span> state your reuse reason before you mark anything.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: caching and persistence</b><ul>
+<li>Cache for <strong>reuse of a costly result</strong>; single-use, cheap or memory-pressured results should not be cached (course advice). Disk persistence pays only when recomputation is expensive <span class="src">[S5]</span>.</li>
+<li><code>cache()</code> marks at the DataFrame default <code>MEMORY_AND_DISK_DESER</code> <span class="src">[S69]</span>; RDD <code>cache()</code> defaults to <code>MEMORY_ONLY</code> <span class="src">[S5]</span>. Marking computes nothing; the first action materialises.</li>
+<li>Stored DataFrames use an in-memory columnar format, scanning only required columns <span class="src">[S68], and</span> cached data is shared across sessions on the cluster <span class="src">[S69]</span>.</li>
+<li><code>persist(level)</code> chooses where blocks live; a level is assigned only if none is set <span class="src">[S69]</span>. Evicted blocks are recomputed from the plan, so caching is fault-tolerant and never changes results <span class="src">[S5]</span>.</li>
+<li><code>is_cached</code> and <code>storageLevel</code> report marking (<code>NONE</code> when unmarked <span class="src">[S68]</span>); the Storage tab shows materialised sizes after an action <span class="src">[S68]</span>. <code>unpersist()</code> removes blocks and marking <span class="src">[S69],</span> optionally blocking <span class="src">[S5]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: checkpointing and choosing</b><ul>
+<li><code>checkpoint()</code> writes files to the checkpoint directory and truncates the logical plan, bounding iterative plan growth <span class="src">[S71]</span>; <code>eager=True</code> is the default, the directory is set with <code>setCheckpointDir</code> or <code>spark.checkpoint.dir</code>, and the API is experimental <span class="src">[S71]</span>.</li>
+<li><code>localCheckpoint()</code> truncates the plan but stores in executors via the caching subsystem, so it is not reliable <span class="src">[S71]</span>. Streaming <code>checkpointLocation</code> is a different feature (Module 7).</li>
+<li>Choose in order: used once, compute only; needed by others later by name, write out; plan too long or must survive executor loss, checkpoint; reused here and costly, cache; reused but cheap, recompute.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A program calls <code>df.cache()</code>, then prints <code>df.is_cached</code>, then runs <code>df.count()</code>. What does the print show, when is any data stored, and what is the storage level? How would the answer differ for an RDD?
+</summary><p><code>is_cached</code> prints <code>True</code> immediately, because it reports the marking, not materialisation. No data is stored until the <code>count()</code> action computes the DataFrame and materialises its blocks; the Storage tab likewise shows sizes only after an action <span class="src">[S68]</span>. The level is the DataFrame default <code>MEMORY_AND_DISK_DESER</code> <span class="src">[S69]</span>. An RDD's <code>cache()</code> defaults to <code>MEMORY_ONLY</code> instead <span class="src">[S5]</span> — same method name, different API and default.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> <code>df.persist(StorageLevel.DISK_ONLY)</code> is followed later by <code>df.persist(StorageLevel.MEMORY_ONLY)</code>. What happens, and how do you actually change the level? What does <code>df.storageLevel</code> print after <code>df.unpersist()</code>, and what does it mean?
+</summary><p>Nothing happens and no error is raised: a new level can only be assigned if none is set yet <span class="src">[S69],</span> so <code>DISK_ONLY</code> survives, as run in this topic. To change level, <code>unpersist()</code> first, then <code>persist</code> at the new level and materialise again with an action. After unpersisting, <code>storageLevel</code> prints <code>Serialized 1x Replicated</code>, which is <code>StorageLevel.NONE</code> — not persisted at all <span class="src">[S68]</span>; <code>is_cached</code> returning <code>False</code> is the clear check.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> Distinguish <code>checkpoint()</code> from <code>localCheckpoint()</code>: what each stores where, what happens to the plan, and which one can lose data irrecoverably.
+</summary><p>Both truncate the logical plan so it no longer contains the transformations that produced the data <span class="src">[S71]</span>. <code>checkpoint()</code> writes the data to files in the checkpoint directory, set with <code>setCheckpointDir</code> or <code>spark.checkpoint.dir</code>, eagerly by default <span class="src">[S71]</span>. <code>localCheckpoint()</code> stores the data in executors through the caching subsystem and is therefore not reliable <span class="src">[S71]</span>: losing an executor loses the data, and because the plan was truncated there is no lineage to recompute it from. Both APIs are experimental <span class="src">[S71]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague's program builds a joined, cleaned table, caches it, asks one question of it, and leaves it cached; elsewhere the same program runs an iterative refinement for many rounds, caching the table each round, and finally hands the result to another team by telling them it is "in the cache". Correct every choice, naming the right tool each time and the mechanism behind it.
+</summary><p>The joined table asked one question should not be cached at all: caching is justified by reuse of a costly result, and a single use pays storage and holds memory — shared across sessions on the cluster <span class="src">[S69]</span> — for no second read; leaving it cached compounds the error, since finished caches must be unpersisted to release blocks <span class="src">[S69]</span>. Had several questions read it, <code>cache()</code> at the DataFrame default <code>MEMORY_AND_DISK_DESER</code> <span class="src">[S69],</span> materialised by the first action and checked via <code>is_cached</code>, <code>storageLevel</code> and the Storage tab <span class="src">[S68],</span> would be right, with eviction under memory pressure degrading it to recomputation rather than wrong answers <span class="src">[S5]</span>. The iterative refinement is the documented checkpoint case: each round lengthens the plan, which may grow exponentially, and caching keeps the plan as well as the data <span class="src">[S71]</span>. Checkpointing every few rounds writes files to a checkpoint directory and truncates the plan to reading them <span class="src">[S71],</span> bounding both planning and recovery <span class="src">[S30]</span>; <code>localCheckpoint</code> would truncate the plan but store in executors unreliably <span class="src">[S71],</span> so it is wrong for rounds that must survive. The handover is a boundary error: a cache is cluster storage for running work, not a named dataset, so the result for another team must be written to files they can open by name, with an owner and a cleanup rule. In short: compute single-use results, cache reused costly ones inside a program, checkpoint plans that outgrow themselves, and write out anything with a name and a future.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S5</b> RDD Programming Guide, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html">Open the source</a></li><li><b>S6</b> Cluster Mode Overview, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/cluster-overview.html">Open the source</a></li><li><b>S30</b> Matei Zaharia, Mosharaf Chowdhury, Tathagata Das, Ankur Dave, Justin Ma, Murphy McCauley, Michael J. Franklin, Scott Shenker and Ion Stoica (University of California, Berkeley), "Resilient Distributed Datasets: A Fault-Tolerant Abstraction for In-Memory Cluster Computing", 9th USENIX Symposium on Networked Systems Design and Implementation (NSDI '12), 2012. Venue page. <a target="_blank" rel="noopener" href="https://www.usenix.org/conference/nsdi12/technical-sessions/presentation/zaharia">Open the source</a></li><li><b>S68</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li><li><b>S69</b> pyspark.sql.DataFrame.persist (and cache/unpersist on the DataFrame index [S27]), PySpark 4.3.0 documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.persist.html">Open the source</a></li><li><b>S71</b> pyspark.sql.DataFrame.checkpoint and localCheckpoint, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.checkpoint.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

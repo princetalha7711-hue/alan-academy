@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Dates, times and strings · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m3-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how Spark stores <strong>dates</strong> and <strong>timestamps</strong>, how to turn date-shaped text into real date and timestamp values, how to extract parts of a date, how to add days and months and measure the gap between two dates, and how to clean and reshape text with string functions. The functions are <code>to_date</code>, <code>to_timestamp</code>, <code>try_to_date</code>, <code>try_to_timestamp</code>, <code>year</code>, <code>month</code>, <code>dayofmonth</code>, <code>date_format</code>, <code>date_add</code>, <code>datediff</code>, <code>add_months</code>, <code>trim</code>, <code>lower</code>, <code>upper</code>, <code>length</code>, <code>contains</code>, <code>split</code>, <code>concat_ws</code> and <code>regexp_replace</code>, all from <code>pyspark.sql.functions</code> <span class="src">[S31]</span>.</p>
+<p>You need Module 3 Topic 1 first (column expressions, <code>col</code>, <code>lit</code>, <code>alias</code> and built-in functions) and Topic 2 (what <code>null</code> means, testing for it, and why bad conversions raise errors under ANSI mode). You also need the Module 2 types <code>DateType</code>, <code>TimestampType</code> and <code>StringType</code>. This topic does not group or aggregate rows, join tables, use window functions, write SQL strings, or define your own functions; those come later in the course. One preview from Module 2 is reused: <code>orderBy("id")</code> before <code>show()</code>, only so the rows below always print in the same order. Sorting is taught properly in Topic 4.</p>
+<p>By the end you should be able to look at a column of messy text such as <code>"04/03/2026"</code>, <code>"  Ada Lovelace  "</code> or <code>"red,green,blue"</code>, and predict exactly what each function in this topic will produce, including when the answer is <code>null</code> and when Spark raises an error instead.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a paper diary and a box of index cards. A diary page is one whole day: "4 March 2026". It does not say what happened at five past six in the morning. An index card, by contrast, can record an exact moment: "4 March 2026, 05:06:07". Spark's <code>date</code> type is the diary page, and its <code>timestamp</code> type is the moment card.</p>
+<p>Now imagine those dates first arrive as handwriting on sticky notes: <code>"2026-03-04"</code>, <code>"04/03/2026"</code>, <code>"not-a-date"</code>. Handwriting is just text. Spark cannot add seven days to a sticky note, because as far as Spark is concerned it is a string of characters, no different from <code>"banana"</code>. <strong>Parsing</strong> is the step that reads the handwriting according to a stated pattern and produces a real date or timestamp value that Spark can calculate with. The pattern matters enormously: <code>04/03/2026</code> is the 4th of March under one reading and the 3rd of April under another, and only the pattern you supply tells Spark which one you mean.</p>
+<p>Strings need the same kind of care. Real text arrives with stray spaces, inconsistent capital letters, several values packed into one field separated by commas, and numbers you may want to mask. The string functions in this topic are small, predictable tools for that cleaning: trim the edges, force one case, measure the length, split packed values apart, join pieces back together, and replace patterns.</p>
+<p>The analogy stops here: a human reading a sticky note uses judgement and context. Spark follows the pattern mechanically, letter by letter. If the pattern says the month comes where the minutes actually are, Spark will obediently build a wrong value, sometimes without any error at all. Much of this topic is about building the habit of checking: parse, then <code>printSchema()</code> and <code>show()</code>, then trust.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Date and timestamp</b><p>A <strong>date</strong> (<code>DateType</code>) is a calendar day given by year, month and day, with <strong>no time of day and no time zone</strong> <span class="src">[S14]</span>. A <strong>timestamp</strong> (<code>TimestampType</code>) is an <strong>absolute point in time</strong>, stored as <code>TIMESTAMP_LTZ</code> and displayed in the session's local time zone <span class="src">[S14]</span>. In Python, a date matches <code>datetime.date</code> and a timestamp matches <code>datetime.datetime</code> <span class="src">[S14]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Parsing and formatting</b><p><strong>Parsing</strong> converts text into a typed value: <code>to_date(col, format)</code> reads text as a date and <code>to_timestamp(col, format)</code> reads text as a timestamp, where <code>format</code> is a pattern such as <code>"yyyy-MM-dd"</code> describing where each part sits in the text <span class="src">[S31]</span>. <strong>Formatting</strong> is the reverse direction: <code>date_format(date, format)</code> renders a date or timestamp as text following the pattern, and its result is a <strong>string</strong>, not a date <span class="src">[S31]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Date arithmetic and string functions</b><p><strong>Date arithmetic</strong> moves a date along the calendar: <code>date_add(start, days)</code> adds a number of days, <code>add_months(start, months)</code> adds a number of calendar months, and <code>datediff(end, start)</code> returns the number of days from <code>start</code> to <code>end</code>, positive when <code>end</code> is later <span class="src">[S31]</span>. <strong>String functions</strong> transform text column by column: <code>trim</code>, <code>lower</code>, <code>upper</code> and <code>length</code> clean and measure one string, while <code>split</code>, <code>concat_ws</code> and <code>regexp_replace</code> break text apart, join pieces together, and replace pattern matches <span class="src">[S31]</span>.</p></div>
+<p>In these definitions, <code>col</code> means a column or column name, <code>format</code> means the pattern string, and every function returns a new column expression, exactly as in Topic 1. None of them changes the original DataFrame; you place the result with <code>select</code> or <code>withColumn</code>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Date and timestamp types revisited</h3>
+<p>Module 2 introduced the two types in a table. The choice between them is a modelling decision, and it is worth stating sharply. Use a <strong>date</strong> when only the day matters: a date of birth, a delivery day, the day a bill is due. A date has no time and no time zone <span class="src">[S14],</span> so <code>2026-03-04</code> means that calendar day everywhere, full stop. Use a <strong>timestamp</strong> when the moment matters: when an order was placed, when a sensor reading was taken, when a login happened. A timestamp is an absolute point in time <span class="src">[S14],</span> so two timestamps can always be ordered, and the gap between them is meaningful.</p>
+<p>The phrase "session local time zone" in the timestamp definition <span class="src">[S14]</span> deserves one careful paragraph, and then this topic will not go further. A timestamp value is one absolute moment, but when Spark prints it, it has to choose a clock to print it against, and it uses the session's local time zone <span class="src">[S14]</span>. The same moment can therefore print as different wall-clock readings in sessions configured for different zones. Time zones are only named here, not taught: converting between zones is a later topic. The practical rule for now is to be aware that the printed form of a timestamp depends on the session zone, while a date prints the same everywhere because it carries no zone at all <span class="src">[S14]</span>.</p>
+<p>There is also a third related type, <code>TimestampNTZType</code>, a timestamp without a time zone <span class="src">[S14]</span>. It is named here only so you recognise it in a schema; this topic uses <code>TimestampType</code> throughout.</p>
+<p>One more function belongs in this section, even though the code below deliberately does not use it: <code>current_date()</code> returns today's date according to the session <span class="src">[S31]</span>. It is useful in real jobs, for example to keep only rows from the last <strong>30 days</strong>. It is not used in this topic's examples because its result changes every day, so the printed output in a lesson could never match what you see when you run the code. Whenever you write code whose output someone else must reproduce, prefer fixed dates in examples and tests, and keep <code>current_date()</code> for the real run.</p></div><div class="page" hidden><h3>Parsing dates and timestamps: to_date and to_timestamp</h3>
+<p>Files and feeds very often deliver dates as text. A CSV column of <code>"2026-03-04"</code> values is a <code>string</code> column until you parse it. <code>to_date</code> and <code>to_timestamp</code> do the parsing <span class="src">[S31]</span>. Each takes the column first and an optional <code>format</code> pattern second. When you leave the format out, Spark expects its default layout: dates as <code>yyyy-MM-dd</code> and timestamps as <code>yyyy-MM-dd HH:mm:ss</code>. The date layout matches the JSON reader's default <code>dateFormat</code> of <code>yyyy-MM-dd</code> <span class="src">[S12]</span>; the timestamp layout is stated here from running the code below on PySpark 4.3.0 (run-verified: the default and explicit forms agree on well-formed input), because the functions index <span class="src">[S31]</span> names <code>to_timestamp</code> without stating its default pattern.</p>
+<p>A <strong>format pattern</strong> is a small language of letters. The six letters you need in this topic are:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Pattern letters</th>
+<th>Meaning</th>
+<th>Example text it matches</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>yyyy</code></td>
+<td>Four-digit year</td>
+<td><code>2026</code></td>
+</tr>
+<tr>
+<td><code>MM</code></td>
+<td>Two-digit month, <code>01</code> to <code>12</code></td>
+<td><code>03</code> for March</td>
+</tr>
+<tr>
+<td><code>dd</code></td>
+<td>Two-digit day of the month</td>
+<td><code>04</code></td>
+</tr>
+<tr>
+<td><code>HH</code></td>
+<td>Two-digit hour, <code>00</code> to <code>23</code></td>
+<td><code>05</code></td>
+</tr>
+<tr>
+<td><code>mm</code></td>
+<td>Two-digit minutes, <code>00</code> to <code>59</code></td>
+<td><code>06</code></td>
+</tr>
+<tr>
+<td><code>ss</code></td>
+<td>Two-digit seconds, <code>00</code> to <code>59</code></td>
+<td><code>07</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Every other character in the pattern is a literal separator that must appear in the text exactly as written. So <code>"dd/MM/yyyy"</code> reads <code>"04/03/2026"</code> as day 4, month 3, year 2026, and <code>"yyyy-MM-dd HH:mm:ss"</code> reads <code>"2026-03-04 05:06:07"</code> part by part. Choosing the pattern is how you tell Spark which reading of an ambiguous text you mean; Spark never guesses between day-first and month-first for you.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p><code>MM</code> means month and <code>mm</code> means minutes. Swapping them is the classic trap of this topic, and it often fails silently: the code below shows <code>"2026-03-04 05:06:07"</code> parsed with the swapped pattern <code>"yyyy-mm-dd HH:MM:ss"</code> becoming <strong>2026-06-04 05:03:07</strong>, with month and minutes exchanged and no error raised. Only when the swapped value is impossible, such as a month of <strong>59</strong>, does Spark refuse, and then the <code>try_</code> form shows <code>null</code> instead.</p></div>
+<p>What happens when the text does not match the pattern at all? Topic 2 explained that ANSI mode is on by default, and that in ANSI mode invalid operations raise runtime errors instead of quietly returning <code>null</code> <span class="src">[S32]</span>. Date parsing follows the same rule. <code>to_date</code> on <code>"04/03/2026"</code> with no format, on <code>"not-a-date"</code>, or on the impossible <code>"2026-02-30"</code> raises an error when the action runs, and the whole job stops. The error message names the offending value and suggests the tolerant alternative, as the code section shows.</p>
+<p>The tolerant alternatives are <code>try_to_date</code> and <code>try_to_timestamp</code> <span class="src">[S31]</span>. They parse exactly like their plain partners when the text is good, and return <code>null</code> for a row whose text is bad, instead of raising. That makes them the right tool for messy real data: parse with the <code>try_</code> form, then count or inspect the <code>null</code> rows using the Topic 2 tools, so bad input becomes visible data you can report rather than a crashed job. One asymmetry to know, verified by running the code: <code>try_to_timestamp</code> takes its format as a column expression, so you must wrap the pattern in <code>lit(...)</code>, while <code>to_date</code>, <code>to_timestamp</code> and <code>try_to_date</code> accept the pattern as a plain string.</p>
+<p>A <code>null</code> input is a separate case from bad text. Parsing a <code>null</code> gives <code>null</code> and raises nothing, even with the plain <code>to_date</code>, as the code shows. Missing stays missing; only present-but-malformed text is an error.</p>
+<p>The diagram below follows one value through this topic: text is parsed into a date, parts are extracted, and arithmetic moves the date along a timeline.</p>
+<figure class="figure"><img src="/preview/spark/m3/date-parts-and-arithmetic.svg" alt="Diagram showing the string 2026-03-04 parsed by to_date into a date, extracting year 2026, month 3 and day 4, then a timeline where date_add of 7 days reaches 2026-03-11, add_months of 1 month reaches 2026-04-04, datediff from 2026-03-04 to 2026-03-11 is 7, with a warning that MM means month and mm means minutes" loading="lazy"><figcaption>Caption: Notice that parsing comes first: only after text becomes a real date can Spark extract parts or do arithmetic, and datediff takes the end date first. Original diagram made for this course.</figcaption></figure></div><div class="page" hidden><h3>Extracting parts: year, month, dayofmonth and date_format</h3>
+<p>Once a column holds real dates or timestamps, you often need one part of it: the year for a yearly report, the month for a monthly one, the day of the month for a billing cycle. <code>year(col)</code>, <code>month(col)</code> and <code>dayofmonth(col)</code> each return that part as an <strong>integer</strong> <span class="src">[S31]</span>. For <code>2026-03-04</code> they return <strong>2026</strong>, <strong>3</strong> and <strong>4</strong>. Note that the month comes back as the number 3, not the text <code>"03"</code> and not the name "March": these functions give you numbers you can filter and compare, for example keeping only rows where <code>month(day)</code> equals 3.</p>
+<p><code>date_format(date, format)</code> goes the other way <span class="src">[S31]</span>. It renders a date or timestamp as text following a pattern, using the same pattern letters as parsing. <code>date_format(day, "yyyy-MM")</code> turns <code>2026-03-04</code> into the text <code>"2026-03"</code>, and <code>date_format(seen_at, "dd/MM/yyyy HH:mm")</code> turns a timestamp into <code>"04/03/2026 05:06"</code> for display. The result type is <code>string</code>, which the code proves with <code>printSchema()</code>. That has a consequence worth remembering: a formatted value is for showing to people or for building a label, not for further date arithmetic. If you need to calculate, keep the date; format only at the end.</p>
+<p>A common beginner confusion is choosing between <code>month(day)</code> and <code>date_format(day, "MM")</code>. Both mention the month, but the first returns the integer <strong>3</strong> and the second returns the text <code>"03"</code>. Filtering and arithmetic want the integer; display and fixed-width labels want the text.</p></div><div class="page" hidden><h3>Date arithmetic: date_add, datediff and add_months</h3>
+<p>Three functions cover most beginner date arithmetic <span class="src">[S31]</span>. <code>date_add(start, days)</code> returns the date <code>days</code> days after <code>start</code>; the second argument may be a fixed integer, as in <code>date_add(day, 7)</code>, or another column holding a number of days. A negative number moves backwards. <code>add_months(start, months)</code> does the same in calendar months, and its second argument may likewise be an integer or a column. <code>datediff(end, start)</code> returns the number of days from <code>start</code> to <code>end</code> as an integer.</p>
+<p>The argument order of <code>datediff</code> is the trap here: <strong>end first, start second</strong>. <code>datediff</code> of 11 March minus 4 March is <strong>7</strong>; swapping the arguments gives <strong>-7</strong>, and equal dates give <strong>0</strong>, all shown in the code. Read it as "end minus start", like a subtraction, and check the sign of your result against a case you can verify by hand.</p>
+<p><code>add_months</code> has one behaviour that surprises everyone once: <strong>month-end clamping</strong>. Adding one month to 31 January cannot give 31 February, because February has no 31st day. Spark instead gives the last day of February: <strong>2026-02-28</strong> in a common year and <strong>2024-02-29</strong> in a leap year, both run in the code below (clamping is run-verified on PySpark 4.3.0; the functions index <span class="src">[S31]</span> names <code>add_months</code> without stating the month-end rule). The same clamping applies backwards: one month before 31 March 2026 is <strong>2026-02-28</strong>, and one month after 31 March is <strong>2026-04-30</strong>, because April has only <strong>30 days</strong>. Dates that exist in every month are unaffected: 4 March plus one month is simply 4 April. The lesson is that "one month later" is a calendar idea, not a fixed number of days, and month-end dates are exactly where the difference shows.</p>
+<p><code>date_add</code> has no such subtlety: adding <strong>7 days</strong> to 31 January 2026 always lands on 7 February 2026, because days are uniform. Choose <code>date_add</code> when the rule is truly about days, such as a <strong>14-day</strong> returns window, and <code>add_months</code> when the rule is truly about calendar months, such as a monthly subscription renewal, accepting the clamping as part of the calendar's meaning.</p></div><div class="page" hidden><h3>String functions: trim, lower, upper and length</h3>
+<p>Four functions handle the everyday cleaning of one text column <span class="src">[S31]</span>. <code>trim(col)</code> removes leading and trailing spaces, so <code>"  Ada Lovelace  "</code> becomes <code>"Ada Lovelace"</code>; spaces inside the text are untouched. It also accepts an optional second argument naming other characters to strip from the ends, which this topic names but does not use (the parameter's existence is from the installed 4.3.0 API signature, run-checked; the index <span class="src">[S31]</span> does not state it). <code>lower(col)</code> converts letters to lower case and <code>upper(col)</code> to upper case, which is how you make <code>"GRACE hopper"</code> and <code>"Grace Hopper"</code> compare equal: force both sides to one case before comparing. <code>length(col)</code> returns the number of characters, counting spaces, so the untrimmed <code>"  Ada Lovelace  "</code> has length <strong>16</strong> while the trimmed form has length <strong>12</strong>.</p>
+<p>These functions compose, because each takes a column expression and returns one. <code>F.lower(F.trim("name"))</code> trims first and then lowers, and <code>F.length(F.trim("name"))</code> measures the cleaned text. Reading nested calls from the inside out is the Topic 1 skill applied to text.</p>
+<p>One more string function belongs here, because cleaning often ends in a yes-or-no check: <code>F.contains(column, substring)</code> returns true where the text contains the substring <span class="src">[S31]</span>. Two details were verified by running the code below. First, the substring is a column expression, so fixed text must be wrapped in <code>lit(...)</code>: <code>F.contains(F.lower(F.trim("character")), F.lit("church"))</code>. Writing <code>F.contains("character", "church")</code> makes Spark look for a column named <code>church</code> and raises an unresolved-column error, shown in the common-errors section. Second, the check is case-sensitive: <code>"Church of England"</code> does not contain <code>"christian"</code>, and even <code>"christian"</code> in lower case does not contain <code>"Christian"</code> with a capital C, which is why the safe pattern trims and lower-cases the column first and searches for lower-case text. A <code>null</code> text gives <code>null</code>, not false, and the empty string contains no non-empty substring, so it gives false. This is the tool for checks such as whether a school's religious character mentions a church, without demanding the whole label match exactly.</p>
+<p>Null behaviour is uniform and was verified by running: <code>null</code> in gives <code>null</code> out for all four functions. A missing name has no trimmed form, no case, and no length; in particular <code>length</code> of <code>null</code> is <code>null</code>, not <strong>0</strong>. The empty string <code>""</code> is different from <code>null</code>: it is present text of length <strong>0</strong>, and trimming or casing it gives <code>""</code> back. Topic 2's distinction between missing and empty is doing real work here, and confusing the two is a reliable source of wrong counts.</p></div><div class="page" hidden><h3>Splitting and joining text: split, concat_ws and regexp_replace</h3>
+<p>Sometimes one field packs several values together, such as <code>"red,green,blue"</code>. <code>split(col, pattern)</code> breaks the text at each match of the pattern and returns an <strong>array</strong> column: the schema shows <code>array</code> of <code>string</code>, and <code>show()</code> prints <code>[red, green, blue]</code> <span class="src">[S31]</span>. This topic only shows the array; working with array elements is taught later. Two details matter now. First, the pattern is a <strong>regular expression</strong>, a pattern language for text, not a plain literal: splitting <code>"a.b.c"</code> on <code>"."</code> gives a row of empty pieces because <code>.</code> in a regular expression means "any character", while the escaped <code>r"\."</code> means a literal dot and correctly gives <code>[a, b, c]</code>, as the code runs. Second, <code>split</code> takes an optional <code>limit</code> argument, default <strong>-1</strong> meaning no limit (the default value is run-verified from the installed 4.3.0 API; the index <span class="src">[S31]</span> does not state it); <code>split(tags, ",", 2)</code> returns at most <strong>2 pieces</strong>, so <code>"red,green,blue"</code> becomes <code>[red, green,blue]</code> with the second comma kept inside the last piece. A <code>null</code> input splits to <code>null</code>.</p>
+<p><code>concat_ws(sep, *cols)</code> joins several columns into one string with a separator between them; the name reads as "concatenate with separator" <span class="src">[S31]</span>. Its verified behaviour with missing pieces is the reason it exists: it <strong>skips <code>null</code> values</strong>, so joining first name <code>"Ada"</code>, a <code>null</code> middle name and last name <code>"Lovelace"</code> with a space gives <code>"Ada Lovelace"</code> with exactly one space, not a double space and not <code>null</code>. When every piece is <code>null</code>, the result is the empty string <code>""</code>, and the schema reports the column as not nullable, both shown in the code (run-verified behaviour; the index <span class="src">[S31]</span> does not state the all-null result). The separator is the first argument and is always a plain string.</p>
+<p><code>regexp_replace(col, pattern, replacement)</code> replaces every part of the text that matches a regular-expression pattern <span class="src">[S31]</span>. The code masks numbers in a note: the pattern <code>"[0-9]+"</code> means "one or more digits", so <code>"Order 12345 paid 67"</code> becomes <code>"Order # paid #"</code>. That one pattern teaches the basics you need here: <code>[0-9]</code> is a character class meaning any digit, and <code>+</code> after it means one or more of them, so each whole run of digits is replaced once, not digit by digit. A <code>null</code> input gives <code>null</code> out. The function also accepts an optional <code>position</code> argument saying where in the string to start searching; it is named here and not used in this topic (run-checked against the installed 4.3.0 API signature; the index <span class="src">[S31]</span> does not state it).</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Parse text into dates before calculating, format dates into text only for display, and clean strings with functions whose <code>null</code> behaviour you have checked. In every case the pattern or argument order is part of the meaning: <code>MM</code> is not <code>mm</code>, and <code>datediff</code> is end minus start.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: A settlement date in a finance feed (imagined)</b><p>Imagine a payments feed where each row carries a settlement day as text in day-first form, such as <code>"04/03/2026"</code>, and a rule that funds clear <strong>3 days</strong> later. Parsing with <code>to_date(settle_text, "dd/MM/yyyy")</code> gives a real date, and <code>date_add</code> of <strong>3</strong> gives the clearing day, correctly crossing month ends because days are uniform. If the same feed were parsed with the default format instead, ANSI mode would raise an error on the first row <span class="src">[S32],</span> which is loud but safe; parsing with <code>try_to_date</code> and counting the <code>null</code> results would let the job finish while reporting exactly how many rows were malformed.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Length of a hospital stay (imagined)</b><p>Imagine admission and discharge days recorded as ISO text, <code>"2026-03-04"</code> and <code>"2026-03-11"</code>. After parsing both with <code>to_date</code>, <code>datediff(discharge, admission)</code> returns <strong>7</strong>, the number of nights. Writing the arguments the other way round returns <strong>-7</strong>, an impossible stay length that a quick check for negative values would catch. A patient still admitted has a <code>null</code> discharge day, so the difference is <code>null</code>, correctly meaning "not known yet" rather than zero nights.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Messy names in a survey (imagined)</b><p>Imagine a research survey where names were typed by hand: <code>"  ada lovelace "</code>, <code>"ADA LOVELACE"</code>, and some rows left blank, arriving as <code>null</code>. Applying <code>lower(trim(name))</code> makes the two present spellings identical, so they can be recognised as the same person, while the blank rows stay <code>null</code> instead of becoming an empty name that might be counted as a person. Checking <code>length(trim(name))</code> equal to <strong>0</strong> would separately find rows that contain only spaces, which trim to the empty string.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Product tags and masked notes in a shop (imagined)</b><p>Imagine a retailer whose catalogue stores tags packed as <code>"red,green,blue"</code> and whose support notes contain order numbers that must not be shared. <code>split(tags, ",")</code> turns the packed field into an array of three tags ready for later array work, and <code>regexp_replace(note, "[0-9]+", "#")</code> masks each run of digits so <code>"Order 12345 paid 67"</code> becomes <code>"Order # paid #"</code>. A product with no tags recorded has <code>null</code> tags, and <code>split</code> keeps that as <code>null</code> rather than inventing an empty tag.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: a bank parses settlement text with an explicit day-first pattern and adds clearing days with <code>date_add</code>. Medical: a hospital measures stays with <code>datediff(discharge, admission)</code> and treats a <code>null</code> discharge as still admitted. Business and marketing: a retailer splits packed product tags with <code>split</code> and builds display labels with <code>date_format(day, "yyyy-MM")</code>. Tech industry: a platform team masks digits in log notes with <code>regexp_replace</code> before sharing them, and joins name parts with <code>concat_ws</code> so missing middle names leave no double spaces. Research and education: a university group normalises hand-typed names with <code>lower(trim(name))</code> before matching survey responses. Illustrative uses, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>Run the blocks in order in one Python file or one notebook session. Block 1 starts Spark as in earlier topics and revisits the two types. Later blocks reuse that session and the small DataFrames they create; the session is stopped at the end of the practice examples, after the common-errors snippets. One short block is marked as an expected error: run it on its own to see the failure, and do not leave it in a file you run end to end. Outputs below are real output from running exactly this code on PySpark 4.3.0.</p></div><div class="page" hidden><h3>Block 1: Date and timestamp values from Python</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from datetime import date, datetime
+
+from pyspark.sql import SparkSession
+import pyspark.sql.functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;dates-times-strings&quot;)
+         .getOrCreate())
+
+moments = spark.createDataFrame(
+    [(1, date(2026, 3, 4), datetime(2026, 3, 4, 5, 6, 7)),
+     (2, date(2026, 1, 31), datetime(2026, 1, 31, 23, 59, 0))],
+    [&quot;id&quot;, &quot;day&quot;, &quot;seen_at&quot;])
+moments.printSchema()
+moments.orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>root
+ |-- id: long (nullable = true)
+ |-- day: date (nullable = true)
+ |-- seen_at: timestamp (nullable = true)
+
++---+----------+-------------------+
+| id|       day|            seen_at|
++---+----------+-------------------+
+|  1|2026-03-04|2026-03-04 05:06:07|
+|  2|2026-01-31|2026-01-31 23:59:00|
++---+----------+-------------------+</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>date(2026, 3, 4)</code> is a Python <code>datetime.date</code>, which Spark stores as <code>date</code>: a day with no time and no time zone <span class="src">[S14]</span>.</li>
+<li><code>datetime(2026, 3, 4, 5, 6, 7)</code> is a Python <code>datetime.datetime</code>, stored as <code>timestamp</code>: an absolute point in time, printed in the session's local time zone <span class="src">[S14]</span>. In this run the printed wall-clock reading matches the value supplied; a session configured for another zone could print the same moment differently, which is why zones were named in the theory.</li>
+<li><code>orderBy("id")</code> is the Module 2 preview reused only to make the printed row order deterministic.</li>
+</ul></div><div class="page" hidden><h3>Block 2: Parsing text with to_date and to_timestamp</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>raw = spark.createDataFrame(
+    [(1, &quot;2026-03-04&quot;, &quot;04/03/2026&quot;, &quot;2026-03-04 05:06:07&quot;),
+     (2, &quot;2026-01-31&quot;, &quot;31/01/2026&quot;, &quot;2026-01-31 23:59:00&quot;)],
+    [&quot;id&quot;, &quot;iso_text&quot;, &quot;uk_text&quot;, &quot;seen_text&quot;])
+
+parsed = raw.select(
+    &quot;id&quot;,
+    F.to_date(&quot;iso_text&quot;).alias(&quot;day_default&quot;),
+    F.to_date(&quot;uk_text&quot;, &quot;dd/MM/yyyy&quot;).alias(&quot;day_uk&quot;),
+    F.to_timestamp(&quot;seen_text&quot;).alias(&quot;seen_default&quot;),
+    F.to_timestamp(&quot;seen_text&quot;, &quot;yyyy-MM-dd HH:mm:ss&quot;).alias(&quot;seen_fmt&quot;))
+parsed.printSchema()
+parsed.orderBy(&quot;id&quot;).show()
+
+print(&quot;The MM/mm trap, using try_to_timestamp so bad rows show as null:&quot;)
+raw.select(
+    &quot;id&quot;,
+    F.to_timestamp(&quot;seen_text&quot;, &quot;yyyy-MM-dd HH:mm:ss&quot;).alias(&quot;correct&quot;),
+    F.try_to_timestamp(&quot;seen_text&quot;, F.lit(&quot;yyyy-mm-dd HH:MM:ss&quot;)).alias(&quot;trap&quot;)
+).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>root
+ |-- id: long (nullable = true)
+ |-- day_default: date (nullable = true)
+ |-- day_uk: date (nullable = true)
+ |-- seen_default: timestamp (nullable = true)
+ |-- seen_fmt: timestamp (nullable = true)
+
++---+-----------+----------+-------------------+-------------------+
+| id|day_default|    day_uk|       seen_default|           seen_fmt|
++---+-----------+----------+-------------------+-------------------+
+|  1| 2026-03-04|2026-03-04|2026-03-04 05:06:07|2026-03-04 05:06:07|
+|  2| 2026-01-31|2026-01-31|2026-01-31 23:59:00|2026-01-31 23:59:00|
++---+-----------+----------+-------------------+-------------------+
+
+The MM/mm trap, using try_to_timestamp so bad rows show as null:
++---+-------------------+-------------------+
+| id|            correct|               trap|
++---+-------------------+-------------------+
+|  1|2026-03-04 05:06:07|2026-06-04 05:03:07|
+|  2|2026-01-31 23:59:00|               NULL|
++---+-------------------+-------------------+</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>F.to_date("iso_text")</code> with no format expects the default <code>yyyy-MM-dd</code> layout, the JSON reader's default date format <span class="src">[S12], and</span> produces a <code>date</code> column, as <code>printSchema()</code> confirms.</li>
+<li><code>F.to_date("uk_text", "dd/MM/yyyy")</code> reads the same day written day-first. Both columns agree, which is the check that the pattern matches the text's real layout.</li>
+<li><code>F.to_timestamp("seen_text")</code> and the explicit <code>"yyyy-MM-dd HH:mm:ss"</code> form agree on this input, showing what the default timestamp layout is in this run (run-verified; the index <span class="src">[S31]</span> does not state the default).</li>
+<li>The trap row is the important one. With <code>MM</code> and <code>mm</code> swapped, row 1 silently becomes June with <strong>3 minutes</strong>: month and minutes exchanged, no error. Row 2 would need a month of <strong>59</strong>, which is impossible, so the <code>try_</code> form returns <code>null</code>. Note <code>F.lit(...)</code> around the pattern: <code>try_to_timestamp</code> takes its format as a column expression, unlike the other three parsing functions.</li>
+</ul></div><div class="page" hidden><h3>Block 3: Bad input, null input and the try_ forms</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>messy = spark.createDataFrame(
+    [(1, &quot;2026-03-04&quot;), (2, &quot;04/03/2026&quot;), (3, &quot;not-a-date&quot;),
+     (4, None), (5, &quot;2026-02-30&quot;)],
+    [&quot;id&quot;, &quot;raw&quot;])
+
+print(&quot;A null input is not an error, even without try_:&quot;)
+messy.filter(F.col(&quot;id&quot;) == 4).select(
+    &quot;id&quot;, F.to_date(&quot;raw&quot;).alias(&quot;day&quot;)).show()
+
+print(&quot;try_ versions return null instead of raising:&quot;)
+messy.select(
+    &quot;id&quot;, &quot;raw&quot;,
+    F.try_to_date(&quot;raw&quot;).alias(&quot;day&quot;),
+    F.try_to_timestamp(&quot;raw&quot;).alias(&quot;moment&quot;)
+).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>A null input is not an error, even without try_:
++---+----+
+| id| day|
++---+----+
+|  4|NULL|
++---+----+
+
+try_ versions return null instead of raising:
++---+----------+----------+-------------------+
+| id|       raw|       day|             moment|
++---+----------+----------+-------------------+
+|  1|2026-03-04|2026-03-04|2026-03-04 00:00:00|
+|  2|04/03/2026|      NULL|               NULL|
+|  3|not-a-date|      NULL|               NULL|
+|  4|      NULL|      NULL|               NULL|
+|  5|2026-02-30|      NULL|               NULL|
++---+----------+----------+-------------------+</pre>
+<p>What each part does:</p>
+<ul>
+<li>Row 4 shows that a <code>null</code> input parses to <code>null</code> with no error, even using plain <code>to_date</code>. Missing is not malformed.</li>
+<li><code>try_to_date</code> and <code>try_to_timestamp</code> return <code>null</code> for the day-first text read with the default pattern (row 2), for non-date text (row 3), and for the impossible 30 February (row 5), instead of raising <span class="src">[S31][S32]</span>.</li>
+<li>Row 1 also shows that <code>try_to_timestamp</code> on date-only text gives midnight at the start of that day, <code>00:00:00</code>.</li>
+<li>After a <code>try_</code> parse, the <code>null</code> rows are exactly the rows to inspect with Topic 2 tools before trusting the column.</li>
+</ul></div><div class="page" hidden><h3>Expected error: plain to_date on messy text</h3>
+<p>Run this single line on its own, after Block 3. It is expected to fail, because ANSI mode raises on malformed input instead of returning <code>null</code> <span class="src">[S32]</span>. Do not leave it in a file you run end to end.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>messy.select(&quot;id&quot;, F.to_date(&quot;raw&quot;).alias(&quot;day&quot;)).orderBy(&quot;id&quot;).show()</pre></div>
+<p>Output (error, trimmed to the informative lines):</p>
+<pre>DateTimeException
+[CAST_INVALID_INPUT] The value &#x27;04/03/2026&#x27; of the type &quot;STRING&quot; cannot be cast to &quot;DATE&quot; because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018</pre>
+<p>The message names the first malformed value it met and points at the tolerant alternative. In this topic the tolerant spelling is <code>try_to_date</code>; <code>try_cast</code> is the Topic 2 cousin of the same idea. The fix is either to supply the format the text really uses, here <code>"dd/MM/yyyy"</code> for row 2, or to parse with <code>try_to_date</code> and then handle the <code>null</code> rows deliberately.</p></div><div class="page" hidden><h3>Block 4: Extracting parts and formatting for display</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>events = raw.select(
+    &quot;id&quot;,
+    F.to_date(&quot;iso_text&quot;).alias(&quot;day&quot;),
+    F.to_timestamp(&quot;seen_text&quot;).alias(&quot;seen_at&quot;))
+
+parts = events.select(
+    &quot;id&quot;,
+    F.year(&quot;day&quot;).alias(&quot;y&quot;),
+    F.month(&quot;day&quot;).alias(&quot;m&quot;),
+    F.dayofmonth(&quot;day&quot;).alias(&quot;d&quot;),
+    F.date_format(&quot;day&quot;, &quot;yyyy-MM&quot;).alias(&quot;year_month&quot;),
+    F.date_format(&quot;seen_at&quot;, &quot;dd/MM/yyyy HH:mm&quot;).alias(&quot;display&quot;))
+parts.printSchema()
+parts.orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>root
+ |-- id: long (nullable = true)
+ |-- y: integer (nullable = true)
+ |-- m: integer (nullable = true)
+ |-- d: integer (nullable = true)
+ |-- year_month: string (nullable = true)
+ |-- display: string (nullable = true)
+
++---+----+---+---+----------+----------------+
+| id|   y|  m|  d|year_month|         display|
++---+----+---+---+----------+----------------+
+|  1|2026|  3|  4|   2026-03|04/03/2026 05:06|
+|  2|2026|  1| 31|   2026-01|31/01/2026 23:59|
++---+----+---+---+----------+----------------+</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>year</code>, <code>month</code> and <code>dayofmonth</code> return integers, as the schema shows: <strong>2026</strong>, <strong>3</strong> and <strong>4</strong> for the first row <span class="src">[S31]</span>. These are the values to filter or compare.</li>
+<li><code>date_format</code> returns <code>string</code>, as the schema also shows. <code>"yyyy-MM"</code> builds a year-month label, and <code>"dd/MM/yyyy HH:mm"</code> builds a display form of the timestamp. Neither result can be fed back into date arithmetic without parsing it again, which is why formatting belongs at the end of a pipeline.</li>
+</ul></div><div class="page" hidden><h3>Block 5: Adding days and months, and measuring gaps</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>starts = spark.createDataFrame(
+    [(1, &quot;2026-01-31&quot;), (2, &quot;2024-01-31&quot;),
+     (3, &quot;2026-03-31&quot;), (4, &quot;2026-03-04&quot;)],
+    [&quot;id&quot;, &quot;start_text&quot;])
+
+starts.select(
+    &quot;id&quot;,
+    F.to_date(&quot;start_text&quot;).alias(&quot;start&quot;),
+    F.date_add(F.to_date(&quot;start_text&quot;), 7).alias(&quot;plus_7_days&quot;),
+    F.add_months(F.to_date(&quot;start_text&quot;), 1).alias(&quot;plus_1_month&quot;),
+    F.add_months(F.to_date(&quot;start_text&quot;), -1).alias(&quot;minus_1_month&quot;)
+).orderBy(&quot;id&quot;).show()
+
+pairs = spark.createDataFrame(
+    [(1, &quot;2026-03-04&quot;, &quot;2026-03-11&quot;),
+     (2, &quot;2026-03-11&quot;, &quot;2026-03-04&quot;),
+     (3, &quot;2026-03-04&quot;, &quot;2026-03-04&quot;)],
+    [&quot;id&quot;, &quot;start_text&quot;, &quot;end_text&quot;])
+
+pairs.select(
+    &quot;id&quot;, &quot;start_text&quot;, &quot;end_text&quot;,
+    F.datediff(F.to_date(&quot;end_text&quot;),
+               F.to_date(&quot;start_text&quot;)).alias(&quot;gap_days&quot;)
+).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----------+-----------+------------+-------------+
+| id|     start|plus_7_days|plus_1_month|minus_1_month|
++---+----------+-----------+------------+-------------+
+|  1|2026-01-31| 2026-02-07|  2026-02-28|   2025-12-31|
+|  2|2024-01-31| 2024-02-07|  2024-02-29|   2023-12-31|
+|  3|2026-03-31| 2026-04-07|  2026-04-30|   2026-02-28|
+|  4|2026-03-04| 2026-03-11|  2026-04-04|   2026-02-04|
++---+----------+-----------+------------+-------------+
+
++---+----------+----------+--------+
+| id|start_text|  end_text|gap_days|
++---+----------+----------+--------+
+|  1|2026-03-04|2026-03-11|       7|
+|  2|2026-03-11|2026-03-04|      -7|
+|  3|2026-03-04|2026-03-04|       0|
++---+----------+----------+--------+</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>date_add(start, 7)</code> adds <strong>7 uniform days</strong>: 31 January becomes 7 February in both years shown.</li>
+<li><code>add_months(start, 1)</code> adds one calendar month with month-end clamping: 31 January 2026 becomes <strong>2026-02-28</strong>, leap-year 31 January 2024 becomes <strong>2024-02-29</strong>, and 31 March becomes <strong>2026-04-30</strong>. The mid-month date, 4 March, simply becomes 4 April.</li>
+<li><code>add_months(start, -1)</code> moves one month backwards with the same clamping: 31 March 2026 minus one month is <strong>2026-02-28</strong>.</li>
+<li><code>datediff(end, start)</code> is end minus start: <strong>7</strong> forwards, <strong>-7</strong> when the pair is swapped, and <strong>0</strong> for equal dates. If a gap that should be positive comes out negative, the arguments are almost certainly reversed.</li>
+</ul></div><div class="page" hidden><h3>Block 6: Trimming, casing and measuring text</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>people = spark.createDataFrame(
+    [(1, &quot;  Ada Lovelace  &quot;), (2, &quot;GRACE hopper&quot;),
+     (3, None), (4, &quot;&quot;)],
+    [&quot;id&quot;, &quot;name&quot;])
+
+people.select(
+    &quot;id&quot;, &quot;name&quot;,
+    F.trim(&quot;name&quot;).alias(&quot;trimmed&quot;),
+    F.lower(F.trim(&quot;name&quot;)).alias(&quot;lower_trimmed&quot;),
+    F.upper(F.trim(&quot;name&quot;)).alias(&quot;upper_trimmed&quot;),
+    F.length(&quot;name&quot;).alias(&quot;len_raw&quot;),
+    F.length(F.trim(&quot;name&quot;)).alias(&quot;len_trimmed&quot;),
+    F.contains(F.lower(F.trim(&quot;name&quot;)), F.lit(&quot;ada&quot;))
+     .alias(&quot;has_ada&quot;)
+).orderBy(&quot;id&quot;).show(truncate=False)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----------------+------------+-------------+-------------+-------+-----------+-------+
+|id |name            |trimmed     |lower_trimmed|upper_trimmed|len_raw|len_trimmed|has_ada|
++---+----------------+------------+-------------+-------------+-------+-----------+-------+
+|1  |  Ada Lovelace  |Ada Lovelace|ada lovelace |ADA LOVELACE |16     |12         |true   |
+|2  |GRACE hopper    |GRACE hopper|grace hopper |GRACE HOPPER |12     |12         |false  |
+|3  |NULL            |NULL        |NULL         |NULL         |NULL   |NULL       |NULL   |
+|4  |                |            |             |             |0      |0          |false  |
++---+----------------+------------+-------------+-------------+-------+-----------+-------+</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>trim</code> removes the two leading and two trailing spaces in row 1, so <code>length</code> falls from <strong>16</strong> to <strong>12</strong>. The space between the names is inside the text and survives.</li>
+<li><code>lower</code> and <code>upper</code> force one case, applied here after trimming by nesting: <code>F.lower(F.trim("name"))</code> reads inside out.</li>
+<li>Row 3 is the null rule, run for real: <code>trim</code>, <code>lower</code>, <code>upper</code> and <code>length</code> of <code>null</code> are all <code>null</code>. In particular, the length of a missing name is unknown, not <strong>0</strong>.</li>
+<li>Row 4 is the empty string: present text of length <strong>0</strong>, unchanged by trimming or casing. <code>show(truncate=False)</code> is used so long values are never cut off with dots.</li>
+<li><code>has_ada</code> is <code>contains</code> at work: trim and lower-case first, then search for the lower-case substring <code>lit("ada")</code>. Row 1 is true, row 2 false, the missing name gives <code>null</code> (not false), and the empty string gives false. Note the <code>F.lit(...)</code>: the substring argument is a column expression, so a bare <code>"ada"</code> would be read as a column name.</li>
+</ul></div><div class="page" hidden><h3>Block 7: Splitting, joining and replacing</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>records = spark.createDataFrame(
+    [(1, &quot;red,green,blue&quot;, &quot;Ada&quot;, None, &quot;Lovelace&quot;,
+      &quot;Order 12345 paid 67&quot;),
+     (2, &quot;solo&quot;, &quot;Grace&quot;, &quot;Brewster&quot;, &quot;Hopper&quot;, &quot;no digits here&quot;),
+     (3, None, None, None, None, None)],
+    [&quot;id&quot;, &quot;tags&quot;, &quot;first&quot;, &quot;middle&quot;, &quot;last&quot;, &quot;note&quot;])
+
+cleaned = records.select(
+    &quot;id&quot;,
+    F.split(&quot;tags&quot;, &quot;,&quot;).alias(&quot;parts&quot;),
+    F.split(&quot;tags&quot;, &quot;,&quot;, 2).alias(&quot;parts_max_2&quot;),
+    F.concat_ws(&quot; &quot;, &quot;first&quot;, &quot;middle&quot;, &quot;last&quot;).alias(&quot;full_name&quot;),
+    F.regexp_replace(&quot;note&quot;, &quot;[0-9]+&quot;, &quot;#&quot;).alias(&quot;masked_note&quot;))
+cleaned.printSchema()
+cleaned.orderBy(&quot;id&quot;).show(truncate=False)
+
+print(&quot;split&#x27;s pattern is a regular expression, so &#x27;.&#x27; is special:&quot;)
+records.filter(F.col(&quot;id&quot;) == 1).select(
+    F.split(F.lit(&quot;a.b.c&quot;), &quot;.&quot;).alias(&quot;dot_unescaped&quot;),
+    F.split(F.lit(&quot;a.b.c&quot;), r&quot;\.&quot;).alias(&quot;dot_escaped&quot;)).show(truncate=False)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>root
+ |-- id: long (nullable = true)
+ |-- parts: array (nullable = true)
+ |    |-- element: string (containsNull = false)
+ |-- parts_max_2: array (nullable = true)
+ |    |-- element: string (containsNull = false)
+ |-- full_name: string (nullable = false)
+ |-- masked_note: string (nullable = true)
+
++---+------------------+-----------------+---------------------+--------------+
+|id |parts             |parts_max_2      |full_name            |masked_note   |
++---+------------------+-----------------+---------------------+--------------+
+|1  |[red, green, blue]|[red, green,blue]|Ada Lovelace         |Order # paid #|
+|2  |[solo]            |[solo]           |Grace Brewster Hopper|no digits here|
+|3  |NULL              |NULL             |                     |NULL          |
++---+------------------+-----------------+---------------------+--------------+
+
+split&#x27;s pattern is a regular expression, so &#x27;.&#x27; is special:
++-------------+-----------+
+|dot_unescaped|dot_escaped|
++-------------+-----------+
+|[, , , , , ] |[a, b, c]  |
++-------------+-----------+</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>split("tags", ",")</code> returns an array of strings, shown in the schema as <code>array</code> with <code>element: string</code>, and printed as <code>[red, green, blue]</code>. A single value with no separator gives a one-element array, <code>[solo]</code>, and a <code>null</code> input gives <code>null</code>. Working with the elements is a later topic.</li>
+<li><code>split("tags", ",", 2)</code> caps the result at <strong>2 pieces</strong>: <code>[red, green,blue]</code>. The default limit is <strong>-1</strong>, meaning no cap.</li>
+<li><code>concat_ws(" ", "first", "middle", "last")</code> joins with single spaces and skips the <code>null</code> middle name in row 1, giving <code>Ada Lovelace</code> with no double space. In row 3 every piece is <code>null</code>, and the result is the empty string, printed as a blank, not <code>null</code>; the schema even reports <code>full_name</code> as <code>nullable = false</code>, because <code>concat_ws</code> never returns <code>null</code>.</li>
+<li><code>regexp_replace("note", "[0-9]+", "#")</code> replaces each run of one or more digits with one <code>#</code>, so both numbers in row 1 are masked, row 2 is unchanged because it has no digits, and row 3 stays <code>null</code>.</li>
+<li>The last select proves the pattern is a regular expression: splitting <code>"a.b.c"</code> on <code>"."</code> treats the dot as "any character" and shreds the text into empty pieces, while the escaped <code>r"\."</code> splits on literal dots. The <code>r</code> prefix is ordinary Python raw-string spelling, so the backslash reaches Spark unchanged.</li>
+<li>The session stays open for the parameters, common errors and practice examples below; <code>spark.stop()</code> ends it at the very end of this Code section.</li>
+</ul></div><div class="page" hidden><h3>Parameters at a glance</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Function and parameter</th>
+<th>Default</th>
+<th>Changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>to_date(col, format)</code></td>
+<td><code>format=None</code>: expects <code>yyyy-MM-dd</code> <span class="src">[S12]</span></td>
+<td>Supply the text's real layout, such as <code>"dd/MM/yyyy"</code>; a mismatch raises under ANSI mode <span class="src">[S32]</span></td>
+</tr>
+<tr>
+<td><code>to_timestamp(col, format)</code></td>
+<td><code>format=None</code>: expects <code>yyyy-MM-dd HH:mm:ss</code> (run-verified; not stated in <span class="src">[S31]</span>)</td>
+<td>Same rule; remember <code>MM</code> is month and <code>mm</code> is minutes</td>
+</tr>
+<tr>
+<td><code>try_to_date(col, format)</code></td>
+<td><code>format=None</code>, same default layout (run-verified)</td>
+<td>Bad text gives <code>null</code> instead of an error; the format is a plain string</td>
+</tr>
+<tr>
+<td><code>try_to_timestamp(col, format)</code></td>
+<td><code>format=None</code>, same default layout (run-verified)</td>
+<td>Bad text gives <code>null</code>; the format must be wrapped in <code>lit(...)</code></td>
+</tr>
+<tr>
+<td><code>date_format(date, format)</code></td>
+<td>No default; the pattern is required <span class="src">[S31]</span></td>
+<td>The result is always a string in the pattern's layout, for display or labels</td>
+</tr>
+<tr>
+<td><code>date_add(start, days)</code></td>
+<td>No default <span class="src">[S31]</span></td>
+<td><code>days</code> is an integer or a column; negative values move backwards</td>
+</tr>
+<tr>
+<td><code>add_months(start, months)</code></td>
+<td>No default <span class="src">[S31]</span></td>
+<td>Calendar months with month-end clamping (run-verified); negative values move backwards</td>
+</tr>
+<tr>
+<td><code>datediff(end, start)</code></td>
+<td>No default <span class="src">[S31]</span></td>
+<td>End first, start second; swapping the arguments flips the sign</td>
+</tr>
+<tr>
+<td><code>trim(col, trim)</code></td>
+<td>Second argument optional (run-checked API signature)</td>
+<td>Without it, spaces are stripped from both ends; with it, the named characters are stripped</td>
+</tr>
+<tr>
+<td><code>split(col, pattern, limit)</code></td>
+<td><code>limit=-1</code>: no cap (default run-verified)</td>
+<td>A positive limit caps the number of pieces; the pattern is a regular expression</td>
+</tr>
+<tr>
+<td><code>concat_ws(sep, *cols)</code></td>
+<td>No default separator <span class="src">[S31]</span></td>
+<td><code>null</code> pieces are skipped; all-<code>null</code> pieces give the empty string (run-verified)</td>
+</tr>
+<tr>
+<td><code>regexp_replace(col, pattern, replacement, position)</code></td>
+<td><code>position=None</code>: search from the start (run-checked API signature)</td>
+<td>The pattern is a regular expression; every match is replaced</td>
+</tr>
+<tr>
+<td><code>contains(col, substring)</code></td>
+<td>No default; <code>substring</code> is a column expression, so wrap fixed text in <code>lit(...)</code> <span class="src">[S31]</span></td>
+<td>Case-sensitive substring check: trim and lower-case first for label checks; <code>null</code> text gives <code>null</code></td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors, from real runs</h3>
+<p>Each error below was produced by running the code shown on PySpark 4.3.0, in the same session as the blocks above. Messages are trimmed to their first line and labelled as trimmed; your full message will include more detail after that line. Run each snippet on its own: it is expected to fail.</p>
+<p>Forgetting <code>lit(...)</code> around the <code>try_to_timestamp</code> format:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>messy_ts = spark.createDataFrame(
+    [(1, &quot;2026-03-04 05:06:07&quot;)], [&quot;id&quot;, &quot;t&quot;])
+messy_ts.select(
+    F.try_to_timestamp(&quot;t&quot;, &quot;yyyy-MM-dd HH:mm:ss&quot;).alias(&quot;seen&quot;)).show()</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `yyyy-MM-dd HH:mm:ss` cannot be resolved. Did you mean one of the following? [`id`, `t`]. SQLSTATE: 42703;</pre>
+<p>The format argument of <code>try_to_timestamp</code> is a column expression, so the bare pattern string is read as a column name. Fix: <code>F.try_to_timestamp("t", F.lit("yyyy-MM-dd HH:mm:ss"))</code>. The other three parsing functions take the pattern as a plain string.</p>
+<p>The same trap in <code>contains</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>people.select(F.contains(&quot;name&quot;, &quot;Ada&quot;).alias(&quot;has_ada&quot;)).show()</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `Ada` cannot be resolved. Did you mean one of the following? [`id`, `name`]. SQLSTATE: 42703;</pre>
+<p><code>contains</code> also takes its substring as a column expression. Fix: <code>F.contains("name", F.lit("Ada"))</code> — and, for messy labels, trim and lower-case the column and search for lower-case text, as Block 6 showed.</p>
+<p>An invalid regular expression:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.createDataFrame([(1, &quot;abc&quot;)], [&quot;id&quot;, &quot;note&quot;]).select(
+    F.regexp_replace(&quot;note&quot;, &quot;[&quot;, &quot;#&quot;).alias(&quot;masked&quot;)).show()</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>SparkRuntimeException: [INVALID_PARAMETER_VALUE.PATTERN] The value of parameter(s) `regexp` in `regexp_replace` is invalid: &#x27;[&#x27;. SQLSTATE: 22023</pre>
+<p><code>[</code> opens a character class that is never closed, so the pattern itself is invalid and Spark refuses it. The same applies to <code>split</code> patterns. Fix the pattern — to match a literal <code>[</code>, escape it — and test patterns on one known string before running them over a whole column.</p>
+<p>Extracting a part from text that was never parsed:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.createDataFrame([(1, &quot;not-a-date&quot;)], [&quot;id&quot;, &quot;t&quot;]).select(
+    F.year(&quot;t&quot;).alias(&quot;y&quot;)).show()</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>DateTimeException: [CAST_INVALID_INPUT] The value &#x27;not-a-date&#x27; of the type &quot;STRING&quot; cannot be cast to &quot;DATE&quot; because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018</pre>
+<p><code>year</code> needs a date or timestamp; given text, Spark tries to convert it and ANSI mode raises on the malformed value <span class="src">[S32]</span>. Fix: parse first with <code>to_date</code> and the text's real pattern, or with <code>try_to_date</code> when bad rows are expected, then extract parts from the parsed column.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Worked examples, run in the same session. Predict each output before reading it, then check your prediction against the real output.</p>
+<p>Practice 1: parse a day-first feed tolerantly, and count what did not parse.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>feed = spark.createDataFrame(
+    [(1, &quot;04/03/2026&quot;), (2, &quot;31/01/2026&quot;),
+     (3, &quot;2026-03-04&quot;), (4, None)],
+    [&quot;id&quot;, &quot;day_text&quot;])
+parsed = feed.select(
+    &quot;id&quot;, &quot;day_text&quot;,
+    F.try_to_date(&quot;day_text&quot;, &quot;dd/MM/yyyy&quot;).alias(&quot;day&quot;))
+parsed.orderBy(&quot;id&quot;).show()
+print(&quot;unparsed or missing:&quot;,
+      parsed.filter(F.col(&quot;day&quot;).isNull()).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----------+----------+
+| id|  day_text|       day|
++---+----------+----------+
+|  1|04/03/2026|2026-03-04|
+|  2|31/01/2026|2026-01-31|
+|  3|2026-03-04|      NULL|
+|  4|      NULL|      NULL|
++---+----------+----------+
+
+unparsed or missing: 2</pre>
+<p>Rows 1 and 2 parse as day-first dates. Row 3 is ISO text read with a day-first pattern, so it does not parse and the <code>try_</code> form gives <code>null</code> instead of stopping the job; row 4 was missing and stays <code>null</code>. The count makes both visible as one number to report: <strong>2</strong> of <strong>4</strong> rows have no usable day. Distinguishing "malformed" from "missing" needs the original text beside the parsed value, which is why <code>day_text</code> is kept in the select.</p>
+<p>Practice 2: length of stay and a review date, with a patient still admitted.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>stays = spark.createDataFrame(
+    [(1, &quot;2026-03-04&quot;, &quot;2026-03-11&quot;),
+     (2, &quot;2026-01-30&quot;, None)],
+    [&quot;id&quot;, &quot;admitted_text&quot;, &quot;discharged_text&quot;])
+stays.select(
+    &quot;id&quot;,
+    F.to_date(&quot;admitted_text&quot;).alias(&quot;admitted&quot;),
+    F.datediff(F.to_date(&quot;discharged_text&quot;),
+               F.to_date(&quot;admitted_text&quot;)).alias(&quot;nights&quot;),
+    F.date_add(F.to_date(&quot;admitted_text&quot;), 14).alias(&quot;review_day&quot;)
+).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----------+------+----------+
+| id|  admitted|nights|review_day|
++---+----------+------+----------+
+|  1|2026-03-04|     7|2026-03-18|
+|  2|2026-01-30|  NULL|2026-02-13|
++---+----------+------+----------+</pre>
+<p><code>datediff(end, start)</code> gives <strong>7</strong> nights for the completed stay. The second patient has no discharge day yet, so the difference is <code>null</code> — not zero nights — while the review day, admission plus <strong>14</strong> uniform days, is still computable and crosses into February correctly.</p>
+<p>Practice 3: a <code>contains</code> check on messy category labels.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>schools = spark.createDataFrame(
+    [(1, &quot; Church of England &quot;), (2, &quot;Does not apply&quot;),
+     (3, None), (4, &quot;Roman Catholic&quot;)],
+    [&quot;id&quot;, &quot;character&quot;])
+schools.select(
+    &quot;id&quot;, &quot;character&quot;,
+    F.contains(F.lower(F.trim(&quot;character&quot;)), F.lit(&quot;church&quot;))
+     .alias(&quot;mentions_church&quot;)
+).orderBy(&quot;id&quot;).show(truncate=False)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+-------------------+---------------+
+|id |character          |mentions_church|
++---+-------------------+---------------+
+|1  | Church of England |true           |
+|2  |Does not apply     |false          |
+|3  |NULL               |NULL           |
+|4  |Roman Catholic     |false          |
++---+-------------------+---------------+</pre>
+<p>Trimming and lower-casing first means the stray spaces and the capital C do not defeat the check. "Does not apply" and "Roman Catholic" are present labels that simply do not mention a church, so they are false; the missing label is <code>null</code>, which a later count must handle separately from false. Note <code>F.lit("church")</code>: the substring is a column expression.</p>
+<p>Practice 4: cap a split, and join name parts with a missing middle name.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>catalogue = spark.createDataFrame(
+    [(1, &quot;red,green,blue&quot;, &quot;Ada&quot;, None, &quot;Lovelace&quot;),
+     (2, &quot;solo&quot;, &quot;Grace&quot;, &quot;Brewster&quot;, &quot;Hopper&quot;)],
+    [&quot;id&quot;, &quot;tags&quot;, &quot;first&quot;, &quot;middle&quot;, &quot;last&quot;])
+catalogue.select(
+    &quot;id&quot;,
+    F.split(&quot;tags&quot;, &quot;,&quot;, 2).alias(&quot;first_tag_and_rest&quot;),
+    F.concat_ws(&quot; &quot;, &quot;first&quot;, &quot;middle&quot;, &quot;last&quot;).alias(&quot;full_name&quot;)
+).orderBy(&quot;id&quot;).show(truncate=False)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------------------+---------------------+
+|id |first_tag_and_rest|full_name            |
++---+------------------+---------------------+
+|1  |[red, green,blue] |Ada Lovelace         |
+|2  |[solo]            |Grace Brewster Hopper|
++---+------------------+---------------------+</pre>
+<p>The limit of <strong>2</strong> keeps the second comma inside the last piece, so the result is the first tag plus everything after it, unsplit. <code>concat_ws</code> skips the missing middle name, giving exactly one space in "Ada Lovelace".</p>
+<p>Practice 5: mask numbers in a note and measure the cleaned text.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>notes = spark.createDataFrame(
+    [(1, &quot;  Order 12345 paid 67  &quot;), (2, None)],
+    [&quot;id&quot;, &quot;note&quot;])
+notes.select(
+    &quot;id&quot;,
+    F.regexp_replace(F.trim(&quot;note&quot;), &quot;[0-9]+&quot;, &quot;#&quot;).alias(&quot;masked&quot;),
+    F.length(F.trim(&quot;note&quot;)).alias(&quot;trimmed_chars&quot;)
+).orderBy(&quot;id&quot;).show(truncate=False)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+--------------+-------------+
+|id |masked        |trimmed_chars|
++---+--------------+-------------+
+|1  |Order # paid #|19           |
+|2  |NULL          |NULL         |
++---+--------------+-------------+</pre>
+<p>Trimming first removes the end spaces, <code>[0-9]+</code> replaces each whole run of digits with one <code>#</code>, and the trimmed length is <strong>19</strong> characters. The missing note stays <code>null</code> through both functions, including its length.</p>
+<p>Practice 6: a monthly renewal from a month-end start, labelled by month. This block also stops Spark.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>subs = spark.createDataFrame(
+    [(1, &quot;2026-01-31&quot;), (2, &quot;2024-01-31&quot;)],
+    [&quot;id&quot;, &quot;start_text&quot;])
+subs.select(
+    &quot;id&quot;,
+    F.to_date(&quot;start_text&quot;).alias(&quot;start&quot;),
+    F.add_months(F.to_date(&quot;start_text&quot;), 1).alias(&quot;renewal&quot;),
+    F.date_format(F.add_months(F.to_date(&quot;start_text&quot;), 1),
+                  &quot;yyyy-MM&quot;).alias(&quot;renewal_month&quot;)
+).orderBy(&quot;id&quot;).show()
+
+spark.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----------+----------+-------------+
+| id|     start|   renewal|renewal_month|
++---+----------+----------+-------------+
+|  1|2026-01-31|2026-02-28|      2026-02|
+|  2|2024-01-31|2024-02-29|      2024-02|
++---+----------+----------+-------------+</pre>
+<p>Both renewals clamp to the last day of February — the <strong>28th</strong> in 2026 and the <strong>29th</strong> in leap year 2024 — and <code>date_format</code> renders the renewal month as the text label <code>"2026-02"</code> / <code>"2024-02"</code> for display, while <code>renewal</code> itself stays a real date for any further arithmetic.</p>
+<p>Try it yourself, by changing the blocks above:</p>
+<ol>
+<li>In Block 2, change the <code>uk_text</code> pattern to <code>"MM/dd/yyyy"</code> and predict both <code>day_uk</code> values before running. One row will still parse and one will not; explain why, using the month range <strong>01</strong> to <strong>12</strong>.</li>
+<li>In Block 3, replace <code>try_to_date("raw")</code> with <code>try_to_date("raw", "dd/MM/yyyy")</code>. Predict which rows become non-null, then run and check.</li>
+<li>In Block 4, add <code>F.date_format("day", "dd-MM-yyyy")</code> as a new column. Predict the two strings, run, and confirm the new column's type with <code>printSchema()</code>.</li>
+<li>In Block 5, add <code>F.date_add(F.to_date("start_text"), -7)</code> and <code>F.add_months(F.to_date("start_text"), 12)</code>. Predict all <strong>8</strong> new values, paying attention to the leap-year row, then run.</li>
+<li>In Block 6, add a fifth row with the name <code>"   "</code> (three spaces). Predict its trimmed value and both lengths before running, and say how it differs from rows 3 and 4.</li>
+<li>In Block 7, change the mask pattern to <code>"[0-9]"</code> without the <code>+</code>, and separately change the <code>concat_ws</code> separator to <code>"-"</code>. Predict both outputs, then run and explain the difference the <code>+</code> makes.</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li>Swapping <code>MM</code> and <code>mm</code> in a pattern. <code>MM</code> is the month and <code>mm</code> is the minutes, and the swap can silently exchange the two values, as Block 2 showed, instead of raising an error.</li>
+<li>Parsing day-first text such as <code>"04/03/2026"</code> with no format, or with a month-first pattern, and trusting the result. The default layout is <code>yyyy-MM-dd</code> <span class="src">[S12], and</span> only the pattern you supply says which part is the day. Cross-check against a row whose day is greater than <strong>12</strong>, which cannot be a month.</li>
+<li>Using plain <code>to_date</code> or <code>to_timestamp</code> on messy real data, so one malformed row stops the whole job under ANSI mode <span class="src">[S32]</span>. Parse with the <code>try_</code> forms, then inspect and count the <code>null</code> rows with Topic 2 tools.</li>
+<li>Forgetting <code>lit(...)</code> around the format in <code>try_to_timestamp</code>. Its format is a column expression, so a plain string is read as a column name and Spark reports an unresolved column. The other three parsing functions take a plain string.</li>
+<li>Treating a <code>date_format</code> result as a date. It is a string <span class="src">[S31]</span>: good for display and labels, wrong for arithmetic or for sorting across layouts such as <code>dd/MM/yyyy</code>, where text order is not date order.</li>
+<li>Reversing <code>datediff</code> arguments. It is <code>datediff(end, start)</code>, end minus start, so a reversed call flips the sign. Check one hand-verifiable pair before trusting a column of gaps.</li>
+<li>Expecting <code>add_months</code> to preserve the day number at month ends. One month after 31 January is the last day of February, <strong>28th</strong> or <strong>29th</strong> depending on the year, not a non-existent 31 February.</li>
+<li>Assuming <code>length</code> of a missing string is <strong>0</strong>. <code>null</code> in gives <code>null</code> out for <code>trim</code>, <code>lower</code>, <code>upper</code> and <code>length</code>; only the empty string has length <strong>0</strong>.</li>
+<li>Forgetting that <code>split</code> and <code>regexp_replace</code> patterns are regular expressions. An unescaped <code>.</code> means any character, so splitting <code>"a.b.c"</code> on <code>"."</code> destroys the text; write <code>r"\."</code> for a literal dot.</li>
+<li>Writing <code>F.contains("character", "church")</code> with a bare substring. The substring is a column expression, so Spark looks for a column named <code>church</code>; write <code>F.contains(F.lower(F.trim("character")), F.lit("church"))</code>, which also handles case and stray spaces.</li>
+<li>Expecting <code>concat_ws</code> to return <code>null</code> when a piece is missing. It skips <code>null</code> pieces, and returns the empty string when every piece is <code>null</code>, so test for <code>""</code> as well as for <code>null</code> after joining.</li>
+<li>Using <code>current_date()</code> in examples, tests or expected outputs. Its value changes daily <span class="src">[S31],</span> so nothing built on it can be reproduced exactly; keep it for real runs and use fixed dates when checking work.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>The most dangerous mistakes in this topic raise no error: swapped <code>MM</code> and <code>mm</code>, a day-first file read as month-first, a reversed <code>datediff</code>, and a formatted string sorted as if it were a date. Your defence is the same habit as in Module 2: after parsing or transforming, <code>printSchema()</code> and <code>show()</code> a few rows whose correct answers you already know, including a month-end date and a missing value, before trusting the column.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: dates and timestamps</b><ul>
+<li>A <code>date</code> is a calendar day with no time and no time zone; a <code>timestamp</code> is an absolute point in time displayed in the session's local time zone <span class="src">[S14]</span>. Time-zone conversion is a later topic.</li>
+<li><code>to_date</code> and <code>to_timestamp</code> parse text using a pattern, defaulting to <code>yyyy-MM-dd</code> <span class="src">[S12] and</span> <code>yyyy-MM-dd HH:mm:ss</code> (run-verified). In patterns, <code>MM</code> is month and <code>mm</code> is minutes.</li>
+<li>Under ANSI mode, malformed text raises an error with the plain functions <span class="src">[S32]</span>; <code>try_to_date</code> and <code>try_to_timestamp</code> return <code>null</code> for bad rows instead <span class="src">[S31], and</span> <code>try_to_timestamp</code> needs its format wrapped in <code>lit(...)</code>. A <code>null</code> input parses to <code>null</code> with no error.</li>
+<li><code>year</code>, <code>month</code> and <code>dayofmonth</code> return integers; <code>date_format</code> returns a string for display <span class="src">[S31]</span>.</li>
+<li><code>date_add</code> adds uniform days, <code>add_months</code> adds calendar months with month-end clamping, and <code>datediff(end, start)</code> is end minus start, sign included <span class="src">[S31]</span>.</li>
+<li><code>current_date()</code> gives today's date <span class="src">[S31] and</span> is therefore kept out of reproducible examples.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: strings</b><ul>
+<li><code>trim</code>, <code>lower</code>, <code>upper</code> and <code>length</code> clean and measure one string, compose by nesting, and give <code>null</code> out for <code>null</code> in; the empty string has length <strong>0</strong> <span class="src">[S31]</span>.</li>
+<li><code>contains(col, lit(text))</code> checks for a substring, case-sensitively, and gives <code>null</code> for <code>null</code> text <span class="src">[S31]</span>; trim and lower-case first when checking messy labels.</li>
+<li><code>split</code> returns an array of strings and takes an optional limit, default <strong>-1</strong> for no cap (run-verified). Array elements are taught later.</li>
+<li><code>concat_ws</code> joins pieces with a separator, skips <code>null</code> pieces, and returns <code>""</code> when every piece is <code>null</code> (run-verified).</li>
+<li><code>split</code> and <code>regexp_replace</code> patterns are regular expressions: <code>[0-9]+</code> means one or more digits, and a literal dot must be escaped as <code>r"\."</code> <span class="src">[S31]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A column holds the text <code>"2026-03-04 05:06:07"</code>. It is parsed with <code>to_timestamp</code> using the pattern <code>"yyyy-mm-dd HH:MM:ss"</code>. What value results, and why is no error raised?
+</summary><p>The result is 2026-06-04 05:03:07. In a pattern, <code>MM</code> means month and <code>mm</code> means minutes, so the swapped pattern reads the minutes value <strong>06</strong> as the month and the month value <strong>03</strong> as the minutes. Both readings are individually valid, a month of <strong>6</strong> and <strong>3</strong> minutes, so Spark has nothing to complain about and the error is silent. The correct pattern is <code>"yyyy-MM-dd HH:mm:ss"</code>. A swapped value that is impossible, such as a month of <strong>59</strong>, would be refused, and the <code>try_</code> form would return <code>null</code> for that row.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A feed delivers dates as text, and about <strong>1%</strong> of rows are malformed. Compare parsing with <code>to_date</code> and with <code>try_to_date</code>, and say what you would do next in each case.
+</summary><p>ANSI mode is on by default, so plain <code>to_date</code> raises an error on the first malformed value and the whole job stops, with a message naming that value <span class="src">[S32]</span>. That is safe but unusable when bad rows are expected. <code>try_to_date</code> parses good rows normally and returns <code>null</code> for malformed rows <span class="src">[S31],</span> so the job completes. The next step is to count and inspect those <code>null</code> rows with the null-handling tools, report or quarantine them, and only then use the parsed column, because a <code>null</code> date silently propagates through later arithmetic.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> What do <code>add_months</code> and <code>datediff</code> return for these inputs: one month after 31 January 2024, one month before 31 March 2026, and the gap from 11 March 2026 to 4 March 2026 written as <code>datediff</code> of the later date first and then the earlier date?
+</summary><p>One month after 31 January 2024 is <strong>2024-02-29</strong>, because 2024 is a leap year and month-end dates clamp to the last day of the shorter month. One month before 31 March 2026 is <strong>2026-02-28</strong>, by the same clamping in a common year. <code>datediff(end, start)</code> is end minus start <span class="src">[S31],</span> so the gap from 4 March to 11 March 2026 is <strong>7</strong> days; written with the arguments reversed it would be <strong>-7</strong>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A shop receives a table with three text columns: <code>order_text</code> such as <code>"04/03/2026"</code>, <code>customer</code> such as <code>"  ada LOVELACE "</code> with some values missing, and <code>tags</code> such as <code>"red,green,blue"</code>. Describe, function by function, how to produce a clean table with a real order date, a year-month label, a normalised customer name, and the tags as an array. State the type of each result and what happens to missing or malformed values.
+</summary><p>Parse <code>order_text</code> with <code>try_to_date(order_text, "dd/MM/yyyy")</code>, because the text is day-first and the pattern must say so; the result type is <code>date</code>, a calendar day with no time or zone <span class="src">[S14][S31]</span>. The <code>try_</code> form is chosen because real feeds contain malformed rows, and under ANSI mode plain <code>to_date</code> would raise and stop the job, while <code>try_to_date</code> returns <code>null</code> for bad rows so they can be counted and inspected <span class="src">[S31][S32]</span>. A missing <code>order_text</code> also gives <code>null</code>, with no error. Build the label with <code>date_format(order_date, "yyyy-MM")</code>, whose result is a <code>string</code> such as <code>"2026-03"</code>, suitable for display and grouping labels but not for date arithmetic <span class="src">[S31]</span>; if an integer month were needed for filtering, <code>month(order_date)</code> would give <strong>3</strong> instead. Normalise the name with <code>lower(trim(customer))</code>: <code>trim</code> removes the stray end spaces and <code>lower</code> forces one case, so spellings differing only in spacing and case become identical, while a missing customer stays <code>null</code> because these functions give <code>null</code> out for <code>null</code> in, and an all-spaces name becomes the empty string of length <strong>0</strong> <span class="src">[S31]</span>. Split the tags with <code>split(tags, ",")</code>, which returns an <code>array</code> of strings such as <code>[red, green, blue]</code>, with <code>null</code> tags staying <code>null</code> <span class="src">[S31]</span>; the pattern is a regular expression, which is harmless for a comma but would matter for a dot. Finally, check the result with <code>printSchema()</code> to confirm the types <code>date</code>, <code>string</code>, <code>string</code> and <code>array</code>, and <code>show()</code> rows whose answers are known, including a malformed date and a missing name, before trusting the table.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S12</b> JSON Files, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-json.html">Open the source</a></li><li><b>S14</b> Data Types, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-ref-datatypes.html">Open the source</a></li><li><b>S31</b> Functions (pyspark.sql.functions index), PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/functions.html">Open the source</a></li><li><b>S32</b> ANSI Compliance, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-ref-ansi-compliance.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

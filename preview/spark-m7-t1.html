@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Streaming foundations: triggers and output modes · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m7-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what <strong>Structured Streaming</strong> is: how Spark treats a stream of arriving data as an <strong>unbounded table</strong> that keeps growing, and how a query over that table is executed as a sequence of small batch jobs called <strong>micro-batches</strong> <span class="src">[S107]</span>. You will learn the four parts you must specify to run such a query — a <strong>source</strong>, a transformation, a <strong>sink</strong> and an <strong>output mode</strong>, with a <strong>trigger</strong> deciding when micro-batches run and a <strong>checkpoint location</strong> recording progress <span class="src">[S107]</span>. By the end you should be able to start a streaming query from files, add new data and watch only the new rows appear in append mode, run an aggregation in complete mode and explain why the whole result table is written again, choose between the default, fixed-interval and available-now triggers, and inspect a running query through its name, activity state and progress records.</p>
+<p>You need DataFrames, <code>groupBy</code>/<code>agg</code>, <code>filter</code>, <code>select</code> and <code>withColumn</code> from the earlier modules, and the idea of a DataFrame as a table with a schema. This topic is the first of two streaming topics: <strong>event time</strong>, <strong>watermarks</strong> and state are Topic 2, so they are named here only where output-mode rules cannot be stated without them. Deployment, security, testing, observability and production operations belong to Module 8. Kafka, Delta Lake and Real-time Mode are named in passing only; none of them is taught here.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a shop whose orders arrive as paper slips dropped into an in-tray throughout the day. A batch job is like waiting until closing time, then processing the whole tray at once. Streaming is like a clerk who returns to the tray again and again: each visit, the clerk takes the slips that have arrived since the last visit, processes just those, updates a running ledger, and waits for the next visit. The tray is never "finished" — more slips may always come — yet at any moment the ledger reflects every slip processed so far.</p>
+<p>Structured Streaming makes that picture precise. Since Spark 2.0, DataFrames and Datasets can represent both static, bounded data and streaming, unbounded data <span class="src">[S107]</span>. You describe the computation once, as an ordinary DataFrame query over a table that conceptually never ends, and Spark executes it incrementally: each <strong>trigger</strong> runs one micro-batch over the data that has arrived since the previous micro-batch, updates the <strong>result table</strong>, and writes some or all of that table to the sink, depending on the output mode <span class="src">[S107]</span>. The same <code>filter</code>, <code>select</code> and <code>groupBy</code> operations you already know are used to describe the query; what is new is <em>when</em> they run and <em>what is written</em> each time.</p>
+<p>The analogy stops in three places. First, the clerk's visits are scheduled by a trigger, not by whim: by default the next micro-batch starts as soon as the previous one completes, while a fixed-interval trigger spaces visits out and an available-now trigger makes a finite number of visits and then stops <span class="src">[S107]</span>. Second, what the clerk writes to the ledger each visit is a choice with consequences: append mode writes only new rows, complete mode rewrites the whole result table, and update mode writes only rows that changed <span class="src">[S107]</span>. Third, the clerk keeps a notebook — the checkpoint location — so that after an interruption the query can resume from recorded progress rather than starting again <span class="src">[S107]</span>; running that notebook safely in production is Module 8 material, but you must know it exists and that every query in this topic sets one explicitly.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Streaming DataFrame and unbounded table</b><p>A <strong>streaming DataFrame</strong> is a DataFrame representing an <strong>unbounded table</strong>: a table whose rows arrive continuously over time rather than existing in full when the query starts <span class="src">[S107]</span>. It is created with <code>spark.readStream</code>, and <code>df.isStreaming</code> reports whether a DataFrame is streaming <span class="src">[S107]</span>. Ordinary DataFrame operations can be applied to it, and the result is again a streaming DataFrame.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Source, sink and checkpoint location</b><p>A <strong>source</strong> is where streaming data is read from, such as a directory of files; a <strong>sink</strong> is where the result of each micro-batch is written, such as a table or files <span class="src">[S107]</span>. The <strong>checkpoint location</strong> is a directory in which Spark records the progress of a streaming query so the query can recover and resume <span class="src">[S107]</span>. A <code>DataStreamWriter</code> specifies the sink, output mode, optional query name, trigger and checkpoint location before <code>start()</code> launches the query <span class="src">[S107]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Micro-batch and trigger</b><p>A <strong>micro-batch</strong> is one incremental execution of a streaming query over the data that arrived since the previous micro-batch. A <strong>trigger</strong> decides when micro-batches run: by default, the next micro-batch starts as soon as the previous one completes; a fixed-interval trigger runs micro-batches at a set processing-time interval; and an available-now trigger processes all data currently available, possibly in several micro-batches, and then stops the query <span class="src">[S107]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Output modes: append, update and complete</b><p>The <strong>output mode</strong> decides which rows of the result table are written to the sink at each trigger <span class="src">[S107]</span>. In <strong>append</strong> mode, only new rows added to the result table since the last trigger are written. In <strong>update</strong> mode, only rows that were updated since the last trigger are written. In <strong>complete</strong> mode, the entire result table is written at every trigger <span class="src">[S107]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Rows written per micro-batch</b><p>If micro-batch $t$ adds $n_t$ new rows to a result table that then holds $R_t$ rows in total, and $u_t$ rows changed in that micro-batch, then append mode writes $n_t$ rows, update mode writes $u_t$ rows, and complete mode writes $R_t$ rows. Here $t$ counts micro-batches starting from $0$, matching the <code>batchId</code> values printed in the Code section. The formula is course arithmetic summarising the three documented modes <span class="src">[S107]</span>; it shows why complete mode is cheap for a small aggregated table and expensive for a large one, since $R_t$ is paid again at every trigger.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: one query, many small executions</b><p>You write one DataFrame query; Spark runs it repeatedly as micro-batches. The trigger decides <em>when</em> each micro-batch runs, and the output mode decides <em>which rows</em> are written each time. Those two choices, plus source, sink and checkpoint location, are the whole subject of this topic <span class="src">[S107]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the running example of this topic: order files arriving in a directory, a streaming query consuming them two rows at a time, a result table growing, and a sink receiving writes whose contents depend on the output mode. Read the top row from left to right first — source, micro-batches, result table, sink — then compare the two panels at the bottom, which contrast what append and complete mode write at each trigger.</p>
+<figure class="figure"><img src="/preview/spark/m7/streaming-micro-batches.svg" alt="Diagram of Structured Streaming micro-batches. Top row: a source directory receives batch-1.json and batch-2.json; two triggers feed micro-batch 0 with rows 101 and 102 and micro-batch 1 with rows 103 and 104 into a streaming query; the result table after the second batch holds rows 101 ana 120, 102 ben 80, 103 ana 30 and 104 cy 50; writes go to a sink, here a memory table. A note says the checkpoint location records progress so a query can resume. Bottom left panel, append mode: batch 0 writes rows 101 and 102, batch 1 writes only rows 103 and 104, and earlier rows are not written again. Bottom right panel, complete mode: batch 0 writes ana 10 and ben 20, batch 1 writes ana 15, ben 20 and cy 7, so unchanged groups are written again too." loading="lazy"><figcaption>Notice that the two bottom panels differ in what is <em>written</em>, not in what is <em>computed</em>: both queries see the same arriving rows, but append writes only the new rows while complete rewrites the whole result table, including groups that did not change. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The running example is imagined and small: orders with an <code>order_id</code>, a <code>customer</code> name and an <code>amount</code>, arriving as JSON files in a directory. The Code section runs exactly this example on Spark 4.3.0: a file source with a declared schema, at most <strong>1</strong> file per trigger so each added file is its own micro-batch, and a memory sink so results can be read back as an ordinary table and checked. Every number quoted below comes from those runs or from the Structured Streaming guide <span class="src">[S107]</span>.</p></div><div class="page" hidden><h3>Streaming DataFrames and unbounded tables</h3>
+<p>A static DataFrame, such as one built from a Python list or read with <code>spark.read</code>, represents a <strong>bounded</strong> table: all its rows exist when you query it, and an action such as <code>count()</code> or <code>show()</code> computes an answer over exactly those rows. A streaming DataFrame represents an <strong>unbounded</strong> table: rows keep arriving, so there is no final answer, only a current answer that is revised as new data lands <span class="src">[S107]</span>. The programming model hides that difference as far as possible. Since Spark 2.0 the same DataFrame and Dataset APIs represent both kinds of data <span class="src">[S107],</span> most DataFrame operations are supported on streaming DataFrames, and even SQL works: registering a streaming DataFrame as a temporary view and querying it with <code>spark.sql</code> returns a streaming DataFrame <span class="src">[S107]</span>. In the Code section, <code>orders_stream.isStreaming</code> prints <code>True</code>, a SQL query over its temporary view also reports <code>True</code>, and a static DataFrame reports <code>False</code> — the property to check whenever you are unsure which kind of table you are holding.</p>
+<p>The unbounded-table idea explains the execution model. Conceptually, every new row is appended to the input table, the query's result table is updated accordingly, and the output mode decides which part of that update is written out <span class="src">[S107]</span>. In practice Spark does not recompute the whole query from scratch over all data ever seen; it processes each micro-batch incrementally, using only the new data and whatever state the query must keep <span class="src">[S107]</span>. For a query with no aggregation, such as a filter, no state is needed: each new row either passes the filter and is appended to the result, or does not. For an aggregation such as total amount per customer, Spark must remember the running totals between micro-batches; that remembered information is <strong>state</strong>, and how it is stored and eventually cleaned up is Topic 2. Here you only need the consequence: an aggregation's result table holds one row per group, updated as new rows arrive.</p>
+<p>One practical consequence of unboundedness is that you cannot call ordinary actions on a streaming DataFrame and expect a final answer. There is no moment at which <code>count()</code> over the stream is "the" count. Instead you start a query that writes results to a sink continuously, and you inspect the sink. That is why every example in this topic follows the same rhythm: build a streaming DataFrame, describe transformations, configure <code>writeStream</code>, call <code>start()</code>, let micro-batches run, and read the sink table.</p></div><div class="page" hidden><h3>Sources, sinks and the checkpoint location</h3>
+<p>The guide lists several built-in sources <span class="src">[S107]</span>. The <strong>file source</strong> reads files appearing in a directory — text, CSV, JSON, ORC or Parquet — in modification-time order unless configured otherwise, and it is fault-tolerant <span class="src">[S107]</span>. Files must be placed in the directory atomically, so Spark never reads a half-written file <span class="src">[S107]</span>; the Code section honours this by writing each batch file elsewhere and renaming it into the input directory. The <strong>Kafka source</strong> reads from Apache Kafka and is fault-tolerant; it is named here only, and Kafka administration is outside this module <span class="src">[S107]</span>. The <strong>socket source</strong> reads UTF-8 text from a socket connection and is for testing only, with no end-to-end fault tolerance <span class="src">[S107]</span>. The <strong>rate source</strong> generates rows with a timestamp and a value for testing and benchmarking <span class="src">[S107]</span>. This topic uses the file source throughout, because files you add by hand make micro-batches deterministic and visible.</p>
+<p>Two file-source rules matter immediately. First, a schema must be declared: file streaming sources require a schema by default, and schema inference is off unless re-enabled by configuration <span class="src">[S107]</span>. The reason is the unbounded table itself — Spark cannot wait to see all future files before deciding the table's columns — so the Code section declares <code>order_id</code>, <code>customer</code> and <code>amount</code> explicitly, and the Common errors section shows the failure when the schema is omitted. Second, options control how much each micro-batch consumes: <code>maxFilesPerTrigger</code> limits the number of new files per trigger, and <code>maxBytesPerTrigger</code> limits bytes instead; the two may not be set together <span class="src">[S107]</span>. Setting <code>maxFilesPerTrigger</code> to <strong>1</strong> is what makes each file added in this topic exactly one micro-batch, which is why <code>batchId</code> and <code>numInputRows</code> in the progress records are predictable.</p>
+<p>On the output side, the guide's built-in sinks include a file sink (append mode only), a Kafka sink, <code>foreach</code> and <code>foreachBatch</code> sinks for custom writing, a console sink for debugging, and a <strong>memory sink</strong> <span class="src">[S107]</span>. The memory sink writes results to an in-memory table in the driver, named after the query, which you can then query with ordinary SQL or <code>spark.table</code> <span class="src">[S107]</span>. It is the sink used throughout this topic, and its limits must be stated plainly: the documentation says it supports append and complete modes only, it is for debugging, it stores data in driver memory, and it is <strong>not fault-tolerant</strong> <span class="src">[S107]</span>. Never claim exactly-once delivery for it, and never use it for real output; its virtue here is that a student can read back exactly what each micro-batch wrote.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: the memory sink is a debugging tool</b><p>The memory sink keeps results in driver memory, is not fault-tolerant, and its table name is the query name <span class="src">[S107]</span>. It is ideal for learning and debugging because you can query what was written. It is not a production sink, and no exactly-once promise attaches to it.</p></div>
+<p>The <strong>checkpoint location</strong> is the third piece of plumbing. When you configure <code>writeStream</code>, you specify the sink, the output mode, an optional query name, the trigger and the checkpoint location <span class="src">[S107]</span>. Spark records query progress in that directory, which is what allows a restarted query to resume where it left off rather than reprocessing everything <span class="src">[S107]</span>. In this topic each query gets its own checkpoint directory inside a temporary folder, and the folder is deleted at the end. Treat the checkpoint location as part of the query's identity: two different queries must not share one, and a query that must resume must be restarted with the same one. Operating checkpoints in production — storage choice, retention, recovery drills — is Module 8 material.</p></div><div class="page" hidden><h3>Micro-batches and the default trigger</h3>
+<p>With no trigger specified, Spark uses the <strong>default trigger</strong>: the next micro-batch starts as soon as the previous one has completed <span class="src">[S107]</span>. The query therefore runs as fast as data arrives and processing allows, checking the source again immediately after each micro-batch. In the Code section's append example, the first file added contains <strong>2</strong> rows; after the query processes it, the memory table holds orders 101 and 102, and the progress record reports <code>batchId</code> <strong>0</strong> with <code>numInputRows</code> <strong>2</strong>. A second file with <strong>2</strong> more rows is then added; the next micro-batch reports <code>batchId</code> <strong>1</strong> and <code>numInputRows</code> <strong>2</strong>, and the table holds all <strong>4</strong> orders. Nothing about the query changed between those steps — the same running query simply executed again over the newly arrived data. That is the micro-batch model in miniature: one query, a sequence of small executions, each numbered by <code>batchId</code> starting from <strong>0</strong> in these runs.</p>
+<p>Because the default trigger runs continuously, a program that starts such a query must decide how to wait and how to stop. In interactive work you inspect the sink while the query runs in the background, then stop it. In this topic's deterministic examples, <code>processAllAvailable()</code> is called after each file is added: it blocks until all data currently available has been processed, which makes the subsequent table read exact rather than racy. That call is a testing and teaching convenience for controlling timing; the streaming semantics being taught — micro-batches, output modes, progress records — are the same ones a continuously running query exhibits.</p>
+<p>Micro-batch size is governed by what the source hands over at each trigger. With <code>maxFilesPerTrigger</code> set to <strong>1</strong>, each micro-batch here is one file, however many rows it contains <span class="src">[S107]</span>. Practice 7 shows two waiting files still becoming <strong>2</strong> micro-batches, <code>batchId</code> <strong>0</strong> and <strong>1</strong>: the per-trigger limit applies to every trigger. Larger micro-batches amortise overhead; smaller ones react sooner.</p></div><div class="page" hidden><h3>Fixed-interval and available-now triggers</h3>
+<p>The default trigger runs micro-batches back to back. A <strong>fixed-interval trigger</strong>, set with <code>trigger(processingTime="1 second")</code> for example, instead starts a micro-batch at a set processing-time interval <span class="src">[S107]</span>. The guide states the two edge cases precisely: if a micro-batch takes longer than the interval, the next one starts immediately when it finishes, with no attempt to catch up on missed intervals; and if no new data has arrived, no micro-batch is run at all <span class="src">[S107]</span>. A fixed interval is therefore a throttle and a rhythm, not a metronome that forces empty work. It suits queries whose downstream consumer wants updates at a predictable cadence, or whose source should not be polled continuously. In the Code section a one-second fixed-interval query processes its single waiting file and then remains active — <code>isActive</code> prints <code>True</code> — until it is stopped explicitly, because a fixed-interval query, like the default-trigger query, is a query that runs until stopped.</p>
+<p>The <strong>available-now trigger</strong>, set with <code>trigger(availableNow=True)</code>, is the opposite shape: it processes all data currently available at the source, possibly in several micro-batches, and then stops the query by itself <span class="src">[S107]</span>. If a source does not support this trigger, Spark falls back to processing the available data in a single micro-batch style execution rather than failing <span class="src">[S107]</span>. In the Code section, two files are placed in the input directory before the query starts; with at most <strong>1</strong> file per trigger, the query runs <strong>2</strong> micro-batches, writes all <strong>3</strong> rows, and <code>isActive</code> is <code>False</code> after <code>awaitTermination()</code> returns — no explicit <code>stop()</code> is needed because the query has already terminated. Available-now is the trigger for periodic, batch-like streaming: run the same streaming query on a schedule, let it consume everything that has arrived since the last run, and exit. The older <code>once</code> trigger did something similar for a single micro-batch; it is deprecated, and the guide directs users to migrate to available-now <span class="src">[S107]</span>. A <strong>continuous</strong> trigger also exists and is described by the guide as experimental <span class="src">[S107]</span>; it is named here only, in line with the module boundary, as is Real-time Mode.</p>
+<p>Choosing a trigger is choosing lifetime and cadence: default runs forever as fast as possible, fixed interval runs forever paced, available-now stops when available data is consumed. None changes what is computed or written; trigger is timing, output mode is what is written.</p></div><div class="page" hidden><h3>Append, update and complete output modes</h3>
+<p>The output mode answers: at each trigger, which rows of the result table are written to the sink <span class="src">[S107]</span>? <strong>Append</strong> mode writes only new rows added to the result table since the last trigger, and it is the default mode <span class="src">[S107]</span>. Each row is written once, assuming a fault-tolerant sink <span class="src">[S107]</span> — note the assumption, which the memory sink does not satisfy. Append suits queries whose result rows, once produced, never change: a filtered stream of orders, where order 101 written in micro-batch 0 will never need revision. <strong>Complete</strong> mode writes the entire result table at every trigger <span class="src">[S107]</span>. It suits aggregations whose table is small enough to rewrite: in the Code section, per-customer totals after the first batch are ana <strong>10</strong> and ben <strong>20</strong>; after a second batch adds ana <strong>5</strong> and cy <strong>7</strong>, complete mode writes ana <strong>15</strong>, ben <strong>20</strong> and cy <strong>7</strong> — including ben's unchanged row, because the whole table is written. A further consequence documented in the guide is that in complete mode old aggregation state is not dropped, since the full table must always be reproducible <span class="src">[S107]</span>; state cleanup is Topic 2. <strong>Update</strong> mode, available since Spark 2.1.1, writes only the rows that were updated since the last trigger <span class="src">[S107]</span>: in the totals example, update mode would write ana and cy after the second batch, but not ben. It is the middle path — changed rows only — for consumers that can apply updates to previously written rows.</p>
+<p>Not every mode is compatible with every query, and the guide's compatibility table is the authority <span class="src">[S107]</span>. An aggregation over event time with a watermark supports all three modes, with append delayed until the watermark passes; that is Topic 2. Other aggregations — including the plain <code>groupBy("customer")</code> totals in this topic — support complete and update, but not append, because a group's total can change when later rows arrive, so writing it once in append mode would publish a value that later becomes wrong <span class="src">[S107]</span>. Joins support append only. Other queries, such as filters and projections with no aggregation, support append and update <span class="src">[S107]</span>. The Code section's Common errors block runs two of these incompatibilities: append mode on an aggregation without a watermark, and complete mode on a query with no aggregation, both fail with <code>AnalysisException</code> before any data is written. Compatibility is checked when the query starts, not discovered halfway through a micro-batch, which makes these errors cheap to hit in testing and inexcusable in production.</p>
+<p>Sink compatibility narrows the choice further. The file sink supports append mode only; the memory sink supports append and complete only, which is why update mode is taught in this topic from the guide's table rather than demonstrated with the memory sink <span class="src">[S107]</span>. The console sink, also for debugging, prints results to the driver <span class="src">[S107]</span>. When you design a streaming query, therefore, three questions must agree: what the query computes (aggregation or not), which output mode that computation allows, and which modes the chosen sink accepts. The totals query in this topic is an aggregation, so append is out; the memory sink accepts complete, so complete it is. The filtered-orders query has no aggregation, so append is allowed and is the natural choice.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: output mode follows the shape of the result</b><p>If result rows never change once produced, append them. If the result is a small table that must always be seen whole, write it complete. If only some rows change and the sink can apply updates, write updates. The guide's compatibility table decides which of these your query and sink actually permit <span class="src">[S107]</span>.</p></div></div><div class="page" hidden><h3>Starting, stopping and inspecting a streaming query</h3>
+<p>Calling <code>start()</code> on a configured <code>DataStreamWriter</code> launches the query and returns a <code>StreamingQuery</code> object, which is your handle for managing it <span class="src">[S107]</span>. The guide lists the management operations: <code>stop()</code> stops the query, <code>awaitTermination()</code> blocks until the query terminates, <code>exception()</code> returns the exception that terminated it if there was one, <code>lastProgress</code> and <code>recentProgress</code> expose progress records, and <code>status()</code> reports the query's current status <span class="src">[S107]</span>. In the Code section these are exercised deliberately: the append query's name is <code>append_orders</code>, which is also its memory-table name <span class="src">[S107]</span>; <code>isActive</code> is <code>True</code> while it runs and <code>False</code> after <code>stop()</code>; <code>exception()</code> is <code>None</code> after a clean stop; and <code>lastProgress</code> reports the most recent micro-batch's <code>batchId</code> and <code>numInputRows</code>, with <code>recentProgress</code> holding the sequence of recent records — <code>[(0, 2), (1, 2)]</code> for the two append batches. Practice 8 shows <code>spark.streams.active</code> listing the running query by name and returning an empty list after it is stopped.</p>
+<p>Progress records contain more fields than this topic prints, including timestamps and durations. Those are deliberately not shown: they differ on every run, and a student comparing output needs the deterministic fields — which micro-batch ran, and how many input rows it consumed. In real operation, the timing fields are exactly what you would watch, and production monitoring of streaming queries is Module 8 material. Here, <code>batchId</code> and <code>numInputRows</code> are enough to verify the model: one micro-batch per added file, rows counted per batch, batches numbered from <strong>0</strong>.</p>
+<p>Stopping deserves the same care as starting. A default-trigger or fixed-interval query runs until stopped or until it fails, so a program that starts one must arrange to stop it — in this topic, every query is stopped explicitly except the available-now queries, which terminate by themselves <span class="src">[S107]</span>. Leaving queries running leaks resources and, with the memory sink, keeps driver memory occupied. The discipline mirrors batch work: acquire, use, release. Finally, remember what inspection can and cannot tell you with the memory sink: the table shows what was written to driver memory for debugging <span class="src">[S107],</span> not what a fault-tolerant sink would have durably stored. The mechanics of triggers and output modes are identical; the durability guarantees are not, and Module 8 is where those guarantees are engineered.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Append mode over two arriving files (imagined)</b><p>Imagine orders 101 (ana, <strong>120</strong>) and 102 (ben, <strong>80</strong>) arriving in one file, then orders 103 (ana, <strong>30</strong>) and 104 (cy, <strong>50</strong>) in a second file. An append-mode query writes 101 and 102 at the first trigger and only 103 and 104 at the second; the sink table accumulates all <strong>4</strong> rows, but no row is ever written twice. This is the Code section's first query, with progress records <code>(0, 2)</code> and <code>(1, 2)</code>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Complete mode rewrites unchanged groups (imagined)</b><p>Imagine per-customer totals where the first batch gives ana <strong>10</strong> and ben <strong>20</strong>, and the second batch adds <strong>5</strong> for ana and <strong>7</strong> for cy. Complete mode writes ana <strong>10</strong> and ben <strong>20</strong> first, then ana <strong>15</strong>, ben <strong>20</strong> and cy <strong>7</strong>: ben's row is written again unchanged, because complete mode writes the whole result table at every trigger <span class="src">[S107]</span>. Update mode would write only ana and cy the second time <span class="src">[S107]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Available-now as a scheduled catch-up (imagined)</b><p>Imagine a directory that receives order files all day, and a job that runs every hour to load them into a table. An available-now query started by that job processes every file currently waiting — in several micro-batches if a per-trigger limit applies — and then stops by itself <span class="src">[S107]</span>. The next hourly run starts a fresh query with the same checkpoint location and consumes only what arrived since.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Choosing a mode for a filtered stream (imagined)</b><p>Imagine a query that keeps only orders of at least <strong>100</strong> and writes them to a file sink. The query has no aggregation, so append and update are the compatible modes <span class="src">[S107]</span>; the file sink accepts append only <span class="src">[S107]</span>; and each qualifying order, once written, never changes. Append is therefore the only mode that satisfies query, sink and semantics together — the three-question check from How it works.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a payments team streaming transactions into a fraud-checking table. Each transaction, once scored, never changes, so an append-mode query writes each scored transaction exactly once to a fault-tolerant sink, relying on the guide's append semantics under that assumption <span class="src">[S107]</span>. A fixed-interval trigger gives the downstream alerting system updates at a steady cadence rather than in bursts <span class="src">[S107]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital streaming bed-occupancy readings from wards into a dashboard table of current occupancy per ward. The result is a small aggregation — one row per ward — so complete mode rewrites the whole table at each trigger and the dashboard always reads a consistent snapshot <span class="src">[S107]</span>. The team accepts rewriting unchanged wards because the table has only dozens of rows.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer whose web shop drops order files into a directory throughout the day. An available-now query runs every fifteen minutes, consumes all files that have arrived, appends the new orders to a reporting table, and stops <span class="src">[S107]</span>. Marketing gets near-current sales figures without the company operating a continuously running query.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university teaching streaming with the memory sink: students add files by hand, watch <code>batchId</code> and <code>numInputRows</code> advance, and query the memory table after each micro-batch. The instructor stresses that the sink is for debugging, lives in driver memory and is not fault-tolerant <span class="src">[S107],</span> so the classroom convenience is never mistaken for a production design.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer streaming machine sensor readings and maintaining a per-machine count of readings above a threshold. The aggregation supports complete and update modes <span class="src">[S107]</span>; with thousands of machines, rewriting the whole table each trigger is wasteful, so the team chooses a sink that accepts update mode and writes only the machines whose counts changed <span class="src">[S107]</span>.</p></div>
+<p>Illustrative uses, not claims about named organisations: match trigger to lifetime and output mode to result shape.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order: run them top to bottom in one file or notebook session. Every read of a memory table is ordered before display, so row order is guaranteed rather than incidental. The orders are imagined teaching data.</p></div><div class="page" hidden><h3>Setting up: session, schema and atomic batch files</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import json
+import os
+import shutil
+import tempfile
+
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.types import LongType, StringType, StructField, StructType
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;streaming-foundations&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;2&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+print(&quot;Spark version:&quot;, spark.version)
+
+base_dir = tempfile.mkdtemp(prefix=&quot;streaming-foundations-&quot;)
+order_schema = StructType([
+    StructField(&quot;order_id&quot;, LongType()),
+    StructField(&quot;customer&quot;, StringType()),
+    StructField(&quot;amount&quot;, LongType()),
+])
+
+
+def make_input_dir(name):
+    path = os.path.join(base_dir, name)
+    os.makedirs(path)
+    return path
+
+
+def add_batch(input_dir, file_name, rows):
+    staging = os.path.join(base_dir, &quot;staging-&quot; + file_name)
+    with open(staging, &quot;w&quot;) as handle:
+        for order_id, customer, amount in rows:
+            handle.write(json.dumps(
+                {&quot;order_id&quot;: order_id, &quot;customer&quot;: customer,
+                 &quot;amount&quot;: amount}) + &quot;\n&quot;)
+    os.replace(staging, os.path.join(input_dir, file_name))
+
+
+def streaming_orders(input_dir):
+    return (spark.readStream
+            .format(&quot;json&quot;)
+            .schema(order_schema)
+            .option(&quot;maxFilesPerTrigger&quot;, 1)
+            .load(input_dir))
+
+
+def checkpoint(name):
+    return os.path.join(base_dir, &quot;checkpoint-&quot; + name)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Spark version: 4.3.0</pre>
+<p>Line by line: the imports bring in JSON handling, file paths, temporary directories, <code>SparkSession</code>, functions as <code>F</code>, and the schema types. The builder uses <code>local[1]</code>, so one worker thread runs everything and nothing depends on parallelism or timing, sets a modest driver memory, disables the web UI, and sets <code>spark.sql.shuffle.partitions</code> to <strong>2</strong> so the aggregation later uses few partitions. <code>setLogLevel("ERROR")</code> keeps the output readable. A temporary base directory holds every input, staging and checkpoint directory, so the whole example cleans up after itself. <code>order_schema</code> declares the three columns with their types; file streaming sources require a schema by default <span class="src">[S107],</span> so this declaration is not optional decoration. <code>add_batch</code> writes a JSON-lines file to a staging name and then renames it into the input directory with <code>os.replace</code>, which is the atomic placement the file source requires — Spark only ever sees complete files <span class="src">[S107]</span>. <code>streaming_orders</code> builds the streaming DataFrame: <code>readStream</code>, JSON format, the declared schema, <code>maxFilesPerTrigger</code> set to <strong>1</strong> so each trigger consumes at most one file <span class="src">[S107], and</span> <code>load</code> on the input directory. <code>checkpoint</code> returns a per-query checkpoint path inside the temporary directory.</p></div><div class="page" hidden><h3>Streaming DataFrames and unbounded tables</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>append_input = make_input_dir(&quot;append-input&quot;)
+orders_stream = streaming_orders(append_input)
+print(&quot;orders_stream.isStreaming:&quot;, orders_stream.isStreaming)
+orders_stream.createOrReplaceTempView(&quot;orders_stream_view&quot;)
+big_orders_sql = spark.sql(
+    &quot;SELECT order_id, customer, amount FROM orders_stream_view &quot;
+    &quot;WHERE amount &gt;= 100&quot;)
+print(&quot;SQL result isStreaming:&quot;, big_orders_sql.isStreaming)
+static_orders = spark.createDataFrame(
+    [(101, &quot;ana&quot;, 120)], [&quot;order_id&quot;, &quot;customer&quot;, &quot;amount&quot;])
+print(&quot;static DataFrame isStreaming:&quot;, static_orders.isStreaming)
+orders_stream.printSchema()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>orders_stream.isStreaming: True
+SQL result isStreaming: True
+static DataFrame isStreaming: False
+root
+ |-- order_id: long (nullable = true)
+ |-- customer: string (nullable = true)
+ |-- amount: long (nullable = true)</pre>
+<p><code>orders_stream.isStreaming</code> prints <code>True</code>: this DataFrame is an unbounded table, even though its input directory is still empty <span class="src">[S107]</span>. Registering it as a temporary view and querying it with <code>spark.sql</code> returns another streaming DataFrame, also <code>True</code>, because most DataFrame operations and SQL are supported on streaming DataFrames <span class="src">[S107]</span>. The static DataFrame built from a list reports <code>False</code>. <code>printSchema()</code> shows the declared schema exactly as written. Note what has not happened: no query is running yet, and no data has been read. A streaming DataFrame is a description; execution begins only when a <code>writeStream</code> query is started.</p></div><div class="page" hidden><h3>Sources, sinks and the checkpoint location</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>add_batch(append_input, &quot;batch-1.json&quot;,
+          [(101, &quot;ana&quot;, 120), (102, &quot;ben&quot;, 80)])
+append_query = (orders_stream.writeStream
+                .format(&quot;memory&quot;)
+                .queryName(&quot;append_orders&quot;)
+                .outputMode(&quot;append&quot;)
+                .option(&quot;checkpointLocation&quot;,
+                        checkpoint(&quot;append-orders&quot;))
+                .start())
+append_query.processAllAvailable()
+spark.table(&quot;append_orders&quot;).orderBy(&quot;order_id&quot;).show()
+print(&quot;query name:&quot;, append_query.name)
+print(&quot;isActive:&quot;, append_query.isActive)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+--------+------+
+|order_id|customer|amount|
++--------+--------+------+
+|     101|     ana|   120|
+|     102|     ben|    80|
++--------+--------+------+
+
+query name: append_orders
+isActive: True</pre>
+<p>The first batch file, with orders 101 and 102, is placed atomically in the input directory. The writer then specifies everything the guide requires: the memory sink, the query name <code>append_orders</code>, append output mode, and a checkpoint location, before <code>start()</code> launches the query <span class="src">[S107]</span>. <code>processAllAvailable()</code> blocks until the available data has been processed, making the next read exact. <code>spark.table("append_orders")</code> reads the memory sink's table — its name is the query name <span class="src">[S107]</span> — ordered by <code>order_id</code>, and shows the two orders. <code>append_query.name</code> confirms the name, and <code>isActive</code> is <code>True</code>: with the default trigger the query keeps running, waiting for more files <span class="src">[S107]</span>. Remember the memory sink's limits while reading this convenience: debugging only, driver memory, not fault-tolerant <span class="src">[S107]</span>.</p></div><div class="page" hidden><h3>Micro-batches and the default trigger</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>add_batch(append_input, &quot;batch-2.json&quot;,
+          [(103, &quot;ana&quot;, 30), (104, &quot;cy&quot;, 50)])
+append_query.processAllAvailable()
+spark.table(&quot;append_orders&quot;).orderBy(&quot;order_id&quot;).show()
+progress = append_query.lastProgress
+print(&quot;lastProgress name:&quot;, progress[&quot;name&quot;])
+print(&quot;lastProgress batchId:&quot;, progress[&quot;batchId&quot;])
+print(&quot;lastProgress numInputRows:&quot;, progress[&quot;numInputRows&quot;])
+print(&quot;recent (batchId, numInputRows):&quot;,
+      [(p[&quot;batchId&quot;], p[&quot;numInputRows&quot;])
+       for p in append_query.recentProgress])
+append_query.stop()
+print(&quot;after stop, isActive:&quot;, append_query.isActive)
+print(&quot;exception:&quot;, append_query.exception())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+--------+------+
+|order_id|customer|amount|
++--------+--------+------+
+|     101|     ana|   120|
+|     102|     ben|    80|
+|     103|     ana|    30|
+|     104|      cy|    50|
++--------+--------+------+
+
+lastProgress name: append_orders
+lastProgress batchId: 1
+lastProgress numInputRows: 2
+recent (batchId, numInputRows): [(0, 2), (1, 2)]
+after stop, isActive: False
+exception: None</pre>
+<p>A second file adds orders 103 and 104 to the same running query. After processing, the table holds all <strong>4</strong> orders: append mode wrote only the two new rows, and the sink accumulated them <span class="src">[S107]</span>. The progress records make the micro-batch structure visible. <code>lastProgress</code> names the query and reports <code>batchId</code> <strong>1</strong> — the second micro-batch, counting from <strong>0</strong> — with <code>numInputRows</code> <strong>2</strong>, the rows in the second file. <code>recentProgress</code> shows both micro-batches as <code>(0, 2)</code> and <code>(1, 2)</code>: one micro-batch per file, because <code>maxFilesPerTrigger</code> is <strong>1</strong> <span class="src">[S107]</span>. Finally <code>stop()</code> ends the query, <code>isActive</code> becomes <code>False</code>, and <code>exception()</code> is <code>None</code>, confirming a clean stop rather than a failure <span class="src">[S107]</span>. Predict these numbers before running: they follow directly from two files of two rows each.</p></div><div class="page" hidden><h3>Append, update and complete output modes</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>complete_input = make_input_dir(&quot;complete-input&quot;)
+add_batch(complete_input, &quot;batch-1.json&quot;,
+          [(201, &quot;ana&quot;, 10), (202, &quot;ben&quot;, 20)])
+totals_stream = (streaming_orders(complete_input)
+                 .groupBy(&quot;customer&quot;)
+                 .agg(F.sum(&quot;amount&quot;).alias(&quot;total_amount&quot;),
+                      F.count(&quot;*&quot;).alias(&quot;order_count&quot;)))
+complete_query = (totals_stream.writeStream
+                  .format(&quot;memory&quot;)
+                  .queryName(&quot;customer_totals&quot;)
+                  .outputMode(&quot;complete&quot;)
+                  .option(&quot;checkpointLocation&quot;,
+                          checkpoint(&quot;customer-totals&quot;))
+                  .start())
+complete_query.processAllAvailable()
+print(&quot;after first batch:&quot;)
+spark.table(&quot;customer_totals&quot;).orderBy(&quot;customer&quot;).show()
+add_batch(complete_input, &quot;batch-2.json&quot;,
+          [(203, &quot;ana&quot;, 5), (204, &quot;cy&quot;, 7)])
+complete_query.processAllAvailable()
+print(&quot;after second batch:&quot;)
+spark.table(&quot;customer_totals&quot;).orderBy(&quot;customer&quot;).show()
+print(&quot;lastProgress batchId:&quot;,
+      complete_query.lastProgress[&quot;batchId&quot;])
+print(&quot;lastProgress numInputRows:&quot;,
+      complete_query.lastProgress[&quot;numInputRows&quot;])
+complete_query.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>after first batch:
++--------+------------+-----------+
+|customer|total_amount|order_count|
++--------+------------+-----------+
+|     ana|          10|          1|
+|     ben|          20|          1|
++--------+------------+-----------+
+
+after second batch:
++--------+------------+-----------+
+|customer|total_amount|order_count|
++--------+------------+-----------+
+|     ana|          15|          2|
+|     ben|          20|          1|
+|      cy|           7|          1|
++--------+------------+-----------+
+
+lastProgress batchId: 1
+lastProgress numInputRows: 2</pre>
+<p>This query aggregates: <code>groupBy("customer")</code> with total amount and order count, written in complete mode to a memory table named <code>customer_totals</code>. A plain aggregation like this supports complete and update modes, not append <span class="src">[S107], and</span> the memory sink accepts complete <span class="src">[S107],</span> so the combination is valid. After the first batch the table holds ana <strong>10</strong> and ben <strong>20</strong>. The second batch adds <strong>5</strong> for ana and <strong>7</strong> for cy; after it, the table holds ana <strong>15</strong>, ben <strong>20</strong> and cy <strong>7</strong>. The whole result table was written again at the second trigger, including ben's unchanged row — that is complete mode <span class="src">[S107]</span>. Update mode would have written only ana and cy <span class="src">[S107],</span> but the memory sink does not support update mode <span class="src">[S107],</span> so it is not demonstrated here. <code>batchId</code> <strong>1</strong> and <code>numInputRows</code> <strong>2</strong> confirm the second micro-batch consumed the second file's two rows. The query is then stopped.</p></div><div class="page" hidden><h3>Fixed-interval and available-now triggers</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>fixed_input = make_input_dir(&quot;fixed-input&quot;)
+add_batch(fixed_input, &quot;batch-1.json&quot;, [(401, &quot;ana&quot;, 9)])
+fixed_query = (streaming_orders(fixed_input).writeStream
+               .format(&quot;memory&quot;)
+               .queryName(&quot;fixed_interval_orders&quot;)
+               .outputMode(&quot;append&quot;)
+               .trigger(processingTime=&quot;1 second&quot;)
+               .option(&quot;checkpointLocation&quot;,
+                       checkpoint(&quot;fixed-interval&quot;))
+               .start())
+fixed_query.processAllAvailable()
+spark.table(&quot;fixed_interval_orders&quot;).orderBy(&quot;order_id&quot;).show()
+print(&quot;fixed-interval query isActive:&quot;, fixed_query.isActive)
+fixed_query.stop()
+print(&quot;after stop, isActive:&quot;, fixed_query.isActive)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+--------+------+
+|order_id|customer|amount|
++--------+--------+------+
+|     401|     ana|     9|
++--------+--------+------+
+
+fixed-interval query isActive: True
+after stop, isActive: False</pre>
+<p>The fixed-interval query sets <code>trigger(processingTime="1 second")</code>: a micro-batch is started at a one-second processing-time interval, an overrunning micro-batch makes the next start immediately, and an interval with no new data runs no micro-batch <span class="src">[S107]</span>. Its single waiting file is processed, order 401 appears, and the query remains active — <code>isActive</code> is <code>True</code> — because a fixed-interval query runs until stopped. The explicit <code>stop()</code> ends it. Contrast this lifetime with the next block.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>available_input = make_input_dir(&quot;available-input&quot;)
+add_batch(available_input, &quot;batch-1.json&quot;,
+          [(301, &quot;ana&quot;, 1), (302, &quot;ben&quot;, 2)])
+add_batch(available_input, &quot;batch-2.json&quot;, [(303, &quot;cy&quot;, 3)])
+available_query = (streaming_orders(available_input).writeStream
+                   .format(&quot;memory&quot;)
+                   .queryName(&quot;available_now_orders&quot;)
+                   .outputMode(&quot;append&quot;)
+                   .trigger(availableNow=True)
+                   .option(&quot;checkpointLocation&quot;,
+                           checkpoint(&quot;available-now&quot;))
+                   .start())
+available_query.awaitTermination()
+spark.table(&quot;available_now_orders&quot;).orderBy(&quot;order_id&quot;).show()
+print(&quot;availableNow query isActive:&quot;, available_query.isActive)
+print(&quot;micro-batches run:&quot;,
+      len(available_query.recentProgress))
+print(&quot;total input rows:&quot;,
+      sum(p[&quot;numInputRows&quot;]
+          for p in available_query.recentProgress))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+--------+------+
+|order_id|customer|amount|
++--------+--------+------+
+|     301|     ana|     1|
+|     302|     ben|     2|
+|     303|      cy|     3|
++--------+--------+------+
+
+availableNow query isActive: False
+micro-batches run: 2
+total input rows: 3</pre>
+<p>Here both files are already waiting when the query starts, and <code>trigger(availableNow=True)</code> asks Spark to process all available data and then stop <span class="src">[S107]</span>. With at most <strong>1</strong> file per trigger, that takes <strong>2</strong> micro-batches; <code>recentProgress</code> has <strong>2</strong> records whose <code>numInputRows</code> sum to <strong>3</strong>, and all three orders are in the table. <code>awaitTermination()</code> blocks until the query ends, and afterwards <code>isActive</code> is <code>False</code> with no <code>stop()</code> call: the query terminated by itself, exactly as the available-now trigger specifies <span class="src">[S107]</span>. This is the catch-up-and-exit shape used by scheduled streaming jobs.</p></div><div class="page" hidden><h3>Starting, stopping and inspecting a streaming query</h3>
+<p>The blocks above exercise the management surface: <code>start()</code>, <code>name</code>, <code>isActive</code>, <code>lastProgress</code>, <code>recentProgress</code>, <code>stop()</code>, <code>awaitTermination()</code> and <code>exception()</code> <span class="src">[S107]</span>; Practice 8 adds <code>spark.streams.active</code>. Always know how each query you start will stop, and verify behaviour through the deterministic progress fields. Timing fields are for production monitoring (Module 8).</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call or option</th>
+<th>Meaning</th>
+<th>Default or requirement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spark.readStream</code></td>
+<td>Entry point for a streaming DataFrame <span class="src">[S107]</span></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>.schema(...)</code> on a file stream</td>
+<td>Declared columns and types</td>
+<td>Required by default; inference off unless re-enabled <span class="src">[S107]</span></td>
+</tr>
+<tr>
+<td><code>maxFilesPerTrigger</code></td>
+<td>Maximum new files consumed per trigger <span class="src">[S107]</span></td>
+<td>Set to <strong>1</strong> in this topic; may not be combined with <code>maxBytesPerTrigger</code> <span class="src">[S107]</span></td>
+</tr>
+<tr>
+<td><code>maxBytesPerTrigger</code></td>
+<td>Maximum bytes consumed per trigger <span class="src">[S107]</span></td>
+<td>Not set here; may not be combined with <code>maxFilesPerTrigger</code> <span class="src">[S107]</span></td>
+</tr>
+<tr>
+<td><code>.format("memory")</code></td>
+<td>Memory sink: results in a driver-memory table named after the query <span class="src">[S107]</span></td>
+<td>Append and complete modes only; debugging; not fault-tolerant <span class="src">[S107]</span></td>
+</tr>
+<tr>
+<td><code>.queryName(...)</code></td>
+<td>Name of the query, and of the memory table <span class="src">[S107]</span></td>
+<td>Optional in general; required in practice for the memory sink table to be addressable</td>
+</tr>
+<tr>
+<td><code>.outputMode(...)</code></td>
+<td>Which rows are written each trigger <span class="src">[S107]</span></td>
+<td>Append is the default <span class="src">[S107]</span></td>
+</tr>
+<tr>
+<td><code>.trigger(...)</code></td>
+<td>When micro-batches run <span class="src">[S107]</span></td>
+<td>Default: next micro-batch as soon as the previous completes <span class="src">[S107]</span></td>
+</tr>
+<tr>
+<td><code>processingTime</code> trigger</td>
+<td>Fixed processing-time interval; overrun starts next immediately; no data, no micro-batch <span class="src">[S107]</span></td>
+<td>Set to <code>"1 second"</code> in this topic</td>
+</tr>
+<tr>
+<td><code>availableNow</code> trigger</td>
+<td>Process all available data, possibly in several micro-batches, then stop <span class="src">[S107]</span></td>
+<td>Replaces the deprecated <code>once</code> trigger <span class="src">[S107]</span></td>
+</tr>
+<tr>
+<td><code>checkpointLocation</code></td>
+<td>Directory recording query progress for recovery <span class="src">[S107]</span></td>
+<td>Set explicitly for every query in this topic; one per query</td>
+</tr>
+<tr>
+<td><code>spark.sql.shuffle.partitions</code></td>
+<td>Partitions after a shuffle, including the aggregation's</td>
+<td>Set to <strong>2</strong> in this topic's session</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def try_start(label, build_query):
+    try:
+        query = build_query()
+        query.processAllAvailable()
+        print(label, &quot;-&gt; no error&quot;)
+        query.stop()
+    except Exception as error:
+        first_line = str(error).strip().splitlines()[0]
+        print(label, &quot;-&gt;&quot;, type(error).__name__ + &quot;:&quot;,
+              first_line[:110])
+
+
+try_start(
+    &quot;file stream without schema&quot;,
+    lambda: (spark.readStream.format(&quot;json&quot;).load(append_input)
+             .writeStream.format(&quot;memory&quot;)
+             .queryName(&quot;no_schema_orders&quot;)
+             .outputMode(&quot;append&quot;)
+             .option(&quot;checkpointLocation&quot;,
+                     checkpoint(&quot;no-schema&quot;))
+             .start()))
+try_start(
+    &quot;append aggregation without watermark&quot;,
+    lambda: (streaming_orders(complete_input)
+             .groupBy(&quot;customer&quot;).sum(&quot;amount&quot;)
+             .writeStream.format(&quot;memory&quot;)
+             .queryName(&quot;bad_append_totals&quot;)
+             .outputMode(&quot;append&quot;)
+             .option(&quot;checkpointLocation&quot;,
+                     checkpoint(&quot;bad-append&quot;))
+             .start()))
+try_start(
+    &quot;complete mode without aggregation&quot;,
+    lambda: (streaming_orders(append_input).writeStream
+             .format(&quot;memory&quot;)
+             .queryName(&quot;bad_complete_orders&quot;)
+             .outputMode(&quot;complete&quot;)
+             .option(&quot;checkpointLocation&quot;,
+                     checkpoint(&quot;bad-complete&quot;))
+             .start()))</pre></div>
+<p>Output (error messages trimmed to their first line by the code itself, and labelled as trimmed):</p>
+<pre>file stream without schema -&gt; IllegalArgumentException: Schema must be specified when creating a streaming source DataFrame. If some files already exist in the direct
+append aggregation without watermark -&gt; AnalysisException: [STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not s
+complete mode without aggregation -&gt; AnalysisException: [STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not</pre>
+<p>Each bad query is wrapped so the program survives, printing only the first, truncated line of the error. Omitting the schema on a file stream fails immediately, because a schema is required by default <span class="src">[S107]</span>; the fix is to declare one. Append mode on an aggregation without a watermark fails, because a group's value can still change <span class="src">[S107]</span>; the fix here is complete or update mode, and Topic 2 shows how a watermark changes the answer. Complete mode without an aggregation fails, because there is no result table of groups to rewrite <span class="src">[S107]</span>; the fix is append mode for row-by-row results. All three failures occur at <code>start()</code>, before data flows — compatibility is checked up front <span class="src">[S107]</span>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>A small helper first, so each practice stays short. It starts a memory-sink query with the given name and mode, applying a trigger only when one is passed.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def run_memory_query(df, name, mode=&quot;append&quot;, **trigger):
+    writer = (df.writeStream.format(&quot;memory&quot;).queryName(name)
+              .outputMode(mode)
+              .option(&quot;checkpointLocation&quot;, checkpoint(name)))
+    if trigger:
+        writer = writer.trigger(**trigger)
+    return writer.start()</pre></div>
+<p>Practice 1: filter in append mode. Only orders of at least <strong>100</strong> should ever be written, across both batches.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>practice1_input = make_input_dir(&quot;practice1-input&quot;)
+add_batch(practice1_input, &quot;batch-1.json&quot;,
+          [(501, &quot;ana&quot;, 120), (502, &quot;ben&quot;, 40)])
+practice1 = run_memory_query(
+    streaming_orders(practice1_input).filter(F.col(&quot;amount&quot;) &gt;= 100),
+    &quot;practice_big_orders&quot;)
+practice1.processAllAvailable()
+add_batch(practice1_input, &quot;batch-2.json&quot;,
+          [(503, &quot;cy&quot;, 200), (504, &quot;ana&quot;, 10)])
+practice1.processAllAvailable()
+spark.table(&quot;practice_big_orders&quot;).orderBy(&quot;order_id&quot;).show()
+practice1.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+--------+------+
+|order_id|customer|amount|
++--------+--------+------+
+|     501|     ana|   120|
+|     503|      cy|   200|
++--------+--------+------+</pre>
+<p>Orders 502 (<strong>40</strong>) and 504 (<strong>10</strong>) never appear: the filter is part of the streaming query, evaluated on each micro-batch's new rows, and append mode writes the survivors once <span class="src">[S107]</span>.</p>
+<p>Practice 2: derive a column. Add a flat fee of <strong>5</strong> to each amount and project three columns.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>practice2_input = make_input_dir(&quot;practice2-input&quot;)
+add_batch(practice2_input, &quot;batch-1.json&quot;,
+          [(601, &quot;ana&quot;, 100), (602, &quot;ben&quot;, 50)])
+practice2 = run_memory_query(
+    streaming_orders(practice2_input)
+    .withColumn(&quot;amount_with_fee&quot;, F.col(&quot;amount&quot;) + 5)
+    .select(&quot;order_id&quot;, &quot;customer&quot;, &quot;amount_with_fee&quot;),
+    &quot;practice_with_fee&quot;)
+practice2.processAllAvailable()
+spark.table(&quot;practice_with_fee&quot;).orderBy(&quot;order_id&quot;).show()
+practice2.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+--------+---------------+
+|order_id|customer|amount_with_fee|
++--------+--------+---------------+
+|     601|     ana|            105|
+|     602|     ben|             55|
++--------+--------+---------------+</pre>
+<p><code>withColumn</code> and <code>select</code> work on a streaming DataFrame as they do on a static one <span class="src">[S107]</span>: <strong>100</strong> becomes <strong>105</strong> and <strong>50</strong> becomes <strong>55</strong>.</p>
+<p>Practice 3: complete-mode counts. Count orders per customer and watch the whole table rewritten.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>practice3_input = make_input_dir(&quot;practice3-input&quot;)
+add_batch(practice3_input, &quot;batch-1.json&quot;,
+          [(701, &quot;ana&quot;, 10), (702, &quot;ana&quot;, 20), (703, &quot;ben&quot;, 30)])
+practice3 = run_memory_query(
+    streaming_orders(practice3_input)
+    .groupBy(&quot;customer&quot;)
+    .agg(F.count(&quot;*&quot;).alias(&quot;order_count&quot;)),
+    &quot;practice_counts&quot;, mode=&quot;complete&quot;)
+practice3.processAllAvailable()
+spark.table(&quot;practice_counts&quot;).orderBy(&quot;customer&quot;).show()
+add_batch(practice3_input, &quot;batch-2.json&quot;, [(704, &quot;ben&quot;, 40)])
+practice3.processAllAvailable()
+spark.table(&quot;practice_counts&quot;).orderBy(&quot;customer&quot;).show()
+practice3.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+-----------+
+|customer|order_count|
++--------+-----------+
+|     ana|          2|
+|     ben|          1|
++--------+-----------+
+
++--------+-----------+
+|customer|order_count|
++--------+-----------+
+|     ana|          2|
+|     ben|          2|
++--------+-----------+</pre>
+<p>After the second batch adds one order for ben, ben rises to <strong>2</strong>, while ana's unchanged count of <strong>2</strong> is written again as part of the complete table <span class="src">[S107]</span>.</p>
+<p>Practice 4: available-now row count. Two files wait; the query should consume both and stop.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>practice4_input = make_input_dir(&quot;practice4-input&quot;)
+add_batch(practice4_input, &quot;batch-1.json&quot;, [(801, &quot;ana&quot;, 10)])
+add_batch(practice4_input, &quot;batch-2.json&quot;,
+          [(802, &quot;ben&quot;, 20), (803, &quot;cy&quot;, 30)])
+practice4 = run_memory_query(
+    streaming_orders(practice4_input),
+    &quot;practice_available&quot;, availableNow=True)
+practice4.awaitTermination()
+print(&quot;rows written:&quot;, spark.table(&quot;practice_available&quot;).count())
+print(&quot;isActive after awaitTermination:&quot;, practice4.isActive)
+print(&quot;micro-batches:&quot;, len(practice4.recentProgress))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rows written: 3
+isActive after awaitTermination: False
+micro-batches: 2</pre>
+<p>All <strong>3</strong> rows are written across <strong>2</strong> micro-batches — one file each — and the query is inactive afterwards without being stopped <span class="src">[S107]</span>.</p>
+<p>Practice 5: read the progress record. One file of three rows, one micro-batch.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>practice5_input = make_input_dir(&quot;practice5-input&quot;)
+add_batch(practice5_input, &quot;batch-1.json&quot;,
+          [(901, &quot;ana&quot;, 10), (902, &quot;ben&quot;, 20), (903, &quot;cy&quot;, 30)])
+practice5 = run_memory_query(
+    streaming_orders(practice5_input), &quot;practice_progress&quot;)
+practice5.processAllAvailable()
+print(&quot;batchId:&quot;, practice5.lastProgress[&quot;batchId&quot;])
+print(&quot;numInputRows:&quot;, practice5.lastProgress[&quot;numInputRows&quot;])
+practice5.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>batchId: 0
+numInputRows: 3</pre>
+<p>The first micro-batch has <code>batchId</code> <strong>0</strong> and consumed <strong>3</strong> input rows, matching the single file exactly.</p>
+<p>Practice 6: aggregation through SQL. A temporary view over a streaming DataFrame, grouped in SQL, written complete.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>practice6_input = make_input_dir(&quot;practice6-input&quot;)
+add_batch(practice6_input, &quot;batch-1.json&quot;,
+          [(1001, &quot;ana&quot;, 10), (1002, &quot;ben&quot;, 20)])
+streaming_orders(practice6_input).createOrReplaceTempView(
+    &quot;practice6_view&quot;)
+practice6_df = spark.sql(
+    &quot;SELECT customer, SUM(amount) AS total_amount &quot;
+    &quot;FROM practice6_view GROUP BY customer&quot;)
+print(&quot;practice6_df.isStreaming:&quot;, practice6_df.isStreaming)
+practice6 = run_memory_query(
+    practice6_df, &quot;practice_sql_totals&quot;, mode=&quot;complete&quot;)
+practice6.processAllAvailable()
+spark.table(&quot;practice_sql_totals&quot;).orderBy(&quot;customer&quot;).show()
+practice6.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>practice6_df.isStreaming: True
++--------+------------+
+|customer|total_amount|
++--------+------------+
+|     ana|          10|
+|     ben|          20|
++--------+------------+</pre>
+<p>The SQL result is a streaming DataFrame <span class="src">[S107], and</span> its complete-mode table holds ana <strong>10</strong> and ben <strong>20</strong> after the single batch.</p>
+<p>Practice 7: waiting files still split into micro-batches. Two files are present before a default-trigger query starts.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>practice7_input = make_input_dir(&quot;practice7-input&quot;)
+add_batch(practice7_input, &quot;batch-1.json&quot;, [(1101, &quot;ana&quot;, 10)])
+add_batch(practice7_input, &quot;batch-2.json&quot;,
+          [(1102, &quot;ben&quot;, 20), (1103, &quot;cy&quot;, 30)])
+practice7 = run_memory_query(
+    streaming_orders(practice7_input), &quot;practice_micro_batches&quot;)
+practice7.processAllAvailable()
+print(&quot;rows written:&quot;,
+      spark.table(&quot;practice_micro_batches&quot;).count())
+print(&quot;micro-batches:&quot;, len(practice7.recentProgress))
+print(&quot;batchIds:&quot;,
+      [p[&quot;batchId&quot;] for p in practice7.recentProgress])
+practice7.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rows written: 3
+micro-batches: 2
+batchIds: [0, 1]</pre>
+<p>Even though both files were available immediately, <code>maxFilesPerTrigger</code> of <strong>1</strong> split them into <strong>2</strong> micro-batches with <code>batchId</code> values <strong>0</strong> and <strong>1</strong> <span class="src">[S107]</span>. Per-trigger limits apply to every trigger, including the first.</p>
+<p>Practice 8: list active queries, then stop. <code>spark.streams.active</code> should name the running query and then be empty.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>practice8_input = make_input_dir(&quot;practice8-input&quot;)
+add_batch(practice8_input, &quot;batch-1.json&quot;, [(1201, &quot;ana&quot;, 10)])
+practice8 = run_memory_query(
+    streaming_orders(practice8_input), &quot;practice_stopping&quot;)
+practice8.processAllAvailable()
+print(&quot;active query names:&quot;,
+      [q.name for q in spark.streams.active])
+practice8.stop()
+print(&quot;active query names after stop:&quot;,
+      [q.name for q in spark.streams.active])
+print(&quot;exception:&quot;, practice8.exception())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>active query names: [&#x27;practice_stopping&#x27;]
+active query names after stop: []
+exception: None</pre>
+<p>While running, the query appears by name; after <code>stop()</code> the active list is empty and <code>exception()</code> is <code>None</code>, a clean shutdown <span class="src">[S107]</span>.</p>
+<p>Finally, stop the session and remove the temporary directories, including every checkpoint:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+shutil.rmtree(base_dir)
+print(&quot;session stopped, temporary files removed&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>session stopped, temporary files removed</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: treating the memory sink as a real sink</b><p>The memory sink stores results in driver memory for debugging and is not fault-tolerant <span class="src">[S107]</span>. Results there prove what a micro-batch wrote; they prove nothing about durability or exactly-once delivery. Production sinks and their guarantees are Module 8.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: append mode on an aggregation</b><p>A plain aggregation's group values change as new rows arrive, so append mode is incompatible and the query fails at <code>start()</code> <span class="src">[S107]</span>. Use complete or update mode here; append over aggregations needs the watermark machinery of Topic 2.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: confusing trigger with output mode</b><p>The trigger decides when micro-batches run; the output mode decides which rows are written <span class="src">[S107]</span>. A fixed-interval trigger does not make writes incremental, and append mode does not pace execution. State both choices separately in every design.</p></div>
+<p>Also: omitting the schema on a file stream fails at start <span class="src">[S107]</span>; writing batch files non-atomically risks Spark reading a partial file <span class="src">[S107]</span>; sharing one checkpoint location between two queries corrupts both queries' progress records; expecting <code>once</code> in new code ignores its deprecation in favour of available-now <span class="src">[S107]</span>; leaving a default-trigger query running leaks resources; and reading a memory table without ordering makes row order look meaningful when it is not.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: the model</b><p>A streaming DataFrame is an unbounded table <span class="src">[S107]</span>. You describe one query with ordinary DataFrame operations or SQL; Spark executes it as micro-batches over newly arrived data, maintaining a result table. Source, transformation, sink, output mode, trigger and checkpoint location together define a streaming query <span class="src">[S107]</span>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: triggers and modes</b><p>Default trigger: next micro-batch as soon as the previous completes. Fixed interval: paced micro-batches, skipping intervals with no data, never catching up. Available-now: consume everything available, then stop <span class="src">[S107]</span>. Append writes new rows, update writes changed rows, complete writes the whole result table <span class="src">[S107]</span> — subject to query and sink compatibility, which is checked at <code>start()</code>.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. A streaming query reads a directory with <code>maxFilesPerTrigger</code> set to <strong>1</strong>. Two files, of <strong>2</strong> and <strong>3</strong> rows, are added one after the other, each fully processed before the next arrives. What <code>batchId</code> and <code>numInputRows</code> values do the two progress records show, and how many rows does an append-mode sink hold afterwards?</p>
+<details class="written"><summary></summary><p>The first micro-batch reports <code>batchId</code> <strong>0</strong> and <code>numInputRows</code> <strong>2</strong>; the second reports <code>batchId</code> <strong>1</strong> and <code>numInputRows</code> <strong>3</strong>, because each trigger consumes at most one file <span class="src">[S107]</span>. Append mode writes only new rows each time <span class="src">[S107],</span> so the sink accumulates <strong>5</strong> rows.</p></details>
+<p>Short question 2. Per-customer totals are maintained in complete mode. After one batch the table is ana <strong>10</strong>, ben <strong>20</strong>; the next batch adds <strong>5</strong> for ana only. What is written at the second trigger in complete mode, and what would update mode write instead?</p>
+<details class="written"><summary></summary><p>Complete mode writes the entire result table: ana <strong>15</strong> and ben <strong>20</strong>, including ben's unchanged row <span class="src">[S107]</span>. Update mode writes only rows updated since the last trigger <span class="src">[S107],</span> so it would write ana <strong>15</strong> alone. The memory sink could not be used for the update variant, since it supports append and complete only <span class="src">[S107]</span>.</p></details>
+<p>Short question 3. A colleague proposes a fixed-interval trigger of one minute for a query that must process all waiting files each night and then exit, and proposes append mode for its per-customer totals written to a memory table. Identify both errors.</p>
+<details class="written"><summary></summary><p>A fixed-interval query runs until stopped, skipping intervals with no data <span class="src">[S107]</span>; a nightly catch-up-and-exit job needs the available-now trigger, which processes all available data and then stops <span class="src">[S107]</span>. Append mode is incompatible with a plain aggregation, whose group values change as rows arrive <span class="src">[S107]</span>; the totals need complete or update mode, and the memory sink accepts complete only of those two <span class="src">[S107]</span>.</p></details>
+<p><strong>Long question.</strong> A retailer drops JSON order files into a directory throughout the day. Design two streaming queries over this source: one that maintains a table of every order of at least <strong>100</strong> for a fraud team, updated continuously; and one that maintains per-customer total spend for a dashboard, refreshed by a scheduled job. For each query, state the source configuration, transformation, output mode, trigger, sink considerations and checkpoint arrangement, justify each choice from the compatibility rules, and say how you would verify the behaviour in a test. State explicitly what the memory sink can and cannot prove in that test.</p>
+<details class="written"><summary></summary><p>Both queries use the file source with a declared schema, since file streaming sources require one by default <span class="src">[S107],</span> files placed atomically <span class="src">[S107], and</span> each query gets its own checkpoint location recording its progress <span class="src">[S107]</span>. The fraud query filters <code>amount &gt;= 100</code> with no aggregation, so append and update are compatible <span class="src">[S107]</span>; each qualifying order never changes once produced, so append mode writes it once, assuming a fault-tolerant sink <span class="src">[S107]</span>. Continuous updating means the default trigger — next micro-batch as soon as the previous completes <span class="src">[S107]</span> — or a fixed interval if the fraud team wants paced updates, accepting that intervals with no data run no micro-batch <span class="src">[S107]</span>. The dashboard query aggregates total spend per customer; a plain aggregation supports complete and update, not append <span class="src">[S107]</span>. If the customer table is small, complete mode rewrites it whole each trigger and the dashboard reads a consistent snapshot; if it is large, update mode writes only changed customers to a sink that accepts updates <span class="src">[S107]</span>. Because a scheduled job refreshes it, the available-now trigger fits: process all files currently waiting, possibly in several micro-batches, then stop <span class="src">[S107],</span> with the next run resuming from the same checkpoint location. Verification uses the memory sink in a test: add batch files atomically one at a time, call <code>processAllAvailable()</code>, read the memory table — named after the query <span class="src">[S107]</span> — with ordering, and check <code>batchId</code> and <code>numInputRows</code> in <code>lastProgress</code> and <code>recentProgress</code> against the files added. For the fraud query, check that only qualifying new orders appear and earlier rows are not rewritten; for the dashboard, check that complete mode rewrites unchanged customers too. The memory sink proves these mechanics because it shows exactly what each micro-batch wrote, but it is debugging-only, lives in driver memory and is not fault-tolerant <span class="src">[S107],</span> so it proves nothing about durability, recovery or exactly-once delivery; those require the production sink and checkpoint operation of Module 8. Kafka or Delta Lake sinks could be named as production candidates but are outside this module's scope.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S107</b> Structured Streaming Programming Guide, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

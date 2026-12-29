@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Cost and capacity · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m10-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn to estimate what a Spark application consumes before arguing about what it costs: turning executors and time into <strong>executor-hours</strong>, executor heap plus documented overhead into the container a cluster manager must place, dynamic allocation into idle capacity held or shed, shuffle, storage and network volumes into cost drivers, total cost into cost per unit of useful work, and budgets into guardrails and regression tests. By the end you should take a described job — so many executors, for so long, moving so much data, producing so much validated output — and produce an auditable estimate in which every input is named and every assumption can be challenged.</p>
+<p>This assumes Topic 1 of this module (large-system design), jobs, stages, tasks, shuffle and caching from Module 5, partitioning and Adaptive Query Execution (AQE) from Module 6, deployment from Module 8, and execution memory from Module 9. Migration (Topic 3) and the capstone (Topic 4) are boundaries only. The course boundary holds: Spark and PySpark, assuming basic Python; general Python is not retaught.</p>
+<p>Three evidence labels are used. <strong>Documented</strong>: official Spark 4.3.0 documentation opened for this module — cluster overview <span class="src">[S6],</span> performance tuning <span class="src">[S139],</span> configuration <span class="src">[S140][S153],</span> Kubernetes <span class="src">[S152]</span>. <strong>Run-verified</strong>: seen in this course's local Spark 4.3.0 runs, including Code. <strong>Course advice</strong>: method or model built on those two, not documented behaviour or measurement. Cluster behaviour is documented-only here, never claimed as run, because Code runs locally on invented inputs.</p>
+<p>One warning governs every number. The opened sources contain <strong>no vendor prices</strong> <span class="src">[S6][S139][S140][S152][S153],</span> so every money figure and rate is an <strong>invented input to a formula</strong>, in invented <strong>currency units</strong> (<strong>CU</strong>). "An invented rate of <strong>2.40 CU per executor-hour</strong>" was made up for arithmetic practice — not a quote or typical price. The formulas are the lesson; in real work you substitute your organisation's own rate and the arithmetic is unchanged.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine hiring delivery vans by the hour. The bill depends on how many vans, for how long, how large each is, how long each sat parked with the meter running, how far vans drove between depots, how much warehouse space parcels occupied, and — decisively — how many parcels were delivered correctly, not merely loaded, driven around, or delivered twice. Counting only vans, or only parcels, explains nothing.</p>
+<p>A Spark application is the fleet. <strong>Executors</strong> are the vans: processes on cluster nodes that run computations and store data, coordinated by the driver, resources allocated by a cluster manager such as standalone, YARN or Kubernetes; each application gets its own executors for its duration, running tasks in multiple threads <span class="src">[S6]</span>. The driver is the dispatcher, sending code then tasks <span class="src">[S6]</span>. More executors usually finish sooner, but the meter is executors times time, so sooner is not automatically cheaper. An idle executor is a parked van with the meter running; a shuffle is vans moving parcels between depots; cached data is warehouse space that, by a documented default, can keep its van hired indefinitely <span class="src">[S153]</span>.</p>
+<p>The analogy stops four ways. An executor is not a standard van: heap, cores, overhead, off-heap and Python memory are configurable <span class="src">[S153],</span> so "one executor-hour" means nothing until size is stated. The driver is not free: it has documented memory, core and result-size settings <span class="src">[S153]</span>. Spark can resize the fleet mid-job through <strong>dynamic allocation</strong> <span class="src">[S153]</span>. And nobody here knows your price list: every rate is invented, so honest output is "if the rate were this, cost would be that", never "this is what Spark costs".</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: capacity first, money second</b><p>Estimate capacity in physical units first — executor-hours of a stated size, container mebibytes, gigabytes shuffled and stored, idle executor-hours — then multiply by a rate. Physical quantities can be checked against plans, configuration and logs; a money total with unnamed inputs cannot.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Executor-hour and capacity</b><p>An <strong>executor-hour</strong> is one executor, of a stated size, held for one hour. Size means at least heap and cores, because executor memory defaults to <strong>1g</strong> with minimum <strong>450m</strong> <span class="src">[S153],</span> so executors are not interchangeable. <strong>Capacity</strong> is the physical resources held over time: executor-hours, driver-hours, container memory, data-movement and storage quantities. Cost is capacity times a rate; here every rate is invented CU, the sources containing no prices <span class="src">[S6][S139][S140][S152][S153]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Memory overhead and container size</b><p><strong>Memory overhead</strong> is memory requested beyond heap for non-heap needs: documented as memory times <code>memoryOverheadFactor</code>, minimum <strong>384m</strong>, factor default <strong>0.10</strong> except <strong>0.40</strong> for Kubernetes non-JVM jobs <span class="src">[S153]</span>. The documented container maximum is heap plus overhead, plus off-heap and PySpark memory for executors when set <span class="src">[S153],</span> supported on YARN and Kubernetes <span class="src">[S153]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Dynamic allocation and idle capacity</b><p><strong>Dynamic allocation</strong> scales executor count up and down with workload; disabled by default, <code>spark.dynamicAllocation.enabled</code> defaulting to <code>false</code> <span class="src">[S153]</span>. <strong>Idle capacity</strong> is executor time held with no task running: paid for in executor-hours, producing no progress. Dynamic allocation reduces it by removing idle executors and adding executors under backlog, under documented timeouts, minimum/maximum counts and an allocation ratio <span class="src">[S153]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Cost per unit of useful work</b><p><strong>Cost per unit of useful work</strong> is total cost divided by validated, wanted output — invented CU per million validated rows, per curated gigabyte, or per report to specification. The denominator must not be input read, tasks run, or output later discarded: a cheaper run producing less useful output can cost more per unit. A course definition; the documentation defines resource mechanisms <span class="src">[S6][S153],</span> not your unit of value.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Budget, guardrail and cost regression test</b><p>A <strong>budget</strong> is a stated maximum total or unit cost for a period or run. A <strong>guardrail</strong> is a limit making breach hard or visible — for example a finite maximum executor count instead of the documented infinity default <span class="src">[S153]</span>. A <strong>cost regression test</strong> recomputes an estimate or unit cost from fixed inputs and fails beyond a stated tolerance. Budgets, tolerances and test design are course advice; the configuration limits are documented <span class="src">[S153]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Executor-hours and invented-rate cost</b><p>Executor-hours <code>E = N × T</code>, where <code>N</code> is executors held and <code>T</code> holding time in hours; if count varies, <code>E</code> is the sum over intervals of <code>N_i × T_i</code>. Invented-rate cost <code>C = E × R</code>, where <code>C</code> is invented CU and <code>R</code> an invented rate in CU per executor-hour for the stated executor size; driver cost is added likewise with its own invented rate. No <code>R</code> here comes from a source <span class="src">[S6][S139][S140][S152][S153]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram compares three invented ways to run one imagined job: <strong>10 executors, invented 80 minutes</strong>; <strong>20, invented 45 minutes</strong>; <strong>40, invented 28 minutes</strong>. Times are invented inputs, not predictions or measurements; executor-hours are computed from them. Fastest uses most executor-hours — parallelism buys time with capacity at rarely one-for-one exchange, because start-up, scheduling, shuffle, skew and stragglers do not shrink when executors arrive (course reasoning on the documented driver/executor structure <span class="src">[S6]</span>).</p>
+<figure class="figure"><img src="/preview/spark/m10/cost-capacity.svg" alt="Bar chart with bars starting at zero comparing three invented ways to run the same imagined job. Ten executors held for an invented eighty minutes use thirteen point three executor-hours. Twenty executors held for an invented forty-five minutes use fifteen executor-hours. Forty executors held for an invented twenty-eight minutes use eighteen point seven executor-hours. The vertical axis is executor-hours from zero to twenty. All executor counts and wall-clock times are invented inputs for arithmetic practice, not measurements and not predictions; the fastest invented run uses the most executor-hours." loading="lazy"><figcaption>Notice the bars rise as invented time falls: <strong>10</strong> to <strong>20 executors</strong> cuts invented time <strong>80</strong> to <strong>45 minutes</strong> but raises executor-hours <strong>13.3</strong> to <strong>15.0</strong>; <strong>40 executors</strong> raises them to <strong>18.7</strong>. Not shown: executor size, driver, shuffle, idle time, usefulness — the rest of this topic adds those terms. <em>Original diagram; all inputs invented and labelled.</em></figcaption></figure>
+<p>Running example, imagined throughout: alpha <strong>20 executors</strong>, invented <strong>45 minutes</strong>, invented <strong>1,500,000 validated rows</strong>; beta <strong>10</strong>, <strong>80 minutes</strong>, <strong>1,200,000 rows</strong>; gamma <strong>40</strong>, <strong>28 minutes</strong>, <strong>1,500,000 rows</strong>; invented rate <strong>2.40 CU per executor-hour</strong>. Every derived figure checks by hand — an estimate you cannot recompute is an opinion in number's clothing.</p></div><div class="page" hidden><h3>Estimating executor-hours from first principles</h3>
+<p>Start from what Spark holds. An application runs as processes coordinated by the driver; the cluster manager allocates resources; executors run computations and store data; each application gets its own executors for its duration <span class="src">[S6]</span>. The first-principles quantity is therefore the area under the executor-count curve: how many executors, of what size, held how long — including time before the first task and after the last while executors still exist. Constant count gives the rectangle <code>N × T</code>; dynamic allocation gives a sum of rectangles, one per interval. Course advice: tabulate that curve before pricing anything, because most cost surprises are visible in its shape — a long tail of executors waiting for stragglers, a high minimum floor through a quiet period, or executors requested before input is ready.</p>
+<p>Size normalisation is the second step. Executor memory defaults to <strong>1g</strong> with a minimum of <strong>450m</strong> <span class="src">[S153] and</span> is freely configured above that, so an executor-hour of a large executor is not the same capacity as one of a small executor. Course advice: carry the size with the quantity — "15.0 executor-hours of 4 GiB-heap, 4-core executors (invented size)" — and normalise to core-hours or gibibyte-hours, stating the conversion, when comparing across sizes. The Code section computes both for one invented run: multiplying by cores changes the number without changing the job, which is why the unit must be named.</p>
+<p>Task time must not be confused with executor time. Executors run tasks in multiple threads <span class="src">[S6],</span> so one executor-hour contains several core-hours of potential task execution. <strong>Task-hours</strong> measure work done; executor-hours measure capacity held; their ratio against core-hours held is a utilisation estimate. Course advice: compute it when task durations are available, because it separates idle capacity, skew or too few tasks (low utilisation) from genuinely more work than capacity (high utilisation, long wall-clock time). The invented illustration in Code — <strong>1,200 tasks</strong> averaging an invented <strong>90 seconds</strong>, on <strong>20 executors</strong> with an invented <strong>4 cores</strong> each for an invented <strong>45 minutes</strong> — gives <strong>30.0 task-hours</strong> against <strong>60.0 core-hours</strong>, utilisation <strong>50%</strong> on invented inputs only, not a benchmark.</p>
+<p>The driver belongs in the estimate. It sends code and tasks to executors <span class="src">[S6],</span> with documented defaults <code>spark.driver.memory</code> <strong>1g</strong>, <code>spark.driver.cores</code> <strong>1</strong> in cluster mode, and <code>spark.driver.maxResultSize</code> <strong>1g</strong> — <strong>0</strong> unlimited, abort above the limit <span class="src">[S153]</span>. Course advice: price driver-hours separately with their own invented rate in exercises, record where the driver runs and how it is sized — in client mode driver memory must not be set via <code>SparkConf</code> <span class="src">[S153]</span> — and treat collected results as a capacity risk, since the documented limit <span class="src">[S153]</span> can turn a cost question into a correctness failure. Finally, state exclusions beside every total: "<strong>36.00 invented CU</strong>, executors only, driver and storage excluded" can be improved; a bare total can only be believed. Later subtopics add the excluded terms back.</p></div><div class="page" hidden><h3>Memory overhead and container sizing</h3>
+<p>The cluster manager does not place your heap; it places a container. Documented arithmetic: driver and executor overhead equals memory multiplied by <code>memoryOverheadFactor</code>, with a minimum overhead of <strong>384m</strong>; the factor defaults to <strong>0.10</strong>, except <strong>0.40</strong> for Kubernetes non-JVM jobs; the container maximum is heap plus overhead, plus off-heap and PySpark memory for executors when set; overhead is supported on YARN and Kubernetes <span class="src">[S153]</span>. How a cluster packs those containers onto nodes is documented-only here, not run.</p>
+<p>Three consequences change capacity. First, the minimum bites small executors: an invented <strong>2,048 MiB</strong> heap at factor <strong>0.10</strong> gives <strong>204.8 MiB</strong> by multiplication, below the documented <strong>384m</strong> minimum <span class="src">[S153],</span> so the model container is <strong>2,432 MiB</strong> and overhead is <strong>18.75%</strong> of heap, not <strong>10%</strong>, on these invented inputs. Many small executors each carry the same minimum, so compare container totals including the minimum, never heap totals alone. Second, the Kubernetes non-JVM factor matters for Python-heavy work: an invented <strong>4,096 MiB</strong> heap gives a <strong>4,505.6 MiB</strong> container at <strong>0.10</strong> but <strong>5,734.4 MiB</strong> at the documented <strong>0.40</strong> <span class="src">[S153]</span> — about <strong>27%</strong> larger before optional terms. That is documented headroom for non-JVM processes, and the plan must include it or placements the spreadsheet assumed will be refused. On Kubernetes the driver pod creates executor pods, which terminate and are cleaned up on completion, while the driver pod persists logs using no compute or memory until garbage collected <span class="src">[S152]</span>; end the executor-hour curve at pod termination, not the last task.</p>
+<p>Third, optional terms are real capacity. Off-heap memory is disabled by default, needs a positive size if enabled, and under a hard limit the heap must shrink to make room <span class="src">[S140]</span>. <code>spark.executor.pyspark.memory</code> unset leaves Python memory unlimited unless set; set, it is added to YARN and Kubernetes requests <span class="src">[S153]</span>. Course advice: an unset PySpark memory is an unbounded term in container arithmetic; a set value is bounded and priceable. In Code's invented example, <strong>512 MiB</strong> off-heap plus <strong>1,024 MiB</strong> PySpark memory on the <strong>4,096 MiB</strong> heap gives a <strong>6,041.6 MiB</strong> container — the requested heap is barely two-thirds of what the cluster must place. Executor memory itself defaults to <strong>1g</strong>, minimum <strong>450m</strong> <span class="src">[S153]</span>: an estimate assuming less, or pricing the default while requesting far more, is wrong before arithmetic begins. Record heap, factor, off-heap and PySpark memory beside every executor-hour figure.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Container sizing from documented defaults</b><p>Overhead <code>O = max(H × F, 384)</code> in the calculator's mebibyte model, where <code>H</code> is heap, <code>F</code> is <code>memoryOverheadFactor</code> — documented default <strong>0.10</strong>, or <strong>0.40</strong> for Kubernetes non-JVM jobs — and <strong>384</strong> is the documented minimum overhead <code>384m</code> in mebibytes <span class="src">[S153]</span>. Container <code>K = H + O + Off + Py</code>, where <code>Off</code> is off-heap memory when enabled (disabled by default <span class="src">[S140]</span>) and <code>Py</code> is <code>spark.executor.pyspark.memory</code> when set (unset means Python memory unlimited unless set <span class="src">[S153]</span>). The documented container maximum is heap plus overhead, plus off-heap and PySpark memory for executors <span class="src">[S153]</span>; mebibyte arithmetic is a course model of that rule, and exact byte parsing of configuration strings is not claimed.</p></div></div><div class="page" hidden><h3>Dynamic allocation and idle capacity</h3>
+<p>A fixed executor count is a bet placed before the job runs: enough for the widest stage, held through narrow stages, input waits and straggler tails. Dynamic allocation is the documented alternative, scaling executors up and down with workload <span class="src">[S153]</span>. It is off by default — <code>spark.dynamicAllocation.enabled</code> defaults to <code>false</code> <span class="src">[S153]</span> — so never enabling it means running the fixed bet by default. Enabling it requires shuffle preservation: an external shuffle service, shuffle tracking, shuffle-block decommissioning, or a custom reliable <code>ShuffleDataIO</code> <span class="src">[S153],</span> because removing an executor must not destroy shuffle data later stages need. On Kubernetes there is no external shuffle service, so shuffle tracking is required <span class="src">[S152]</span>; shuffle tracking defaults to enabled, timeout infinity <span class="src">[S153]</span>. All documented-only here: Code models idle waste arithmetically, never observing a cluster scale.</p>
+<p>Documented defaults, each a capacity decision: minimum <strong>0</strong>, maximum <strong>infinity</strong>, initial = minimum <span class="src">[S153]</span> — shrink to nothing, grow unbounded, start at floor. Idle timeout <strong>60s</strong> <span class="src">[S153]</span>. Cached idle timeout <strong>infinity</strong> <span class="src">[S153]</span> — cache-holding executors never idle-removed by default. Ratio <strong>1</strong>, <strong>0.5</strong> halving target with min/max overriding <span class="src">[S153]</span>. Backlog timeout <strong>1s</strong> <span class="src">[S153]</span>. Floor, ceiling, start, idle removal, cached exception, ratio, backlog timing.</p>
+<p>Model idle capacity explicitly. On invented inputs, <strong>8 executors</strong> idle for <strong>30 minutes</strong> held fixed waste <strong>4.0 idle executor-hours</strong>, <strong>9.60 invented CU</strong> at the invented rate. With the documented <strong>60s</strong> timeout <span class="src">[S153] and</span> a simplified model ignoring removal lag, they are held about a minute each: roughly <strong>0.13 executor-hours</strong>, about <strong>0.32 invented CU</strong>. The model is deliberately simple — real removal behaviour is documented-only <span class="src">[S153]</span> — but the instinct is right: an idle timeout converts an unbounded leak into a bounded one, priced in executor-minutes per episode. The cached exception reverses that protection: the same <strong>8 invented executors</strong> holding cached data stay for the full idle period under the infinity default <span class="src">[S153], and</span> an overnight wait costs proportionally more with no single decision looking wrong. Caching is often right — cached tables scan only required columns <span class="src">[S139]</span> — but its pinned executor-hours must be priced, or a finite cached timeout set as a reviewed decision.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: infinity is a configuration value, not a safety property</b><p>Maximum executors, cached idle timeout and shuffle-tracking timeout all default to infinity <span class="src">[S153]</span>. Each is a reasonable unconstrained default and a production capacity risk. Course advice: state a finite maximum, a decided cached-idle policy, and the worst-case executor-hours per hour — maximum executors times one hour — before the job starts.</p></div>
+<p>The ratio trades time for capacity: documented default <strong>1</strong> targets the backlog request, <strong>0.5</strong> halves it subject to min/max <span class="src">[S153]</span>. Code rounds up as labelled course modelling — rounding is not documented — then clamps. Documented <strong>1s</strong> backlog and <strong>60s</strong> idle timeouts <span class="src">[S153]</span> imply reactive scaling, so very short stages may neither gain nor shed executors in time (course reasoning; timing documented-only). Minimum is floor cost: invented <strong>5</strong> executors hold <strong>120 executor-hours/day</strong>, <strong>288.00 invented CU</strong>, before any task, initial defaulting to minimum <span class="src">[S153]</span> — readiness for interactive work, pure idle for a batch that should release everything <span class="src">[S152]</span>.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Idle-capacity waste</b><p>Idle executor-hours <code>W = I × D</code>, where <code>I</code> is idle executors and <code>D</code> idle duration in hours. With idle timeout <code>S</code> seconds, the simplified course model holds each idle executor at most <code>S / 3600</code> hours per episode, so <code>W ≤ I × S / 3600</code>, ignoring removal lag; documented default <code>S</code> is <strong>60s</strong>, and <strong>infinity</strong> for cache-holding executors <span class="src">[S153]</span>. Invented-rate waste cost is <code>W × R</code>, <code>R</code> an invented rate in CU per executor-hour. Timeouts are documented <span class="src">[S153]</span>; the model and every rate are course constructions on invented inputs.</p></div></div><div class="page" hidden><h3>Shuffle, storage and network cost drivers</h3>
+<p>Executor-hours are not the only term, and sometimes not the term that changes. A plan change can leave executor count and duration untouched while doubling data moved, written or retained. Shuffle, stored and network bytes are cost drivers whenever accounting assigns them a rate, and capacity drivers regardless, because disks, links and stores are finite. The mechanisms are documented — shuffle redistribution between partitions, broadcast-versus-shuffle join choice, caching <span class="src">[S139][S140][S153]</span> — while every rate here is invented.</p>
+<p>Shuffle volume first: gigabytes crossing exchanges, reshuffling frequency, partial-aggregation shrinkage. <code>spark.sql.shuffle.partitions</code> defaults to <strong>200</strong> <span class="src">[S139]</span> — too many partitions, many small tasks; too few, large tasks and spill pressure (course reasoning). AQE, default since 3.2.0, revises plans with runtime statistics including coalescing <span class="src">[S139],</span> so submitted count may not be executed count: check estimates against what ran (Module 8).</p>
+<p>Broadcasting is the documented alternative to shuffling a small table: the auto-broadcast threshold defaults to <strong>10485760 bytes (10 MB)</strong>, <strong>-1</strong> disables it, and join hints carry no guarantee <span class="src">[S139]</span>. Broadcast volume scales with executor count times small-table size; shuffle-join volume scales with both tables. Course advice: estimate both shapes near the threshold, because the cheaper one flips as executors grow — broadcasting an invented <strong>9 MB</strong> table to an invented <strong>200 executors</strong> moves <strong>1,800 MB</strong> in aggregate, against shuffling an invented <strong>900 MB</strong> large side roughly once. Sizes invented; threshold documented <span class="src">[S139]</span>; an estimate assuming a hinted plan must say so.</p>
+<p>Serialisation and compression change bytes: Java serializer documented default, flexible but quite slow, Kryo recommended; <code>spark.rdd.compress</code> <code>true</code> <span class="src">[S140]</span>. Treat encoding as a volume multiplier but never invent a ratio — measure your data or carry an explicit unknown. Selecting fewer columns before a shuffle likewise shrinks the exchange; cached tables scan only required columns <span class="src">[S139]</span>.</p>
+<p>Storage outlives the job in two forms. Cached data pins executors under the infinity cached timeout <span class="src">[S153]</span> — price as pinned executor-hours. Written data is priced as volume times retention. On Kubernetes executor pods are cleaned up on completion while the driver pod persists logs with no compute/memory until garbage collected <span class="src">[S152]</span>: log retention is storage, not compute. Input/output movement and results collected under documented <code>spark.driver.maxResultSize</code> <strong>1g</strong> <span class="src">[S153]</span> also count: reading an invented <strong>2,000 GB</strong> to shuffle <strong>50 GB</strong> puts movement cost in the reading. Keep terms separate so each can be challenged.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Shuffle, storage and network terms</b><p>Movement and storage cost <code>M = (G_shuffle × R_shuffle) + (G_stored × T_retained × R_storage) + (G_network × R_network)</code>, where <code>G_shuffle</code> is gigabytes shuffled, <code>G_stored</code> gigabytes retained for <code>T_retained</code> accounting periods, <code>G_network</code> other gigabytes moved, and each <code>R</code> a rate in invented CU per gigabyte or gigabyte-period. Every volume and rate in examples is invented; documented facts are the mechanisms — shuffle partitions <strong>200</strong>, <strong>10 MB</strong> broadcast threshold <span class="src">[S139],</span> serializer and compression defaults <span class="src">[S140],</span> cache-pinned executors <span class="src">[S153]</span>. Whether your organisation charges these separately, folds them into an executor rate, or tracks capacity only is an accounting decision the formula makes explicit.</p></div></div><div class="page" hidden><h3>Cost per unit of useful work</h3>
+<p>Total cost answers "what did we spend?" Unit cost answers the decision question: "what did each unit of wanted output cost, and is it improving?" The denominator is the whole game. Rows read rewards reading more input for the same output; tasks run rewards splitting work smaller; rows written counts output that fails validation, duplicates earlier output, or arrives too late. Course advice: define the unit as validated, wanted, on-time output — validated rows, curated gigabytes passing quality checks, reports to specification, queries within latency objective — and write the definition where the estimate lives, because different denominators produce incomparable unit costs and unsettleable arguments.</p>
+<p>The running example shows the reversal. At the invented <strong>2.40 CU per executor-hour</strong>: alpha <strong>36.00 invented CU</strong> for an invented <strong>1,500,000 validated rows</strong> is <strong>24.00 CU per million</strong>; beta is cheaper in total, <strong>32.00 invented CU</strong>, but produces an invented <strong>1,200,000 rows</strong>, so <strong>26.67 CU per million</strong> — worse per unit; gamma is fastest and dearest, <strong>44.80 invented CU</strong> for <strong>1,500,000 rows</strong>, <strong>29.87 CU per million</strong>. Totals pick beta, wall-clock picks gamma, unit cost picks alpha and prompts the productive questions: why does beta validate fewer rows, and what is gamma's speed worth if the deadline binds? Inputs invented; arithmetic and decision structure are the lesson.</p>
+<p>Quality adjustment keeps unit cost honest: invented <strong>5%</strong> validation failure makes useful output written count times <strong>0.95</strong>, raising unit cost with no extra spending; a repeated run's cost belongs to the unit that eventually succeeds. Stragglers and spill inflate the numerator while the denominator stands still — the intended signal. But silently dropping late data is a changed product, not efficiency; the validated-wanted-on-time denominator guards against that.</p>
+<p>Unit cost disciplines proposals: more executors when time saved is worth executor-hours added or a deadline binds, not because the cluster "looked busy"; smaller heaps when container arithmetic including the <strong>384m</strong> minimum <span class="src">[S153]</span> truly cuts held capacity without retry spill; dynamic allocation when idle hours removed under the <strong>60s</strong> timeout, subject to the cached exception <span class="src">[S153],</span> exceed scale-up delay. Present before/after unit cost with denominator, deadline and budget separately.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Cost per unit of useful work</b><p>Unit cost <code>U = C_total / Q</code>, where <code>C_total</code> is total cost in invented CU — executor, driver, movement and storage terms included, exclusions stated — and <code>Q</code> is useful units under a written definition, such as validated rows in millions. With quality fraction <code>q</code> in <strong>[0, 1]</strong>, <code>Q = Q_written × q</code>, where <code>Q_written</code> is output written and <code>q</code> the fraction validated, wanted and on time. Every rate inside <code>C_total</code> and every example count is invented; documented inputs are the resource mechanisms behind the numerator <span class="src">[S6][S139][S140][S152][S153]</span>. A unit cost without its denominator definition is comparable to nothing.</p></div></div><div class="page" hidden><h3>Budgets, guardrails and cost regression tests</h3>
+<p>An estimate nobody must respect is a forecast, and forecasts drift. A budget makes it a commitment: maximum total or unit cost for a run, day or month, with a named owner. Course advice: budget both forms — a total cap catches runaway volume, a unit cap catches efficiency regressions volume growth would mask — and state the rate assumed, since a budget set under one rate and measured under another breaches for accounting reasons. On breach, decompose before blaming: how much is rate, how much volume of useful work, how much efficiency in executor-hours per unit?</p>
+<p>Guardrails make budgets hard to breach accidentally, and documented configuration supplies several. Finite <code>spark.dynamicAllocation.maxExecutors</code> replaces the infinity default <span class="src">[S153]</span> with a ceiling whose worst-case hourly cost is computable. A deliberate minimum prices the floor, remembering initial defaults to minimum <span class="src">[S153]</span>. A finite cached idle timeout, chosen against the infinity default <span class="src">[S153],</span> bounds cache-pinned capacity. An allocation ratio below the default <strong>1</strong> <span class="src">[S153]</span> trades time for a lower target fleet. Sizing guardrails record heap, overhead factor (<strong>0.10</strong>, <strong>0.40</strong> Kubernetes non-JVM <span class="src">[S153]</span>), off-heap and PySpark memory, so sizing changes are reviewed as capacity changes. Together they bound the executor-hour curve the budget prices (course advice on documented defaults <span class="src">[S153]</span>; cluster enforcement documented-only).</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Budget decomposition: rate, volume and efficiency</b><p>For periods with unit costs <code>U_1</code>, <code>U_2</code> and useful volumes <code>Q_1</code>, <code>Q_2</code>, totals are <code>C_1 = U_1 × Q_1</code> and <code>C_2 = U_2 × Q_2</code>. Change decomposes as <code>C_2 − C_1 = (U_2 − U_1) × Q_1 + U_2 × (Q_2 − Q_1)</code>: first term efficiency-and-rate effect at old volume, second volume effect at new unit cost. <code>C</code> is total invented CU, <code>U</code> invented CU per useful unit, <code>Q</code> useful units under the written denominator. Report both terms at every review: volume-driven increase is growth; first-term increase is regression or rate change; they demand opposite responses.</p></div>
+<p>A cost regression test fixes representative inputs, computes estimate and unit cost with the planning calculator, asserts within stated tolerance of a baseline, and runs wherever code/configuration change — so sizing, allocation bounds, shuffle partitions (<strong>200</strong> <span class="src">[S139]</span>) or broadcast threshold (<strong>10 MB</strong> <span class="src">[S139]</span>) changes show estimated effects before shipping. Code implements this deterministically on invented inputs; arithmetic run-verified, value in the habit.</p>
+<p>Two limits: fixed-input tests catch model changes, not world changes — growing input or worsening skew moves real hours while tests stay green, so Module 8 observability (estimated versus actual hours, shuffle, unit cost) is the necessary partner. Guardrails too tight cause deadline failures or repeated cache rebuilds; set them from estimate plus stated headroom and record changes with expected unit-cost effect.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the estimate is a contract with named inputs</b><p>Executor-hours of a stated size, container size from documented overhead rules <span class="src">[S153],</span> idle capacity under documented timeouts <span class="src">[S153],</span> movement volumes from documented mechanisms <span class="src">[S139][S140],</span> unit cost over a written denominator, guardrails bounding the curve — with every rate labelled invented until your organisation supplies one — is the whole topic. Any unnamed link (size, denominator, exclusions, rate source) means the total is not yet an estimate.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p>Invented inputs throughout, including every rate; worked by hand here, recomputed in Code.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Executor-hours for three invented runs (imagined)</b><p>Alpha, beta and gamma hold <strong>20</strong>, <strong>10</strong> and <strong>40 executors</strong> for invented <strong>45</strong>, <strong>80</strong> and <strong>28 minutes</strong>: executor-hours <strong>15.0</strong>, <strong>13.3</strong> and <strong>18.7</strong> (13.333 and 18.667 unrounded). At the invented <strong>2.40 CU per executor-hour</strong>, executor cost is <strong>36.00</strong>, <strong>32.00</strong> and <strong>44.80 invented CU</strong>. Alpha's driver — invented <strong>1 driver</strong>, <strong>45 minutes</strong>, invented <strong>3.00 CU per driver-hour</strong> — adds <strong>2.25 invented CU</strong>, total <strong>38.25 invented CU</strong> before movement and storage, exclusions stated. Fastest gamma is dearest; cheapest beta is slowest; neither decides anything until useful output enters (Example 4).</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Container sizing (imagined sizes, documented rules)</b><p>Invented heap <strong>2,048 MiB</strong> at documented factor <strong>0.10</strong> <span class="src">[S153]</span> gives <strong>204.8 MiB</strong> overhead by multiplication, below the <strong>384m</strong> minimum <span class="src">[S153],</span> so container <strong>2,432 MiB</strong> in the model. Invented heap <strong>4,096 MiB</strong>: <strong>409.6 MiB</strong> overhead, <strong>4,505.6 MiB</strong> container at <strong>0.10</strong>; at the documented Kubernetes non-JVM factor <strong>0.40</strong> <span class="src">[S153],</span> overhead <strong>1,638.4 MiB</strong>, container <strong>5,734.4 MiB</strong>. Adding invented <strong>512 MiB</strong> off-heap (disabled by default <span class="src">[S140]</span>) and invented <strong>1,024 MiB</strong> PySpark memory (unset means unlimited unless set <span class="src">[S153]</span>) to the <strong>0.10</strong> case: <strong>6,041.6 MiB</strong>. Sizing is a capacity decision, not a footnote.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Idle capacity (imagined)</b><p>Invented <strong>8 executors</strong> idle <strong>30 minutes</strong> held fixed waste <strong>4.0 executor-hours</strong>, <strong>9.60 invented CU</strong> at the invented rate. With dynamic allocation enabled (default disabled <span class="src">[S153]</span>) and the documented <strong>60s</strong> idle timeout <span class="src">[S153],</span> the simplified model holds each about a minute: roughly <strong>0.13 executor-hours</strong>, <strong>0.32 invented CU</strong>, ignoring removal lag. Holding cached data, the documented infinity cached timeout <span class="src">[S153]</span> keeps all <strong>8</strong>: back to <strong>4.0 executor-hours</strong> for as long as idleness lasts. On Kubernetes dynamic allocation requires shuffle tracking, no external shuffle service existing <span class="src">[S152]</span>; shuffle tracking defaults to enabled <span class="src">[S153]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Unit cost and budget decomposition (imagined)</b><p>Alpha <strong>36.00 invented CU</strong> / invented <strong>1,500,000 validated rows</strong> = <strong>24.00 CU per million</strong>; beta <strong>32.00</strong> / <strong>1,200,000</strong> = <strong>26.67</strong>; gamma <strong>44.80</strong> / <strong>1,500,000</strong> = <strong>29.87</strong>. Beta wins on total, gamma on time, alpha on unit cost. Next month, invented volume <strong>1,800,000 rows</strong> at invented <strong>25.20 CU per million</strong> versus alpha's <strong>24.00</strong> and <strong>1,500,000</strong>: totals <strong>36.00</strong> to <strong>45.36 invented CU</strong>, up <strong>9.36</strong>, decomposing into efficiency/rate effect <strong>(25.20 − 24.00) × 1.5 = 1.80</strong> and volume effect <strong>25.20 × 0.3 = 7.56 invented CU</strong>. Mostly growth — but the <strong>1.80</strong> regression term is what a cost regression test should flag.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Five imagined illustrations, not claims about named organisations; in real life each replaces invented rates with its own.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank's nightly risk aggregation with a pre-market deadline. Gamma-shaped capacity — more executors, more executor-hours — is sometimes correct, but unit cost per validated report keeps deadline-driven over-provisioning a priced decision. A finite maximum executor count replaces the infinity default <span class="src">[S153], and</span> monthly reviews decompose volume growth from efficiency regression.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital team caching a wide patient-episode table for cohort queries. The cache scans only required columns <span class="src">[S139],</span> but cache-holding executors are not removed for idleness under the infinity cached timeout <span class="src">[S153],</span> so a weekend cache pins executor-hours. The team sets a finite cached timeout as a reviewed decision or records the pin; its unit is cost per validated cohort extract.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer's reporting where a dimension table nears the <strong>10 MB</strong> auto-broadcast threshold <span class="src">[S139]</span>: some days the join broadcasts, some days it shuffles, executor-hours swing with no code change. The estimate carries both shapes and a regression test asserts unit cost per delivered report, so threshold crossings appear as reviewed diffs.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university shared cluster where students request large fixed fleets "to be safe". Teaching executor-hours of a stated size, enabling dynamic allocation with its <strong>60s</strong> idle timeout <span class="src">[S153]</span> where shuffle tracking permits <span class="src">[S152][S153], and</span> publishing unit cost per completed run with clearly invented teaching rates makes the lesson land: a faster run can cost more capacity.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer whose sensor volume grows quarterly. Total cost alarms finance until decomposition shows the volume term dominating at stable unit cost. The efficiency term is watched via shuffle volume per curated gigabyte, shuffle partitions reviewed against the <strong>200</strong> default <span class="src">[S139],</span> retention priced in gigabyte-months at the organisation's own rate.</p></div>
+<p>In each case the physical estimate comes first, documented defaults bound behaviour, and money enters only through a rate the organisation supplies.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code was run on Spark 4.3.0 in local mode; outputs are real, blocks form one program, setup is the pinned Module 8 environment <code>pip install "pyspark[connect,ml]==4.3.0" "pandas&lt;3"</code>. Calculators are deterministic arithmetic on invented inputs; the DataFrame holds the three invented runs. No block starts a cluster, enables dynamic allocation or measures time: cluster behaviour stays documented-only <span class="src">[S6][S152][S153],</span> money is invented rate times computed capacity, rounded to two decimals, and code comments repeat the invented labelling.</p></div><div class="page" hidden><h3>Session, invented runs and invented rates</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import math
+
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;cost-and-capacity&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;2&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+
+# INVENTED inputs for arithmetic practice. These rates are not
+# prices from any provider; the course sources contain no prices.
+INVENTED_RATE_PER_EXECUTOR_HOUR = 2.40   # invented CU
+INVENTED_RATE_PER_DRIVER_HOUR = 3.00     # invented CU
+
+# Invented runs: executors held, invented minutes, invented
+# validated output rows.
+runs = spark.createDataFrame(
+    [(&quot;alpha&quot;, 20, 45, 1500000),
+     (&quot;beta&quot;, 10, 80, 1200000),
+     (&quot;gamma&quot;, 40, 28, 1500000)],
+    [&quot;run&quot;, &quot;executors&quot;, &quot;minutes&quot;, &quot;validated_rows&quot;])
+
+priced = (runs
+          .withColumn(&quot;executor_hours&quot;,
+                      F.col(&quot;executors&quot;) * F.col(&quot;minutes&quot;) / 60.0)
+          .withColumn(&quot;cost_cu&quot;,
+                      F.col(&quot;executor_hours&quot;)
+                      * INVENTED_RATE_PER_EXECUTOR_HOUR)
+          .withColumn(&quot;cu_per_million_rows&quot;,
+                      F.col(&quot;cost_cu&quot;)
+                      / (F.col(&quot;validated_rows&quot;) / 1000000.0)))
+for row in priced.orderBy(&quot;run&quot;).collect():
+    print(row.run,
+          &quot;executor_hours&quot;, round(row.executor_hours, 2),
+          &quot;cost_cu&quot;, round(row.cost_cu, 2),
+          &quot;cu_per_million_rows&quot;, round(row.cu_per_million_rows, 2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>alpha executor_hours 15.0 cost_cu 36.0 cu_per_million_rows 24.0
+beta executor_hours 13.33 cost_cu 32.0 cu_per_million_rows 26.67
+gamma executor_hours 18.67 cost_cu 44.8 cu_per_million_rows 29.87</pre>
+<p>Run-verified, matching Examples 1 and 4: alpha <strong>15.0 executor-hours</strong>, <strong>36.0 invented CU</strong>, <strong>24.0 CU per million validated rows</strong>; beta <strong>13.33</strong>, <strong>32.0</strong>, <strong>26.67</strong>; gamma <strong>18.67</strong>, <strong>44.8</strong>, <strong>29.87</strong>. Costs use unrounded executor-hours, rounded only for display. Shuffle partitions are set to <strong>2</strong> locally instead of the documented <strong>200</strong> <span class="src">[S139]</span> for reproducibility. The named invented-rate constants are where an organisation's own rates would enter; nothing else changes.</p></div><div class="page" hidden><h3>Executor-hours and driver-hours from first principles</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def executor_hours(executors, minutes):
+    if executors &lt; 0 or minutes &lt; 0:
+        raise ValueError(&quot;executors and minutes must be non-negative&quot;)
+    return executors * minutes / 60.0
+
+
+for name, executors, minutes in [(&quot;alpha&quot;, 20, 45),
+                                 (&quot;beta&quot;, 10, 80),
+                                 (&quot;gamma&quot;, 40, 28)]:
+    hours = executor_hours(executors, minutes)
+    print(name, executors, &quot;executors x&quot;, minutes, &quot;invented minutes =&quot;,
+          round(hours, 2), &quot;executor-hours,&quot;,
+          round(hours * INVENTED_RATE_PER_EXECUTOR_HOUR, 2),
+          &quot;invented CU&quot;)
+
+driver_hours = executor_hours(1, 45)  # invented: 1 driver, 45 minutes
+print(&quot;alpha driver:&quot;, round(driver_hours, 2), &quot;driver-hours,&quot;,
+      round(driver_hours * INVENTED_RATE_PER_DRIVER_HOUR, 2),
+      &quot;invented CU&quot;)
+print(&quot;alpha total before movement/storage:&quot;,
+      round(15.0 * INVENTED_RATE_PER_EXECUTOR_HOUR
+            + driver_hours * INVENTED_RATE_PER_DRIVER_HOUR, 2),
+      &quot;invented CU&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>alpha 20 executors x 45 invented minutes = 15.0 executor-hours, 36.0 invented CU
+beta 10 executors x 80 invented minutes = 13.33 executor-hours, 32.0 invented CU
+gamma 40 executors x 28 invented minutes = 18.67 executor-hours, 44.8 invented CU
+alpha driver: 0.75 driver-hours, 2.25 invented CU
+alpha total before movement/storage: 38.25 invented CU</pre>
+<p>The Python calculator reproduces the DataFrame figures (run-verified): one formula, checked by a second route. The driver is priced separately — invented <strong>0.75 driver-hours</strong>, <strong>2.25 invented CU</strong> — as a real process with documented defaults <span class="src">[S153]</span>. Alpha's <strong>38.25 invented CU</strong> states its exclusions. Varying executor count means calling per interval and summing.</p></div><div class="page" hidden><h3>Task-hours, core-hours and utilisation</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre># Invented inputs: task count, average task seconds, cores each.
+invented_tasks = 1200
+invented_avg_task_seconds = 90
+invented_cores_per_executor = 4
+
+task_hours = invented_tasks * invented_avg_task_seconds / 3600.0
+core_hours_held = (20 * invented_cores_per_executor * 45 / 60.0)
+print(&quot;invented task-hours:&quot;, round(task_hours, 2))
+print(&quot;invented core-hours held:&quot;, round(core_hours_held, 2))
+print(&quot;utilisation on invented inputs:&quot;,
+      round(task_hours / core_hours_held, 2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>invented task-hours: 30.0
+invented core-hours held: 60.0
+utilisation on invented inputs: 0.5</pre>
+<p>Invented inputs give <strong>30.0 task-hours</strong> inside <strong>60.0 core-hours</strong> held, utilisation <strong>0.5</strong> (run-verified arithmetic). Executors run tasks in multiple threads <span class="src">[S6],</span> so core-hours are the utilisation denominator. On real data such a figure points to idle stages, skew or too few tasks before buying executors; on invented data it proves arithmetic only.</p></div><div class="page" hidden><h3>Container sizing with documented overhead rules</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def container_mib(heap_mib, factor=0.10, off_heap_mib=0,
+                  pyspark_mib=0):
+    # Documented rules <span class="src">[S153]</span>: overhead = heap * factor with a
+    # 384m minimum; factor 0.10, or 0.40 for Kubernetes non-JVM
+    # jobs; container = heap + overhead + off-heap + pyspark.
+    if heap_mib &lt;= 0 or factor &lt; 0 or off_heap_mib &lt; 0 \
+            or pyspark_mib &lt; 0:
+        raise ValueError(&quot;sizes and factor must be non-negative&quot;)
+    overhead = max(heap_mib * factor, 384)
+    return overhead, heap_mib + overhead + off_heap_mib + pyspark_mib
+
+
+for label, args in [(&quot;invented heap 2048, factor 0.10&quot;, (2048,)),
+                    (&quot;invented heap 4096, factor 0.10&quot;, (4096,)),
+                    (&quot;invented heap 4096, factor 0.40&quot;, (4096, 0.40)),
+                    (&quot;invented heap 4096 + off-heap/pyspark&quot;,
+                     (4096, 0.10, 512, 1024))]:
+    overhead, container = container_mib(*args)
+    print(label, &quot;-&gt; overhead&quot;, round(overhead, 1),
+          &quot;MiB, container&quot;, round(container, 1), &quot;MiB&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>invented heap 2048, factor 0.10 -&gt; overhead 384 MiB, container 2432 MiB
+invented heap 4096, factor 0.10 -&gt; overhead 409.6 MiB, container 4505.6 MiB
+invented heap 4096, factor 0.40 -&gt; overhead 1638.4 MiB, container 5734.4 MiB
+invented heap 4096 + off-heap/pyspark -&gt; overhead 409.6 MiB, container 6041.6 MiB</pre>
+<p>Example 2 reproduced (run-verified): the <strong>384m</strong> minimum <span class="src">[S153]</span> governs the invented <strong>2,048 MiB</strong> heap (<strong>2,432 MiB</strong> container); <strong>4,096 MiB</strong> at <strong>0.10</strong> gives <strong>4,505.6 MiB</strong>, at documented Kubernetes non-JVM <strong>0.40</strong> <span class="src">[S153]</span> <strong>5,734.4 MiB</strong>; invented off-heap plus PySpark memory gives <strong>6,041.6 MiB</strong>. Rounding note: this topic's calculator keeps <strong>fractional MiB</strong> (<strong>409.6 MiB</strong> overhead above), while Topic 1's calculator rounds overhead <strong>up to whole MB</strong> and gives <strong>410 MB</strong> overhead and a <strong>4,506 MB</strong> container for the same <strong>4,096</strong> heap. Both are labelled course models of the same documented rule <span class="src">[S153],</span> which states no rounding convention — state which model you used and the <strong>0.4</strong> difference stops looking like a disagreement. Off-heap is disabled by default <span class="src">[S140]</span>; unset PySpark memory is unlimited unless set <span class="src">[S153]</span>.</p></div><div class="page" hidden><h3>Dynamic-allocation idle waste</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def idle_waste_cu(idle_executors, idle_minutes, timeout_seconds=None):
+    # Simplified course model. Documented defaults <span class="src">[S153]</span>:
+    # executorIdleTimeout 60s; cachedExecutorIdleTimeout infinity.
+    # timeout_seconds=None models the cached/infinity case.
+    if idle_executors &lt; 0 or idle_minutes &lt; 0:
+        raise ValueError(&quot;idle counts and minutes must be non-negative&quot;)
+    held_minutes = idle_minutes
+    if timeout_seconds is not None:
+        held_minutes = min(idle_minutes, timeout_seconds / 60.0)
+    waste_hours = idle_executors * held_minutes / 60.0
+    return waste_hours, waste_hours * INVENTED_RATE_PER_EXECUTOR_HOUR
+
+
+for label, timeout in [(&quot;held fixed (invented 30 idle minutes)&quot;, None),
+                       (&quot;documented 60s idle timeout <span class="src">[S153]</span>&quot;, 60),
+                       (&quot;cached executors, infinity timeout <span class="src">[S153]</span>&quot;,
+                        None)]:
+    hours, cost = idle_waste_cu(8, 30, timeout)  # invented 8 executors
+    print(label, &quot;-&gt;&quot;, round(hours, 2), &quot;idle executor-hours,&quot;,
+          round(cost, 2), &quot;invented CU&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>held fixed (invented 30 idle minutes) -&gt; 4.0 idle executor-hours, 9.6 invented CU
+documented 60s idle timeout <span class="src">[S153]</span> -&gt; 0.13 idle executor-hours, 0.32 invented CU
+cached executors, infinity timeout <span class="src">[S153]</span> -&gt; 4.0 idle executor-hours, 9.6 invented CU</pre>
+<p>Example 3 reproduced (run-verified): invented <strong>8 executors</strong> idle <strong>30 minutes</strong> waste <strong>4.0 executor-hours</strong> fixed, about <strong>0.13</strong> under the documented <strong>60s</strong> timeout <span class="src">[S153]</span> in this lag-ignoring model, and <strong>4.0</strong> again holding cached data under the infinity cached timeout <span class="src">[S153]</span>. Dynamic allocation defaults to disabled and needs shuffle preservation <span class="src">[S153],</span> shuffle tracking on Kubernetes <span class="src">[S152]</span>. No cluster scaling is observed here.</p></div><div class="page" hidden><h3>Allocation ratio with minimum and maximum clamps</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def target_executors(backlog_request, ratio=1.0, minimum=0,
+                     maximum=None):
+    # Documented <span class="src">[S153]</span>: ratio default 1; 0.5 halves the target;
+    # min default 0, max default infinity, and min/max override
+    # the ratio. Rounding up is a course modelling choice.
+    if backlog_request &lt; 0 or not 0 &lt; ratio &lt;= 1:
+        raise ValueError(&quot;request must be non-negative, ratio in (0, 1]&quot;)
+    target = math.ceil(backlog_request * ratio)
+    target = max(minimum, target)
+    if maximum is not None:
+        target = min(maximum, target)
+    return target
+
+
+for request, ratio, minimum, maximum in [(37, 1.0, 0, None),
+                                         (37, 0.5, 0, None),
+                                         (37, 0.5, 5, 15),
+                                         (4, 0.5, 5, 15)]:
+    print(&quot;invented backlog request&quot;, request, &quot;ratio&quot;, ratio,
+          &quot;min&quot;, minimum, &quot;max&quot;, maximum, &quot;-&gt; target&quot;,
+          target_executors(request, ratio, minimum, maximum))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>invented backlog request 37 ratio 1.0 min 0 max None -&gt; target 37
+invented backlog request 37 ratio 0.5 min 0 max None -&gt; target 19
+invented backlog request 37 ratio 0.5 min 5 max 15 -&gt; target 15
+invented backlog request 4 ratio 0.5 min 5 max 15 -&gt; target 5</pre>
+<p>Invented request <strong>37</strong> stays <strong>37</strong> at documented ratio <strong>1</strong>, halves to <strong>19</strong> at <strong>0.5</strong> in this rounding-up course model, clamps to invented maximum <strong>15</strong>; a small request rises to invented minimum <strong>5</strong> (run-verified). Documented: ratio default, halving, minimum <strong>0</strong>, maximum infinity, min/max overriding, initial defaulting to minimum <span class="src">[S153]</span>. Rounding is course modelling, not documented.</p></div><div class="page" hidden><h3>Shuffle, storage and network terms</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre># ALL volumes and rates invented. Documented mechanisms only:
+# shuffle partitions default 200, auto-broadcast threshold 10 MB
+# <span class="src">[S139]</span>; serializer/compression defaults <span class="src">[S140]</span>.
+invented_shuffle_gb = 800
+invented_stored_gb = 5000
+invented_retained_months = 2
+invented_network_gb = 2000
+INVENTED_RATE_SHUFFLE = 0.01    # invented CU per GB
+INVENTED_RATE_STORAGE = 0.02    # invented CU per GB-month
+INVENTED_RATE_NETWORK = 0.005   # invented CU per GB
+
+shuffle_cu = invented_shuffle_gb * INVENTED_RATE_SHUFFLE
+storage_cu = (invented_stored_gb * invented_retained_months
+              * INVENTED_RATE_STORAGE)
+network_cu = invented_network_gb * INVENTED_RATE_NETWORK
+print(&quot;shuffle term:&quot;, round(shuffle_cu, 2), &quot;invented CU&quot;)
+print(&quot;storage term:&quot;, round(storage_cu, 2), &quot;invented CU&quot;)
+print(&quot;network term:&quot;, round(network_cu, 2), &quot;invented CU&quot;)
+print(&quot;movement/storage total:&quot;,
+      round(shuffle_cu + storage_cu + network_cu, 2), &quot;invented CU&quot;)
+print(&quot;invented broadcast volume: 9 MB x 200 executors =&quot;,
+      9 * 200, &quot;MB moved in aggregate&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shuffle term: 8.0 invented CU
+storage term: 200.0 invented CU
+network term: 10.0 invented CU
+movement/storage total: 218.0 invented CU
+invented broadcast volume: 9 MB x 200 executors = 1800 MB moved in aggregate</pre>
+<p>Broadcasting an invented <strong>9 MB</strong> table — below the documented <strong>10 MB</strong> threshold <span class="src">[S139]</span> — to an invented <strong>200 executors</strong> moves <strong>1,800 MB</strong> aggregate. Invented movement terms total <strong>218.0 invented CU</strong>, storage dominating on invented retention (run-verified). Documented anchors: shuffle partitions <strong>200</strong>, broadcast threshold <strong>10485760 bytes (10 MB)</strong>, <strong>-1</strong> disables <span class="src">[S139]</span>; Java serializer default, Kryo recommended, <code>spark.rdd.compress</code> <code>true</code> <span class="src">[S140]</span>. No rate or volume comes from those sources.</p></div><div class="page" hidden><h3>Cost per unit of useful work, with quality adjustment</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def unit_cost_cu(total_cu, useful_units):
+    if useful_units &lt;= 0:
+        raise ValueError(&quot;useful units must be positive&quot;)
+    return total_cu / useful_units
+
+
+for name, total_cu, rows in [(&quot;alpha&quot;, 36.0, 1500000),
+                             (&quot;beta&quot;, 32.0, 1200000),
+                             (&quot;gamma&quot;, 44.8, 1500000)]:
+    print(name, round(unit_cost_cu(total_cu, rows / 1000000.0), 2),
+          &quot;invented CU per million validated rows&quot;)
+# Invented quality fraction: 95% of alpha&#x27;s written rows useful.
+print(&quot;alpha quality-adjusted:&quot;,
+      round(unit_cost_cu(36.0, 1.5 * 0.95), 2),
+      &quot;invented CU per million useful rows&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>alpha 24.0 invented CU per million validated rows
+beta 26.67 invented CU per million validated rows
+gamma 29.87 invented CU per million validated rows
+alpha quality-adjusted: 25.26 invented CU per million useful rows</pre>
+<p>Example 4 reproduced (run-verified): alpha <strong>24.0</strong>, beta <strong>26.67</strong>, gamma <strong>29.87 invented CU per million validated rows</strong> — beta's cheaper total is the dearer unit. At an invented <strong>95%</strong> useful fraction alpha rises to <strong>25.26</strong> with no extra spending. The positive-denominator guard is deliberate: no useful output means no finite unit cost, and printing one would hide failure.</p></div><div class="page" hidden><h3>Budget guardrail check and decomposition</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def guardrail_check(name, unit_cu, budget_unit_cu, tolerance=0.10):
+    # Invented budget and tolerance; course-advice test shape.
+    limit = budget_unit_cu * (1 + tolerance)
+    status = &quot;PASS&quot; if unit_cu &lt;= limit else &quot;FAIL&quot;
+    print(name, &quot;unit&quot;, round(unit_cu, 2), &quot;invented CU, limit&quot;,
+          round(limit, 2), &quot;-&gt;&quot;, status)
+    return status
+
+
+guardrail_check(&quot;alpha&quot;, 24.0, 25.0)
+guardrail_check(&quot;beta&quot;, 26.67, 25.0)
+guardrail_check(&quot;gamma&quot;, 29.87, 25.0)
+
+# Decomposition on invented inputs from Example 4.
+u1, q1, u2, q2 = 24.0, 1.5, 25.2, 1.8
+print(&quot;total change:&quot;, round(u2 * q2 - u1 * q1, 2), &quot;invented CU&quot;)
+print(&quot;efficiency/rate effect:&quot;, round((u2 - u1) * q1, 2),
+      &quot;invented CU&quot;)
+print(&quot;volume effect:&quot;, round(u2 * (q2 - q1), 2), &quot;invented CU&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>alpha unit 24.0 invented CU, limit 27.5 -&gt; PASS
+beta unit 26.67 invented CU, limit 27.5 -&gt; PASS
+gamma unit 29.87 invented CU, limit 27.5 -&gt; FAIL
+total change: 9.36 invented CU
+efficiency/rate effect: 1.8 invented CU
+volume effect: 7.56 invented CU</pre>
+<p>Invented budget <strong>25.0 CU per million</strong>, invented <strong>10%</strong> tolerance, limit <strong>27.5</strong>: alpha and beta pass, gamma fails (run-verified). Beta exceeds the budget yet passes — tolerance is stated policy, not a fudge factor. Decomposition matches Example 4: <strong>9.36 invented CU</strong> total, <strong>1.8</strong> efficiency/rate, <strong>7.56</strong> volume. This is the regression test in miniature: fixed inputs, stated tolerance, pass/fail, no cluster, no timing.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for key in [&quot;spark.dynamicAllocation.enabled&quot;,
+            &quot;spark.dynamicAllocation.minExecutors&quot;,
+            &quot;spark.dynamicAllocation.maxExecutors&quot;,
+            &quot;spark.dynamicAllocation.executorIdleTimeout&quot;,
+            &quot;spark.executor.memory&quot;,
+            &quot;spark.executor.memoryOverheadFactor&quot;]:
+    print(key, &quot;=&quot;, spark.conf.get(key, &quot;not readable here&quot;))
+print(&quot;spark.driver.memory =&quot;, spark.conf.get(&quot;spark.driver.memory&quot;))
+print(&quot;spark.sql.shuffle.partitions =&quot;,
+      spark.conf.get(&quot;spark.sql.shuffle.partitions&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>spark.dynamicAllocation.enabled = not readable here
+spark.dynamicAllocation.minExecutors = not readable here
+spark.dynamicAllocation.maxExecutors = not readable here
+spark.dynamicAllocation.executorIdleTimeout = not readable here
+spark.executor.memory = not readable here
+spark.executor.memoryOverheadFactor = not readable here
+spark.driver.memory = 640m
+spark.sql.shuffle.partitions = 2</pre>
+<p>Dynamic-allocation and executor-sizing keys are not readable via <code>spark.conf.get</code> locally (run-verified); values this program set read back. Defaults below are therefore documented <span class="src">[S139][S140][S153],</span> modelled from documentation, never presented as session readings.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Documented default; effect of changing</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spark.dynamicAllocation.enabled</code></td>
+<td><code>false</code> <span class="src">[S153]</span>; enabling needs shuffle preservation <span class="src">[S153],</span> shuffle tracking on Kubernetes <span class="src">[S152]</span></td>
+</tr>
+<tr>
+<td><code>...minExecutors</code> / <code>...initialExecutors</code></td>
+<td><strong>0</strong> / defaults to minimum <span class="src">[S153]</span>; raising prices readiness as held hours</td>
+</tr>
+<tr>
+<td><code>...maxExecutors</code></td>
+<td>Infinity <span class="src">[S153]</span>; finite bounds worst-case hourly cost</td>
+</tr>
+<tr>
+<td><code>...executorIdleTimeout</code></td>
+<td><strong>60s</strong> <span class="src">[S153]</span>; shorter sheds idle sooner</td>
+</tr>
+<tr>
+<td><code>...cachedExecutorIdleTimeout</code></td>
+<td>Infinity <span class="src">[S153]</span>; finite bounds cache-pinned capacity</td>
+</tr>
+<tr>
+<td><code>...executorAllocationRatio</code></td>
+<td><strong>1</strong>; <strong>0.5</strong> halves target, min/max override <span class="src">[S153]</span></td>
+</tr>
+<tr>
+<td><code>...schedulerBacklogTimeout</code></td>
+<td><strong>1s</strong> <span class="src">[S153]</span>; scaling is reactive</td>
+</tr>
+<tr>
+<td><code>...shuffleTracking.enabled</code></td>
+<td><code>true</code>, timeout infinity <span class="src">[S153]</span>; required on Kubernetes <span class="src">[S152]</span></td>
+</tr>
+<tr>
+<td><code>spark.executor.memory</code></td>
+<td><strong>1g</strong>, minimum <strong>450m</strong> <span class="src">[S153]</span></td>
+</tr>
+<tr>
+<td><code>spark.executor.memoryOverheadFactor</code></td>
+<td><strong>0.10</strong>; <strong>0.40</strong> Kubernetes non-JVM; minimum overhead <strong>384m</strong> <span class="src">[S153]</span></td>
+</tr>
+<tr>
+<td><code>spark.executor.pyspark.memory</code></td>
+<td>Unset: Python memory unlimited unless set <span class="src">[S153]</span></td>
+</tr>
+<tr>
+<td><code>spark.driver.memory</code> / <code>.cores</code></td>
+<td><strong>1g</strong> / <strong>1</strong> cluster mode <span class="src">[S153]</span>; client-mode memory not via <code>SparkConf</code> <span class="src">[S153]</span></td>
+</tr>
+<tr>
+<td><code>spark.driver.maxResultSize</code></td>
+<td><strong>1g</strong>; <strong>0</strong> unlimited; abort above <span class="src">[S153]</span></td>
+</tr>
+<tr>
+<td><code>spark.sql.shuffle.partitions</code></td>
+<td><strong>200</strong> <span class="src">[S139]</span>; AQE may coalesce <span class="src">[S139]</span></td>
+</tr>
+<tr>
+<td>Auto-broadcast threshold</td>
+<td><strong>10485760 bytes (10 MB)</strong>; <strong>-1</strong> disables <span class="src">[S139]</span></td>
+</tr>
+<tr>
+<td><code>spark.serializer</code> / <code>spark.rdd.compress</code></td>
+<td>Java default, Kryo recommended / <code>true</code> <span class="src">[S140]</span></td>
+</tr>
+<tr>
+<td>Off-heap memory</td>
+<td>Disabled by default; positive size if enabled <span class="src">[S140]</span></td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>bad_calls = [
+    (&quot;executor_hours(-1, 45)&quot;, lambda: executor_hours(-1, 45)),
+    (&quot;container_mib(0)&quot;, lambda: container_mib(0)),
+    (&quot;target_executors(37, ratio=1.5)&quot;,
+     lambda: target_executors(37, ratio=1.5)),
+    (&quot;unit_cost_cu(36.0, 0)&quot;, lambda: unit_cost_cu(36.0, 0)),
+    (&quot;idle_waste_cu(8, -30)&quot;, lambda: idle_waste_cu(8, -30)),
+]
+for label, call in bad_calls:
+    try:
+        print(label, &quot;-&gt;&quot;, call())
+    except ValueError as error:
+        print(label, &quot;-&gt; ValueError:&quot;, error)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>executor_hours(-1, 45) -&gt; ValueError: executors and minutes must be non-negative
+container_mib(0) -&gt; ValueError: sizes and factor must be non-negative
+target_executors(37, ratio=1.5) -&gt; ValueError: request must be non-negative, ratio in (0, 1]
+unit_cost_cu(36.0, 0) -&gt; ValueError: useful units must be positive
+idle_waste_cu(8, -30) -&gt; ValueError: idle counts and minutes must be non-negative</pre>
+<p>Five invalid inputs, five rejections (run-verified). The ratio bound is a calculator rule, not a documented Spark limit — documented are default <strong>1</strong> and halving at <strong>0.5</strong> <span class="src">[S153]</span>. Validate before arithmetic: a model accepting negative capacity produces confident wrong totals. Likewise never print documented defaults as session readings when keys are unreadable here (run-verified).</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: price a minimum-executor floor. An invented minimum of <strong>5 executors</strong> on a long-lived application, invented rate as before.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>floor_hours_per_day = executor_hours(5, 24 * 60)
+print(&quot;invented floor:&quot;, round(floor_hours_per_day, 2),
+      &quot;executor-hours per day,&quot;,
+      round(floor_hours_per_day
+            * INVENTED_RATE_PER_EXECUTOR_HOUR, 2), &quot;invented CU&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>invented floor: 120.0 executor-hours per day, 288.0 invented CU</pre>
+<p>Invented floor <strong>5 executors</strong>: <strong>120.0 executor-hours/day</strong>, <strong>288.0 invented CU</strong>, before any task (run-verified). Initial defaults to minimum <span class="src">[S153],</span> so this is also the starting fleet — readiness for interactive work, pure idle for nightly batch.</p>
+<p>Practice 2: container size at a larger invented heap, both documented factors.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for factor in [0.10, 0.40]:
+    overhead, container = container_mib(8192, factor)
+    print(&quot;invented heap 8192 MiB, factor&quot;, factor,
+          &quot;-&gt; overhead&quot;, round(overhead, 1),
+          &quot;MiB, container&quot;, round(container, 1), &quot;MiB&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>invented heap 8192 MiB, factor 0.1 -&gt; overhead 819.2 MiB, container 9011.2 MiB
+invented heap 8192 MiB, factor 0.4 -&gt; overhead 3276.8 MiB, container 11468.8 MiB</pre>
+<p>At invented <strong>8,192 MiB</strong> heap the minimum no longer binds: <strong>9,011.2 MiB</strong> container at <strong>0.10</strong>, <strong>11,468.8 MiB</strong> at documented Kubernetes non-JVM <strong>0.40</strong> <span class="src">[S153]</span> (run-verified) — <strong>2,457.6 MiB</strong> more to place for the same heap.</p>
+<p>Practice 3: filter the invented runs by unit cost in the DataFrame.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>cheap = priced.filter(F.col(&quot;cu_per_million_rows&quot;) &lt; 27.0)
+print([(row.run, round(row.cu_per_million_rows, 2))
+       for row in cheap.orderBy(&quot;cu_per_million_rows&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[(&#x27;alpha&#x27;, 24.0), (&#x27;beta&#x27;, 26.67)]</pre>
+<p>Alpha and beta pass the invented <strong>27.0 CU per million</strong> threshold, gamma does not (run-verified) — a guardrail in query form; in production the threshold is an owned budget, not a notebook magic number.</p>
+<p>Practice 4: a cost regression check on unit-cost movement.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>baseline_unit = 24.0   # invented CU per million, recorded baseline
+current_unit = 25.2    # invented CU per million, new estimate
+change_percent = (current_unit - baseline_unit) / baseline_unit * 100
+print(&quot;unit cost change:&quot;, round(change_percent, 2), &quot;%&quot;)
+print(&quot;within invented 10% tolerance:&quot;,
+      abs(change_percent) &lt;= 10.0)
+print(&quot;within invented 2% tolerance:&quot;,
+      abs(change_percent) &lt;= 2.0)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>unit cost change: 5.0 %
+within invented 10% tolerance: True
+within invented 2% tolerance: False</pre>
+<p>Invented <strong>24.0</strong> to <strong>25.2 CU per million</strong> is <strong>+5.0%</strong> (run-verified): inside invented <strong>10%</strong> tolerance, outside <strong>2%</strong>. Tolerance defines regression, so document it beside baseline and denominator.</p>
+<p>Finally, stop the session:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;session stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>session stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: quoting an invented rate as a price</b><p>Every rate in this topic is an invented input in invented currency units, because the opened sources contain no vendor prices <span class="src">[S6][S139][S140][S152][S153]</span>. Quoting <strong>2.40 CU per executor-hour</strong> outside this topic as what Spark costs — on any provider, in any currency — is fabrication. The transferable assets are the formulas, the documented defaults, and the habit of naming inputs; the rate must come from your own bill or internal accounting.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: comparing executor-hours of different sizes</b><p>Executor memory defaults to <strong>1g</strong> with a minimum of <strong>450m</strong> <span class="src">[S153] and</span> is freely configured above that, so an executor-hour is not a standard unit until heap and cores are stated. Comparing one team's executor-hours with another's without size normalisation — to core-hours or gibibyte-hours, with the conversion stated — can rank the more expensive shape as cheaper. The same applies inside one team after a sizing change: last month's executor-hours and this month's may be different animals.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: assuming dynamic allocation is on, and unbounded where it matters</b><p>Dynamic allocation defaults to disabled <span class="src">[S153],</span> so idle executors are held until someone enables it with its documented shuffle-preservation prerequisites <span class="src">[S153],</span> shuffle tracking on Kubernetes <span class="src">[S152]</span>. Once enabled, three documented defaults are infinity — maximum executors, cached idle timeout, shuffle-tracking timeout <span class="src">[S153]</span> — so "dynamic allocation is on" is not a cost control until the ceiling and the cached-executor policy are decided. A cache under the infinity cached timeout pins its executors through any idle period <span class="src">[S153]</span>.</p></div>
+<p>Also: pricing heap not container, forgetting <strong>384m</strong> minimum and <strong>0.40</strong> Kubernetes non-JVM factor <span class="src">[S153]</span>; judging by total or time instead of unit cost; counting rows read or tasks as useful; hiding retry cost; treating the <strong>10 MB</strong> broadcast threshold <span class="src">[S139]</span> as plan guarantee when hints guarantee nothing and AQE revises plans <span class="src">[S139]</span>; printing documented defaults as session readings (unreadable here, run-verified); guardrails so tight they cause failures. Root cause each time: an unnamed input.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: capacity, containers and idle time</b><p>Executor-hours are executors of a stated size multiplied by holding time, summed over intervals when the count varies; executors run computations and store data under the driver's coordination, with resources allocated by the cluster manager <span class="src">[S6]</span>. Container size is heap plus overhead — factor <strong>0.10</strong>, or <strong>0.40</strong> for Kubernetes non-JVM jobs, minimum <strong>384m</strong> — plus off-heap and PySpark memory when set <span class="src">[S153]</span>; off-heap is disabled by default <span class="src">[S140] and</span> unset PySpark memory is unlimited unless set <span class="src">[S153]</span>. Dynamic allocation defaults to disabled, scales executors with workload when enabled, removes idle executors after <strong>60s</strong> by default, never removes cache-holding executors by default, and defaults to minimum <strong>0</strong>, maximum infinity, initial equal to minimum, ratio <strong>1</strong> and backlog timeout <strong>1s</strong> <span class="src">[S153],</span> requiring shuffle preservation <span class="src">[S153] and</span> shuffle tracking on Kubernetes <span class="src">[S152]</span>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: drivers, unit cost and guardrails</b><p>Shuffle partitions default to <strong>200</strong>, AQE revises plans with runtime statistics, cached tables scan only required columns, and the auto-broadcast threshold is <strong>10 MB</strong> with <strong>-1</strong> disabling it <span class="src">[S139]</span>; the Java serializer is the default with Kryo recommended and RDD compression defaults to <code>true</code> <span class="src">[S140]</span>. Unit cost divides total cost by validated, wanted, on-time output under a written denominator definition; budget changes decompose into efficiency-or-rate and volume effects; guardrails bound the executor-hour curve and cost regression tests assert estimates within a stated tolerance. Every rate in this topic is invented, because the sources contain no prices <span class="src">[S6][S139][S140][S152][S153]</span>; cluster behaviour is documented-only, calculator arithmetic is run-verified, and method is course advice.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. An invented job holds <strong>12 executors</strong> for an invented <strong>50 minutes</strong>, then <strong>4 executors</strong> for an invented <strong>30 minutes</strong>. Compute executor-hours and cost at an invented rate of <strong>2.40 CU per executor-hour</strong>, stating what else a complete estimate needs.</p>
+<details class="written"><summary></summary><p>Executor-hours are the area under the count curve: <strong>12 × 50/60 = 10.0</strong> plus <strong>4 × 30/60 = 2.0</strong>, totalling <strong>12.0 executor-hours</strong>; at the invented rate, <strong>28.80 invented CU</strong>. The rate is invented because the opened sources contain no prices <span class="src">[S6][S139][S140][S152][S153]</span>. A complete estimate also states executor size — heap defaults to <strong>1g</strong>, minimum <strong>450m</strong> <span class="src">[S153],</span> so executor-hours need size normalisation — driver-hours, container size including documented overhead <span class="src">[S153],</span> shuffle, storage and network terms, exclusions, and useful output for unit cost. Executors run computations and store data coordinated by the driver <span class="src">[S6]</span>; holding time includes idle time, not only task time.</p></details>
+<p>Short question 2. An invented executor heap is <strong>3,072 MiB</strong>. Compute container size at the documented general overhead factor and as a Kubernetes non-JVM job, and explain the role of the minimum overhead.</p>
+<details class="written"><summary></summary><p>Documented overhead is heap multiplied by <code>memoryOverheadFactor</code>, minimum <strong>384m</strong>, factor <strong>0.10</strong> generally and <strong>0.40</strong> for Kubernetes non-JVM jobs; container maximum is heap plus overhead, plus off-heap and PySpark memory for executors when set <span class="src">[S153]</span>. At <strong>0.10</strong>: overhead <strong>307.2 MiB</strong> by multiplication, below the <strong>384m</strong> minimum, so overhead is <strong>384 MiB</strong> in the mebibyte model and the container is <strong>3,456 MiB</strong>. At <strong>0.40</strong>: overhead <strong>1,228.8 MiB</strong>, container <strong>4,300.8 MiB</strong>. The minimum protects small executors' non-heap needs and means overhead share rises as heap shrinks; off-heap is disabled by default <span class="src">[S140] and</span> unset PySpark memory is unlimited unless set <span class="src">[S153],</span> so both optional terms must be stated.</p></details>
+<p>Short question 3. A team enables dynamic allocation, caches an intermediate table, and finds executor count never falls overnight. Explain using documented defaults, and give two guardrails with their trade-offs.</p>
+<details class="written"><summary></summary><p>Dynamic allocation scales executors with workload but defaults to disabled <span class="src">[S153]</span>; once enabled, ordinary idle executors are removable after the documented <strong>60s</strong> idle timeout, but executors holding cached data have a documented cached idle timeout of infinity <span class="src">[S153],</span> so the cache pins its executors indefinitely. Maximum executors also defaults to infinity and minimum to <strong>0</strong>, with initial equal to minimum <span class="src">[S153]</span>. Guardrails: set a finite cached idle timeout, trading bounded pinned capacity against possible cache rebuilds; and set a finite maximum executor count, bounding worst-case hourly cost against possible deadline pressure. Prerequisites matter: dynamic allocation requires shuffle preservation <span class="src">[S153],</span> shuffle tracking on Kubernetes where there is no external shuffle service <span class="src">[S152], and</span> shuffle tracking defaults to enabled <span class="src">[S153]</span>. Cached tables scanning only required columns <span class="src">[S139]</span> is the benefit being priced, not a reason to ignore the pin.</p></details>
+<p><strong>Long question.</strong> A nightly job's total cost rose <strong>30%</strong> in a month (invented figure) while its deadline was still met. Design the investigation and the permanent controls: state the capacity quantities you would reconstruct, the documented configuration you would inspect, how you would separate volume growth from efficiency regression, what unit-cost denominator you would adopt, which guardrails and regression tests you would install, and which claims are documented, run-verified or course advice. State explicitly what you would not claim.</p>
+<details class="written"><summary></summary><p>Reconstruct the executor-hour curve (count, stated size, holding time including idle tails), driver-hours, container sizes, shuffle/stored volumes and validated output. Inspect documented configuration: dynamic-allocation enablement, bounds, timeouts, ratio, backlog <span class="src">[S153]</span>; heap, overhead, PySpark/off-heap memory <span class="src">[S140][S153]</span>; shuffle partitions vs <strong>200</strong>, AQE revision, <strong>10 MB</strong> broadcast threshold <span class="src">[S139]</span>; serializer/compression <span class="src">[S140]</span>; Kubernetes pod lifecycle <span class="src">[S152]</span>. Decompose into efficiency/rate versus volume effects at a validated-wanted-on-time denominator. Install finite maximum and decided cached-idle policy against infinity defaults <span class="src">[S153],</span> priced floor, recorded sizing, and a deterministic regression test on estimated unit cost within stated tolerance, partnered with estimated-versus-actual comparison after real runs. Documented: <span class="src">[S6][S139][S140][S152][S153]</span> mechanisms and defaults. Run-verified: local calculator arithmetic and key unreadability here. Course advice: denominator, decomposition, guardrail values, tolerances, test design. Not claimed: any vendor price (all money invented; sources contain none), measured cluster scaling, timings, or that meeting the deadline implies capacity was well bought.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S6</b> Cluster Mode Overview, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/cluster-overview.html">Open the source</a></li><li><b>S139</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark (re-read in full for Module 9; earlier partial. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li><li><b>S140</b> Configuration, Spark 4.3.0 Documentation, Apache Spark (re-read targeted sections for Module 9; earlier. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/configuration.html">Open the source</a></li><li><b>S152</b> Running Spark on Kubernetes, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html">Open the source</a></li><li><b>S153</b> Configuration, Spark 4.3.0 Documentation, Apache Spark (re-read targeted sections for Module 10; earlier reads [S15], [S140]). <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/configuration.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

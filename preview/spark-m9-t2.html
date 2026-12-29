@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tungsten and execution · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m9-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what happens inside an executor after Catalyst has chosen a physical plan: how several operators are fused into one generated loop, what form rows take while that loop runs, how executor memory is shared between doing work and holding cached data, what happens when that memory is not enough, and how columnar batches from a file reader meet row-at-a-time execution. By the end you should be able to read a physical plan and point to the code-generation units, the shuffle boundaries and the columnar-to-row conversion, and to do the documented memory arithmetic for a given executor heap without guessing.</p>
+<p>This topic assumes Topic 1 of this module, Catalyst: logical and physical plans, analysis, optimisation rewrites and <code>explain</code> are used here without being retaught. It also assumes jobs, stages, tasks, shuffle and caching from Module 5, and Adaptive Query Execution (AQE) from Module 6. RDD lineage is Topic 3 of this module and Arrow transfer and user-defined functions are Topic 4; both are named here only as boundaries. Large-system design and cost belong to Module 10 and are named only.</p>
+<p>Three evidence labels are used throughout. <strong>Documented</strong> means the claim comes from the official Spark 4.3.0 performance-tuning or configuration documentation <span class="src">[S139][S140]</span>. <strong>Observed</strong> means it was seen in this course's Spark 4.3.0 runs, including the Code section, where the documentation pages opened for this module do not state it. <strong>Course reasoning</strong> is a mechanism built on those two, not a measurement. No performance numbers and no timing claims are made anywhere in this topic, because this course did not measure them.</p>
+<p>One historical warning belongs at the start. The name <strong>Tungsten</strong> comes from a 2015 paper in which Project Tungsten — off-JVM memory management and runtime code generation — is described as ongoing and future work, not as a finished, measured system <span class="src">[S67]</span>. That dated paper must not be quoted as a description of Spark 4.3.0 internals: where 4.3.0 behaviour is claimed, the source is the 4.3.0 documentation <span class="src">[S139][S140]</span> or an observed 4.3.0 run. The companion 2015 Spark SQL paper describes Catalyst's phases ending in code generation to Java bytecode <span class="src">[S66]</span>; that too is used only for the shape of the idea.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a small workshop that assembles parcels. In the slow arrangement, each parcel is carried from bench to bench: one worker checks the label, hands the parcel to a second worker who weighs it, who hands it to a third who writes the total on a card. Every handover costs time and attention, and every parcel is a bulky object with packaging, labels and paperwork attached. In the better arrangement, one worker stands at one bench with a written routine — check the label, weigh, add to the running total — and parcels arrive on a belt in a compact, standard tray, so the routine is a short loop repeated without handovers.</p>
+<p>That is the execution idea in this topic. The benches are <strong>operators</strong> such as scan, filter, project and aggregate, and the handovers are per-row calls between them. <strong>Whole-stage code generation</strong> replaces a chain of benches with one generated routine for a group of operators, so a row flows through filter, projection and partial aggregation inside one loop. The compact tray is the <strong>binary row</strong>: values laid out in a byte buffer with known offsets. The belt sometimes delivers a whole crate — a <strong>columnar batch</strong>, many values of one column together — and a conversion step unpacks crates into trays when the loop needs rows.</p>
+<p>The analogy stops in three places. First, the routine is generated per query and per group of operators, not written by you: you influence it only through expressions Catalyst can see, which is why opaque functions are a boundary in Topic 1 and again in Topic 4. Second, floor space is shared: the same executor memory holds work in progress, such as aggregation hash tables, and cached data, under documented fractions <span class="src">[S140]</span>. Third, when the bench overflows, some operations <strong>spill</strong> part of their state to disk and continue — described for join and aggregation hash tables as early as 2015 <span class="src">[S67]</span> — while other memory failures still kill tasks.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Tungsten and execution</b><p><strong>Tungsten</strong> is the name given in 2015 to Spark's project for execution-level improvements, described then as future work combining off-JVM memory management and runtime code generation <span class="src">[S67]</span>. In this course it labels the machinery that runs a physical plan inside executors: whole-stage code generation, binary rows, unified execution and storage memory, spilling, and vectorised, columnar reading. Specific Spark 4.3.0 claims rest on <span class="src">[S139][S140]</span> or observed runs, not on the 2015 description <span class="src">[S67]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Whole-stage code generation</b><p><strong>Whole-stage code generation</strong> compiles a group of physical-plan operators into one generated program, so rows pass through them inside a single loop instead of through per-operator, per-row calls. In <code>explain</code> output the operators in one unit share a marker such as <code>*(1)</code> or <code>*(2)</code> (observed on Spark 4.3.0). Catalyst's code generation to Java bytecode is described in the 2015 Spark SQL paper <span class="src">[S66]</span>; the marker spelling and configuration value below are observed for 4.3.0.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Binary row and columnar batch</b><p>A <strong>binary row</strong> holds a row's values in a byte buffer at known offsets, with null information recorded alongside, rather than as a general-purpose object with a field per column. A <strong>columnar batch</strong> holds many rows' values for one column together, column by column. Generated code observed in this course's 4.3.0 runs writes rows through <code>UnsafeRowWriter</code> (observed), and a Parquet scan in the Code section reports <code>Batched: true</code> with <code>ColumnarToRow</code> above it (observed), the conversion from batches back to rows.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Execution memory, storage memory and spilling</b><p><strong>Execution memory</strong> holds work in progress, such as aggregation and join hash tables and sort buffers. <strong>Storage memory</strong> holds cached data for reuse. By documented default they together may use <strong>0.6</strong> of the heap minus a <strong>300 MB</strong> reserve, and <strong>0.5</strong> of that unified region is storage-immune, protected from eviction by execution pressure <span class="src">[S140]</span>. <strong>Spilling</strong> writes part of an operation's in-memory state to disk when execution memory is insufficient, so it can continue; hash tables spilling to disk are described in 2015 <span class="src">[S67]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Unified memory arithmetic</b><p>For an executor heap of $H$ megabytes, the documented defaults give a unified region $U = 0.6 \times (H - 300)$ megabytes, of which the storage-immune part is $0.5 \times U$ <span class="src">[S140]</span>. Here <strong>300 MB</strong> is the documented reserve, <strong>0.6</strong> is the default <code>spark.memory.fraction</code>, and <strong>0.5</strong> is the default <code>spark.memory.storageFraction</code> <span class="src">[S140]</span>. The formula describes documented defaults, not a reading of a running executor; the Code section shows these keys cannot be read back through <code>spark.conf.get</code> here (observed).</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: plan shape first, memory second</b><p>Most execution questions split in two. What shape is the work — which operators are fused, where are the shuffle boundaries, where do batches become rows? That is read from the physical plan. How much room does the work have — how large is the unified region, how much of it is storage-immune, what spills when it fills? That is the documented memory arithmetic <span class="src">[S140]</span>. Answer the shape question before touching any memory setting.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below puts the topic in one picture. On the left, a physical plan read bottom-up: scan, project and partial hash aggregate share <code>*(1)</code>, one generated loop over binary rows; an <code>Exchange</code> shuffle boundary ends that unit; a final hash aggregate marked <code>*(2)</code> runs after the shuffle. Below, a Parquet scan reporting <code>Batched: true</code> produces columnar batches and <code>*(1) ColumnarToRow</code> converts them to rows. On the right, the heap is divided by the documented defaults: other uses including the <strong>300 MB</strong> reserve, and a unified region of <strong>0.6</strong> of the remainder, half storage-immune <span class="src">[S140],</span> with spilling when execution memory is not enough.</p>
+<figure class="figure"><img src="/preview/spark/m9/tungsten-execution.svg" alt="Diagram of Tungsten execution. Left, a physical plan read bottom-up: a scan, a project and a partial HashAggregate share the marker star-one and are fused into one generated loop over binary rows with no per-operator calls; an Exchange hashpartitioning by branch into two partitions is a shuffle boundary where the code generation unit ends; above it a final HashAggregate marked star-two runs as a second generated loop, and the same marker number means the same code generation unit. Below, vectorised reading: a FileScan parquet reporting Batched true produces a columnar batch, which passes through star-one ColumnarToRow to become rows for the loop, and only the columns the query needs are read. Right, executor heap and unified memory: other heap uses including the 300 MB reserve in the formula; a unified execution and storage region of 0.6 times heap minus 300 MB by default, containing a storage-immune part of 0.5 of the unified region and a part borrowed either way by execution or cache; below, when execution memory is not enough, spill to disk and continue, or fail if disk cannot help. Defaults are documented for Spark 4.3.0 and the diagram is a model, not a memory map of a running executor." loading="lazy"><figcaption>Notice that the shuffle boundary is also a code-generation boundary: the marker number changes across the <code>Exchange</code>, because data must move between partitions before the final aggregate can run. Notice too that the memory picture has no separate fixed boxes for execution and storage — one unified region is borrowed either way, with only the storage-immune part protected <span class="src">[S140]</span>. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The running example is imagined teaching data: six orders with a branch and an amount, used in every code block. East has amounts <strong>120</strong>, <strong>50</strong> and <strong>30</strong>, totalling <strong>200</strong>; west has <strong>80</strong> and <strong>70</strong>, totalling <strong>150</strong>; north has <strong>200</strong>. Every plan, count and total below can be checked against those six rows by hand, which is the point: execution machinery should never change the answer, only how the answer is produced.</p></div><div class="page" hidden><h3>Whole-stage code generation</h3>
+<p>Topic 1 ended with a physical plan: operators such as scan, filter, project, hash aggregate, sort and exchange, with expressions attached. The naive way to run that tree — course reasoning about the design space — is an interpreter in which each operator object produces the next row by calling its child, for every row, and expression trees are walked node by node. That is flexible, but every row pays for layers of method calls and intermediate row objects.</p>
+<p>Code generation removes the interpreter from the inner loop. The 2015 Spark SQL paper describes Catalyst's final phase as generating Java bytecode <span class="src">[S66], and</span> the 2015 scaling paper names runtime code generation as Tungsten future work <span class="src">[S67]</span>. Whole-stage code generation is the stronger form: one program for a whole group of operators — a <strong>codegen stage</strong> — with their logic inlined into a single loop over input rows. Filter condition, projection arithmetic and partial-aggregate update become consecutive statements operating on local variables. The Code section shows this directly: <code>explain(mode="codegen")</code> prints a loop body containing the null check, the <code>&gt;= 50</code> comparison, the multiplication and the row write (observed).</p>
+<p>Which operators fuse is decided by plan shape. Operators consuming and producing rows one at a time in the same partition are natural loop material: scan, filter and project share <code>*(1)</code> in the narrow example (observed). An <code>Exchange</code> cannot be inside the loop, because it redistributes rows across partitions, so aggregation has two units — <code>*(1)</code> partial aggregation below the exchange, <code>*(2)</code> final aggregation above it (observed) — and a sort is its own marked unit above its exchange (observed). Same number, same generated program; different number, a boundary.</p>
+<p>The switch is <code>spark.sql.codegen.wholeStage</code>, which reads <code>true</code> through <code>spark.conf.get</code> before anything sets it in this course's 4.3.0 runs (observed; the key was not found on the configuration extract opened for this module, so it is labelled observed, not documented). Setting it <code>false</code> and rebuilding the same pipeline gives a plan with no <code>*(n)</code> markers and an unchanged count of <strong>5</strong> (observed): code generation changes how the plan executes, never what it computes. The DataFrame must be rebuilt after changing the setting, because a formed plan keeps its shape — a point the AQE demonstration makes again.</p>
+<p>Why fuse? Course reasoning, as mechanism rather than measurement: one loop avoids per-operator dispatch for every row, keeps intermediate values in local variables instead of row objects, and gives the Java runtime one hot loop body to optimise. The costs are also mechanical: generating and compiling code takes time and memory before the first row, complex expressions make large generated programs, and generated code is harder to inspect than a plan tree. No size is claimed for either effect. The exam-safe statement is structural: a group of operators becomes one loop, <code>*(n)</code> markers show the groups, and exchanges end a group.</p>
+<p>Two limits deserve naming. Code generation can only inline what Catalyst sees as expressions; an opaque user-defined function is a call out of the loop, which is why Topic 4 treats extension points carefully. And not every operator participates alike: in the cache example, the in-memory table scan has no marker while the filter above it is <code>*(1)</code> (observed). A missing marker is information — that operator feeds the loop rather than being inlined into it — not an error.</p></div><div class="page" hidden><h3>Binary rows and cache-aware execution</h3>
+<p>The generated loop needs a suitable row representation. A general-purpose object per row — course reasoning again — carries headers and references, with values scattered across the heap; reading a field follows a reference, and the garbage collector traces every live object. For bulk row processing the desirable properties are the opposite: values at predictable offsets, primitives inline rather than boxed, nulls recorded compactly, and values the loop touches next near each other in memory, because processors fetch memory in cache lines. That is general computer architecture; no cache sizes or timings are claimed.</p>
+<p>The binary row is Spark's answer in shape: one byte buffer per row, fixed-width values at known offsets, variable-length values such as strings stored in the buffer with their location recorded, and null information alongside. The exact byte layout is internal, unspecified in the sources opened for this module, and no offsets or sizes are asserted. What is observed is the generated code's vocabulary: rows written through <code>UnsafeRowWriter</code>, <code>isNullAt</code> checked before a field is read, and typed accessors such as <code>getLong</code> and <code>getUTF8String</code> (observed). That suffices to read generated code: null check, typed read, arithmetic on locals, write, append.</p>
+<p>Reuse is part of the design: the generated loop allocates its row writers once, outside the per-row path, and resets them per output row (observed). Course reasoning: reusing a few buffers creates far less garbage than building an object graph per row, so the collector interrupts the loop less often. The 2015 papers motivate this direction — off-JVM memory management <span class="src">[S67],</span> columnar caching described as far more memory-efficient than JVM objects <span class="src">[S66]</span> — but both are dated and neither is a 4.3.0 measurement. The documented 4.3.0 fact is narrower: cached tables use an in-memory columnar format, scanning only required columns, with compression intended to minimise memory and garbage-collection pressure <span class="src">[S139]</span>.</p>
+<p><strong>Cache-aware</strong> execution arranges data so processor caches help: compact rows, values inline, sequential access, and columnar storage when only some columns are needed. Columnar caching is the documented example — a query needing two columns of a wide cached table scans only those two <span class="src">[S139]</span> — and the Parquet scan in the Code section likewise reads only the selected <code>branch</code> and <code>amount</code> columns (observed in its <code>ReadSchema</code>). The chain to remember: representation decides what the loop touches, and touching less, in predictable order, is the mechanism; any number for it would need a measurement this course did not make. Binary rows are internal: collected results still arrive in Python as ordinary named rows, and nothing here licenses using internal row classes in application code.</p></div><div class="page" hidden><h3>Memory management: execution and storage</h3>
+<p>Executor memory has two customers. Execution needs room for hash tables and sort and shuffle buffers; storage needs room for cached blocks a later action will reuse (Module 5). Fixed separate slices waste whichever is idle; one unprotected shared region lets a cache starve a hash table, or a hash table evict the cache. The documented 4.3.0 arrangement is a compromise <span class="src">[S140]</span>.</p>
+<p>By default <code>spark.memory.fraction</code> is <strong>0.6</strong>, applied to heap minus a <strong>300 MB</strong> reserve, and that unified region is shared by execution and storage <span class="src">[S140]</span>. Within it, <code>spark.memory.storageFraction</code> defaults to <strong>0.5</strong>: that portion is storage-immune, protected from eviction under execution pressure <span class="src">[S140]</span>. The rest is borrowed either way — execution uses space storage is not using, and cached blocks may occupy space beyond the immune portion while execution does not need it, at risk of eviction when it does. By hand for a <strong>4096 MB</strong> heap: <strong>3796 MB</strong> after the reserve, <strong>2277.6 MB</strong> unified, <strong>1138.8 MB</strong> storage-immune. The Code section computes three heap sizes.</p>
+<p>Three qualifications keep the formula honest. Off-heap memory is disabled by default; enabling it requires a positive size, and under a hard limit the heap must shrink to make room <span class="src">[S140]</span> — so the 2015 Tungsten description <span class="src">[S67]</span> never entitles you to assume off-heap is in use. The fractions are launch-time configuration defaults, and they cannot be read back through <code>spark.conf.get</code> in this session: each attempt raises <code>SparkNoSuchElementException</code>, while the fallback form returns the supplied text (observed). Teach the defaults as documented <span class="src">[S140]</span>; do not fake reading them. And driver memory, from Module 8, is a separate story — confusing the two is a common diagnostic error.</p>
+<p>The 2015 paper describes an earlier form of the same tension: separate caps for cached data, spilling hash tables, and unrolling compressed blocks <span class="src">[S67]</span>. That is dated, pre-unified-memory description, cited only to show the problem is structural. The 4.3.0 claim is the documented unified region and its two fractions <span class="src">[S140]</span>. When cached data keeps disappearing or an aggregation spills unexpectedly, ask first: how large is the heap, the unified region and the immune part, and which customer is under pressure?</p>
+<p>Serialization is the neighbouring documented choice, and it is often misremembered. <code>spark.serializer</code> defaults to the <strong>Java serializer</strong>, described in the configuration documentation as flexible but quite slow; the <strong>Kryo serializer</strong> is the documented recommendation instead, with its own registration and buffer settings, and <code>spark.rdd.compress</code> defaults to <code>true</code> <span class="src">[S140]</span>. So a note claiming Kryo is already the default, or quoting the 2015 Tungsten description <span class="src">[S67]</span> as if it set 4.3.0 defaults, reverses the documentation on both counts: off-heap is disabled by default <span class="src">[S140], and</span> Java, not Kryo, is the default serializer <span class="src">[S140]</span>. One Python qualification, from Topic 3: Python objects in RDDs are always Pickle-serialized <span class="src">[S141],</span> so in a PySpark job the serializer setting governs the JVM side of shuffles and storage, while your Python closures and objects travel as Pickle whatever it says. Choosing Kryo is a deliberate, tested configuration change, never an assumption.</p></div><div class="page" hidden><h3>Spilling, sorting and aggregation execution</h3>
+<p>Aggregation execution is visible in the running example. Below the exchange, a <code>HashAggregate</code> computes <code>partial_sum</code> and <code>partial_count</code> per branch within each partition; above it, a second <code>HashAggregate</code> combines partials into final <code>sum</code> and <code>count</code> (observed). Partial aggregation is why the shuffle moves at most one partial row per branch per partition instead of every order. Each aggregate maintains a hash table keyed by branch; three branches make it trivial here, but the mechanism is identical when the key has millions of distinct values, which is when execution memory matters.</p>
+<p>A hash table that outgrows execution memory cannot keep growing. The 2015 paper already describes join and aggregation hash tables with caps and spilling to disk <span class="src">[S67]</span>; the mechanism is that part of the state is written to disk, memory freed, processing continued, and spilled state read back and combined. Spilling is a pressure valve, not a failure — the job finishes, having traded disk traffic for memory it did not have. It is not free or unlimited: spilled data must be written, read and merged, disk can fill, and state that cannot be spilled in pieces can still fail (course reasoning). No spill is forced in this topic's code, because six rows cannot honestly demonstrate it.</p>
+<p>Sorting shows the same pattern. The <code>orderBy</code> plan has a range-partitioning <code>Exchange</code> below a <code>*(2) Sort</code> (observed): rows are redistributed so each partition owns a range of amounts, each partition sorts its own rows, and concatenation gives global order. Sorting needs buffer space; beyond execution memory, sorted runs can be written to disk and merged from there — the classic external-sort shape, taught as mechanism. The output amounts <strong>30</strong>, <strong>50</strong>, <strong>70</strong>, <strong>80</strong>, <strong>120</strong>, <strong>200</strong> are checked in code, because execution detail must never blur result correctness.</p>
+<p>Distinct counting is the instructive extreme. Practice example 2 counts distinct amounts per branch, and its plan has two exchanges and three codegen units (observed): deduplicate <code>(branch, amount)</code> pairs, shuffle by the pair, deduplicate again, shuffle by branch, then count. Exact distinct counting needs state per distinct pair, two shuffles, and hash tables at three points, each a candidate for execution-memory pressure — which is why Module 3's semantic warning about <code>countDistinct</code> belongs with this execution picture. Skew compounds it: one dominant key concentrates aggregation or sorting state in one partition while others idle (Module 6), and spilling may let that task survive without rebalancing anything. Diagnose in order: plan shape, key distribution, then memory arithmetic.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: spilling is a symptom to explain, not a setting to celebrate</b><p>A job that spills and finishes has told you its execution state did not fit the unified region it was given <span class="src">[S140]</span>. Sometimes that is acceptable — a rare, huge aggregation on fixed hardware. Often it points at key cardinality, skew, an unnecessary distinct, or cached data competing for the same region. Record that it spilled, explain which state spilled and why, and only then decide whether more memory, less state or a different plan shape is the answer.</p></div></div><div class="page" hidden><h3>Vectorised readers and columnar batches</h3>
+<p>Files and caches often store data column by column, while the generated loop consumes rows. A <strong>vectorised reader</strong> reads a block of values for one column at a time — a columnar batch — instead of assembling rows from scattered column data. Course reasoning: sequential access through a column's stored data, one operation applied to many values in a tight loop, and unneeded columns never read. The documented cache analogue is in-memory columnar caching scanning only required columns, with compression reducing memory and garbage-collection pressure <span class="src">[S139]</span>; an Arrow cache format also exists <span class="src">[S139],</span> while Arrow transfer to Python is Topic 4.</p>
+<p>The Code section makes the boundary visible. Reading the orders back from Parquet with a filter and two-column select gives a formatted plan whose scan reports <code>Batched: true</code>, a <code>ReadSchema</code> of only <code>branch</code> and <code>amount</code>, pushed filters, and <code>ColumnarToRow</code> with codegen id <strong>1</strong> feeding the <code>Filter</code>, also codegen id <strong>1</strong> (observed). Three facts: the reader works in batches, only needed columns are read, and conversion to binary rows happens inside the same generated unit as the filter. Selecting only <code>amount</code> shrinks the <code>ReadSchema</code> to one column while <code>Batched: true</code> remains (observed) — column pruning you can see.</p>
+<p>Batch sizes are configuration, and two similar values must not be confused. The in-memory columnar batch size reads <strong>10000</strong> here and its compression flag reads <code>true</code> (observed). Separately, <code>spark.sql.execution.arrow.maxRecordsPerBatch</code> is documented with default <strong>10000</strong> <span class="src">[S140] and</span> reads <strong>10000</strong> here (observed); it belongs to Arrow transfer, Topic 4. The vectorised Parquet reader switch reads <code>true</code> in this session (observed). None of these promises how many rows any particular batch contained; Practice example 3 does only ceiling arithmetic — at most <strong>10000</strong> per batch means <strong>25001</strong> rows need at least <strong>3</strong> batches — labelled as arithmetic, not observation.</p>
+<p>The batch world does not always appear. The Python-created data scans as <code>Scan ExistingRDD</code> with no <code>Batched</code> flag and no <code>ColumnarToRow</code> (observed), because no columnar file or cache sits underneath. The cache is the middle case: <code>InMemoryTableScan</code> over <code>InMemoryRelation</code>, filter carried into the scan, no marker on the scan itself (observed), consistent with the documented columnar cache <span class="src">[S139]</span>. Name which world each scan is in — batched columnar, in-memory columnar, or plain row scan — before reasoning downstream.</p></div><div class="page" hidden><h3>Reading codegen in physical plans</h3>
+<p>Everything converges on reading a physical plan for execution structure, in five moves. Markers first: shared <code>*(n)</code>, or shared codegen id in formatted plans, means one generated unit (observed). Exchanges second: each is a shuffle and a codegen boundary, its partitioning saying why data moves (observed). Stateful operators third: hash aggregates and sorts are where execution memory is spent. Scans fourth: batched, in-memory or plain. Identifiers never: attribute numbers, <code>plan_id</code> values and paths vary between runs, and the Code section normalises exactly those, as labelled.</p>
+<p>Four plan names met in harder readings deserve a one-line gloss each; all four are observed plan vocabulary in this course's 4.3.0 runs, not documented guarantees. <code>ReusedExchange</code> means an exchange's shuffled output is being reused by another part of the plan — a self-join is the typical shape — instead of shuffling the same data twice. <code>SinglePartition</code> on an <code>Exchange</code> means every row is gathered into one partition, as a global aggregate with no grouping key requires. <code>TakeOrderedAndProject</code> is the ordered-limit operator: take the top rows in order and project the output columns, typically unmarked because it is not fused into a codegen unit. <code>partial_first</code> is the partial deduplication aggregate below an exchange, with plain <code>first</code> combining above it, in a <code>dropDuplicates</code> plan. None of the four changes the five moves; each just names what one step of the plan is doing.</p>
+<p>AQE complicates the first move. It is enabled by default since Spark 3.2.0 <span class="src">[S139] and</span> reads <code>true</code> at the start of the Code section (observed). Under AQE the aggregation plan is wrapped in <code>AdaptiveSparkPlan isFinalPlan=false</code> with no markers (observed): the plan is explicitly not final, because AQE may revise it using runtime statistics <span class="src">[S139],</span> so eventual codegen units are not displayed. The narrow no-shuffle plan still shows <code>*(1)</code> under AQE (observed), so hiding is a property of the adaptive wrapper around shuffle plans. Setting <code>spark.sql.adaptive.enabled</code> to <code>false</code> and rebuilding the aggregation makes <code>*(1)</code> and <code>*(2)</code> appear (observed). That is a teaching and diagnostic device, not production advice: in production, read an adaptive plan as a shape to be decided during execution <span class="src">[S139]</span>.</p>
+<p>Rebuilding after a configuration change is part of the method: both demonstrations rebuild the DataFrame before explaining, because a DataFrame carries the plan shape formed under the settings at its creation (observed). Re-explaining an old DataFrame and concluding a setting does nothing is a self-inflicted mystery. Likewise <code>explain(mode="codegen")</code>, headed by a count of subtrees found (observed), is for confirming what a marker contains — for example that a filter was inlined — read for structure, not as source you maintain. Worked reading of Practice example 2: three units, two exchanges, aggregates throughout, deduplication before counting; conclusion, without running anything, that exact distinct counting is state- and shuffle-heavy and no memory setting changes that shape.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the five-move plan reading</b><p>Markers first — same <code>*(n)</code>, same generated loop. Exchanges second — shuffle and codegen boundaries. Stateful operators third — aggregates and sorts spend execution memory. Scans fourth — batched, in-memory or plain. Identifiers never — attribute numbers, plan ids and paths are run-specific noise. Under AQE, a shuffle plan may show no markers because it is not final <span class="src">[S139]</span>; disable AQE and rebuild the DataFrame to study markers, and say that is what you did.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: One loop, no shuffle (imagined data, observed plan)</b><p>Imagine the six orders filtered to amounts of at least <strong>50</strong> and doubled. The plan is <code>*(1) Project</code> over <code>*(1) Filter</code> over <code>*(1) Scan</code> (observed): one generated loop, no exchange, no state beyond the current row. Five rows survive — all except the amount <strong>30</strong> — and the generated code contains the null check, the <code>&gt;= 50</code> comparison, the multiplication and the row write as statements in one loop body (observed). Execution-memory pressure is not a plausible explanation for any problem with this shape; there is almost no state to spill.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Aggregation across a shuffle (imagined data, observed plan)</b><p>Imagine totalling amounts per branch. With AQE on, the plan is wrapped in <code>AdaptiveSparkPlan isFinalPlan=false</code> with no markers (observed). With AQE disabled and the DataFrame rebuilt, <code>*(1)</code> partial-aggregates below a hash-partitioning exchange and <code>*(2)</code> final-aggregates above it (observed), producing east <strong>200</strong> over <strong>3</strong> orders, north <strong>200</strong> over <strong>1</strong>, west <strong>150</strong> over <strong>2</strong>. The stateful points are the two hash tables; the shuffle moves partials, not raw orders.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Memory arithmetic for a small executor (imagined)</b><p>Imagine an executor heap of <strong>1024 MB</strong>. The documented defaults give a unified region of <strong>0.6</strong> × (<strong>1024</strong> − <strong>300</strong>) = <strong>434.4 MB</strong>, of which <strong>217.2 MB</strong> is storage-immune <span class="src">[S140]</span>. A cached table and an aggregation hash table compete for that region, and only the immune part is protected cache. The same arithmetic at <strong>8192 MB</strong> gives <strong>4735.2 MB</strong> unified and <strong>2367.6 MB</strong> immune. The lesson is the reserve's bite at small heaps: the <strong>300 MB</strong> subtraction is proportionally large exactly when memory is already tight.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Columnar reading with pruning (imagined data, observed plan)</b><p>Imagine the orders written to Parquet and queried for branch and amount where amount is at least <strong>50</strong>. The formatted plan shows <code>Batched: true</code>, a <code>ReadSchema</code> with only those two columns, pushed filters, and <code>ColumnarToRow</code> sharing codegen id <strong>1</strong> with the filter (observed); <strong>5</strong> rows match. Selecting only <code>amount</code> shrinks the <code>ReadSchema</code> to one column (observed). The reader's batch world and the loop's row world meet at exactly one named operator.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank's nightly aggregation spilling after a new product line multiplied distinct account keys. The engineer reads the plan first — partial aggregate, exchange, final aggregate — then key cardinality and skew, then the unified-memory arithmetic <span class="src">[S140]</span>. The fix conversation is about state size and partitioning, not toggling code generation, whose markers show the loops already fused.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital team caching a wide patient-episode table and querying a few columns repeatedly. The columnar cache scans only required columns <span class="src">[S139], and</span> the team sizes the cache against the storage-immune portion of the unified region <span class="src">[S140],</span> not the whole heap.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer's distinct-customer counts dominating a reporting job. The plan shows exact distinct counting's two-exchange, deduplicate-then-count shape, so the team asks whether exactness is needed for every report or only audited ones — a Module 3 semantic decision, informed by execution structure, with no invented speedup promised.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university course teaching execution as here: students toggle code generation and AQE, rebuild DataFrames, and watch markers appear and disappear on six hand-checkable rows. The 2015 papers are dated history — Tungsten as future work <span class="src">[S67],</span> Catalyst code generation as described then <span class="src">[S66]</span> — while 4.3.0 claims are documented <span class="src">[S139][S140]</span> or observed.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer selecting three of forty Parquet columns. The <code>ReadSchema</code> proves only those are read, <code>Batched: true</code> shows the vectorised reader, and <code>ColumnarToRow</code> marks where batches become rows. When a query slows, the team checks whether that shape changed before touching memory settings.</p></div>
+<p>Illustrative uses, not claims about named organisations: read the plan shape, do the memory arithmetic, and keep dated papers and current documentation in their separate roles.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code was run on Spark 4.3.0 in local mode; outputs are the real outputs. The blocks form one program in order. Setup: the pinned course environment, <code>pip install "pyspark[connect,ml]==4.3.0" "pandas&lt;3"</code>, from Module 8. The orders are imagined teaching data, and every collected result is ordered before display. In <code>explain</code> outputs, attribute numbers, <code>plan_id</code> values, generated-stage numbers, code-size figures and temporary paths vary between runs, so those identifiers are normalised below — <code>#n</code>, <code>plan_id=n</code>, <code>/tmp/&lt;tmp&gt;</code> — and nothing else is changed; one generated-code output is trimmed and labelled. No block measures time.</p></div><div class="page" hidden><h3>Session, data and the two switches</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import math
+import os
+import tempfile
+
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;tungsten-execution&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;2&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+
+orders = spark.createDataFrame(
+    [(1, &quot;east&quot;, 120), (2, &quot;west&quot;, 80), (3, &quot;east&quot;, 50),
+     (4, &quot;north&quot;, 200), (5, &quot;west&quot;, 70), (6, &quot;east&quot;, 30)],
+    [&quot;id&quot;, &quot;branch&quot;, &quot;amount&quot;])
+print(&quot;wholeStage:&quot;, spark.conf.get(&quot;spark.sql.codegen.wholeStage&quot;))
+print(&quot;adaptive:&quot;, spark.conf.get(&quot;spark.sql.adaptive.enabled&quot;))
+print(&quot;orders:&quot;, orders.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>wholeStage: true
+adaptive: true
+orders: 6</pre>
+<p>The session is small and deterministic: <code>local[1]</code>, shuffle partitions set to <strong>2</strong> instead of the documented default <strong>200</strong> <span class="src">[S139],</span> UI off because printed plans are the evidence. <code>spark.sql.codegen.wholeStage</code> reads <code>true</code> (observed; not found on the opened configuration extract, so not claimed as documented), and <code>spark.sql.adaptive.enabled</code> reads <code>true</code>, consistent with AQE enabled by default since 3.2.0 <span class="src">[S139]</span>. The six imagined orders are counted: <strong>6</strong> rows.</p></div><div class="page" hidden><h3>A narrow pipeline: one codegen unit</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>narrow = (orders.filter(F.col(&quot;amount&quot;) &gt;= 50)
+          .select(&quot;branch&quot;, (F.col(&quot;amount&quot;) * 2).alias(&quot;double_amount&quot;)))
+narrow.explain()
+print(&quot;narrow rows:&quot;, narrow.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(1) Project [branch#n, (amount#nL * 2) AS double_amount#nL]
++- *(1) Filter (isnotnull(amount#nL) AND (amount#nL &gt;= 50))
+   +- *(1) Scan ExistingRDD[id#nL,branch#n,amount#nL]
+
+
+narrow rows: 5</pre>
+<p>Read bottom-up: scan, filter, project, all <code>*(1)</code> — one loop doing the null check, <code>&gt;= 50</code> comparison and doubling; <strong>5</strong> rows survive. Markers show even with AQE on, because this plan has no shuffle and no adaptive wrapper (observed). The <code>isnotnull(amount)</code> guard is Catalyst's null handling from Topic 1.</p></div><div class="page" hidden><h3>Aggregation under AQE: markers hidden</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>totals_adaptive = (orders.groupBy(&quot;branch&quot;)
+                   .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+totals_adaptive.explain()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- HashAggregate(keys=[branch#n], functions=[sum(amount#nL)])
+   +- Exchange hashpartitioning(branch#n, 2), ENSURE_REQUIREMENTS, [plan_id=n]
+      +- HashAggregate(keys=[branch#n], functions=[partial_sum(amount#nL)])
+         +- Project [branch#n, amount#nL]
+            +- Scan ExistingRDD[id#nL,branch#n,amount#nL]</pre>
+<p>With a shuffle, <code>AdaptiveSparkPlan isFinalPlan=false</code> wraps the plan and no markers appear (observed). Structure is still readable — partial aggregate, exchange into <strong>2</strong> partitions, final aggregate — but eventual codegen units are not displayed, because AQE may revise the plan using runtime statistics <span class="src">[S139]</span>. The conclusion is "not final", not "code generation is off".</p></div><div class="page" hidden><h3>Disabling AQE to study markers</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(&quot;spark.sql.adaptive.enabled&quot;, &quot;false&quot;)
+print(&quot;adaptive now:&quot;, spark.conf.get(&quot;spark.sql.adaptive.enabled&quot;))
+totals = (orders.groupBy(&quot;branch&quot;)
+          .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;),
+               F.count(&quot;*&quot;).alias(&quot;n&quot;)))
+totals.explain()
+print([(row.branch, row.total, row.n)
+       for row in totals.orderBy(&quot;branch&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>adaptive now: false
+== Physical Plan ==
+*(2) HashAggregate(keys=[branch#n], functions=[sum(amount#nL), count(1)])
++- Exchange hashpartitioning(branch#n, 2), ENSURE_REQUIREMENTS, [plan_id=n]
+   +- *(1) HashAggregate(keys=[branch#n], functions=[partial_sum(amount#nL), partial_count(1)])
+      +- *(1) Project [branch#n, amount#nL]
+         +- *(1) Scan ExistingRDD[id#nL,branch#n,amount#nL]
+
+
+[(&#x27;east&#x27;, 200, 3), (&#x27;north&#x27;, 200, 1), (&#x27;west&#x27;, 150, 2)]</pre>
+<p>With AQE <code>false</code> and the DataFrame rebuilt, markers appear: <code>*(1)</code> below the exchange, <code>*(2)</code> above it (observed) — the exchange is the boundary between loops, as in the diagram. Results check by hand: east <strong>200</strong> over <strong>3</strong>, north <strong>200</strong> over <strong>1</strong>, west <strong>150</strong> over <strong>2</strong>. Disabling AQE is a diagnostic device, not production advice; this program keeps it off so later plans show markers.</p></div><div class="page" hidden><h3>Whole-stage code generation off and on</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(&quot;spark.sql.codegen.wholeStage&quot;, &quot;false&quot;)
+narrow_off = (orders.filter(F.col(&quot;amount&quot;) &gt;= 50)
+              .select(&quot;branch&quot;,
+                      (F.col(&quot;amount&quot;) * 2).alias(&quot;double_amount&quot;)))
+narrow_off.explain()
+print(&quot;wholeStage off rows:&quot;, narrow_off.count())
+spark.conf.set(&quot;spark.sql.codegen.wholeStage&quot;, &quot;true&quot;)
+print(&quot;wholeStage restored:&quot;,
+      spark.conf.get(&quot;spark.sql.codegen.wholeStage&quot;))
+print(&quot;wholeStage on rows:&quot;, narrow.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+Project [branch#n, (amount#nL * 2) AS double_amount#nL]
++- Filter (isnotnull(amount#nL) AND (amount#nL &gt;= 50))
+   +- Scan ExistingRDD[id#nL,branch#n,amount#nL]
+
+
+wholeStage off rows: 5
+wholeStage restored: true
+wholeStage on rows: 5</pre>
+<p>Setting <code>spark.sql.codegen.wholeStage</code> to <code>false</code> and rebuilding the narrow pipeline removes every marker, and the count is still <strong>5</strong> (observed). Restoring <code>true</code> and counting the original pipeline also gives <strong>5</strong>. This is the topic's central experiment in miniature: code generation changes the execution structure, never the result. If a result ever changes when this switch changes, that is a bug to report, not a tuning outcome to accept.</p></div><div class="page" hidden><h3>Reading the generated code</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>narrow.explain(mode=&quot;codegen&quot;)</pre></div>
+<p>Output (trimmed to the loop's key lines, labelled as trimmed; identifiers normalised as described above):</p>
+<pre>Found 1 WholeStageCodegen subtrees.
+== Subtree 1 / 1 (maxMethodCodeSize:N; maxConstantPoolSize:N; numInnerClasses:0) ==
+*(1) Project [branch#n, (amount#nL * 2) AS double_amount#nL]
++- *(1) Filter (isnotnull(amount#nL) AND (amount#nL &gt;= 50))
+   +- *(1) Scan ExistingRDD[id#nL,branch#n,amount#nL]
+
+Generated code:
+/* 001 */ public Object generate(Object[] references) {
+...
+/* 026 */   protected void processNext() throws java.io.IOException {
+/* 027 */     while ( rdd_input_0.hasNext()) {
+/* 028 */       InternalRow rdd_row_0 = (InternalRow) rdd_input_0.next();
+/* 031 */         boolean rdd_isNull_2 = rdd_row_0.isNullAt(2);
+/* 035 */         boolean filter_value_2 = !rdd_isNull_2;
+/* 036 */         if (!filter_value_2) continue;
+/* 039 */         filter_value_3 = rdd_value_2 &gt;= 50L;
+/* 040 */         if (!filter_value_3) continue;
+/* 042 */         ((org.apache.spark.sql.execution.metric.SQLMetric) references[1] /* numOutputRows */).add(1);
+/* 046 */         boolean rdd_isNull_1 = rdd_row_0.isNullAt(1);
+/* 047 */         UTF8String rdd_value_1 = rdd_isNull_1 ?
+/* 048 */         null : (rdd_row_0.getUTF8String(1));
+/* 051 */         project_value_1 = org.apache.spark.sql.catalyst.util.MathUtils.multiplyExact(rdd_value_2, 2L, ((org.apache.spark.sql.catalyst.trees.DataFrameQueryContext) references[2] /* errCtx */));
+/* 052 */         rdd_mutableStateArray_0[2].reset();
+/* 056 */         rdd_mutableStateArray_0[2].writeNullable(0, rdd_value_1, rdd_isNull_1);
+/* 057 */
+/* 058 */         rdd_mutableStateArray_0[2].write(1, project_value_1);
+/* 059 */         append((rdd_mutableStateArray_0[2].getRow()));
+/* 061 */       } while (false);
+/* 062 */       if (shouldStop()) return;
+/* 063 */     }
+...</pre>
+<p>One subtree is found, matching the single <code>*(1)</code> unit. Inside the loop: iterate rows, check <code>isNullAt</code> before <code>getLong</code>, <code>continue</code> when the filter fails, read the branch with <code>getUTF8String</code>, double the amount, write through a reused <code>UnsafeRowWriter</code>, append (observed). Filter, projection and row construction are statements in one loop body — whole-stage code generation made visible. Generated names vary; structure is the lesson.</p></div><div class="page" hidden><h3>Memory arithmetic</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def memory_split(heap_mb, fraction=0.6, storage_fraction=0.5):
+    unified_mb = fraction * (heap_mb - 300)
+    storage_immune_mb = storage_fraction * unified_mb
+    return unified_mb, storage_immune_mb
+
+
+for heap_mb in [1024, 4096, 8192]:
+    unified, immune = memory_split(heap_mb)
+    print(f&quot;heap {heap_mb} MB -&gt; unified {unified:.1f} MB, &quot;
+          f&quot;storage-immune {immune:.1f} MB&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>heap 1024 MB -&gt; unified 434.4 MB, storage-immune 217.2 MB
+heap 4096 MB -&gt; unified 2277.6 MB, storage-immune 1138.8 MB
+heap 8192 MB -&gt; unified 4735.2 MB, storage-immune 2367.6 MB</pre>
+<p>The documented formula as code <span class="src">[S140]</span>: <strong>0.6</strong> of heap minus <strong>300 MB</strong>, immune part <strong>0.5</strong> of that. At <strong>1024 MB</strong> the unified region is <strong>434.4 MB</strong>; at <strong>4096 MB</strong>, <strong>2277.6 MB</strong> with <strong>1138.8 MB</strong> immune; at <strong>8192 MB</strong>, <strong>4735.2 MB</strong> and <strong>2367.6 MB</strong>. Fractions are parameters defaulting to the documented values, so a launch that changes them can be modelled — modelling, not reading, as the error block shows.</p></div><div class="page" hidden><h3>Caching and the in-memory scan</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>cached = orders.cache()
+print(&quot;cached rows:&quot;, cached.count())
+print(&quot;storage level:&quot;, cached.storageLevel)
+cached.filter(F.col(&quot;amount&quot;) &gt; 50).select(&quot;branch&quot;, &quot;amount&quot;).explain()
+cached.unpersist()
+print(&quot;after unpersist:&quot;, cached.storageLevel)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>cached rows: 6
+storage level: Disk Memory Deserialized 1x Replicated
+== Physical Plan ==
+*(1) Filter (isnotnull(amount#nL) AND (amount#nL &gt; 50))
++- InMemoryTableScan [branch#n, amount#nL], [isnotnull(amount#nL), (amount#nL &gt; 50)]
+      +- InMemoryRelation [id#nL, branch#n, amount#nL], StorageLevel(disk, memory, deserialized, 1 replicas)
+            +- *(1) Scan ExistingRDD[id#nL,branch#n,amount#nL]
+
+
+after unpersist: Serialized 1x Replicated</pre>
+<p>Caching materialises on the count (Module 5); the storage level prints as disk-and-memory, deserialized, one replica (observed). The filtered query shows <code>InMemoryTableScan</code> with the condition carried into the scan, over <code>InMemoryRelation</code>, and the scan has no marker while the filter is <code>*(1)</code> (observed) — consistent with the documented columnar cache scanning only required columns <span class="src">[S139]</span>: the scan feeds the loop rather than being inlined. After <code>unpersist</code> the level reports the empty level (observed).</p></div><div class="page" hidden><h3>Vectorised Parquet reading</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>tmp = tempfile.TemporaryDirectory()
+parquet_path = os.path.join(tmp.name, &quot;orders.parquet&quot;)
+orders.write.mode(&quot;overwrite&quot;).parquet(parquet_path)
+parquet_orders = spark.read.parquet(parquet_path)
+parquet_query = (parquet_orders.filter(F.col(&quot;amount&quot;) &gt;= 50)
+                 .select(&quot;branch&quot;, &quot;amount&quot;))
+parquet_query.explain(mode=&quot;formatted&quot;)
+print(&quot;parquet rows:&quot;, parquet_query.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+* Filter (3)
++- * ColumnarToRow (2)
+   +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [2]: [branch#n, amount#nL]
+Batched: true
+Location: InMemoryFileIndex [file:/tmp/&lt;tmp&gt;/orders.parquet]
+PushedFilters: [IsNotNull(amount), GreaterThanOrEqual(amount,50)]
+ReadSchema: struct&lt;branch:string,amount:bigint&gt;
+
+(2) ColumnarToRow [codegen id : 1]
+Input [2]: [branch#n, amount#nL]
+
+(3) Filter [codegen id : 1]
+Input [2]: [branch#n, amount#nL]
+Condition : (isnotnull(amount#nL) AND (amount#nL &gt;= 50))
+
+
+parquet rows: 5</pre>
+<p>The formatted plan is the vectorised-reader evidence: <code>Batched: true</code>, <code>ReadSchema</code> with only <code>branch</code> and <code>amount</code>, the condition in <code>PushedFilters</code>, and <code>ColumnarToRow</code> sharing codegen id <strong>1</strong> with the <code>Filter</code> (observed). Batches become rows inside the unit that filters them. The temporary path is normalised; yours will differ. Count <strong>5</strong> matches the narrow pipeline.</p></div><div class="page" hidden><h3>Sorting across an exchange</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_amount = orders.orderBy(&quot;amount&quot;, &quot;id&quot;)
+by_amount.explain()
+print([(row.id, row.amount) for row in by_amount.collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(2) Sort [amount#nL ASC NULLS FIRST, id#nL ASC NULLS FIRST], true, 0
++- Exchange rangepartitioning(amount#nL ASC NULLS FIRST, id#nL ASC NULLS FIRST, 2), ENSURE_REQUIREMENTS, [plan_id=n]
+   +- *(1) Scan ExistingRDD[id#nL,branch#n,amount#nL]
+
+
+[(6, 30), (3, 50), (5, 70), (2, 80), (1, 120), (4, 200)]</pre>
+<p>Range partitioning by amount, then id, sits below a <code>*(2) Sort</code> with scan <code>*(1)</code> (observed); each partition sorts its range and concatenation gives global order, confirmed by amounts <strong>30</strong>, <strong>50</strong>, <strong>70</strong>, <strong>80</strong>, <strong>120</strong>, <strong>200</strong>. The sort buffer is execution memory; spilling sorted runs is the pressure valve, not something six rows demonstrate.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for key in [&quot;spark.sql.parquet.enableVectorizedReader&quot;,
+            &quot;spark.sql.inMemoryColumnarStorage.batchSize&quot;,
+            &quot;spark.sql.inMemoryColumnarStorage.compressed&quot;,
+            &quot;spark.sql.execution.arrow.maxRecordsPerBatch&quot;,
+            &quot;spark.sql.shuffle.partitions&quot;]:
+    print(key, &quot;=&quot;, spark.conf.get(key))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>spark.sql.parquet.enableVectorizedReader = true
+spark.sql.inMemoryColumnarStorage.batchSize = 10000
+spark.sql.inMemoryColumnarStorage.compressed = true
+spark.sql.execution.arrow.maxRecordsPerBatch = 10000
+spark.sql.shuffle.partitions = 2</pre>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Value and evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spark.sql.codegen.wholeStage</code></td>
+<td>Fuse operators into generated loops</td>
+<td><code>true</code> at session start (observed; not found on the opened configuration extract)</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.enabled</code></td>
+<td>Adaptive Query Execution</td>
+<td>Enabled by default since Spark 3.2.0 <span class="src">[S139]</span>; <code>true</code> at start, set <code>false</code> in this program to study markers (observed)</td>
+</tr>
+<tr>
+<td><code>spark.memory.fraction</code></td>
+<td>Unified execution-and-storage share of heap minus <strong>300 MB</strong></td>
+<td>Default <strong>0.6</strong> <span class="src">[S140]</span>; not readable via <code>spark.conf.get</code> here (observed)</td>
+</tr>
+<tr>
+<td><code>spark.memory.storageFraction</code></td>
+<td>Storage-immune share of the unified region</td>
+<td>Default <strong>0.5</strong> <span class="src">[S140]</span>; not readable via <code>spark.conf.get</code> here (observed)</td>
+</tr>
+<tr>
+<td><code>spark.memory.offHeap.enabled</code></td>
+<td>Off-heap memory</td>
+<td>Disabled by default; enabling needs a positive size <span class="src">[S140]</span>; not readable via <code>spark.conf.get</code> here (observed)</td>
+</tr>
+<tr>
+<td><code>spark.sql.parquet.enableVectorizedReader</code></td>
+<td>Vectorised Parquet reader</td>
+<td><code>true</code> in this session (observed)</td>
+</tr>
+<tr>
+<td><code>spark.sql.inMemoryColumnarStorage.batchSize</code></td>
+<td>Rows per in-memory columnar batch</td>
+<td><strong>10000</strong> in this session (observed)</td>
+</tr>
+<tr>
+<td><code>spark.sql.inMemoryColumnarStorage.compressed</code></td>
+<td>Compress cached columnar data</td>
+<td><code>true</code> in this session (observed); cache compression is documented as reducing memory and GC pressure <span class="src">[S139]</span></td>
+</tr>
+<tr>
+<td><code>spark.sql.execution.arrow.maxRecordsPerBatch</code></td>
+<td>Arrow batch size for Python transfer, Topic 4</td>
+<td>Default <strong>10000</strong> <span class="src">[S140]</span>; reads <strong>10000</strong> here (observed)</td>
+</tr>
+<tr>
+<td><code>spark.sql.shuffle.partitions</code></td>
+<td>Shuffle partitions</td>
+<td>Default <strong>200</strong> <span class="src">[S139]</span>; set to <strong>2</strong> in this program for deterministic plans</td>
+</tr>
+<tr>
+<td><code>spark.serializer</code></td>
+<td>Serializer for JVM-side shuffle and storage data</td>
+<td>Java serializer by default, flexible but quite slow; Kryo serializer recommended instead <span class="src">[S140]</span>; Python RDD objects are always Pickle-serialized <span class="src">[S141]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Read the evidence column as carefully as the values. Documented defaults <span class="src">[S139][S140] and</span> observed session values are different kinds of claim, and this topic keeps them labelled separately throughout.</p></div><div class="page" hidden><h3>Common errors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for key in [&quot;spark.memory.fraction&quot;,
+            &quot;spark.memory.storageFraction&quot;,
+            &quot;spark.memory.offHeap.enabled&quot;]:
+    try:
+        print(key, &quot;=&quot;, spark.conf.get(key))
+    except Exception as error:
+        print(key, &quot;-&gt;&quot;, type(error).__name__)
+    print(key, &quot;with fallback =&quot;,
+          spark.conf.get(key, &quot;not readable here&quot;))
+
+
+def checked_split(heap_mb, fraction):
+    if heap_mb &lt;= 300:
+        raise ValueError(&quot;heap must exceed the 300 MB reserve&quot;)
+    if not 0 &lt; fraction &lt;= 1:
+        raise ValueError(&quot;fraction must be in (0, 1]&quot;)
+    return memory_split(heap_mb, fraction=fraction)
+
+
+for heap_mb, fraction in [(256, 0.6), (4096, 1.5), (4096, 0.6)]:
+    try:
+        print(heap_mb, fraction, &quot;-&gt;&quot;,
+              tuple(round(v, 1) for v in checked_split(heap_mb, fraction)))
+    except ValueError as error:
+        print(heap_mb, fraction, &quot;-&gt; ValueError:&quot;, error)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>spark.memory.fraction -&gt; SparkNoSuchElementException
+spark.memory.fraction with fallback = not readable here
+spark.memory.storageFraction -&gt; SparkNoSuchElementException
+spark.memory.storageFraction with fallback = not readable here
+spark.memory.offHeap.enabled -&gt; SparkNoSuchElementException
+spark.memory.offHeap.enabled with fallback = not readable here
+256 0.6 -&gt; ValueError: heap must exceed the 300 MB reserve
+4096 1.5 -&gt; ValueError: fraction must be in (0, 1]
+4096 0.6 -&gt; (2277.6, 1138.8)</pre>
+<p>Two error shapes. Reading the memory keys raises <code>SparkNoSuchElementException</code> for all three, while the fallback form returns the supplied text (observed); the documented defaults stand <span class="src">[S140],</span> so model them from documentation and never print a fabricated reading. And the checked arithmetic rejects a heap at or below the <strong>300 MB</strong> reserve and a fraction above <strong>1</strong>, while the sound input returns <strong>2277.6 MB</strong> and <strong>1138.8 MB</strong>. Validate before doing memory arithmetic.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: a filter with no projection. Predict the markers before reading the output.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders.filter(F.col(&quot;branch&quot;) == &quot;east&quot;).explain()
+print(&quot;east rows:&quot;, orders.filter(F.col(&quot;branch&quot;) == &quot;east&quot;).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(1) Filter (isnotnull(branch#n) AND (branch#n = east))
++- *(1) Scan ExistingRDD[id#nL,branch#n,amount#nL]
+
+
+east rows: 3</pre>
+<p>Filter and scan share <code>*(1)</code>, one generated loop, and <strong>3</strong> east rows survive. The equality condition carries its own <code>isnotnull(branch)</code> guard in the plan (observed), the same null discipline as the amount filter.</p>
+<p>Practice 2: exact distinct counting. Count the exchanges and codegen units.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>distinct_amounts = (orders.groupBy(&quot;branch&quot;)
+                    .agg(F.countDistinct(&quot;amount&quot;).alias(&quot;distinct_amounts&quot;)))
+distinct_amounts.explain()
+print([(row.branch, row.distinct_amounts)
+       for row in distinct_amounts.orderBy(&quot;branch&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(3) HashAggregate(keys=[branch#n], functions=[count(distinct amount#nL)])
++- Exchange hashpartitioning(branch#n, 2), ENSURE_REQUIREMENTS, [plan_id=n]
+   +- *(2) HashAggregate(keys=[branch#n], functions=[partial_count(distinct amount#nL)])
+      +- *(2) HashAggregate(keys=[branch#n, amount#nL], functions=[])
+         +- Exchange hashpartitioning(branch#n, amount#nL, 2), ENSURE_REQUIREMENTS, [plan_id=n]
+            +- *(1) HashAggregate(keys=[branch#n, amount#nL], functions=[])
+               +- *(1) Project [branch#n, amount#nL]
+                  +- *(1) Scan ExistingRDD[id#nL,branch#n,amount#nL]
+
+
+[(&#x27;east&#x27;, 3), (&#x27;north&#x27;, 1), (&#x27;west&#x27;, 2)]</pre>
+<p>Three codegen units and two exchanges (observed): deduplicate <code>(branch, amount)</code> pairs, shuffle by the pair, deduplicate again, shuffle by branch, then count. The results check by hand — east has <strong>3</strong> distinct amounts, north <strong>1</strong>, west <strong>2</strong>. This is the state-heavy shape to recognise before blaming memory settings for a distinct-counting job's pressure.</p>
+<p>Practice 3: memory and batch arithmetic at other sizes.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>unified, immune = memory_split(6144, fraction=0.6, storage_fraction=0.5)
+print(f&quot;6 GB heap example: unified {unified:.1f} MB, &quot;
+      f&quot;storage-immune {immune:.1f} MB&quot;)
+for rows in [9999, 10000, 10001, 25001]:
+    print(rows, &quot;rows at most 10000 per batch -&gt;&quot;,
+          math.ceil(rows / 10000), &quot;batch(es) at minimum&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>6 GB heap example: unified 3506.4 MB, storage-immune 1753.2 MB
+9999 rows at most 10000 per batch -&gt; 1 batch(es) at minimum
+10000 rows at most 10000 per batch -&gt; 1 batch(es) at minimum
+10001 rows at most 10000 per batch -&gt; 2 batch(es) at minimum
+25001 rows at most 10000 per batch -&gt; 3 batch(es) at minimum</pre>
+<p>A <strong>6144 MB</strong> heap gives <strong>3506.4 MB</strong> unified and <strong>1753.2 MB</strong> storage-immune under the documented defaults <span class="src">[S140]</span>. The batch lines are ceiling arithmetic only: at most <strong>10000</strong> rows per batch means <strong>10001</strong> rows need at least <strong>2</strong> batches and <strong>25001</strong> rows at least <strong>3</strong>. They say nothing about how any real run batched its rows.</p>
+<p>Practice 4: select one column from Parquet and compare the <code>ReadSchema</code> with the earlier two-column query.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>parquet_orders.select(&quot;amount&quot;).explain(mode=&quot;formatted&quot;)
+print(&quot;amounts:&quot;, [row.amount for row in
+                   parquet_orders.orderBy(&quot;id&quot;).select(&quot;amount&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+* ColumnarToRow (2)
++- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [1]: [amount#nL]
+Batched: true
+Location: InMemoryFileIndex [file:/tmp/&lt;tmp&gt;/orders.parquet]
+ReadSchema: struct&lt;amount:bigint&gt;
+
+(2) ColumnarToRow [codegen id : 1]
+Input [1]: [amount#nL]
+
+
+amounts: [120, 80, 50, 200, 70, 30]</pre>
+<p>The <code>ReadSchema</code> is now <code>amount</code> alone, <code>Batched: true</code> remains, and <code>ColumnarToRow</code> is the only codegen unit (observed). The amounts in id order — <strong>120</strong>, <strong>80</strong>, <strong>50</strong>, <strong>200</strong>, <strong>70</strong>, <strong>30</strong> — match the imagined data. Column pruning is visible in the plan, not assumed.</p>
+<p>Finally, clean up the temporary directory and stop the session:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>tmp.cleanup()
+spark.stop()
+print(&quot;session stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>session stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: concluding code generation is off from an adaptive plan</b><p>Under AQE, a shuffle plan is wrapped in <code>AdaptiveSparkPlan isFinalPlan=false</code> and shows no <code>*(n)</code> markers (observed), because the plan may be revised during execution <span class="src">[S139]</span>. That is not evidence that whole-stage code generation is disabled. To study markers, disable AQE, rebuild the DataFrame, and say that is what you did.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: quoting the 2015 Tungsten description as current internals</b><p>Project Tungsten is described in the 2015 paper as ongoing and future work — off-JVM memory management and runtime code generation <span class="src">[S67]</span>. It is dated evidence about intent. Claims about Spark 4.3.0 need the 4.3.0 documentation <span class="src">[S139][S140]</span> or an observed 4.3.0 run, and off-heap memory in particular is disabled by default in 4.3.0 <span class="src">[S140],</span> whatever the 2015 direction of travel was.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: faking a reading of the memory fractions</b><p><code>spark.memory.fraction</code>, <code>spark.memory.storageFraction</code> and <code>spark.memory.offHeap.enabled</code> raise <code>SparkNoSuchElementException</code> when read through <code>spark.conf.get</code> in this session (observed). Their defaults — <strong>0.6</strong>, <strong>0.5</strong>, and off-heap disabled — are documented <span class="src">[S140]</span>. Print the documented values labelled as documented, or model them in arithmetic; never present them as values read from a running session.</p></div>
+<p>Also: re-explaining an old DataFrame after changing a setting and concluding it does nothing — rebuild, as the Code section does; treating attribute numbers, <code>plan_id</code> values or temporary paths as stable facts; assuming a missing marker is an error, when the in-memory scan legitimately has none (observed); confusing the Arrow batch size, default <strong>10000</strong> <span class="src">[S140],</span> with reader or cache batch sizes; reaching for memory settings before plan shape and key distribution when a job spills; and attaching any performance number to code generation, binary rows or vectorised reading without a measurement.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: code generation and rows</b><p>Whole-stage code generation compiles a group of operators into one generated loop; operators sharing a <code>*(n)</code> marker, or a codegen id in formatted plans, are in the same unit, and an <code>Exchange</code> ends a unit (observed). Catalyst's code generation to Java bytecode is described in the 2015 Spark SQL paper <span class="src">[S66], and</span> <code>spark.sql.codegen.wholeStage</code> reads <code>true</code> in this course's 4.3.0 runs (observed). Rows inside the loop are binary rows written through a reused <code>UnsafeRowWriter</code>, with null checks before typed reads (observed). Turning code generation off changes structure, never results.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: memory, spilling and batches</b><p>Execution and storage share a unified region of <strong>0.6</strong> of heap minus <strong>300 MB</strong> by default, half of it storage-immune <span class="src">[S140]</span>; off-heap is disabled by default <span class="src">[S140]</span>; the memory keys are not readable via <code>spark.conf.get</code> here (observed). Hash aggregates and sorts spend execution memory and can spill state to disk under pressure, a mechanism described as early as 2015 <span class="src">[S67]</span>. Columnar caches scan only required columns <span class="src">[S139], and</span> a vectorised Parquet scan reports <code>Batched: true</code> with <code>ColumnarToRow</code> converting batches to rows inside the generated loop (observed). Under AQE, shuffle plans show no markers because they are not final <span class="src">[S139]</span>.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. A physical plan shows <code>*(1) Project</code> over <code>*(1) Filter</code> over <code>*(1) Scan</code>, with no exchange. How many generated loops run, what state must they hold, and what would change if whole-stage code generation were disabled?</p>
+<details class="written"><summary></summary><p>One generated loop: all three operators share marker <code>*(1)</code>, so filter and projection are statements in a single loop over scanned rows (observed). State is only the current row; there is no hash table or sort buffer to spill. Disabling <code>spark.sql.codegen.wholeStage</code> and rebuilding the DataFrame removes the markers and runs the operators unfused, with identical results — in the Code section the count stayed <strong>5</strong> either way (observed). Catalyst code generation to Java bytecode is described in <span class="src">[S66]</span>; the marker behaviour is observed on 4.3.0.</p></details>
+<p>Short question 2. An executor heap is <strong>4096 MB</strong>. Using documented defaults, compute the unified region and its storage-immune part, and explain why <code>spark.conf.get("spark.memory.fraction")</code> is not how you verify the fraction.</p>
+<details class="written"><summary></summary><p>The unified region is <strong>0.6</strong> × (<strong>4096</strong> − <strong>300</strong>) = <strong>2277.6 MB</strong>, and the storage-immune part is <strong>0.5</strong> × <strong>2277.6</strong> = <strong>1138.8 MB</strong> <span class="src">[S140]</span>. The fractions <strong>0.6</strong> and <strong>0.5</strong> are documented defaults <span class="src">[S140],</span> but reading the key through <code>spark.conf.get</code> raises <code>SparkNoSuchElementException</code> in this session (observed), so verification rests on the documentation and on launch configuration, not on a runtime reading; printing the default as if read would be fabrication.</p></details>
+<p>Short question 3. A grouping plan under default settings shows <code>AdaptiveSparkPlan isFinalPlan=false</code> and no <code>*(n)</code> markers. A colleague concludes code generation is off. Correct them, and state how to inspect the codegen units.</p>
+<details class="written"><summary></summary><p>AQE is enabled by default since Spark 3.2.0 <span class="src">[S139], and</span> the adaptive wrapper means the printed plan is not final — it may be revised using runtime statistics <span class="src">[S139]</span> — so its codegen units are not displayed; absence of markers is not evidence code generation is off (observed). To inspect units, set <code>spark.sql.adaptive.enabled</code> to <code>false</code>, rebuild the DataFrame so its plan is formed under the new setting, and explain again: the partial aggregate below the exchange and the final aggregate above it then show as <code>*(1)</code> and <code>*(2)</code> (observed). That is a diagnostic device, not a production recommendation.</p></details>
+<p><strong>Long question.</strong> A nightly aggregation job groups a large table by a high-cardinality key, caches an intermediate result for a second action, and reads its input from Parquet selecting a few columns. It has begun spilling. Design the investigation: state what you would read in the physical plan and in which order, what memory arithmetic you would do, which explanations you would test before changing any setting, and which of your claims are documented, which observed, and which course reasoning. State explicitly what you would not claim.</p>
+<details class="written"><summary></summary><p>Read the plan in five moves: markers, exchanges and partitioning, stateful operators — partial and final hash aggregates, any sort — scan classification, and identifiers ignored. Expect AQE, on by default <span class="src">[S139],</span> to wrap the shuffle plan markerlessly; disable it and rebuild only to study markers, labelled as diagnosis. Check the Parquet <code>ReadSchema</code> and <code>Batched: true</code> (observed shapes) and the cache's required-columns-only scanning, documented <span class="src">[S139]</span>. Then the arithmetic: unified region <strong>0.6</strong> of heap minus <strong>300 MB</strong>, half storage-immune <span class="src">[S140],</span> comparing the cached intermediate against the immune portion, since cache beyond it can be evicted by execution pressure. Test explanations in order: key cardinality and skew; exact distinct counting adding a second exchange, if present; cache occupying the borrowed region; heap too small for the state, spilling as pressure valve — hash tables spilling are described in <span class="src">[S67],</span> dated 2015. Only then consider heap size, cache necessity or plan shape. Documented: AQE default and revision <span class="src">[S139],</span> columnar cache pruning <span class="src">[S139],</span> memory fractions, reserve and off-heap default <span class="src">[S140]</span>. Observed: marker spelling and hiding under AQE, <code>Batched: true</code> and <code>ColumnarToRow</code>, markerless in-memory scan, unreadable memory keys, whole-stage switch on. Course reasoning: why fused loops and compact rows reduce bookkeeping, and spilling's disk-for-memory trade. Not claimed: any performance number or timing, any exact binary-row layout, the 2015 Tungsten description <span class="src">[S67]</span> as 4.3.0 internals, or a spill measurement from toy data.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S66</b> Michael Armbrust, Reynold S. Xin, Cheng Lian, Yin Huai, Davies Liu, Joseph K. Bradley, Xiangrui Meng, Tomer Kaftan, Michael J. Franklin, Ali Ghodsi and Matei Zaharia (Databricks Inc.; Kaftan and Franklin also AMPLab, UC Berkeley; Zaharia also MIT CSAIL), "Spark SQL: Relational Data Processing in Spark", SIGMOD 2015 (31 May-4 June 2015, Melbourne, Victoria, Australia). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf">Open the source</a></li><li><b>S67</b> Michael Armbrust, Tathagata Das, Aaron Davidson, Ali Ghodsi, Andrew Or, Josh Rosen, Ion Stoica, Patrick Wendell, Reynold Xin and Matei Zaharia (Databricks Inc.; Zaharia also MIT CSAIL), "Scaling Spark in the Real World: Performance and Usability", Proceedings of the VLDB Endowment, Vol. 8, No. 12, 2015 (articles in the volume invited to present at the 41st International Conference on Very Large Data Bases, 31 August-4 September 2015, Kohala Coast, Hawaii). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/vldb_spark.pdf">Open the source</a></li><li><b>S139</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark (re-read in full for Module 9; earlier partial. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li><li><b>S140</b> Configuration, Spark 4.3.0 Documentation, Apache Spark (re-read targeted sections for Module 9; earlier. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/configuration.html">Open the source</a></li><li><b>S141</b> RDD Programming Guide, Spark 4.3.0 Documentation, Apache Spark (re-read in full for Module 9; earlier reads are [S5]). <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

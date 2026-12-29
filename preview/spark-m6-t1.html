@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Partitioning: repartition and coalesce · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m6-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to inspect the <strong>partitioning</strong> of a DataFrame — how many partitions it has and how many rows sit in each one — and how to change that partitioning deliberately with <code>repartition</code>, <code>repartitionByRange</code> and <code>coalesce</code>. You will learn which of those calls pay for a <strong>shuffle</strong> and which do not, what it means to partition <strong>by columns</strong> rather than merely by number, why the same key always lands in the same partition after a hash repartition, why range partitioning gives ordered but only approximately balanced ranges, and how to choose a partition count using the two documented defaults that most often decide it for you: <code>spark.sql.shuffle.partitions</code>, default <strong>200</strong> <span class="src">[S84], and</span> <code>spark.sql.files.maxPartitionBytes</code>, default <strong>128 MB</strong> <span class="src">[S84]</span>. By the end you should be able to look at a DataFrame, state its partition count and balance, predict whether a proposed call adds an Exchange to the plan, and justify a count instead of guessing one.</p>
+<p>You need Module 5 (partitions, tasks — one per partition <span class="src">[S5]</span> — stages, Exchange, narrow versus wide) and Module 3 <code>groupBy</code>/<code>agg</code> and <code>orderBy</code>. Named only, taught later this module: <strong>skew</strong> and salting (Topic 2), file layout (Topic 3), and <strong>AQE</strong> (Topic 4).</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a warehouse team that must process a pile of order slips. The pile is divided into trays, and each worker takes one tray at a time. If there are <strong>4</strong> trays and <strong>12</strong> slips, a fair division puts <strong>3</strong> slips in each tray, and four workers can finish together. If instead one tray holds <strong>9</strong> slips and the other three hold <strong>1</strong> each, the team still waits for the worker with the heavy tray: the job takes as long as its slowest tray. If there are <strong>200</strong> trays for <strong>12</strong> slips, most trays are empty, and the team spends its time picking up and putting down empty trays. The number of trays, and how evenly the slips are spread among them, decide how well the work parallelises — before anyone reads a single slip.</p>
+<p>A Spark <strong>partition</strong> is a tray: a chunk of a DataFrame's rows that one task processes <span class="src">[S5]</span>. Module 5 showed partitioning being decided for you — by how data was read, and by shuffles inside operations such as <code>groupBy</code>, where <code>spark.sql.shuffle.partitions</code> fixed the number of partitions after the shuffle. This topic is about taking that decision into your own hands. There are two fundamentally different ways to change the trays. You can empty every tray onto a big table and deal the slips out again into a new set of trays, possibly sorting them by customer or by amount as you deal. That is <code>repartition</code>, and dealing every slip out again is a shuffle: expensive, involving disk I/O, serialisation and network I/O <span class="src">[S5],</span> but it can increase or decrease the tray count and can guarantee that all slips for one customer end up in one tray. Or you can simply stack whole trays together: tip tray 0 and tray 1 into one bigger tray, tray 2 and tray 3 into another, without looking at individual slips. That is <code>coalesce</code>: no shuffle, because no slip is individually re-dealt, but it can only ever reduce the number of trays, and it cannot fix an unfair division, because a heavy tray stays heavy inside whichever stack it joins.</p>
+<p>The analogy stops in three places. First, trays in Spark are not physical: a partition is a logical chunk, and its rows may live on any executor; moving rows between partitions means moving bytes between processes, which is why the shuffle has a real cost <span class="src">[S5]</span>. Second, you count rows per partition with a query using <code>spark_partition_id()</code>, whose output omits empty partitions — a trap shown in a real run below. Third, tray count also decides how many tasks run and roughly how many files a later write creates (Topic 3). Choosing it is judgement with trade-offs, disciplined by documented defaults and simple arithmetic.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Partitioning of a DataFrame</b><p>The <strong>partitioning</strong> of a DataFrame is the division of its rows into a definite number of <strong>partitions</strong>, together with the rule that decided which partition each row went to. The <strong>partition count</strong> is that number; each partition is processed by one task <span class="src">[S5]</span>. Partitioning says nothing about the values of the rows: two DataFrames can hold exactly the same rows with completely different partitioning.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>repartition</b><p><code>repartition(numPartitions, *cols)</code> returns a new DataFrame partitioned by the given expressions, hash partitioned <span class="src">[S85]</span>. It performs a full shuffle: every row is redistributed, so the partition count can increase or decrease. If the number of partitions is not specified, the default number of partitions is used <span class="src">[S85]</span>. Called with a number and no columns, it redistributes rows without a key; called with columns, all rows with the same values in those columns land in the same partition (verified in this topic's runs).</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>coalesce</b><p><code>coalesce(numPartitions)</code> returns a DataFrame with exactly <code>numPartitions</code> partitions when reducing the count, by merging existing partitions whole <span class="src">[S86]</span>. It is a narrow dependency with no shuffle: each new partition claims existing partitions <span class="src">[S86]</span>. Asking for more partitions than currently exist leaves the count unchanged <span class="src">[S86]</span>; <code>coalesce</code> can never increase parallelism.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Hash partitioning and range partitioning</b><p>Under <strong>hash partitioning</strong> by a key, a hash of the key values decides the partition, so equal keys always share a partition but neighbouring keys are scattered. Under <strong>range partitioning</strong> by a key, ordered ranges of key values are assigned to partitions in order, so partition 0 holds the smallest values and the last partition the largest. <code>repartitionByRange</code> range-partitions by the given expressions, at least one of which is required, in ascending order with nulls first when no sort order is given <span class="src">[S87]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Average rows per partition</b><p>If a DataFrame has $N$ rows in $P$ partitions, the average load is $N / P$ rows per partition. Here $N$ is the total row count and $P$ is the partition count. The average is a summary, not a promise: the slowest task is set by the <strong>largest</strong> partition, so balance — how close each partition is to $N / P$ — matters as much as the count itself.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>A first estimate of a partition count from size</b><p>If data occupies about $B$ bytes and you want each partition to hold about $T$ bytes, a first estimate is $P = \lceil B / T \rceil$, the smallest whole number of partitions that covers the data at that target size. Here $B$ is the data size, $T$ is your chosen target partition size, and $\lceil \cdot \rceil$ rounds up. This is course arithmetic for planning, not a Spark setting; the documented <strong>128 MB</strong> default of <code>spark.sql.files.maxPartitionBytes</code> <span class="src">[S84]</span> is one natural choice of $T$ when reading files.</p></div>
+<p>Two warnings: partitioning is a property of the plan, not the rows — narrow operations inherit the count, while a shuffle inside <code>groupBy</code> resets it to <code>spark.sql.shuffle.partitions</code> <span class="src">[S84]</span>. And none of these calls changes which rows exist, only their division among tasks and the cost paid; the code checks row counts throughout so you can see that invariance.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below contrasts the two ways of changing partitioning on the same idea of trays. Read the top panel first: <code>repartition</code> takes rows out of the input partitions and redistributes them across the new partitions, with arrows crossing from every input to every output — that crossing is the shuffle, and it is why an Exchange node appears in the plan. Then read the bottom panel: <code>coalesce</code> merges whole input partitions into fewer, larger ones, with arrows that never cross, because no row is individually moved.</p>
+<figure class="figure"><img src="/preview/spark/m6/repartition-vs-coalesce.svg" alt="Diagram with two panels. Top panel, repartition: two input partitions redistribute their rows across four new partitions, with crossing arrows from every input to every output, labelled full shuffle, Exchange in the plan, count can go up or down, and by columns the same key always lands in the same new partition. Bottom panel, coalesce: four input partitions merge whole into two merged partitions with straight non-crossing arrows, labelled no shuffle, no Exchange, rows stay put and partitions are claimed whole, count can only go down and asking for more changes nothing." loading="lazy"><figcaption>Notice that the two panels differ in what moves: in <code>repartition</code> individual rows move and the count can rise or fall, while in <code>coalesce</code> only whole partitions are claimed and the count can only fall. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The running example is imagined and small: <strong>12</strong> orders, each with an <code>order_id</code>, a <code>customer_id</code> and an <code>amount</code>. Customer 1 has <strong>4</strong> orders, customers 2 and 3 have <strong>3</strong> each, and customer 9 has <strong>2</strong>, so grouping by customer is visibly uneven. Amounts run from <strong>20</strong> to <strong>200</strong>, so range partitioning by amount has something to order. The Code section runs exactly these rows with <code>local[1]</code>, <code>spark.sql.shuffle.partitions</code> set to <strong>4</strong> (below the documented default of <strong>200</strong> <span class="src">[S84],</span> so plans and counts stay readable) and adaptive execution switched off. AQE is enabled by default <span class="src">[S84] and</span> can coalesce post-shuffle partitions at run time, revising the partitioning you asked for; switching it off here makes observed counts the counts the calls specify. In a default session counts may legitimately differ — that is AQE working as designed (Topic 4), not an error.</p></div><div class="page" hidden><h3>Counting partitions and rows per partition</h3>
+<p>Before changing partitioning, measure it. There are two different questions, and they need two different tools. "How many partitions are there?" is answered by <code>df.rdd.getNumPartitions()</code>, which reads the plan's partitioning directly and runs no job over the rows. "How many rows sit in each partition?" needs the rows themselves, and the tool is <code>F.spark_partition_id()</code>, a function returning the partition index of the row it is evaluated on; the official <code>repartition</code> page itself uses <code>spark_partition_id()</code> in its examples to show where rows landed <span class="src">[S85]</span>. Grouping by that index and counting gives rows per partition:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.groupBy(F.spark_partition_id().alias(&quot;pid&quot;)).agg(F.count(&quot;*&quot;))</pre></div>
+<p>That one line hides the topic's first trap. A <code>groupBy</code> can only produce a group for a partition that contains at least one row. An empty partition produces no group and no output row, so the counting query lists only the non-empty partitions. If <code>getNumPartitions()</code> says <strong>4</strong> and the counting query shows <strong>3</strong> rows, the missing partition is empty — it still exists, a task will still be scheduled for it, and it simply holds nothing. The Code section shows exactly this: after <code>repartition(4, "customer_id")</code> the count is <strong>4</strong> partitions but the per-partition table lists partitions 0, 1 and 3, because no customer's hash landed in partition 2. Always read the two numbers together: <code>getNumPartitions()</code> for how many partitions exist, the grouped count for how the rows are spread among the ones that hold something, and the difference for how many are empty.</p>
+<p>There is a second, subtler trap, which this topic's first run actually hit and which is worth learning from. It is natural to ask "in how many partitions does each customer appear?" by writing <code>F.countDistinct(F.spark_partition_id())</code> inside an aggregation. Spark rejects that: <code>spark_partition_id()</code> is a <strong>non-deterministic</strong> expression — its value depends on where a row happens to be executed, not only on the row's values — and non-deterministic expressions are not allowed inside aggregate arguments, because the optimiser could otherwise move or duplicate them and change the answer. The fix is to materialise the partition index as an ordinary column first, with <code>withColumn("pid", F.spark_partition_id())</code>, and then aggregate over that column. Once it is a column, it is just data. The Code section uses this pattern twice, and the error itself is worth remembering: when Spark calls an expression non-deterministic, materialising it into a column before aggregating is usually the intended remedy.</p>
+<p>Balance is the third thing to read: <strong>12</strong> rows in <strong>4</strong> partitions averages <strong>3</strong>, but the division might be 3-3-3-3 or 9-1-1-1, and the largest partition sets the stage's pace. One overloaded partition — <strong>skew</strong>, Topic 2 — can dominate a job whose average looks healthy. Count first, change, then count again.</p></div><div class="page" hidden><h3>repartition by number: a full shuffle</h3>
+<p><code>orders.repartition(4)</code> asks for exactly <strong>4</strong> partitions and nothing else: no key, no ordering, just a new division of the same rows. Because the current division cannot be turned into the requested one by merging or splitting whole partitions in general — here it must turn <strong>1</strong> partition into <strong>4</strong>, which no merging can do — Spark redistributes every row through a shuffle. The plan gains an Exchange node, the stage boundary from Module 5, and every row crosses it. In this topic's run the result is as even as arithmetic allows: <strong>3</strong> rows in each of the <strong>4</strong> partitions, <strong>12</strong> rows kept. With <strong>8</strong> partitions the same <strong>12</strong> rows spread as ones and twos. That even spread without a key is an observation from these runs; the documented contract of <code>repartition</code> is hash partitioning by the given expressions <span class="src">[S85], and</span> with no expressions there is no key whose co-location is being promised. What you may rely on is the count and the shuffle, not a particular row's destination.</p>
+<p>Paying a shuffle to change only the count sounds wasteful until you see when it is the only option. Increasing parallelism is the clearest case: if data arrives in few partitions — one large file read as a handful of partitions, say — then few tasks run, however many cores the cluster has, because one task runs per partition <span class="src">[S5]</span>. <code>repartition</code> to a larger number is how you create more parallel work, and the shuffle is the price of splitting partitions that already exist. The same logic applies in reverse before a write: repartitioning down to a chosen count controls roughly how many output files a write produces, a connection Topic 3 develops when it contrasts in-memory partitions with directories on disk. The tuning guidance in the official documentation likewise presents <code>coalesce</code>, <code>repartition</code> and <code>repartitionByRange</code> hints as ways to control output files <span class="src">[S84]</span> — the same calls, used at the boundary between computation and storage.</p>
+<p>A shuffle moves every row, with disk I/O, serialisation and network I/O <span class="src">[S5],</span> so repartitioning by number is justified only when the new count buys parallelism or file-count control worth that movement. Repartitioning to the count you already have still asks for redistribution; Practice 6 shows the optimiser collapsing a consecutive <code>repartition(4)</code> into one Exchange in this run — an observation to verify, not a promise. For fewer partitions there is a cheaper tool below; for same-key co-location, a number alone promises nothing, which is what columns are for.</p></div><div class="page" hidden><h3>repartition by columns: hash partitioning</h3>
+<p><code>orders.repartition(4, "customer_id")</code> asks for <strong>4</strong> partitions <strong>and</strong> a rule: rows are hash partitioned by <code>customer_id</code> <span class="src">[S85],</span> so every row with the same customer lands in the same partition. This is the co-location requirement from Module 5, requested explicitly instead of arising from a <code>groupBy</code> or join. In the run, each of the four customers appears in exactly <strong>1</strong> partition — the check the Code section performs by materialising <code>pid</code> and counting distinct values per customer — while the partitions hold <strong>3</strong>, <strong>6</strong> and <strong>3</strong> rows, with partition 2 empty. Both facts matter. The guarantee is about keys, not about balance: customer 1's <strong>4</strong> orders and another customer's <strong>2</strong> happened to hash into the same partition, making it twice the average load, and one partition received no key at all. Hash partitioning promises that equal keys meet; it promises nothing about how much company each key gets.</p>
+<p>Why ask by hand, when <code>groupBy("customer_id")</code> shuffles by that key anyway? Because one explicit repartition can serve several later operations — grouping, joining and windowing on customer can each find the requirement already satisfied instead of paying separate Exchanges. Conversely, repartitioning by a key nothing downstream needs buys a shuffle for nothing. Confirm in the plan that the Exchange you paid for is the last one on that key.</p>
+<p>Two parameter details deserve precision. The signature is <code>repartition(numPartitions, *cols)</code>, where <code>numPartitions</code> may be an integer or a Column, a Column being treated as the first partitioning column, and if the number is not specified the default number of partitions is used <span class="src">[S85]</span>. So <code>repartition("customer_id")</code> partitions by customer into the default count, while <code>repartition(4, "customer_id")</code> fixes both. And several columns may be given: <code>repartition(4, "customer_id", "amount")</code> co-locates rows sharing the <strong>pair</strong>, which Practice 1 verifies — a weaker guarantee per customer, since one customer's different amounts may now separate, bought when the pair is the real key of later work. Choosing the columns is choosing which equality must be preserved; choose the equality your next operations actually test.</p></div><div class="page" hidden><h3>repartitionByRange: ordered ranges</h3>
+<p>Hash partitioning destroys order: customer 1 and customer 2 land wherever their hashes fall. Sometimes order is the requirement — writing data sorted by amount, or preparing for range-based lookups — and then <code>repartitionByRange(3, "amount")</code> is the tool. It range-partitions by the given expressions <span class="src">[S87]</span>: partition 0 receives the smallest amounts, the last partition the largest, and in this topic's run the three partitions hold amount ranges <strong>20–50</strong>, <strong>60–90</strong> and <strong>110–200</strong>, <strong>4</strong> rows each, with no overlap between consecutive ranges. The Code section checks that non-overlap property directly rather than trusting the printed table, because the property — ranges in partition order — is the contract, while the exact boundaries are not.</p>
+<p>The reason boundaries are not contractual is sampling. To choose range boundaries without sorting all the data first, Spark samples the input to estimate where the cut points should fall; the documentation states that sampling estimates the ranges so the output may not be consistent <span class="src">[S87], and</span> names the configuration <code>spark.sql.execution.rangeExchange.sampleSizePerPartition</code> as controlling the sample size <span class="src">[S87]</span>. Read that caveat carefully: it does not say ranges may overlap or arrive out of order. It says the estimated boundaries, and therefore exactly which rows fall in which partition and how balanced the partitions are, may differ between runs. On skewed data the estimate can be poor enough that one range holds far more rows than another. So assert the ordering property and the partition count in tests, never the exact boundary values, and count rows per partition after the call if balance matters.</p>
+<p>At least one expression is required — <code>repartitionByRange(3)</code> alone is an error, shown below — and ranges ascend with nulls first unless a sort order is given <span class="src">[S87]</span>; <code>F.col("amount").desc()</code> reverses them (Practice 5), and several expressions order lexicographically. It still shuffles. Unlike <code>orderBy</code>, which range-partitions and then sorts within partitions for a total order, <code>repartitionByRange</code> guarantees only ordered ranges between partitions, not sorted rows inside one.</p></div><div class="page" hidden><h3>coalesce: merging without a shuffle</h3>
+<p><code>coalesce</code> is the mirror image of <code>repartition</code>: it reduces the partition count by merging whole existing partitions, with a narrow dependency and no shuffle, each new partition claiming existing partitions <span class="src">[S86]</span>. The documentation's own scale of example is reducing <strong>1000</strong> partitions to <strong>100</strong> <span class="src">[S86]</span> — the classic situation after a filter or a shuffle with the default <strong>200</strong> partitions <span class="src">[S84]</span> has left many small or empty partitions that would otherwise become many small tasks or many small files. In this topic's run, <code>coalesce(2)</code> on the 4-partition DataFrame gives <strong>2</strong> partitions of <strong>6</strong> rows each, and the Exchange count in the plan does not increase: the one Exchange present belongs to the earlier <code>repartition</code>, and <code>coalesce</code> added none. Learning to count Exchanges before and after, rather than merely noting one exists somewhere in the plan, is how you prove a call did or did not shuffle.</p>
+<p>The limits are as important as the saving. <code>coalesce</code> cannot increase the count: asking for <strong>8</strong> partitions from <strong>4</strong> leaves <strong>4</strong>, exactly as documented <span class="src">[S86], and</span> it does so silently — no error warns you that your request for more parallelism was ignored. It cannot rebalance: merging whole partitions preserves whatever unevenness they had, so coalescing a skewed DataFrame gives fewer, still-skewed partitions. And taken to the extreme it concentrates work: the documentation warns that a drastic coalesce to <strong>1</strong> may run the computation on one node, whereas <code>repartition</code> adds a shuffle so the upstream computation runs in parallel <span class="src">[S86]</span>. That contrast is the sharpest form of this topic's central choice, and the Code section runs it head to head from the same starting point, a per-customer totals DataFrame in <strong>4</strong> partitions whose plan already contains <strong>1</strong> Exchange from its <code>groupBy</code>: <code>coalesce(1)</code> reaches <strong>1</strong> partition with the Exchange count unchanged at <strong>1</strong>, while <code>repartition(1)</code> reaches <strong>1</strong> partition with <strong>2</strong> Exchange nodes. Same destination count, same <strong>4</strong> rows, different cost and different upstream parallelism. For a small final result being written as one file, <code>coalesce(1)</code> is usually the honest choice; for a large intermediate result that must collapse to one partition, forcing everything through one task by merging can serialise work that a shuffle would have kept parallel upstream — although either way, one partition means one task does the final stage's work, so the real fix is usually to question why one partition is needed at all.</p>
+<p>The mental test: if the new partitioning groups whole old partitions together, <code>coalesce</code> suffices; if it splits a partition or brings rows together by key, only a shuffle can do it.</p></div><div class="page" hidden><h3>Choosing a partition count</h3>
+<p>There is no universally correct count, but there are documented defaults, simple arithmetic, and failure modes at both extremes that discipline the choice. Start with where counts come from when you do not choose. After a shuffle for a join or aggregation, the count is <code>spark.sql.shuffle.partitions</code>, default <strong>200</strong> <span class="src">[S84]</span> — a fixed number chosen without knowledge of your data, generous for large shuffles and mostly empty partitions for small ones. When reading files, <code>spark.sql.files.maxPartitionBytes</code> caps how many bytes one partition reads, default <strong>134217728</strong> bytes, that is <strong>128 MB</strong> <span class="src">[S84],</span> with <code>spark.sql.files.openCostInBytes</code> default <strong>4 MB</strong> estimating the cost of opening a file when packing files into partitions <span class="src">[S84]</span>. These two defaults explain most counts you will observe in the wild: hundreds after shuffles, and roughly one partition per <strong>128 MB</strong> of input when reading. File-layout depth is Topic 3; here, recognise the numbers when a count surprises you.</p>
+<p>The arithmetic from the Formal definition section turns a size into a candidate count: partitions ≈ total bytes divided by target bytes per partition, rounded up. Practice 4 runs it: <strong>1024 MB</strong> at a <strong>128 MB</strong> target gives <strong>8</strong> partitions; <strong>10240 MB</strong> gives <strong>80</strong> at <strong>128 MB</strong> or <strong>40</strong> at <strong>256 MB</strong>. The target is your judgement, informed by two opposing costs. Too few partitions means too few tasks — cores idle, each task holding more data, greater risk of spilling to disk when data structures do not fit in memory <span class="src">[S5]</span> — and a longer tail if one partition is heavy. Too many means scheduling and bookkeeping overhead per task, many tiny shuffle files, and, at write time, many small output files. A count in the region of a small multiple of the available parallelism, with partitions large enough to amortise task overhead, is the usual course-advice landing zone; it is advice, not a documented constant, and the honest way to defend any specific number is to show the measured size, the target you chose, and the resulting rows-or-bytes per partition from counting.</p>
+<p>Make the choice verifiable: measure before and after, change one thing at a time (the tuning workflow Topic 4 formalises), and remember AQE, enabled by default <span class="src">[S84],</span> may revise post-shuffle counts at run time — a reason to learn it, not to stop choosing counts, since explicit calls and reading defaults still shape everything else. Skew, where one key defeats any count, is next topic, with salting and broadcast named here only.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Four trays, twelve slips, worked by hand (imagined)</b><p>Imagine the <strong>12</strong> imagined orders in <strong>1</strong> partition, as they start in the Code section. <code>repartition(4)</code> deals them into <strong>4</strong> partitions; in the run each holds <strong>3</strong> rows, the average $12 / 4 = 3$ achieved exactly. <code>coalesce</code> could never have done this, because merging whole partitions cannot turn <strong>1</strong> partition into <strong>4</strong> <span class="src">[S86]</span>. The shuffle is not waste here; it is the only mechanism that creates the extra parallel tasks.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Same key, same partition, uneven trays (imagined)</b><p>Imagine <code>repartition(4, "customer_id")</code> on the same orders. Customers hold <strong>4</strong>, <strong>3</strong>, <strong>3</strong> and <strong>2</strong> orders, and hash partitioning <span class="src">[S85]</span> places each customer wholly in one partition. In the run, two customers share a partition, giving loads of <strong>3</strong>, <strong>6</strong> and <strong>3</strong> rows and one empty partition. The key guarantee held perfectly — every customer in exactly <strong>1</strong> partition — while balance did not. Judging this call by the average alone would hide both the empty partition and the double-loaded one.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Ordered ranges for a sorted extract (imagined)</b><p>Imagine a nightly extract that must be written in amount order bands. <code>repartitionByRange(3, "amount")</code> gives partitions holding <strong>20–50</strong>, <strong>60–90</strong> and <strong>110–200</strong> in the run, ranges in order with no overlap. Because boundaries come from sampling and may not be consistent between runs <span class="src">[S87],</span> the extract job checks the ordering property and the partition count, and never hard-codes <strong>50</strong> or <strong>90</strong> as expected boundaries.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Collapsing a small result to one partition (imagined)</b><p>Imagine per-customer totals — <strong>4</strong> rows in <strong>4</strong> partitions after a <code>groupBy</code>, because <code>spark.sql.shuffle.partitions</code> was set to <strong>4</strong> for the lesson and defaults to <strong>200</strong> <span class="src">[S84]</span> — that must be written as a single small file. <code>coalesce(1)</code> merges the partitions whole with no new Exchange, while <code>repartition(1)</code> pays a second shuffle to reach the same <strong>1</strong> partition. For <strong>4</strong> rows the merge is the honest choice; the documentation's warning that coalescing to <strong>1</strong> may run computation on one node <span class="src">[S86]</span> bites when the collapsed data is large, not here.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank totalling transactions per account each night. The team repartitions by account ID once, so the grouping, a join to account attributes and a window ranking all find their key already co-located, then counts Exchanges in the plan to prove later steps added none. Before writing the small per-account summary, they <code>coalesce</code> to a modest count rather than emitting hundreds of tiny files from the default <strong>200</strong> shuffle partitions <span class="src">[S84]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital counting appointments per patient across clinics. Patient rows arrive in few large partitions, so few tasks run; the team repartitions by number to create parallelism first, measures rows per partition, and only then groups by patient. A single patient with an exceptional number of appointments still lands in one partition after hash partitioning — a skew problem they flag for the techniques of the next topic rather than masking with a larger count.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer preparing a customer extract ordered by lifetime spend bands. They range-partition by spend so partitions hold ordered bands, accepting that sampled boundaries may shift between runs <span class="src">[S87] and</span> checking band order rather than exact cut points. Marketing receives bands in order; engineering keeps a partition count derived from measured extract size divided by a chosen target, not from habit.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university analysing sign-ups per course across campuses on a small teaching cluster. Instructors set <code>spark.sql.shuffle.partitions</code> explicitly instead of accepting <strong>200</strong> <span class="src">[S84],</span> so student plans match observed partitions, and students practise counting rows per partition — including spotting the empty partition that the grouped count does not list — before they are allowed to change any count.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer streaming sensor readings into a batch table that is read back by day. Ingestion lands in many small partitions; a compaction step coalesces them whole, without a shuffle <span class="src">[S86],</span> to a count estimated from total bytes over a <strong>128 MB</strong> target echoing the documented reading default <span class="src">[S84]</span>. File layout itself — directories, pruning, small-file costs — is the subject of Topic 3; the partition-count arithmetic is what this topic contributes.</p></div>
+<p>Illustrative uses, not claims about named organisations: measure, decide rows-moved versus partitions-merged, choose from size and parallelism, measure again.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><h3>Setting up: small shuffle partitions, adaptive execution off</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;partitioning-repartition-coalesce&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .config(&quot;spark.sql.adaptive.enabled&quot;, &quot;false&quot;)
+         .getOrCreate())
+
+print(&quot;shuffle.partitions:&quot;,
+      spark.conf.get(&quot;spark.sql.shuffle.partitions&quot;))
+print(&quot;adaptive.enabled:&quot;,
+      spark.conf.get(&quot;spark.sql.adaptive.enabled&quot;))
+print(&quot;files.maxPartitionBytes:&quot;,
+      spark.conf.get(&quot;spark.sql.files.maxPartitionBytes&quot;))
+
+orders = spark.createDataFrame(
+    [(101, 1, 120), (102, 1, 80), (103, 2, 200),
+     (104, 9, 50), (105, 3, 70), (106, 2, 30),
+     (107, 1, 90), (108, 3, 110), (109, 2, 60),
+     (110, 9, 40), (111, 1, 150), (112, 3, 20)],
+    [&quot;order_id&quot;, &quot;customer_id&quot;, &quot;amount&quot;])
+orders.orderBy(&quot;order_id&quot;).show()
+print(&quot;rows:&quot;, orders.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shuffle.partitions: 4
+adaptive.enabled: false
+files.maxPartitionBytes: 134217728b
++--------+-----------+------+
+|order_id|customer_id|amount|
++--------+-----------+------+
+|     101|          1|   120|
+|     102|          1|    80|
+|     103|          2|   200|
+|     104|          9|    50|
+|     105|          3|    70|
+|     106|          2|    30|
+|     107|          1|    90|
+|     108|          3|   110|
+|     109|          2|    60|
+|     110|          9|    40|
+|     111|          1|   150|
+|     112|          3|    20|
++--------+-----------+------+
+
+rows: 12</pre>
+<p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order: run them top to bottom in one file or notebook session. Every <code>show</code> is preceded by an <code>orderBy</code>, so displayed order is guaranteed rather than shuffle luck <span class="src">[S5]</span>.</p>
+<p>Line by line: imports bring in <code>SparkSession</code> and functions as <code>F</code>. The builder sets <code>local[1]</code> (one worker thread, so nothing depends on timing), names the application, and sets <code>spark.sql.shuffle.partitions</code> to <strong>4</strong>, below the default <strong>200</strong> <span class="src">[S84],</span> so counts stay inspectable, and <code>spark.sql.adaptive.enabled</code> to <code>false</code>, because AQE — enabled by default <span class="src">[S84]</span> — would revise the counts this topic teaches you to predict. The prints read back <strong>4</strong>, <code>false</code>, and <code>134217728b</code>, the <strong>128 MB</strong> <code>maxPartitionBytes</code> default <span class="src">[S84]</span>. <code>createDataFrame</code> builds the <strong>12</strong> orders; ordered <code>show()</code> displays them; <code>count()</code> confirms <strong>12</strong>.</p></div><div class="page" hidden><h3>Counting partitions and rows per partition</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;partitions:&quot;, orders.rdd.getNumPartitions())
+(orders.groupBy(F.spark_partition_id().alias(&quot;pid&quot;))
+       .agg(F.count(&quot;*&quot;).alias(&quot;rows_in_partition&quot;))
+       .orderBy(&quot;pid&quot;)
+       .show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>partitions: 1
++---+-----------------+
+|pid|rows_in_partition|
++---+-----------------+
+|  0|               12|
++---+-----------------+</pre>
+<p><code>orders.rdd.getNumPartitions()</code> reports <strong>1</strong>: data created from a small Python list starts in a single partition, which is why the first <code>repartition</code> below has real work to do. The grouped count groups by <code>F.spark_partition_id()</code> — the partition index of each row, the same function the official <code>repartition</code> examples use <span class="src">[S85]</span> — aliased to <code>pid</code>, counts rows per group, and orders by <code>pid</code> for a deterministic display. It shows one row: partition 0 holding all <strong>12</strong> rows. Remember the trap from How it works: this table lists only non-empty partitions, so it must always be read beside <code>getNumPartitions()</code>. Here they agree; after hash partitioning below, they will not, and the disagreement is the information.</p></div><div class="page" hidden><h3>repartition by number: a full shuffle</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import contextlib
+import io
+
+
+def exchange_count(df):
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        df.explain()
+    return buffer.getvalue().count(&quot;Exchange&quot;)
+
+
+def show_partition_counts(df, label):
+    print(label, &quot;partitions:&quot;, df.rdd.getNumPartitions())
+    (df.groupBy(F.spark_partition_id().alias(&quot;pid&quot;))
+       .agg(F.count(&quot;*&quot;).alias(&quot;rows_in_partition&quot;))
+       .orderBy(&quot;pid&quot;)
+       .show())
+
+
+by_number = orders.repartition(4)
+print(&quot;Exchange nodes in repartition(4) plan:&quot;,
+      exchange_count(by_number))
+show_partition_counts(by_number, &quot;repartition(4)&quot;)
+print(&quot;rows kept:&quot;, by_number.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Exchange nodes in repartition(4) plan: 1
+repartition(4) partitions: 4
++---+-----------------+
+|pid|rows_in_partition|
++---+-----------------+
+|  0|                3|
+|  1|                3|
+|  2|                3|
+|  3|                3|
++---+-----------------+
+
+rows kept: 12</pre>
+<p>Two helper functions are defined first, because the rest of the topic uses them repeatedly. <code>exchange_count</code> captures the text of <code>df.explain()</code> into an in-memory buffer with <code>contextlib.redirect_stdout</code> and counts occurrences of the word <code>Exchange</code>; counting, rather than merely detecting, is what lets later blocks prove a call added no <strong>new</strong> shuffle when an earlier one is already in the plan. <code>show_partition_counts</code> prints the partition count and then the grouped rows-per-partition table, ordered by <code>pid</code>.</p>
+<p><code>orders.repartition(4)</code> then asks for <strong>4</strong> partitions with no key. Predict before reading the output: turning <strong>1</strong> partition into <strong>4</strong> requires splitting it, which only redistribution can do, so the plan should contain <strong>1</strong> Exchange. It does. The counts are <strong>3</strong> rows in each partition — the average $12 / 4$ achieved exactly in this run — and <code>count()</code> confirms all <strong>12</strong> rows kept. The even spread is observed behaviour for keyless redistribution in these runs; the documented contract is the count and the hash partitioning by given expressions <span class="src">[S85],</span> of which here there are none.</p></div><div class="page" hidden><h3>repartition by columns: hash partitioning</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_customer = orders.repartition(4, &quot;customer_id&quot;)
+print(&quot;Exchange nodes in repartition(4, customer_id) plan:&quot;,
+      exchange_count(by_customer))
+show_partition_counts(by_customer, &quot;repartition(4, customer_id)&quot;)
+(by_customer.withColumn(&quot;pid&quot;, F.spark_partition_id())
+            .groupBy(&quot;customer_id&quot;)
+            .agg(F.count(&quot;*&quot;).alias(&quot;orders_n&quot;),
+                 F.countDistinct(&quot;pid&quot;)
+                  .alias(&quot;partitions_holding_customer&quot;))
+            .orderBy(&quot;customer_id&quot;)
+            .show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Exchange nodes in repartition(4, customer_id) plan: 1
+repartition(4, customer_id) partitions: 4
++---+-----------------+
+|pid|rows_in_partition|
++---+-----------------+
+|  0|                3|
+|  1|                6|
+|  3|                3|
++---+-----------------+
+
++-----------+--------+---------------------------+
+|customer_id|orders_n|partitions_holding_customer|
++-----------+--------+---------------------------+
+|          1|       4|                          1|
+|          2|       3|                          1|
+|          3|       3|                          1|
+|          9|       2|                          1|
++-----------+--------+---------------------------+</pre>
+<p><code>orders.repartition(4, "customer_id")</code> fixes both the count and the rule: hash partitioned by <code>customer_id</code> <span class="src">[S85]</span>. The plan again contains <strong>1</strong> Exchange. The per-partition table lists partitions 0, 1 and 3 holding <strong>3</strong>, <strong>6</strong> and <strong>3</strong> rows — but <code>getNumPartitions()</code> says <strong>4</strong>, so partition 2 is empty and therefore absent from the grouped count, exactly the trap described earlier. The second table is the guarantee check: <code>withColumn("pid", F.spark_partition_id())</code> materialises the partition index as data — necessary because <code>spark_partition_id()</code> is non-deterministic and cannot appear inside an aggregate argument, as this topic's first attempt at this check discovered — then grouping by customer and counting distinct <code>pid</code> values shows every customer in exactly <strong>1</strong> partition. Same key, same partition: proven, not assumed. Balance, meanwhile, is imperfect by design: hash partitioning promises co-location, not fairness.</p></div><div class="page" hidden><h3>repartitionByRange: ordered ranges</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_range = orders.repartitionByRange(3, &quot;amount&quot;)
+print(&quot;Exchange nodes in repartitionByRange(3, amount) plan:&quot;,
+      exchange_count(by_range))
+show_partition_counts(by_range, &quot;repartitionByRange(3, amount)&quot;)
+ranges = (by_range.groupBy(F.spark_partition_id().alias(&quot;pid&quot;))
+                  .agg(F.min(&quot;amount&quot;).alias(&quot;min_amount&quot;),
+                       F.max(&quot;amount&quot;).alias(&quot;max_amount&quot;),
+                       F.count(&quot;*&quot;).alias(&quot;rows_in_partition&quot;))
+                  .orderBy(&quot;pid&quot;))
+ranges.show()
+bounds = [(row[&quot;min_amount&quot;], row[&quot;max_amount&quot;])
+          for row in ranges.collect()]
+print(&quot;ranges in order, no overlap:&quot;,
+      all(bounds[i][1] &lt;= bounds[i + 1][0]
+          for i in range(len(bounds) - 1)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Exchange nodes in repartitionByRange(3, amount) plan: 1
+repartitionByRange(3, amount) partitions: 3
++---+-----------------+
+|pid|rows_in_partition|
++---+-----------------+
+|  0|                4|
+|  1|                4|
+|  2|                4|
++---+-----------------+
+
++---+----------+----------+-----------------+
+|pid|min_amount|max_amount|rows_in_partition|
++---+----------+----------+-----------------+
+|  0|        20|        50|                4|
+|  1|        60|        90|                4|
+|  2|       110|       200|                4|
++---+----------+----------+-----------------+
+
+ranges in order, no overlap: True</pre>
+<p><code>orders.repartitionByRange(3, "amount")</code> range-partitions by amount <span class="src">[S87],</span> ascending with nulls first by default <span class="src">[S87]</span>; there are no nulls here. The plan contains <strong>1</strong> Exchange, the count is <strong>3</strong> partitions of <strong>4</strong> rows, and the ranges table — minimum, maximum and count per partition, ordered by <code>pid</code> — shows <strong>20–50</strong>, <strong>60–90</strong> and <strong>110–200</strong>. The last lines collect those bounds and assert the property that is actually contractual: each partition's maximum is at most the next partition's minimum, so ranges are ordered with no overlap. Because boundaries are estimated from a sample and output may not be consistent between runs <span class="src">[S87],</span> your boundaries may differ from these; the ordering check is the part to keep. Assert properties and counts, never sampled boundary values.</p></div><div class="page" hidden><h3>coalesce: merging without a shuffle</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Exchange nodes before, in by_number plan:&quot;,
+      exchange_count(by_number))
+merged = by_number.coalesce(2)
+print(&quot;Exchange nodes after coalesce(2):&quot;,
+      exchange_count(merged))
+show_partition_counts(merged, &quot;coalesce(2) from 4&quot;)
+bigger = by_number.coalesce(8)
+print(&quot;coalesce(8) from 4 partitions:&quot;,
+      bigger.rdd.getNumPartitions())
+totals = (orders.groupBy(&quot;customer_id&quot;)
+                .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+print(&quot;totals partitions:&quot;, totals.rdd.getNumPartitions(),
+      &quot;| Exchange nodes:&quot;, exchange_count(totals))
+one_merged = totals.coalesce(1)
+one_shuffled = totals.repartition(1)
+print(&quot;coalesce(1) partitions:&quot;,
+      one_merged.rdd.getNumPartitions(),
+      &quot;| Exchange nodes:&quot;, exchange_count(one_merged))
+print(&quot;repartition(1) partitions:&quot;,
+      one_shuffled.rdd.getNumPartitions(),
+      &quot;| Exchange nodes:&quot;, exchange_count(one_shuffled))
+print(&quot;both keep all rows:&quot;,
+      one_merged.count(), one_shuffled.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Exchange nodes before, in by_number plan: 1
+Exchange nodes after coalesce(2): 1
+coalesce(2) from 4 partitions: 2
++---+-----------------+
+|pid|rows_in_partition|
++---+-----------------+
+|  0|                6|
+|  1|                6|
++---+-----------------+
+
+coalesce(8) from 4 partitions: 4
+totals partitions: 4 | Exchange nodes: 1
+coalesce(1) partitions: 1 | Exchange nodes: 1
+repartition(1) partitions: 1 | Exchange nodes: 2
+both keep all rows: 4 4</pre>
+<p><code>by_number</code> already contains <strong>1</strong> Exchange. After <code>coalesce(2)</code> the count is still <strong>1</strong>: whole partitions merged — <strong>2</strong> of <strong>6</strong> rows — with no shuffle added <span class="src">[S86]</span>. <code>coalesce(8)</code> from <strong>4</strong> silently leaves <strong>4</strong> <span class="src">[S86]</span>; never use it hoping for more parallelism.</p>
+<p>The totals comparison then isolates the drastic case. <code>totals</code> groups orders by customer, landing in <strong>4</strong> partitions (the lesson's shuffle-partitions setting) with <strong>1</strong> Exchange. <code>totals.coalesce(1)</code> reaches <strong>1</strong> partition with the Exchange count unchanged; <code>totals.repartition(1)</code> reaches <strong>1</strong> partition with <strong>2</strong> Exchange nodes, paying a second shuffle. Both keep all <strong>4</strong> rows. The documentation's warning belongs here: coalescing drastically to <strong>1</strong> may run computation on one node, while <code>repartition</code> keeps upstream work parallel <span class="src">[S86]</span> — with <strong>4</strong> summary rows that hardly matters, and with a large intermediate result it is the whole decision.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call or setting</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default or requirement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>repartition(numPartitions, *cols)</code></td>
+<td><code>numPartitions</code></td>
+<td>Number of partitions after redistribution; an integer, or a Column treated as the first partitioning column <span class="src">[S85]</span></td>
+<td>If not specified, the default number of partitions is used <span class="src">[S85]</span>; must be positive</td>
+</tr>
+<tr>
+<td><code>repartition(numPartitions, *cols)</code></td>
+<td><code>*cols</code></td>
+<td>Columns or expressions to hash partition by; equal values share a partition <span class="src">[S85]</span></td>
+<td>Optional; none means redistribution by number only</td>
+</tr>
+<tr>
+<td><code>repartitionByRange(numPartitions, *cols)</code></td>
+<td><code>numPartitions</code></td>
+<td>Number of ordered range partitions</td>
+<td>Must be positive</td>
+</tr>
+<tr>
+<td><code>repartitionByRange(numPartitions, *cols)</code></td>
+<td><code>*cols</code></td>
+<td>Expressions defining the ranges; ascending, nulls first, unless a sort order is given <span class="src">[S87]</span></td>
+<td>At least one expression is required <span class="src">[S87]</span></td>
+</tr>
+<tr>
+<td><code>coalesce(numPartitions)</code></td>
+<td><code>numPartitions</code></td>
+<td>Target count when merging whole partitions; exactly that many when reducing <span class="src">[S86]</span></td>
+<td>Must be positive; larger than current leaves the count unchanged <span class="src">[S86]</span></td>
+</tr>
+<tr>
+<td><code>spark.sql.shuffle.partitions</code></td>
+<td>—</td>
+<td>Partitions produced by a shuffle for joins or aggregations <span class="src">[S84]</span></td>
+<td>Default <strong>200</strong> <span class="src">[S84]</span>; set to <strong>4</strong> in this topic</td>
+</tr>
+<tr>
+<td><code>spark.sql.files.maxPartitionBytes</code></td>
+<td>—</td>
+<td>Maximum bytes packed into one partition when reading files <span class="src">[S84]</span></td>
+<td>Default <strong>134217728</strong> bytes (<strong>128 MB</strong>) <span class="src">[S84]</span></td>
+</tr>
+<tr>
+<td><code>spark.sql.files.openCostInBytes</code></td>
+<td>—</td>
+<td>Estimated cost of opening a file when packing partitions <span class="src">[S84]</span></td>
+<td>Default <strong>4 MB</strong> <span class="src">[S84]</span></td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.enabled</code></td>
+<td>—</td>
+<td>AQE re-optimisation at run time, including coalescing post-shuffle partitions <span class="src">[S84]</span></td>
+<td>Enabled by default <span class="src">[S84]</span>; set <code>false</code> in this topic so counts are the ones requested</td>
+</tr>
+</tbody>
+</table></div>
+<p>The three calls take a count you choose and differ in mechanism; the four settings choose for you, and their defaults — <strong>200</strong>, <strong>128 MB</strong> — explain most surprising counts.</p></div><div class="page" hidden><h3>Changing the partition count: what varies, what does not</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for n in [1, 2, 4, 8]:
+    spread = orders.repartition(n)
+    counts = [row[&quot;rows_in_partition&quot;] for row in
+              spread.groupBy(F.spark_partition_id().alias(&quot;pid&quot;))
+                    .agg(F.count(&quot;*&quot;).alias(&quot;rows_in_partition&quot;))
+                    .orderBy(&quot;pid&quot;).collect()]
+    print(f&quot;repartition({n}): partitions=&quot;
+          f&quot;{spread.rdd.getNumPartitions()} rows per &quot;
+          f&quot;non-empty partition={counts} total={sum(counts)}&quot;)
+for n in [1, 2, 4, 8]:
+    merged_n = by_number.coalesce(n)
+    print(f&quot;coalesce({n}) from 4: partitions=&quot;
+          f&quot;{merged_n.rdd.getNumPartitions()}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>repartition(1): partitions=1 rows per non-empty partition=[12] total=12
+repartition(2): partitions=2 rows per non-empty partition=[6, 6] total=12
+repartition(4): partitions=4 rows per non-empty partition=[3, 3, 3, 3] total=12
+repartition(8): partitions=8 rows per non-empty partition=[1, 1, 2, 2, 2, 2, 1, 1] total=12
+coalesce(1) from 4: partitions=1
+coalesce(2) from 4: partitions=2
+coalesce(4) from 4: partitions=4
+coalesce(8) from 4: partitions=4</pre>
+<p>The first loop varies <code>repartition</code> over <strong>1</strong>, <strong>2</strong>, <strong>4</strong> and <strong>8</strong> partitions. The partition count follows the argument exactly, the rows per non-empty partition shrink as the count grows — <strong>12</strong>, then <strong>6</strong> and <strong>6</strong>, then four <strong>3</strong>s, then ones and twos — and the total is <strong>12</strong> every time. That invariance is the point: the parameter changes how work is divided among tasks, never which rows exist or what any later aggregation computes. The second loop varies <code>coalesce</code> from the same 4-partition starting point: <strong>1</strong>, <strong>2</strong> and <strong>4</strong> are honoured, and <strong>8</strong> is not — the count stays <strong>4</strong>, because merging cannot create partitions <span class="src">[S86]</span>. If you remember one asymmetry from this topic, remember that one: <code>repartition</code> sets the count in either direction at shuffle cost; <code>coalesce</code> only lowers it, for free.</p></div><div class="page" hidden><h3>Common errors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>bad_calls = [
+    (&quot;repartition(0)&quot;, lambda: orders.repartition(0).count()),
+    (&quot;coalesce(0)&quot;, lambda: orders.coalesce(0).count()),
+    (&quot;coalesce(-2)&quot;, lambda: orders.coalesce(-2).count()),
+    (&quot;repartitionByRange(3) with no column&quot;,
+     lambda: orders.repartitionByRange(3).count()),
+    (&quot;repartition(2, &#x27;no_such_column&#x27;)&quot;,
+     lambda: orders.repartition(2, &quot;no_such_column&quot;).count()),
+]
+for label, call in bad_calls:
+    try:
+        call()
+        print(label, &quot;-&gt; no error&quot;)
+    except Exception as error:
+        first_line = str(error).strip().splitlines()[0]
+        print(label, &quot;-&gt;&quot;, type(error).__name__ + &quot;:&quot;,
+              first_line[:110])</pre></div>
+<p>Output (error messages trimmed to their first line by the code itself, and labelled as trimmed):</p>
+<pre>repartition(0) -&gt; IllegalArgumentException: requirement failed: Number of partitions (0) must be positive.
+coalesce(0) -&gt; IllegalArgumentException: requirement failed: Number of partitions (0) must be positive.
+coalesce(-2) -&gt; IllegalArgumentException: requirement failed: Number of partitions (-2) must be positive.
+repartitionByRange(3) with no column -&gt; PySparkValueError: [CANNOT_BE_EMPTY] At least one partition-by expression must be specified.
+repartition(2, &#x27;no_such_column&#x27;) -&gt; AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `no_such_column` canno</pre>
+<p>Each call is wrapped so the program survives, printing only the first, truncated line. Counts of <strong>0</strong> or negative raise <code>IllegalArgumentException</code> for both calls: partitions must be positive. <code>repartitionByRange(3)</code> with no column raises <code>PySparkValueError</code> <span class="src">[S87]</span>. An unknown column raises <code>AnalysisException</code> at plan analysis. Fixes: positive count, at least one range expression, check spelling against <code>df.columns</code>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: partition by a pair of columns. Repartitioning by <code>customer_id</code> and <code>amount</code> together co-locates rows sharing the pair, a weaker guarantee than by customer alone.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_pair = orders.repartition(4, &quot;customer_id&quot;, &quot;amount&quot;)
+(by_pair.withColumn(&quot;pid&quot;, F.spark_partition_id())
+        .groupBy(&quot;customer_id&quot;, &quot;amount&quot;)
+        .agg(F.countDistinct(&quot;pid&quot;)
+              .alias(&quot;partitions_holding_pair&quot;))
+        .orderBy(&quot;customer_id&quot;, &quot;amount&quot;)
+        .show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+------+-----------------------+
+|customer_id|amount|partitions_holding_pair|
++-----------+------+-----------------------+
+|          1|    80|                      1|
+|          1|    90|                      1|
+|          1|   120|                      1|
+|          1|   150|                      1|
+|          2|    30|                      1|
+|          2|    60|                      1|
+|          2|   200|                      1|
+|          3|    20|                      1|
+|          3|    70|                      1|
+|          3|   110|                      1|
+|          9|    40|                      1|
+|          9|    50|                      1|
++-----------+------+-----------------------+</pre>
+<p>Every <code>(customer_id, amount)</code> pair appears in exactly <strong>1</strong> partition — all twelve rows of the table say so — while nothing here promises that one customer's four different amounts share a partition. Choose partitioning columns to match the equality your next operation tests: pair equality here, customer equality in the earlier block.</p>
+<p>Practice 2: repartition once, group afterwards. If data is already hash partitioned by the grouping key, grouping should need no further shuffle.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>grouped_after = (by_customer.groupBy(&quot;customer_id&quot;)
+                            .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+print(&quot;groupBy after repartition by customer, Exchange nodes:&quot;,
+      exchange_count(grouped_after))
+print(&quot;groupBy with no prior repartition, Exchange nodes:&quot;,
+      exchange_count(totals))
+grouped_after.orderBy(&quot;customer_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>groupBy after repartition by customer, Exchange nodes: 1
+groupBy with no prior repartition, Exchange nodes: 1
++-----------+-----+
+|customer_id|total|
++-----------+-----+
+|          1|  440|
+|          2|  290|
+|          3|  200|
+|          9|   90|
++-----------+-----+</pre>
+<p>Grouping <code>by_customer</code> by customer shows <strong>1</strong> Exchange in total — the repartition's — and grouping the original <code>orders</code> also shows <strong>1</strong>, its own grouping shuffle. The totals are identical: <strong>440</strong>, <strong>290</strong>, <strong>200</strong> and <strong>90</strong>. The lesson is accounting, not magic: one shuffle on a key can serve the operations that need that key, so count Exchanges across the whole pipeline before adding a repartition, and keep the repartitioned DataFrame if several later steps share the key.</p>
+<p>Practice 3: filtering keeps the partition count. Narrow operations inherit partitioning; they do not tidy it.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>big_orders = by_number.filter(F.col(&quot;amount&quot;) &gt;= 100)
+print(&quot;filter keeps partitions:&quot;,
+      big_orders.rdd.getNumPartitions())
+show_partition_counts(big_orders, &quot;amount &gt;= 100 after repartition(4)&quot;)
+print(&quot;rows kept:&quot;, big_orders.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>filter keeps partitions: 4
+amount &gt;= 100 after repartition(4) partitions: 4
++---+-----------------+
+|pid|rows_in_partition|
++---+-----------------+
+|  0|                1|
+|  1|                1|
+|  2|                1|
+|  3|                1|
++---+-----------------+
+
+rows kept: 4</pre>
+<p>Filtering the 4-partition DataFrame to amounts of at least <strong>100</strong> keeps <strong>4</strong> partitions holding <strong>1</strong> row each, <strong>4</strong> rows in total. A stricter filter could easily leave some partitions empty while the count stayed <strong>4</strong> — which is precisely when a following <code>coalesce</code> earns its keep, merging the survivors whole without a shuffle <span class="src">[S86]</span>.</p>
+<p>Practice 4: choosing a count from size. The planning arithmetic, run for four imagined sizes.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import math
+
+for total_mb, target_mb in [(128, 128), (1024, 128),
+                            (10240, 128), (10240, 256)]:
+    print(f&quot;total={total_mb} MB target={target_mb} MB &quot;
+          f&quot;-&gt; partitions={math.ceil(total_mb / target_mb)}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>total=128 MB target=128 MB -&gt; partitions=1
+total=1024 MB target=128 MB -&gt; partitions=8
+total=10240 MB target=128 MB -&gt; partitions=80
+total=10240 MB target=256 MB -&gt; partitions=40</pre>
+<p><code>math.ceil(total / target)</code> turns size into a candidate count: <strong>1024 MB</strong> at a <strong>128 MB</strong> target needs <strong>8</strong> partitions, <strong>10240 MB</strong> needs <strong>80</strong>, and doubling the target to <strong>256 MB</strong> halves that to <strong>40</strong>. The <strong>128 MB</strong> target echoes the documented reading default <span class="src">[S84]</span>; the target itself remains your judgement, defended by measured size and resulting load per partition.</p>
+<p>Practice 5: descending ranges. A descending expression reverses the range order.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_range_desc = orders.repartitionByRange(
+    3, F.col(&quot;amount&quot;).desc())
+desc_ranges = (by_range_desc
+               .groupBy(F.spark_partition_id().alias(&quot;pid&quot;))
+               .agg(F.min(&quot;amount&quot;).alias(&quot;min_amount&quot;),
+                    F.max(&quot;amount&quot;).alias(&quot;max_amount&quot;))
+               .orderBy(&quot;pid&quot;))
+desc_ranges.show()
+desc_bounds = [(row[&quot;min_amount&quot;], row[&quot;max_amount&quot;])
+               for row in desc_ranges.collect()]
+print(&quot;descending ranges, no overlap:&quot;,
+      all(desc_bounds[i][0] &gt;= desc_bounds[i + 1][1]
+          for i in range(len(desc_bounds) - 1)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----------+----------+
+|pid|min_amount|max_amount|
++---+----------+----------+
+|  0|       110|       200|
+|  1|        60|        90|
+|  2|        20|        50|
++---+----------+----------+
+
+descending ranges, no overlap: True</pre>
+<p>Partition 0 now holds <strong>110–200</strong>, the largest amounts, and the last partition holds <strong>20–50</strong>; the check confirms descending ranges with no overlap. Boundaries remain sampled estimates that may not be consistent between runs <span class="src">[S87]</span> — assert the ordering, not the cut points.</p>
+<p>Practice 6: asking for what you already have. Neither call is a no-op check; both do what they say.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>same = by_number.coalesce(4)
+print(&quot;coalesce(4) from 4 partitions:&quot;,
+      same.rdd.getNumPartitions())
+again = by_number.repartition(4)
+print(&quot;repartition(4) again partitions:&quot;,
+      again.rdd.getNumPartitions(),
+      &quot;| Exchange nodes:&quot;, exchange_count(again))
+print(&quot;rows unchanged:&quot;, same.count(), again.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>coalesce(4) from 4 partitions: 4
+repartition(4) again partitions: 4 | Exchange nodes: 1
+rows unchanged: 12 12</pre>
+<p><code>coalesce(4)</code> from <strong>4</strong> partitions leaves <strong>4</strong>, merging nothing. <code>repartition(4)</code> again also leaves <strong>4</strong> partitions and <strong>12</strong> rows, and its plan shows <strong>1</strong> Exchange: in this run the optimiser collapsed the consecutive redistributions into one. Treat that collapse as an observation to verify in your own plan, not a guarantee — the safe habit is to repartition once, deliberately, and count Exchanges afterwards.</p>
+<p>Finally, stop the session you started:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;session stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>session stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: reading the grouped count as the partition count</b><p>The rows-per-partition table lists only non-empty partitions. When <code>getNumPartitions()</code> says <strong>4</strong> and the table shows <strong>3</strong> rows, one partition is empty — it exists, gets a task, and holds nothing. Always report both numbers together.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: expecting coalesce to increase parallelism</b><p><code>coalesce(8)</code> from <strong>4</strong> partitions silently stays at <strong>4</strong> <span class="src">[S86]</span>. Only <code>repartition</code> can raise the count, and it charges a shuffle for doing so. If a job is under-parallel, coalescing is never the fix.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: coalescing a large result to one partition</b><p>A drastic coalesce to <strong>1</strong> may run computation on one node, while <code>repartition(1)</code> keeps upstream work parallel <span class="src">[S86]</span>. Either way one task finishes the job, so question the need for one partition before choosing how to reach it.</p></div>
+<p>Also: repartitioning by an unneeded key buys a shuffle for nothing; asserting exact range boundaries breaks when sampling shifts <span class="src">[S87]</span>; aggregating <code>spark_partition_id()</code> directly fails as non-deterministic — materialise it first; forgetting AQE is on by default <span class="src">[S84]</span> makes revised counts look like nondeterminism; choosing by habit ignores measured size; and mistaking skew for a count problem — no count separates one dominant key's rows.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: measuring and moving</b><p>Count partitions with <code>getNumPartitions()</code> and rows per partition by grouping on <code>spark_partition_id()</code>, remembering empty partitions are absent from the grouped table. <code>repartition</code> redistributes every row through a shuffle and can raise or lower the count; by columns it hash partitions so equal keys share a partition <span class="src">[S85]</span>. <code>repartitionByRange</code> shuffles into ordered ranges whose boundaries are sampled estimates that may not be consistent <span class="src">[S87]</span>. <code>coalesce</code> merges whole partitions with no shuffle and can only lower the count <span class="src">[S86]</span>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: choosing a count</b><p>Defaults choose for you when you do not: <strong>200</strong> partitions after a shuffle and <strong>128 MB</strong> per read partition <span class="src">[S84]</span>. Choose deliberately from measured size over a target partition size, balance rows per partition rather than trusting the average, count Exchanges to prove what shuffled, and remember AQE may revise post-shuffle counts at run time <span class="src">[S84]</span>. Skew and file layout are the next topics, not count problems.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. A DataFrame reports <code>getNumPartitions()</code> as <strong>6</strong>, and grouping by <code>spark_partition_id()</code> produces <strong>4</strong> rows with counts 10, 10, 10 and 10. How many partitions are empty, how many rows does the DataFrame hold, and what is the average rows per partition?</p>
+<details class="written"><summary></summary><p>Two partitions are empty: <strong>6</strong> exist but only <strong>4</strong> appear in the grouped count, and empty partitions produce no group. The DataFrame holds <strong>40</strong> rows. The average is $40 / 6 \approx 6.7$ rows per partition, which understates the load on the non-empty partitions (<strong>10</strong> each) — a reminder that the largest partition, not the average, sets the stage's pace.</p></details>
+<p>Short question 2. From a 4-partition DataFrame, what do <code>coalesce(8)</code>, <code>coalesce(2)</code> and <code>repartition(8)</code> each do to the partition count, and which of them shuffle?</p>
+<details class="written"><summary></summary><p><code>coalesce(8)</code> leaves <strong>4</strong> partitions, because a larger request stays at the current number <span class="src">[S86], and</span> does not shuffle. <code>coalesce(2)</code> merges whole partitions to exactly <strong>2</strong>, with no shuffle <span class="src">[S86]</span>. <code>repartition(8)</code> redistributes all rows through a shuffle to <strong>8</strong> partitions; only repartition can increase the count.</p></details>
+<p>Short question 3. After <code>repartitionByRange(3, "amount")</code>, a test asserts partition 0's maximum amount equals exactly 50. Why is this test fragile, and what should it assert instead?</p>
+<details class="written"><summary></summary><p>Range boundaries are estimated from sampling, and the documentation states the output may not be consistent <span class="src">[S87],</span> so the exact boundary can move between runs. The test should assert the contractual properties: <strong>3</strong> partitions, the same total row count, and ranges ordered with no overlap — each partition's maximum at most the next partition's minimum.</p></details>
+<p><strong>Long question.</strong> A pipeline reads a large orders table, groups by <code>customer_id</code> to compute totals, joins the totals to a customers table on <code>customer_id</code>, and writes the result. The team observes <strong>200</strong> partitions after the grouping, a second shuffle at the join, and hundreds of small output files. Explain, with reference to defaults and to <code>repartition</code> and <code>coalesce</code>, how you would investigate and improve the partitioning without changing results, and state what you would measure to prove each change helped.</p>
+<details class="written"><summary></summary><p>The <strong>200</strong> partitions are the documented default of <code>spark.sql.shuffle.partitions</code> <span class="src">[S84],</span> chosen without knowledge of the data; the small files follow from writing that many partitions. Investigation starts by measuring: partition count and rows per partition after reading (where <code>spark.sql.files.maxPartitionBytes</code>, default <strong>128 MB</strong> <span class="src">[S84],</span> shapes the count), after grouping, and after the join, plus Exchange counts in each plan to locate shuffles. Improvements, one at a time: set <code>spark.sql.shuffle.partitions</code> from measured shuffle size over a target partition size, or explicitly <code>repartition</code> by <code>customer_id</code> once before grouping so grouping and join find the key already co-located and add no further Exchange — verified by counting Exchanges, as Practice 2 demonstrates. Before writing the comparatively small totals, <code>coalesce</code> to a modest count merges partitions whole with no shuffle <span class="src">[S86],</span> cutting file count; <code>coalesce(1)</code> only if the result is genuinely small, since drastic coalescing may run computation on one node <span class="src">[S86]</span>. Results are unchanged because partitioning never changes rows: prove it by reconciling row counts and per-customer totals before and after each change, and prove benefit by the measured partition counts, rows per partition including empties, Exchange counts and output file count — not by timing alone. Note AQE, enabled by default <span class="src">[S84],</span> may already coalesce post-shuffle partitions at run time, so check whether observed counts are AQE's revision before overriding them; and if one customer dominates, that is skew, requiring the next topic's techniques rather than a count change.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S5</b> RDD Programming Guide, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html">Open the source</a></li><li><b>S27</b> pyspark.sql.DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.html">Open the source</a></li><li><b>S68</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li><li><b>S84</b> tags in Module 6 banks: [S84] supports the mechanism, configuration names and defaults a question rests on; where a stem or explanation labels a judgement as course advice or a course technique, that judgement is course guidance, not a claim made by [S84].</li><li><b>S85</b> pyspark.sql.DataFrame.repartition, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.repartition.html">Open the source</a></li><li><b>S86</b> pyspark.sql.DataFrame.coalesce, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.coalesce.html">Open the source</a></li><li><b>S87</b> pyspark.sql.DataFrame.repartitionByRange, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.repartitionByRange.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

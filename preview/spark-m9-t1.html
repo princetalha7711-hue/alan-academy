@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Catalyst: the query optimiser · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m9-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what happens between writing a DataFrame or SQL query and Spark running it. That middle step is <strong>Catalyst</strong>, Spark SQL's extensible query optimiser <span class="src">[S66]</span>. By the end you should be able to take any query in this course, ask Spark to explain it, and say which stage of planning you are looking at, what changed between stages, and why the physical plan chose the join and scan it did.</p>
+<p>Concretely: how a query becomes a <strong>logical plan</strong> of operator and expression trees; how <strong>analysis</strong> resolves names and types; how <strong>rule-based optimisation</strong> rewrites the plan — constant folding, projection pruning, predicate pushdown, null propagation and Boolean simplification <span class="src">[S66]</span>; how <strong>statistics</strong>, thresholds and hints drive join choice <span class="src">[S139]</span>; how <strong>physical planning</strong> and the <code>explain</code> modes expose each stage; and what Catalyst cannot see inside an <strong>opaque</strong> user-defined function (UDF) <span class="src">[S67],</span> developed fully in Topic 4.</p>
+<p>You need DataFrames, <code>select</code>, <code>filter</code>, <code>join</code>, <code>groupBy</code>, lazy evaluation, shuffles and <code>explain</code> at the level of the earlier modules. You do not need to know how the physical plan executes efficiently — that is Tungsten, Topic 2 — nor how RDD lineage recomputes lost partitions, which is Topic 3, nor how Arrow moves data between the JVM and Python, which is Topic 4. Large-system design, cost governance and migration are Module 10 and are named here only as boundaries.</p>
+<p>Three evidence labels are used throughout. <strong>Documented</strong> means the official Spark 4.3.0 documentation <span class="src">[S139][S140]</span> or the peer-reviewed Spark SQL paper <span class="src">[S66],</span> whose 2015 design date is stated where it matters. <strong>Run-verified</strong> means the Code section ran it locally on PySpark 4.3.0 and shows the real output. <strong>Course advice</strong> is recommendation built on those. Attribute and plan ids in <code>explain</code> output vary between sessions, so the code prints <strong>marker booleans and counts</strong> — is <code>SortMergeJoin</code> present, how many <code>Exchange</code> nodes — the stable, checkable facts.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine you hand a travel agent a wish: "get me from home to the conference, arriving before nine, as cheaply as possible." The agent does not immediately buy the first ticket. First they write the wish down as a structured itinerary with blanks — which airport is "home", which city is "the conference"? Then they fill in the blanks from records: your address, the conference venue, the date. Then they simplify: a connection through a city you are already in is removed, a leg that goes nowhere is dropped. Only then do they choose actual flights, comparing prices and times, and the choice depends on information that may be incomplete — a fare they cannot see cannot win the comparison.</p>
+<p>Catalyst is that agent for queries. Your DataFrame code or SQL text states <em>what</em> result you want, not the steps to compute it; the Spark SQL paper describes exactly this declarative style, where expression objects capture the structure of operations such as <code>where</code>, <code>join</code> and <code>groupBy</code> so the optimiser can inspect them <span class="src">[S66]</span>. Catalyst writes the wish as a logical plan, fills in names and types during analysis, simplifies it with rewrite rules, and finally chooses physical operators — which join algorithm, where to shuffle, what to read from storage. The paper names four phases: analysis, logical optimisation, physical planning and code generation <span class="src">[S66]</span>. This topic covers the first three and names the fourth, which is Topic 2's subject.</p>
+<p>The analogy stops in three places. Catalyst cannot ask questions: an unresolved name fails analysis, and missing statistics mean planning proceeds with poor estimates <span class="src">[S139]</span>. Its simplifications are mechanical rules that must preserve meaning exactly, never merely probably. And a Python UDF is a sealed envelope — schedulable, but unreadable, so no rule can simplify inside it <span class="src">[S67]</span>. Expert Spark work is largely learning to see your query as Catalyst sees it, sealed parts included.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Catalyst</b><p><strong>Catalyst</strong> is Spark SQL's extensible query optimiser <span class="src">[S66]</span>. It takes the logical plan built from a SQL query or DataFrame operations and transforms it in phases — analysis, logical optimisation, physical planning and code generation in the original design <span class="src">[S66]</span> — producing a physical plan that Spark can execute. "Extensible" means new data sources, types and rules can be added through extension points rather than by forking the optimiser <span class="src">[S66]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Logical plan and expression tree</b><p>A <strong>logical plan</strong> is a tree of relational operators — for example <code>Project</code> (choose and compute columns), <code>Filter</code> (keep rows satisfying a condition), <code>Join</code> and <code>Aggregate</code> — where each operator's children are the plans it reads from. Inside an operator, each <strong>expression</strong> is also a tree: internal nodes are operations such as <code>+</code>, <code>&gt;</code> or <code>AND</code>, and leaves are column references and literal values. The plan says <em>what</em> to compute; it does not yet say <em>how</em>, in what order data moves, or which algorithm runs <span class="src">[S66]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Analysis</b><p><strong>Analysis</strong> is the phase that turns a parsed logical plan, in which column references may be unresolved names, into an analysed logical plan in which every reference is bound to a known attribute with a known type, checked against the schema or catalog. A name that cannot be resolved, or an expression whose types do not fit, fails here with an analysis error, before execution reads data.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Rule-based optimisation</b><p><strong>Rule-based optimisation</strong> rewrites the analysed logical plan by applying pattern-matching rules that replace one tree shape with an equivalent, cheaper one. The rewrites named in the Catalyst paper include <strong>constant folding</strong> (evaluating constant expressions at planning time), <strong>predicate pushdown</strong> (moving filters closer to the data), <strong>projection pruning</strong> (dropping columns nobody needs), <strong>null propagation</strong> and <strong>Boolean simplification</strong> <span class="src">[S66]</span>. A rule may only fire when the replacement is guaranteed to give the same result.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Physical plan</b><p>A <strong>physical plan</strong> is a tree of executable operators — scans, filters, exchanges (shuffles), join implementations such as <code>BroadcastHashJoin</code> and <code>SortMergeJoin</code>, aggregates — chosen from the optimised logical plan. Physical planning is where alternatives with different costs are decided; in the original Catalyst design, cost-based choice was used for join selection, including broadcasting a small relation to avoid a shuffle <span class="src">[S66]</span>. In current Spark those choices also depend on statistics, configuration thresholds, hints and, at runtime, adaptive query execution <span class="src">[S139]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Broadcast threshold test</b><p>A relation is a candidate for automatic broadcast when its estimated size $S$ satisfies $S \le T$, where $T$ is <code>spark.sql.autoBroadcastJoinThreshold</code>, documented default <strong>10485760</strong> bytes (<strong>10 MB</strong>), and setting $T = -1$ disables automatic broadcasting <span class="src">[S139]</span>. Here $S$ is an <em>estimate</em> from statistics, not a measured size, which is why missing statistics can change the chosen plan <span class="src">[S139]</span>. The formula is course notation over the documented threshold; hints can request a strategy regardless of the test, and hints are not guaranteed to be honoured <span class="src">[S139]</span>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: four questions read any plan</b><p>For any <code>explain</code> output, ask: (1) Which stage is this — parsed, analysed, optimised or physical? (2) What did analysis resolve, and what types resulted? (3) Which rewrites fired between the analysed and optimised plans? (4) In the physical plan, where are the <code>Exchange</code> shuffles, which join implementation was chosen, and what statistics or hints explain that choice <span class="src">[S66][S139]</span>? The rest of this topic is those four questions in detail.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the pipeline this topic follows. Read it top to bottom: a query becomes a parsed logical plan, analysis resolves it against a schema or catalog, rule rewrites produce the optimised logical plan, and physical planning — informed by statistics, configuration, hints and runtime adaptation — chooses executable operators. The dashed box is the boundary of Catalyst's vision: an opaque UDF is placed in the plan but never opened.</p>
+<figure class="figure"><img src="/preview/spark/m9/catalyst-pipeline.svg" alt="Diagram of the Catalyst pipeline. A SQL or DataFrame query at the top becomes a parsed logical plan where names may be unresolved, shown as &#x27;customer with a leading quote. Analysis, informed by a catalog or schema box asking which columns and types exist, produces an analyzed logical plan where names are resolved and types known, shown as customer: string. Rule rewrites — fold, prune, push down — produce the optimized logical plan. Physical planning, informed by a statistics and configuration box covering sizes, thresholds, hints and adaptive query execution at runtime, produces the physical plan where the join strategy, Exchange shuffles and scan are chosen. A dashed box labelled opaque UDF, placed in the plan but not seen inside, points at the physical plan. A note says explain with mode extended shows the four plan stages, and execution of the physical plan is Topic 2, Tungsten." loading="lazy"><figcaption>Notice that statistics and configuration enter late, at physical planning, while the catalog enters early, at analysis. That ordering explains two common surprises: a query can analyse perfectly and still get a poor physical plan when statistics are missing <span class="src">[S139], and</span> no statistic, however good, can rescue a query whose column name does not resolve. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The running example is imagined teaching data: three orders — ana, <strong>120</strong>, books; ben, <strong>80</strong>, games; cy, <strong>50</strong>, books — and a customers table mapping each customer to a region. Three rows make every stage visible, because Catalyst plans the query, not the volume; where size matters, documented thresholds are used rather than pretending three rows are big <span class="src">[S139]</span>.</p></div><div class="page" hidden><h3>Logical plans and expression trees</h3>
+<p>When you write <code>orders.filter(F.col("amount") &gt; 60).select("customer", (F.col("amount") * 2 + 0).alias("double_amount"))</code>, nothing runs. DataFrame operations are lazy: they build a logical plan and execution waits for an action, a property the Spark SQL paper puts at the centre of the design <span class="src">[S66]</span>. The plan is a tree. At the top sits <code>Project</code>, because <code>select</code> is the outermost operation; below it <code>Filter</code>, because the filter was applied first and feeds the projection; at the leaves, the relation <code>orders</code> itself. Reading a plan bottom-up follows the data: rows leave the relation, pass the filter, and are projected into the output columns. Reading it top-down follows the demand: the projection needs <code>customer</code> and <code>amount</code>, the filter needs <code>amount</code>, so the relation must supply those columns — the seed of projection pruning.</p>
+<p>Expressions are trees inside the operators. <code>amount * 2 + 0</code> is an addition node whose left child is a multiplication node (<code>amount</code> times the literal <code>2</code>) and whose right child is the literal <code>0</code>. <code>amount &gt; 60</code> is a comparison node over a column leaf and a literal leaf. This tree shape is what makes optimisation possible at all: because the structure is explicit data rather than opaque code, a rule can pattern-match "addition of zero" or "multiplication by one" and replace the subtree with its child <span class="src">[S66]</span>. Contrast a Python lambda doing the same arithmetic: to Catalyst it is not a tree but a sealed box, which is the last subtopic of this topic.</p>
+<p>Two consequences follow. The order you <em>write</em> operations is not necessarily the optimised order: rules may move a filter below a projection whenever equivalence is guaranteed. And SQL text and DataFrame code converge on the same logical plans and optimiser <span class="src">[S66],</span> so "SQL versus DataFrame performance" is usually the wrong question — the plans, not the syntax, decide.</p>
+<p>The <strong>parsed</strong> logical plan is the first stage <code>explain(mode="extended")</code> shows, run-verified in the Code section. Its tell-tale sign is unresolved references: the Code section checks that the parsed section still contains <code>'customer</code> with a leading quote, Spark's notation for a name not yet bound to an attribute. Nothing about the parsed plan guarantees the query makes sense; it guarantees only that it was well-formed enough to build a tree.</p></div><div class="page" hidden><h3>Analysis: resolving names and types</h3>
+<p>Analysis binds every name in the parsed plan to a real attribute and works out the type of every expression. <code>customer</code> must exist in the relation below the projection; <code>amount</code> must exist and be comparable with <code>60</code>; <code>amount * 2 + 0</code> must have a numeric type, and the analysed plan states the output schema explicitly — the Code section verifies the marker <code>customer: string</code> and <code>double_amount: bigint</code> in the analysed section. Where the schema comes from depends on the source: a DataFrame built in code carries its schema, a file format such as Parquet carries one in the file, and a catalog table's schema and statistics are maintained by the catalog, with <code>ANALYZE TABLE</code> collecting table statistics for planning <span class="src">[S139]</span>.</p>
+<p>Failure here is early and total. Selecting a column that does not exist raises an <code>AnalysisException</code> naming the unresolved column — run-verified in the Code section, where the first line of the error is printed trimmed. No rows are read, no tasks launch; the query never becomes a physical plan.</p>
+<p>Types deserve the same respect. Analysis inserts casts where type rules require them — literals cast to <code>bigint</code> to match <code>amount</code>, in this topic's runs — and optimisation then simplifies. Analysis makes types explicit; the analysed plan is where effective types are written down when integer, decimal or timestamp behaviour surprises you.</p>
+<p>Ambiguity is analysis's other job: after analysis every reference points at exactly one attribute, identified internally by an attribute id — the <code>#12L</code>-style suffixes in plan text. Those ids differ between sessions, and this topic's code never prints them as expected output. The Code section's join uses the shared-key form <code>orders.join(customers, "customer")</code>, which keeps one copy of the key.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: analysed is not executed, and not yet optimised</b><p>A query that analyses has resolved names and types; it has not run, and its plan has not been rewritten or costed. Do not read performance into the analysed plan, and do not assume a successful <code>select</code> means data was touched — DataFrame operations are lazy until an action <span class="src">[S66]</span>.</p></div></div><div class="page" hidden><h3>Rule-based optimisation rewrites</h3>
+<p>Logical optimisation applies rewrite rules to the analysed plan. Each rule recognises a tree pattern and replaces it with an equivalent tree that should be cheaper to execute. The Catalyst paper names the classic set: constant folding, predicate pushdown, projection pruning, null propagation and Boolean simplification <span class="src">[S66]</span>. The Code section demonstrates each of the first four with marker checks, so you can see a rewrite fire rather than take it on faith.</p>
+<p><strong>Constant folding</strong> evaluates expressions that do not depend on row data, once, at planning time. <code>1 + 2 * 3</code> becomes the literal <code>7</code> in the optimised plan — the Code section checks for the marker <code>7 AS seven</code> — and <code>amount * 1 + 0</code> collapses to <code>amount</code>, because multiplication by one and addition of zero are identity operations the rules remove. <strong>Boolean simplification</strong> does the same for logic: <code>true AND (amount &gt; 60)</code> becomes just <code>amount &gt; 60</code>, verified by the absence of <code>true AND</code> in the optimised section. <strong>Null propagation</strong> recognises that arithmetic on a null literal yields null, so <code>CAST(NULL AS BIGINT) + amount</code> simplifies towards a null result; the practice code checks that the optimised plan mentions <code>null</code> and that every result row is <code>None</code>. These three are the same idea at different types: work that does not depend on the row should not be repeated per row.</p>
+<p><strong>Projection pruning</strong> drops columns nobody downstream needs. If the query selects only <code>customer</code> and <code>amount</code> from a four-column Parquet dataset, the physical scan's <code>ReadSchema</code> contains exactly those two columns — run-verified in the Code section — so storage reads less and less data moves. Pruning is demand-driven: it starts from what the top of the plan needs and works down, which is why an unused wide column in a source table costs little in a well-formed query, and why <code>select("*")</code> early in a pipeline can defeat it by demanding everything.</p>
+<p><strong>Predicate pushdown</strong> moves filters as close to the data as equivalence allows: below projections and joins, and into the data source where supported. In the Code section's Parquet example, <code>PushedFilters</code> contains <code>GreaterThan(amount,60)</code> — the filter reached the file scan, where Parquet statistics can help skip data <span class="src">[S139]</span>. A <code>Filter</code> operator may remain <em>and</em> appear in <code>PushedFilters</code>; judge pushdown by <code>PushedFilters</code> and <code>ReadSchema</code>, not by whether a <code>Filter</code> node vanished.</p>
+<p>Two cautions. Rules preserve meaning including null semantics: the optimised filter gained an <code>isnotnull(amount)</code> conjunct alongside <code>amount &gt; 60</code>, safe because a null amount could never satisfy the comparison — a plan that looks <em>more</em> complex is often null handling made explicit. And rewrites are local pattern matches, not global reasoning: Catalyst will not factor your algebra or notice two expressions agree on your data. What you write sets the ceiling; rules remove the waste inside it.</p>
+<p>One more rewrite family is worth naming because it changes how many times work runs, not just its shape: <strong>merging subplans</strong>. When the same deterministic scalar subquery, or the same non-grouping aggregate, appears more than once in a query, Catalyst can merge the repeated subplans so the shared part is computed once and its result reused where each copy stood — in plan text the reused result appears as a <code>mergedValue</code>, with the shared subquery shown as a <code>ReusedSubquery</code> <span class="src">[S139]</span>. The conditions matter: the subquery must be deterministic and visible as expression logic Catalyst can prove equivalent across the copies <span class="src">[S139]</span>. Wrap the same logic in a Python UDF and that proof is unavailable — Catalyst sees a signature, not logic — so the UDF version stays an opaque placed node, however many times it appears. Merging is the optimiser's version of common-subexpression elimination, and opacity opts out of it.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: read rewrites as before-and-after</b><p>The analysed plan is what you meant; the optimised plan is what Catalyst proved equivalent and cheaper. Diffing the two sections of <code>explain(mode="extended")</code> — constants folded, columns pruned, filters pushed — is the fastest way to learn what the optimiser did for a specific query <span class="src">[S66]</span>.</p></div></div><div class="page" hidden><h3>Statistics, cost and join choice</h3>
+<p>Rules alone cannot choose between broadcast and shuffle joins: both are correct, and the cheaper depends on sizes. Hence <strong>statistics</strong>. Plan choice depends partly on row estimates from data-source statistics (Parquet counts and min/max), catalog statistics from <code>ANALYZE TABLE</code>, and AQE runtime statistics; missing or inaccurate statistics hinder optimal choice <span class="src">[S139]</span>. The original design already used cost-based join selection, broadcasting small relations <span class="src">[S66]</span>; current Spark adds thresholds, hints and runtime adaptation <span class="src">[S139]</span>.</p>
+<p>The running example shows the failure mode of missing statistics, run-verified. <code>orders</code> and <code>customers</code> are tiny — three rows each — yet the default join plan is a <code>SortMergeJoin</code> with two <code>Exchange</code> shuffles, not a broadcast. The reason is that a DataFrame built from local rows carries no useful size statistics, so the estimate is effectively unknown-huge: the Code section's cost-mode check finds <code>Statistics(</code> markers and the <code>EiB</code> unit that betrays an unknown-size estimate. Catalyst cannot prove the small side is under the <strong>10 MB</strong> auto-broadcast threshold <span class="src">[S139],</span> so it shuffles. The lesson generalises: <em>the optimiser plans from estimates, not from the data</em>, and a plan that looks foolish for your three test rows may be the rational response to absent statistics — while the same absence on production data, where statistics were never collected, is a real and fixable problem <span class="src">[S139]</span>.</p>
+<p>Three levers adjust join choice, in increasing order of force. First, <strong>statistics</strong>: collect them where the source and catalog support it, so estimates reflect reality <span class="src">[S139]</span>. Second, <strong>configuration</strong>: <code>spark.sql.autoBroadcastJoinThreshold</code> sets the size under which a relation may be broadcast automatically, default <strong>10485760</strong> bytes, with <strong>-1</strong> disabling automatic broadcast entirely <span class="src">[S139]</span>; the Code section prints the live value, sets <strong>-1</strong>, confirms no broadcast is chosen, and restores the default. Cost-based optimisation has its own switches — <code>spark.sql.cbo.enabled</code>, <code>spark.sql.cbo.joinReorder.enabled</code> and <code>spark.sql.cbo.planStats.enabled</code> are all <strong>false</strong> by default, with a join-reorder dynamic-programming threshold of <strong>12</strong> <span class="src">[S140]</span> — so do not assume catalog statistics automatically drive join reordering; check the configuration, as the Code section does. Third, <strong>hints</strong>: <code>F.broadcast(customers)</code> requests a broadcast join and <code>orders.hint("merge")</code> requests sort-merge, and the Code section verifies the resulting <code>BroadcastHashJoin</code> and <code>SortMergeJoin</code> markers, including that a broadcast hint still produces a broadcast when the auto-broadcast threshold is <strong>-1</strong>. Hints have a documented priority order and no guarantee of being honoured <span class="src">[S139],</span> so a hint is a strong request to verify in the plan, never a promise to assume.</p>
+<p>AQE is the runtime safety net. Enabled by default since Spark <strong>3.2.0</strong> <span class="src">[S139],</span> it replans parts of a query using statistics from completed stages <span class="src">[S139]</span>; the Code section's join plan shows the <code>AdaptiveSparkPlan</code> wrapper, run-verified. So the physical plan you explain before running is an <em>initial</em> plan that AQE may revise once real sizes are known — physical planning continuing, with better information, during execution. Module 6 covered AQE's behaviour in depth.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: a hint is not a guarantee, and a threshold is not a size</b><p>Hints request a strategy and may not be honoured <span class="src">[S139]</span>; the auto-broadcast threshold compares against an <em>estimated</em> size <span class="src">[S139]</span>. Verify the chosen strategy in the physical plan — <code>BroadcastHashJoin</code> versus <code>SortMergeJoin</code> — after any hint or configuration change, as the Code section does.</p></div></div><div class="page" hidden><h3>Physical planning and explain modes</h3>
+<p>Physical planning converts each logical operator into one or more executable operators and inserts the data movement execution requires. A logical <code>Join</code> becomes a <code>BroadcastHashJoin</code> with a <code>BroadcastExchange</code>, or a <code>SortMergeJoin</code> preceded by <code>Exchange</code> shuffles and <code>Sort</code> operators on both sides — both shapes are run-verified in the Code section. A logical relation over Parquet becomes a <code>FileScan</code> with a pruned <code>ReadSchema</code> and <code>PushedFilters</code>. An aggregation becomes hash aggregates around an <code>Exchange</code>, as the practice code shows. The <code>Exchange</code> nodes are the shuffles from earlier modules made visible: count them, and you have counted the plan's all-to-all data movements. Shuffle partition count is configuration — <code>spark.sql.shuffle.partitions</code> defaults to <strong>200</strong> <span class="src">[S139] and</span> is set to <strong>2</strong> in this topic's code so local plans stay readable.</p>
+<p>Whole-stage code generation then fuses operator chains into generated code — the fourth phase <span class="src">[S66],</span> Topic 2 in depth. Recognise its marker: operators carry a <code>*(n)</code> prefix grouping codegen stages, run-verified on the filter-and-project query. In the AQE-wrapped join plan those markers are absent from the initial text, also run-verified; that means you are reading an initial plan, not that code generation is off.</p>
+<p>The <code>explain</code> modes are your instruments, and each answers a different question. The Code section runs all five modes on the join and prints marker booleans for each, so the table below is run-verified rather than asserted.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Shows</th>
+<th>Question it answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>simple</code> (default)</td>
+<td>Physical plan only</td>
+<td>What will run, initially? Which join, how many shuffles?</td>
+</tr>
+<tr>
+<td><code>extended</code></td>
+<td>Parsed, analysed, optimised and physical plans</td>
+<td>What did analysis resolve and which rewrites fired <span class="src">[S66]</span>?</td>
+</tr>
+<tr>
+<td><code>cost</code></td>
+<td>Optimised plan with <code>Statistics(...)</code>, plus physical plan</td>
+<td>What sizes does Catalyst believe, and are they real <span class="src">[S139]</span>?</td>
+</tr>
+<tr>
+<td><code>formatted</code></td>
+<td>Physical plan with per-operator detail sections</td>
+<td>What are each operator's inputs, outputs and condition?</td>
+</tr>
+<tr>
+<td><code>codegen</code></td>
+<td>Whole-stage codegen subtrees and generated code</td>
+<td>What code was generated? (Topic 2 depth)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Two reading habits matter more than the mode list. Note whether <code>AdaptiveSparkPlan</code> wraps the physical plan: if so it is initial and AQE may revise it <span class="src">[S139]</span>. And read markers and structure, not identifiers: operator names, <code>Exchange</code> counts, <code>ReadSchema</code>, <code>PushedFilters</code>, <code>Statistics(</code> are stable; ids and spacing are not. Copy the Code section's helper discipline into your own debugging.</p></div><div class="page" hidden><h3>What Catalyst cannot see: opaque functions</h3>
+<p>A user-defined function is an extension point: Spark SQL deliberately lets you register your own functions alongside the built-ins <span class="src">[S66]</span>. The cost is opacity. A built-in expression such as <code>amount + 1</code> is a tree Catalyst can fold, push, prune around and cost; a Python UDF <code>plus_one(amount)</code> is a named box whose body Catalyst cannot inspect, so no rule can simplify inside it, prove it equivalent to <code>amount + 1</code>, or estimate its cost from its structure. The Spark experience literature names opaque user functions that the engine cannot analyse as a core challenge of the functional API style <span class="src">[S67]</span>; the DataFrame API's answer is to keep computation in expressions Catalyst can see, reserving UDFs for what expressions cannot say.</p>
+<p>The Code section makes the contrast concrete, briefly: the optimised plan for the built-in contains no <code>pythonUDF</code> marker, while the UDF version's optimised plan contains <code>pythonUDF</code> and an <code>ArrowEvalPython</code> operator — the machinery that ships rows to Python and back, named here and taught in Topic 4. Both return identical rows. The plans differ because one computation is transparent and the other is sealed, and every downstream optimisation that depends on seeing inside — folding, pushdown of a filter on the result, costing — is available only to the transparent one.</p>
+<p>Opacity also blocks equivalence reasoning across the box: Catalyst cannot know <code>plus_one(amount) &gt; 60</code> equals <code>amount &gt; 59</code>, nor push that filter into a Parquet scan. UDFs are a deliberate trade — expressiveness bought with optimiser blindness — taught properly in Topic 4. Exam-ready sentence: Catalyst optimises what it can see as expression trees, and treats everything else as an opaque operator it can only place, not improve <span class="src">[S66][S67]</span>.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Reading four stages of one query (imagined data, run-verified markers)</b><p>Imagine the running query: filter orders to <code>amount &gt; 60</code>, then select <code>customer</code> and <code>amount * 2 + 0</code> as <code>double_amount</code>. The parsed plan still holds the unresolved name <code>'customer</code>; the analysed plan states <code>customer: string</code> and <code>double_amount: bigint</code>; the optimised plan no longer adds <strong>0</strong>, because constant folding and identity removal rewrote the expression <span class="src">[S66]</span>; the physical plan is a scan, filter and project with no shuffle. The Code section verifies each marker and the rows: ana <strong>240</strong>, ben <strong>160</strong>, and cy filtered out. One query, four questions answered in order.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The tiny table that was not broadcast (imagined data, run-verified markers)</b><p>Imagine joining the three-row orders table to the three-row customers table with no hint. Intuition says broadcast the tiny side; the physical plan instead shows <code>SortMergeJoin</code>, <strong>2</strong> <code>Exchange</code> shuffles and an <code>AdaptiveSparkPlan</code> wrapper, with no <code>BroadcastHashJoin</code>. The explanation is statistics, not size: locally built DataFrames carry no useful size estimate, cost mode shows unknown-size <code>Statistics(</code> markers, and Catalyst cannot prove either side is under the <strong>10 MB</strong> auto-broadcast threshold <span class="src">[S139]</span>. Adding <code>F.broadcast(customers)</code> flips the marker to <code>BroadcastHashJoin</code> with <strong>1</strong> <code>BroadcastExchange</code>, run-verified in the Code section.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Pruning and pushdown into Parquet (imagined data, run-verified markers)</b><p>Imagine the orders written to Parquet, then read back with a filter <code>amount &gt; 60</code> and a selection of only <code>customer</code> and <code>amount</code>. The physical plan's <code>ReadSchema</code> is exactly <code>struct&lt;customer:string,amount:bigint&gt;</code> — <code>category</code> and <code>order_id</code> are pruned, and <code>category</code> appears nowhere in the physical plan — while <code>PushedFilters</code> contains <code>GreaterThan(amount,60)</code>, so the filter reached the file scan where Parquet statistics can help skip data <span class="src">[S66][S139]</span>. Rows returned: ana <strong>120</strong>, ben <strong>80</strong>. The query asked for two columns and a filter; the scan reads two columns and applies the filter while reading.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Same rows, different visibility (imagined data, run-verified markers)</b><p>Imagine computing <code>amount + 1</code> two ways: as a built-in expression and as a Python UDF <code>plus_one(amount)</code>. Both return ana <strong>121</strong>, ben <strong>81</strong>, cy <strong>51</strong>. Their optimised plans differ: the built-in has no <code>pythonUDF</code> marker and no <code>ArrowEvalPython</code> operator, while the UDF plan has both, run-verified in the Code section. Catalyst can fold, push and cost the expression tree; the UDF is an opaque box it can only place <span class="src">[S66][S67]</span>. Correctness is identical; optimisability is not — which is why Topic 4 treats UDF choice as a design decision.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank's nightly risk aggregation joining a large positions table to a small instrument reference table. The reference table has catalog statistics collected with <code>ANALYZE TABLE</code>, so Catalyst's estimate places it under the auto-broadcast threshold and the plan shows <code>BroadcastHashJoin</code> <span class="src">[S139]</span>. After a reference-data reload doubles its size, the team checks <code>explain(mode="cost")</code> before the night run, sees the estimate grow past the threshold, and decides deliberately — refresh statistics, raise the threshold, or accept the shuffle join — instead of discovering the change from a slow job.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital analytics team querying a wide patient-events Parquet dataset with dozens of columns, selecting only a cohort identifier and one measurement, filtered by date and value. Projection pruning keeps the scan's <code>ReadSchema</code> to the needed columns and predicate pushdown puts the filters into <code>PushedFilters</code>, where file statistics help skip irrelevant data <span class="src">[S66][S139]</span>. When a new analyst wraps the measurement in a Python UDF for convenience, the team shows them the optimised plan: the <code>pythonUDF</code> marker means the filter on that measurement can no longer be pushed, and the built-in expression version is restored.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer's campaign team joining clickstream events to a campaign dimension table, with a dashboard query that must stay fast. Their first plan shuffles both sides because the dimension table, loaded from a file without statistics, has an unknown size estimate — the same trap as the running example, at production scale <span class="src">[S139]</span>. They verify with cost mode, add a broadcast hint for the dimension side, and confirm <code>BroadcastHashJoin</code> in the physical plan, remembering that hints request rather than guarantee a strategy <span class="src">[S139]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university course — this one — teaching query optimisation without a cluster. Students run local sessions, capture <code>explain</code> output as text, and assert marker booleans: parsed contains an unresolved name, optimised contains <code>7 AS seven</code>, the join contains <code>SortMergeJoin</code> until a broadcast hint flips it. The 2015 Catalyst paper supplies the phase model <span class="src">[S66]</span>; the current documentation supplies thresholds and statistics behaviour <span class="src">[S139][S140]</span>; the local runs supply the evidence.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer aggregating sensor readings by plant and line, joining readings to a small plant-metadata table. Most nights AQE, enabled by default since Spark <strong>3.2.0</strong> <span class="src">[S139],</span> adapts the initial plan using runtime statistics, and the <code>AdaptiveSparkPlan</code> wrapper in the explained plan is the team's reminder that the initial join choice may be revised. When one plant's sensors flood the pipeline, the team reads the cost-mode statistics to see which estimate was wrong, rather than tuning blindly: the optimiser planned rationally from bad numbers, and fixing the numbers — statistics, thresholds or a verified hint — fixes the plan <span class="src">[S139]</span>.</p></div>
+<p>Illustrative uses, not claims about named organisations: read the stage, check the statistics, verify the strategy marker.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on PySpark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order: run them top to bottom in one file or notebook session. Student setup is the pinned install from Module 8: <code>pip install "pyspark[connect,ml]==4.3.0" "pandas&lt;3"</code>. Every table read is ordered before display or collection, so row order is guaranteed rather than incidental. Plan text is never printed raw as expected output, because attribute and plan ids vary between sessions; instead the code captures <code>explain</code> output and prints marker booleans and counts, which are stable. The orders and customers rows are imagined teaching data.</p></div><div class="page" hidden><h3>Session, configuration and data</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import contextlib
+import io
+import re
+import tempfile
+
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.functions import udf
+from pyspark.sql.types import LongType
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;catalyst-optimiser&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;2&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+print(&quot;Spark version:&quot;, spark.version)
+for key in [&quot;spark.sql.adaptive.enabled&quot;,
+            &quot;spark.sql.autoBroadcastJoinThreshold&quot;,
+            &quot;spark.sql.cbo.enabled&quot;,
+            &quot;spark.sql.cbo.joinReorder.enabled&quot;,
+            &quot;spark.sql.cbo.planStats.enabled&quot;]:
+    print(key, &quot;=&quot;, spark.conf.get(key))
+orders = spark.createDataFrame(
+    [(1, &quot;ana&quot;, 120, &quot;books&quot;), (2, &quot;ben&quot;, 80, &quot;games&quot;),
+     (3, &quot;cy&quot;, 50, &quot;books&quot;)],
+    [&quot;order_id&quot;, &quot;customer&quot;, &quot;amount&quot;, &quot;category&quot;])
+customers = spark.createDataFrame(
+    [(&quot;ana&quot;, &quot;north&quot;), (&quot;ben&quot;, &quot;south&quot;), (&quot;cy&quot;, &quot;north&quot;)],
+    [&quot;customer&quot;, &quot;region&quot;])
+orders.orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Spark version: 4.3.0
+spark.sql.adaptive.enabled = true
+spark.sql.autoBroadcastJoinThreshold = 10485760b
+spark.sql.cbo.enabled = false
+spark.sql.cbo.joinReorder.enabled = false
+spark.sql.cbo.planStats.enabled = false
++--------+--------+------+--------+
+|order_id|customer|amount|category|
++--------+--------+------+--------+
+|       1|     ana|   120|   books|
+|       2|     ben|    80|   games|
+|       3|      cy|    50|   books|
++--------+--------+------+--------+</pre>
+<p>Line by line: imports support capturing <code>explain</code> text (<code>contextlib</code>, <code>io</code>), marker patterns (<code>re</code>) and the Parquet example (<code>tempfile</code>). The builder uses <code>local[1]</code>, driver memory <code>640m</code>, UI off, and shuffle partitions <strong>2</strong> instead of the documented default <strong>200</strong> <span class="src">[S139]</span>. Configuration prints are the topic in miniature: AQE <code>true</code> (default since <strong>3.2.0</strong> <span class="src">[S139]</span>), threshold <code>10485760b</code> — the documented <strong>10485760</strong> bytes (<strong>10 MB</strong>) <span class="src">[S139]</span> — and all three CBO switches <code>false</code>, their documented defaults <span class="src">[S140]</span>. Do not assume CBO is on because statistics exist; read the switches. <code>orderBy</code> before <code>show</code> guarantees display order.</p></div><div class="page" hidden><h3>Capturing explain output and reading the four stages</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def explain_text(df, mode=&quot;extended&quot;):
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        df.explain(mode)
+    return buffer.getvalue()
+
+
+def section(text, heading):
+    parts = text.split(&quot;== &quot; + heading + &quot; ==&quot;)
+    if len(parts) &lt; 2:
+        return &quot;&quot;
+    return parts[1].split(&quot;\n== &quot;)[0]
+
+
+query = (orders.filter(F.col(&quot;amount&quot;) &gt; 60)
+         .select(&quot;customer&quot;,
+                 (F.col(&quot;amount&quot;) * 2 + 0).alias(&quot;double_amount&quot;)))
+extended = explain_text(query)
+for heading in [&quot;Parsed Logical Plan&quot;, &quot;Analyzed Logical Plan&quot;,
+                &quot;Optimized Logical Plan&quot;, &quot;Physical Plan&quot;]:
+    print(heading + &quot; present:&quot;, (&quot;== &quot; + heading + &quot; ==&quot;) in extended)
+parsed = section(extended, &quot;Parsed Logical Plan&quot;)
+analyzed = section(extended, &quot;Analyzed Logical Plan&quot;)
+optimized = section(extended, &quot;Optimized Logical Plan&quot;)
+print(&quot;parsed keeps unresolved &#x27;customer:&quot;, &quot;&#x27;customer&quot; in parsed)
+print(&quot;analyzed states customer: string:&quot;,
+      &quot;customer: string&quot; in analyzed)
+print(&quot;optimized still adds 0:&quot;, &quot;+ 0&quot; in optimized
+      or &quot;cast(0&quot; in optimized)
+print(&quot;rows:&quot;, [(row.customer, row.double_amount) for row in
+                query.orderBy(&quot;customer&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Parsed Logical Plan present: True
+Analyzed Logical Plan present: True
+Optimized Logical Plan present: True
+Physical Plan present: True
+parsed keeps unresolved &#x27;customer: True
+analyzed states customer: string: True
+optimized still adds 0: False
+rows: [(&#x27;ana&#x27;, 240), (&#x27;ben&#x27;, 160)]</pre>
+<p><code>explain_text</code> captures <code>df.explain(mode)</code> into a string; <code>section</code> extracts one stage between its <code>== Heading ==</code> markers. Reuse these helpers in your own debugging: assert markers, never ids. All four headings are present; parsed still contains unresolved <code>'customer</code>, analysed states <code>customer: string</code>, optimised no longer adds <strong>0</strong> <span class="src">[S66]</span>. Rows ordered by customer: ana <strong>240</strong>, ben <strong>160</strong>; cy's <strong>50</strong> failed the filter. Predict each boolean before running — that prediction is the skill.</p></div><div class="page" hidden><h3>Analysis: schema, types and unresolved names</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;orders schema:&quot;, [(field.name, field.dataType.simpleString())
+                          for field in orders.schema.fields])
+try:
+    orders.select(&quot;nope&quot;).collect()
+except Exception as error:
+    first_line = str(error).strip().splitlines()[0]
+    print(&quot;unresolved column -&gt;&quot;, type(error).__name__ + &quot;:&quot;,
+          first_line[:100])
+print(&quot;amount type in analyzed plan:&quot;,
+      &quot;double_amount: bigint&quot; in analyzed)</pre></div>
+<p>Output (the error message is trimmed to its first 100 characters by the code itself, and labelled as trimmed):</p>
+<pre>orders schema: [(&#x27;order_id&#x27;, &#x27;bigint&#x27;), (&#x27;customer&#x27;, &#x27;string&#x27;), (&#x27;amount&#x27;, &#x27;bigint&#x27;), (&#x27;category&#x27;, &#x27;string&#x27;)]
+unresolved column -&gt; AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` canno
+amount type in analyzed plan: True</pre>
+<p>The schema print shows what analysis resolves against: <code>order_id</code> and <code>amount</code> are <code>bigint</code>, <code>customer</code> and <code>category</code> are <code>string</code>. Selecting <code>nope</code> raises <code>AnalysisException</code> with the unresolved-column code, trimmed here to <strong>100</strong> characters; no data was read, because analysis precedes execution. The final check confirms the analysed plan from the previous block states <code>double_amount: bigint</code> — the type of <code>amount * 2 + 0</code> worked out during analysis, before optimisation simplified the expression. When types surprise you, this analysed schema line is the authoritative statement of what Catalyst believes.</p></div><div class="page" hidden><h3>Rule rewrites: folding, identities and Boolean simplification</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>folded = orders.select(
+    &quot;customer&quot;,
+    (F.lit(1) + F.lit(2) * F.lit(3)).alias(&quot;seven&quot;),
+    (F.col(&quot;amount&quot;) * 1 + 0).alias(&quot;same_amount&quot;),
+    (F.lit(True) &amp; (F.col(&quot;amount&quot;) &gt; 60)).alias(&quot;big&quot;))
+folded_optimized = section(explain_text(folded),
+                           &quot;Optimized Logical Plan&quot;)
+print(&quot;optimized contains 7 AS seven:&quot;,
+      &quot;7 AS seven&quot; in folded_optimized)
+print(&quot;optimized still multiplies by 1:&quot;,
+      &quot;* 1&quot; in folded_optimized)
+print(&quot;optimized still says true AND:&quot;,
+      &quot;true AND&quot; in folded_optimized)
+print(&quot;rows:&quot;, [(row.customer, row.seven, row.same_amount, row.big)
+                for row in folded.orderBy(&quot;customer&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>optimized contains 7 AS seven: True
+optimized still multiplies by 1: False
+optimized still says true AND: False
+rows: [(&#x27;ana&#x27;, 7, 120, True), (&#x27;ben&#x27;, 7, 80, True), (&#x27;cy&#x27;, 7, 50, False)]</pre>
+<p>Three rewrites in one projection. <code>1 + 2 * 3</code> folds to the literal <code>7</code>, verified by the <code>7 AS seven</code> marker <span class="src">[S66]</span>. <code>amount * 1 + 0</code> collapses to <code>amount</code>: the optimised plan no longer multiplies by <strong>1</strong>. <code>true AND (amount &gt; 60)</code> simplifies to the comparison alone: no <code>true AND</code> remains. The rows confirm meaning is preserved — seven is <strong>7</strong> for everyone, <code>same_amount</code> equals the original amount, and <code>big</code> is <code>True</code>, <code>True</code>, <code>False</code> for ana, ben and cy. Each rewrite removed per-row work that did not depend on the row, or an identity that did nothing; that is rule-based optimisation at its clearest <span class="src">[S66]</span>.</p></div><div class="page" hidden><h3>Projection pruning and predicate pushdown into Parquet</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>with tempfile.TemporaryDirectory() as folder:
+    orders.write.mode(&quot;overwrite&quot;).parquet(folder + &quot;/orders&quot;)
+    stored = spark.read.parquet(folder + &quot;/orders&quot;)
+    pruned = (stored.filter(F.col(&quot;amount&quot;) &gt; 60)
+              .select(&quot;customer&quot;, &quot;amount&quot;))
+    physical = section(explain_text(pruned), &quot;Physical Plan&quot;)
+    print(&quot;ReadSchema is customer+amount only:&quot;,
+          &quot;ReadSchema: struct&lt;customer:string,amount:bigint&gt;&quot;
+          in physical)
+    print(&quot;category in physical plan:&quot;, &quot;category&quot; in physical)
+    print(&quot;PushedFilters has GreaterThan(amount,60):&quot;,
+          &quot;GreaterThan(amount,60)&quot; in physical)
+    print(&quot;rows:&quot;, [(row.customer, row.amount) for row in
+                    pruned.orderBy(&quot;customer&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ReadSchema is customer+amount only: True
+category in physical plan: False
+PushedFilters has GreaterThan(amount,60): True
+rows: [(&#x27;ana&#x27;, 120), (&#x27;ben&#x27;, 80)]</pre>
+<p>Orders are written to temporary Parquet and read back, so the scan is a real file scan. <code>ReadSchema</code> holds exactly <code>customer</code> and <code>amount</code> — pruning reached storage <span class="src">[S66]</span> — <code>category</code> appears nowhere in the physical plan, and <code>PushedFilters</code> contains <code>GreaterThan(amount,60)</code>, where Parquet statistics can help skip data <span class="src">[S139]</span>. Judge pruning and pushdown by these markers; a surviving <code>Filter</code> above the scan does not mean pushdown failed.</p></div><div class="page" hidden><h3>Join choice without statistics</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>joined = orders.join(customers, &quot;customer&quot;)
+join_physical = explain_text(joined, &quot;simple&quot;)
+print(&quot;AdaptiveSparkPlan present:&quot;,
+      &quot;AdaptiveSparkPlan&quot; in join_physical)
+print(&quot;SortMergeJoin present:&quot;, &quot;SortMergeJoin&quot; in join_physical)
+print(&quot;BroadcastHashJoin present:&quot;,
+      &quot;BroadcastHashJoin&quot; in join_physical)
+print(&quot;Exchange count:&quot;, join_physical.count(&quot;Exchange&quot;))
+print(&quot;rows:&quot;, [(row.customer, row.amount, row.region) for row in
+                joined.orderBy(&quot;customer&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AdaptiveSparkPlan present: True
+SortMergeJoin present: True
+BroadcastHashJoin present: False
+Exchange count: 2
+rows: [(&#x27;ana&#x27;, 120, &#x27;north&#x27;), (&#x27;ben&#x27;, 80, &#x27;south&#x27;), (&#x27;cy&#x27;, 50, &#x27;north&#x27;)]</pre>
+<p>The central surprise, run-verified: three rows join three rows, yet the plan is <code>AdaptiveSparkPlan</code>-wrapped <code>SortMergeJoin</code>, no <code>BroadcastHashJoin</code>, <strong>2</strong> <code>Exchange</code> shuffles. Locally built DataFrames carry no useful size statistics, so neither side provably fits the <strong>10 MB</strong> threshold <span class="src">[S139]</span>; AQE may revise this initial plan at runtime <span class="src">[S139]</span>. Rows are correct and ordered. Correctness never depended on strategy; only cost does.</p></div><div class="page" hidden><h3>Hints and the auto-broadcast threshold</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>broadcast_join = orders.join(F.broadcast(customers), &quot;customer&quot;)
+merge_join = orders.hint(&quot;merge&quot;).join(customers, &quot;customer&quot;)
+for label, plan_df in [(&quot;broadcast hint&quot;, broadcast_join),
+                       (&quot;merge hint&quot;, merge_join)]:
+    text = explain_text(plan_df, &quot;simple&quot;)
+    print(label, &quot;-&gt; BroadcastHashJoin:&quot;,
+          &quot;BroadcastHashJoin&quot; in text,
+          &quot;| SortMergeJoin:&quot;, &quot;SortMergeJoin&quot; in text,
+          &quot;| BroadcastExchange count:&quot;,
+          text.count(&quot;BroadcastExchange&quot;))
+spark.conf.set(&quot;spark.sql.autoBroadcastJoinThreshold&quot;, &quot;-1&quot;)
+print(&quot;threshold now:&quot;,
+      spark.conf.get(&quot;spark.sql.autoBroadcastJoinThreshold&quot;))
+disabled_text = explain_text(orders.join(customers, &quot;customer&quot;),
+                             &quot;simple&quot;)
+print(&quot;threshold -1, no hint -&gt; BroadcastHashJoin:&quot;,
+      &quot;BroadcastHashJoin&quot; in disabled_text)
+hinted_text = explain_text(
+    orders.join(F.broadcast(customers), &quot;customer&quot;), &quot;simple&quot;)
+print(&quot;threshold -1, broadcast hint -&gt; BroadcastHashJoin:&quot;,
+      &quot;BroadcastHashJoin&quot; in hinted_text)
+spark.conf.set(&quot;spark.sql.autoBroadcastJoinThreshold&quot;, &quot;10485760&quot;)
+print(&quot;threshold restored:&quot;,
+      spark.conf.get(&quot;spark.sql.autoBroadcastJoinThreshold&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>broadcast hint -&gt; BroadcastHashJoin: True | SortMergeJoin: False | BroadcastExchange count: 1
+merge hint -&gt; BroadcastHashJoin: False | SortMergeJoin: True | BroadcastExchange count: 0
+threshold now: -1
+threshold -1, no hint -&gt; BroadcastHashJoin: False
+threshold -1, broadcast hint -&gt; BroadcastHashJoin: True
+threshold restored: 10485760</pre>
+<p><code>F.broadcast(customers)</code> flips to <code>BroadcastHashJoin</code> with <strong>1</strong> <code>BroadcastExchange</code>; <code>hint("merge")</code> keeps <code>SortMergeJoin</code>. Threshold <strong>-1</strong> disables automatic broadcast <span class="src">[S139] and</span> the unhinted join shows none — yet the broadcast hint still produces one, run-verified, because a hint requests the strategy directly. Hints still carry priority order and no guarantee <span class="src">[S139]</span>: hint, then check the marker. The restored threshold prints <code>10485760</code> without the earlier <code>b</code> suffix — same value, cosmetic rendering difference.</p></div><div class="page" hidden><h3>Explain modes and cost statistics</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for mode in [&quot;simple&quot;, &quot;extended&quot;, &quot;codegen&quot;, &quot;cost&quot;, &quot;formatted&quot;]:
+    text = explain_text(joined, mode)
+    print(mode,
+          &quot;| parsed:&quot;, &quot;Parsed Logical Plan&quot; in text,
+          &quot;| optimized:&quot;, &quot;Optimized Logical Plan&quot; in text,
+          &quot;| physical:&quot;, &quot;Physical Plan&quot; in text,
+          &quot;| Statistics(:&quot;, &quot;Statistics(&quot; in text,
+          &quot;| WholeStageCodegen:&quot;, &quot;WholeStageCodegen&quot; in text)
+cost_text = explain_text(joined, &quot;cost&quot;)
+print(&quot;cost mode mentions sizeInBytes:&quot;,
+      &quot;sizeInBytes&quot; in cost_text)
+print(&quot;cost mode mentions EiB (unknown-size marker here):&quot;,
+      &quot;EiB&quot; in cost_text)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>simple | parsed: False | optimized: False | physical: True | Statistics(: False | WholeStageCodegen: False
+extended | parsed: True | optimized: True | physical: True | Statistics(: False | WholeStageCodegen: False
+codegen | parsed: False | optimized: False | physical: False | Statistics(: False | WholeStageCodegen: True
+cost | parsed: False | optimized: True | physical: True | Statistics(: True | WholeStageCodegen: False
+formatted | parsed: False | optimized: False | physical: True | Statistics(: False | WholeStageCodegen: False
+cost mode mentions sizeInBytes: True
+cost mode mentions EiB (unknown-size marker here): True</pre>
+<p>Each mode's fingerprint, run-verified: <code>simple</code> physical only; <code>extended</code> adds parsed and optimised; <code>codegen</code> mentions <code>WholeStageCodegen</code> without parsed or physical headings; <code>cost</code> alone has <code>Statistics(</code> <span class="src">[S139]</span>; <code>formatted</code> adds per-operator detail. Cost mode's <code>sizeInBytes</code> with <code>EiB</code> units marks the unknown-size estimate behind the shuffle join <span class="src">[S139]</span>. When a plan surprises you, cost mode asks Catalyst what it believes about sizes.</p></div><div class="page" hidden><h3>Opaque functions, briefly</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>@udf(LongType())
+def plus_one(value):
+    return value + 1
+
+
+builtin = orders.select(
+    &quot;customer&quot;, (F.col(&quot;amount&quot;) + 1).alias(&quot;plus_one_amount&quot;))
+opaque = orders.select(
+    &quot;customer&quot;, plus_one(F.col(&quot;amount&quot;)).alias(&quot;plus_one_amount&quot;))
+for label, plan_df in [(&quot;built-in amount + 1&quot;, builtin),
+                       (&quot;Python UDF plus_one(amount)&quot;, opaque)]:
+    opt = section(explain_text(plan_df), &quot;Optimized Logical Plan&quot;)
+    print(label, &quot;-&gt; pythonUDF in optimized plan:&quot;,
+          &quot;pythonUDF&quot; in opt,
+          &quot;| ArrowEvalPython count:&quot;, opt.count(&quot;ArrowEvalPython&quot;))
+print(&quot;built-in rows:&quot;,
+      [(row.customer, row.plus_one_amount) for row in
+       builtin.orderBy(&quot;customer&quot;).collect()])
+print(&quot;UDF rows:&quot;,
+      [(row.customer, row.plus_one_amount) for row in
+       opaque.orderBy(&quot;customer&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>built-in amount + 1 -&gt; pythonUDF in optimized plan: False | ArrowEvalPython count: 0
+Python UDF plus_one(amount) -&gt; pythonUDF in optimized plan: True | ArrowEvalPython count: 1
+built-in rows: [(&#x27;ana&#x27;, 121), (&#x27;ben&#x27;, 81), (&#x27;cy&#x27;, 51)]
+UDF rows: [(&#x27;ana&#x27;, 121), (&#x27;ben&#x27;, 81), (&#x27;cy&#x27;, 51)]</pre>
+<p>The same computation two ways, named briefly here because Topic 4 owns UDFs and Arrow. The built-in <code>amount + 1</code> optimised plan contains no <code>pythonUDF</code> marker and <strong>0</strong> <code>ArrowEvalPython</code> operators; the Python UDF version contains the marker and <strong>1</strong> such operator, the machinery that sends rows to Python. Rows are identical: <strong>121</strong>, <strong>81</strong>, <strong>51</strong>. Catalyst optimises the expression tree it can see and merely places the opaque function it cannot <span class="src">[S66][S67]</span>. Prefer built-in expressions; reach for a UDF only when expressions cannot say what you need, and know what visibility you are spending.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default or requirement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spark.sql.autoBroadcastJoinThreshold</code></td>
+<td>Estimated size at or below which a relation may be broadcast automatically <span class="src">[S139]</span></td>
+<td><strong>10485760</strong> bytes (<strong>10 MB</strong>); <strong>-1</strong> disables automatic broadcast <span class="src">[S139]</span>; raising it broadcasts more, lowering it shuffles more</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.enabled</code></td>
+<td>Adaptive query execution: replan with runtime statistics <span class="src">[S139]</span></td>
+<td><code>true</code>, enabled by default since Spark <strong>3.2.0</strong> <span class="src">[S139]</span>; the <code>AdaptiveSparkPlan</code> wrapper marks an initial, revisable plan</td>
+</tr>
+<tr>
+<td><code>spark.sql.cbo.enabled</code></td>
+<td>Cost-based optimisation master switch <span class="src">[S140]</span></td>
+<td><code>false</code> by default <span class="src">[S140]</span>; statistics alone do not switch it on</td>
+</tr>
+<tr>
+<td><code>spark.sql.cbo.joinReorder.enabled</code></td>
+<td>Cost-based join reordering <span class="src">[S140]</span></td>
+<td><code>false</code> by default <span class="src">[S140]</span></td>
+</tr>
+<tr>
+<td><code>spark.sql.cbo.planStats.enabled</code></td>
+<td>Plan statistics propagation for CBO <span class="src">[S140]</span></td>
+<td><code>false</code> by default <span class="src">[S140]</span></td>
+</tr>
+<tr>
+<td><code>spark.sql.cbo.joinReorder.dp.threshold</code></td>
+<td>Dynamic-programming threshold for join reorder <span class="src">[S140]</span></td>
+<td><strong>12</strong> <span class="src">[S140]</span></td>
+</tr>
+<tr>
+<td><code>spark.sql.shuffle.partitions</code></td>
+<td>Partitions after a shuffle <span class="src">[S139]</span></td>
+<td><strong>200</strong> by default <span class="src">[S139]</span>; set to <strong>2</strong> in this topic's local code</td>
+</tr>
+<tr>
+<td>Join hints <code>BROADCAST</code> / <code>MERGE</code> / <code>SHUFFLE_HASH</code> / <code>SHUFFLE_REPLICATE_NL</code></td>
+<td>Request a join strategy <span class="src">[S139]</span></td>
+<td>Documented priority order, no guarantee of being honoured <span class="src">[S139]</span>; verify the strategy marker in the plan</td>
+</tr>
+<tr>
+<td><code>explain</code> mode</td>
+<td>Which plan stages to show</td>
+<td><code>simple</code> physical only; <code>extended</code> four stages; <code>cost</code> statistics <span class="src">[S139]</span>; <code>formatted</code> operator detail; <code>codegen</code> generated code (run-verified markers)</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    orders.explain(&quot;bogus&quot;)
+except Exception as error:
+    print(&quot;bad explain mode -&gt;&quot;, type(error).__name__ + &quot;:&quot;,
+          str(error).strip().splitlines()[0][:100])
+try:
+    orders.join(customers, &quot;nope&quot;).collect()
+except Exception as error:
+    print(&quot;bad join key -&gt;&quot;, type(error).__name__ + &quot;:&quot;,
+          str(error).strip().splitlines()[0][:100])</pre></div>
+<p>Output (error messages are trimmed to their first 100 characters by the code itself, and labelled as trimmed):</p>
+<pre>bad explain mode -&gt; IllegalArgumentException: Unknown explain mode: bogus. Accepted explain modes are &#x27;simple&#x27;, &#x27;extended&#x27;, &#x27;codegen&#x27;, &#x27;cost&#x27;, &#x27;fo
+bad join key -&gt; AnalysisException: [UNRESOLVED_USING_COLUMN_FOR_JOIN] USING column `nope` cannot be resolved on the left side of the jo</pre>
+<p>Two cheap failures before execution: unknown explain mode raises <code>IllegalArgumentException</code> listing accepted modes; a non-existent join key raises <code>AnalysisException</code> in analysis. Early phases fail early and deterministically; the expensive failures are silent — missing statistics, unhonoured hint, opaque UDF — caught by reading markers, not exceptions.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: filter written after the projection. Predict whether the optimised plan keeps that order.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>project_then_filter = (orders.select(&quot;customer&quot;, &quot;amount&quot;)
+                       .filter(F.col(&quot;amount&quot;) &gt; 60))
+opt = section(explain_text(project_then_filter),
+              &quot;Optimized Logical Plan&quot;)
+print(&quot;filter below project in optimized plan:&quot;,
+      opt.find(&quot;Project&quot;) &lt; opt.find(&quot;Filter&quot;))
+print(&quot;rows:&quot;, [(row.customer, row.amount) for row in
+                project_then_filter.orderBy(&quot;customer&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>filter below project in optimized plan: True
+rows: [(&#x27;ana&#x27;, 120), (&#x27;ben&#x27;, 80)]</pre>
+<p>The optimised plan places <code>Project</code> above <code>Filter</code> — data flows filter-first — even though the code selected before filtering. Predicate pushdown moved the filter below the projection because equivalence allows it <span class="src">[S66]</span>. Rows: ana <strong>120</strong>, ben <strong>80</strong>. Written order is a suggestion; proven-equivalent order is the plan.</p>
+<p>Practice 2: null propagation. What does <code>NULL + amount</code> become?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>null_expr = orders.select(
+    &quot;customer&quot;,
+    (F.lit(None).cast(&quot;bigint&quot;) + F.col(&quot;amount&quot;)).alias(&quot;maybe&quot;))
+opt = section(explain_text(null_expr), &quot;Optimized Logical Plan&quot;)
+print(&quot;optimized plan mentions null:&quot;, &quot;null&quot; in opt.lower())
+print(&quot;rows:&quot;, [(row.customer, row.maybe) for row in
+                null_expr.orderBy(&quot;customer&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>optimized plan mentions null: True
+rows: [(&#x27;ana&#x27;, None), (&#x27;ben&#x27;, None), (&#x27;cy&#x27;, None)]</pre>
+<p>The optimised plan mentions <code>null</code>, and every row's result is <code>None</code>: arithmetic on null yields null, and null propagation lets Catalyst simplify the expression towards that constant outcome <span class="src">[S66]</span>.</p>
+<p>Practice 3: a third join strategy by hint.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>shuffle_hash = orders.hint(&quot;shuffle_hash&quot;).join(customers, &quot;customer&quot;)
+text = explain_text(shuffle_hash, &quot;simple&quot;)
+print(&quot;shuffle_hash hint -&gt; ShuffledHashJoin:&quot;,
+      &quot;ShuffledHashJoin&quot; in text,
+      &quot;| SortMergeJoin:&quot;, &quot;SortMergeJoin&quot; in text)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shuffle_hash hint -&gt; ShuffledHashJoin: True | SortMergeJoin: False</pre>
+<p>The <code>shuffle_hash</code> hint produces <code>ShuffledHashJoin</code> and no <code>SortMergeJoin</code>, run-verified. <code>SHUFFLE_HASH</code> is one of the documented join hints <span class="src">[S139]</span>; as always, the marker check, not the hint, is the evidence.</p>
+<p>Practice 4: formatted detail and codegen markers.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>formatted = explain_text(query, &quot;formatted&quot;)
+print(&quot;formatted mentions codegen id:&quot;, &quot;codegen id&quot; in formatted)
+print(&quot;formatted mentions Input:&quot;, &quot;Input&quot; in formatted)
+simple = explain_text(query, &quot;simple&quot;)
+print(&quot;simple has whole-stage *(n) marker:&quot;,
+      bool(re.search(r&quot;\*\(\d+\)&quot;, simple)))
+join_simple = explain_text(joined, &quot;simple&quot;)
+print(&quot;join simple has whole-stage *(n) marker:&quot;,
+      bool(re.search(r&quot;\*\(\d+\)&quot;, join_simple)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>formatted mentions codegen id: True
+formatted mentions Input: True
+simple has whole-stage *(n) marker: True
+join simple has whole-stage *(n) marker: False</pre>
+<p>Formatted mode mentions <code>codegen id</code> and per-operator <code>Input</code> detail for the filter-and-project query. Its simple plan carries a <code>*(n)</code> whole-stage codegen marker, while the AQE-wrapped join's simple plan does not — the initial adaptive plan is shown before codegen stages are finalised. Do not conclude code generation is off from the join plan's missing markers; Topic 2 reads codegen properly.</p>
+<p>Practice 5: a filter that can never pass.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>never = orders.filter(F.lit(False))
+opt = section(explain_text(never), &quot;Optimized Logical Plan&quot;)
+print(&quot;optimized plan mentions false or empty:&quot;,
+      (&quot;false&quot; in opt.lower()) or (&quot;empty&quot; in opt.lower()))
+print(&quot;never row count:&quot;, never.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>optimized plan mentions false or empty: True
+never row count: 0</pre>
+<p>Filtering on the literal <code>False</code> optimises towards an empty result — the optimised plan mentions <code>false</code> or <code>empty</code> — and the count is <strong>0</strong>. Boolean simplification and constant folding together let Catalyst see the query is vacuous <span class="src">[S66]</span>.</p>
+<p>Practice 6: aggregation in the physical plan.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>grouped = (orders.groupBy(&quot;category&quot;)
+           .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+text = explain_text(grouped, &quot;simple&quot;)
+print(&quot;grouped -&gt; HashAggregate:&quot;, &quot;HashAggregate&quot; in text,
+      &quot;| Exchange count:&quot;, text.count(&quot;Exchange&quot;))
+print(&quot;rows:&quot;, [(row.category, row.total) for row in
+                grouped.orderBy(&quot;category&quot;).collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>grouped -&gt; HashAggregate: True | Exchange count: 1
+rows: [(&#x27;books&#x27;, 170), (&#x27;games&#x27;, 80)]</pre>
+<p>Grouping by <code>category</code> produces <code>HashAggregate</code> operators around <strong>1</strong> <code>Exchange</code> shuffle, run-verified: partial aggregation, shuffle by key, final aggregation. Totals ordered by category: books <strong>170</strong>, games <strong>80</strong>. Counting <code>Exchange</code> markers is the quickest shuffle audit for any plan you meet.</p>
+<p>Finally, stop the session:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;session stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>session stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: expecting the optimiser to know your data</b><p>Catalyst plans from estimates: data-source statistics, catalog statistics from <code>ANALYZE TABLE</code>, and AQE runtime statistics <span class="src">[S139]</span>. Three-row local tables were shuffle-joined in this topic because their size estimate was unknown, not because Catalyst misjudged three rows. On production data the same absence — statistics never collected — silently forfeits broadcast joins and good join order. Check cost mode before blaming the optimiser <span class="src">[S139]</span>.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: treating a hint as a guarantee</b><p>Join hints have a documented priority order and may not be honoured <span class="src">[S139]</span>. A hint without a plan check is a hope. After hinting, verify <code>BroadcastHashJoin</code>, <code>SortMergeJoin</code> or <code>ShuffledHashJoin</code> in the physical plan, and record why the hint exists so it can be removed when statistics improve.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: reading identifiers instead of structure</b><p>Attribute ids, plan ids and exact spacing in <code>explain</code> output vary between sessions. Memorising them, diffing raw plan text in tests, or pasting them into documentation creates brittle artefacts. Read operator names, <code>Exchange</code> counts, <code>ReadSchema</code>, <code>PushedFilters</code> and <code>Statistics(</code> markers — the stable facts this topic's code asserts.</p></div>
+<p>Also: assuming cost-based optimisation is on because statistics exist, when <code>spark.sql.cbo.enabled</code> and its join-reorder and plan-stats companions default to <code>false</code> <span class="src">[S140]</span>; assuming the explained physical plan is final when <code>AdaptiveSparkPlan</code> wraps it and AQE may replan at runtime <span class="src">[S139]</span>; concluding code generation is off because an adaptive initial plan lacks <code>*(n)</code> markers; wrapping built-in-expressible logic in a Python UDF and thereby hiding it from folding, pushdown and costing <span class="src">[S66][S67]</span>; selecting <code>*</code> early and defeating projection pruning; and debugging a slow query from its SQL text alone without ever asking Catalyst which plan it chose.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: stages and rewrites</b><p>Catalyst transforms a query through analysis, logical optimisation, physical planning and code generation <span class="src">[S66]</span>. Analysis resolves names and types and fails early on unresolved references. Rule-based optimisation then rewrites the analysed plan with equivalence-preserving rules — constant folding, predicate pushdown, projection pruning, null propagation and Boolean simplification <span class="src">[S66]</span> — visible by diffing the analysed and optimised sections of <code>explain(mode="extended")</code>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: statistics, strategies and opacity</b><p>Physical choices such as broadcast versus shuffle joins depend on estimated sizes from data-source, catalog and runtime statistics; missing or inaccurate statistics hinder optimal choice <span class="src">[S139]</span>. The auto-broadcast threshold defaults to <strong>10485760</strong> bytes (<strong>10 MB</strong>) with <strong>-1</strong> disabling it <span class="src">[S139]</span>; CBO switches default to <code>false</code> <span class="src">[S140]</span>; hints request strategies without guarantee <span class="src">[S139]</span>; AQE, on by default since Spark <strong>3.2.0</strong> <span class="src">[S139],</span> may revise the initial physical plan. Catalyst optimises expression trees it can see and merely places opaque UDFs it cannot <span class="src">[S66][S67]</span>. Read plans by markers, never by ids.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. A query's extended explain shows <code>'customer</code> in the parsed plan, <code>customer: string</code> in the analysed plan, and no <code>+ 0</code> in the optimised plan. Explain each observation and name the phase responsible.</p>
+<details class="written"><summary></summary><p>The parsed plan holds an unresolved name, shown with a leading quote, because parsing builds the tree without binding references. Analysis resolved <code>customer</code> against the schema and determined its type, <code>string</code>, stating the output schema in the analysed plan. Logical optimisation then rewrote <code>amount * 2 + 0</code> by removing the identity addition of zero, a constant-folding-style rule of the kind named in the Catalyst paper <span class="src">[S66]</span>. The three observations are the first three Catalyst phases made visible <span class="src">[S66]</span>.</p></details>
+<p>Short question 2. Two three-row tables are joined with no hint and the plan shows <code>SortMergeJoin</code> with two <code>Exchange</code> nodes instead of a broadcast join. The auto-broadcast threshold is at its default. Explain why, and give two distinct remedies.</p>
+<details class="written"><summary></summary><p>The threshold compares against an estimated size, default <strong>10485760</strong> bytes (<strong>10 MB</strong>) <span class="src">[S139], and</span> locally built tables carry no useful statistics, so the estimate is unknown-huge — cost mode shows unknown-size <code>Statistics(</code> markers — and Catalyst cannot prove either side fits the threshold. Missing statistics hinder optimal plan choice <span class="src">[S139]</span>. Remedies: supply real statistics where the source and catalog support it, for example <code>ANALYZE TABLE</code> <span class="src">[S139],</span> so the estimate reflects reality; or request the strategy with a broadcast hint such as <code>F.broadcast(...)</code>, then verify <code>BroadcastHashJoin</code> in the plan because hints are not guaranteed <span class="src">[S139]</span>. AQE may also revise the initial plan at runtime once stage statistics exist <span class="src">[S139]</span>.</p></details>
+<p>Short question 3. State the documented defaults of <code>spark.sql.autoBroadcastJoinThreshold</code>, <code>spark.sql.cbo.enabled</code>, <code>spark.sql.shuffle.partitions</code> and AQE, and one consequence of each for plan reading.</p>
+<details class="written"><summary></summary><p>The auto-broadcast threshold defaults to <strong>10485760</strong> bytes (<strong>10 MB</strong>), with <strong>-1</strong> disabling automatic broadcast, so join choice hinges on estimated size against that line <span class="src">[S139]</span>. <code>spark.sql.cbo.enabled</code> defaults to <code>false</code>, as do its join-reorder and plan-stats companions, so statistics alone do not enable cost-based reordering <span class="src">[S140]</span>. Shuffle partitions default to <strong>200</strong> <span class="src">[S139],</span> so local plans with <strong>2</strong> partitions reflect explicit configuration, not defaults. AQE is enabled by default since Spark <strong>3.2.0</strong> <span class="src">[S139],</span> so an <code>AdaptiveSparkPlan</code> wrapper means the explained physical plan is initial and may be replanned with runtime statistics.</p></details>
+<p><strong>Long question.</strong> A team joins a large fact table to a dimension table in Parquet, selecting three of the dimension's forty columns, filtering the fact table on a date column, and computing a derived amount with a Python UDF. The job is slower than expected. Design a Catalyst-based investigation: state which explain modes you would run and what marker evidence you would look for at each stage, how you would distinguish a statistics problem from a strategy problem from an opacity problem, what changes you would try in what order, and how you would verify each change. State explicitly which claims are documented behaviour, which are run-verified in this topic, and which are course advice.</p>
+<details class="written"><summary></summary><p>Start with <code>explain(mode="extended")</code> for all four stages <span class="src">[S66]</span>: confirm analysis resolved names and types, diff analysed against optimised for folding, pruning and pushdown, check the scan <code>ReadSchema</code> holds only the three selected dimension columns, and <code>PushedFilters</code> holds the date filter <span class="src">[S139]</span>. Count <code>Exchange</code> nodes and identify the join implementation. Then <code>explain(mode="cost")</code>: unknown-size or wrong <code>Statistics(</code> estimates mean a statistics problem, remedied by <code>ANALYZE TABLE</code> or data-source statistics <span class="src">[S139],</span> remembering CBO switches default to <code>false</code> <span class="src">[S140]</span>. Sane estimates but a shuffle join for a dimension under <strong>10 MB</strong> mean a strategy or threshold problem: check <code>spark.sql.autoBroadcastJoinThreshold</code> (default <strong>10485760</strong> bytes, <strong>-1</strong> disables <span class="src">[S139]</span>) and consider a broadcast hint, verifying <code>BroadcastHashJoin</code> because hints are not guaranteed <span class="src">[S139]</span>. A <code>pythonUDF</code> marker with <code>ArrowEvalPython</code> and unpushed filters on its result mean an opacity problem <span class="src">[S67]</span>: rewrite as a built-in expression if possible <span class="src">[S66]</span>. Note any <code>AdaptiveSparkPlan</code> wrapper — AQE, default since <strong>3.2.0</strong> <span class="src">[S139],</span> may revise the initial plan. Change one lever at a time — statistics, threshold or hint, expression rewrite — re-running the same marker checks and confirming identical ordered results. Documented: phases and rewrites <span class="src">[S66],</span> statistics, threshold, hints, AQE <span class="src">[S139],</span> CBO defaults <span class="src">[S140]</span>. Run-verified here: stage headings, folding/pruning/pushdown markers, unknown-statistics shuffle join, hint flipping strategy under threshold <strong>-1</strong>, mode fingerprints, <code>pythonUDF</code> contrast. Course advice: investigation order, one lever at a time, marker verification, preferring built-in expressions.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S66</b> Michael Armbrust, Reynold S. Xin, Cheng Lian, Yin Huai, Davies Liu, Joseph K. Bradley, Xiangrui Meng, Tomer Kaftan, Michael J. Franklin, Ali Ghodsi and Matei Zaharia (Databricks Inc.; Kaftan and Franklin also AMPLab, UC Berkeley; Zaharia also MIT CSAIL), "Spark SQL: Relational Data Processing in Spark", SIGMOD 2015 (31 May-4 June 2015, Melbourne, Victoria, Australia). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf">Open the source</a></li><li><b>S67</b> Michael Armbrust, Tathagata Das, Aaron Davidson, Ali Ghodsi, Andrew Or, Josh Rosen, Ion Stoica, Patrick Wendell, Reynold Xin and Matei Zaharia (Databricks Inc.; Zaharia also MIT CSAIL), "Scaling Spark in the Real World: Performance and Usability", Proceedings of the VLDB Endowment, Vol. 8, No. 12, 2015 (articles in the volume invited to present at the 41st International Conference on Very Large Data Bases, 31 August-4 September 2015, Kohala Coast, Hawaii). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/vldb_spark.pdf">Open the source</a></li><li><b>S139</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark (re-read in full for Module 9; earlier partial. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li><li><b>S140</b> Configuration, Spark 4.3.0 Documentation, Apache Spark (re-read targeted sections for Module 9; earlier. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/configuration.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

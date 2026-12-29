@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Expressions and built-in functions · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m3-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>In Module 2 you met the <strong>Column expression</strong>: a recipe for a value to be worked out for each row, such as <code>df["marks"] + 5</code> or <code>df["marks"] &gt;= 80</code>. You used expressions inside <code>select</code>, <code>filter</code> and <code>withColumn</code>, and you learned that transformations are lazy while actions such as <code>show</code> run the work <span class="src">[S8]</span>. This topic stays with that one idea and makes it much more powerful. You will learn to build expressions from constants as well as columns, to make choices row by row with <code>when</code> and <code>otherwise</code>, to call Spark's ready-made <strong>built-in functions</strong>, and to add several computed columns at once in code another person can read.</p>
+<p>By the end you will be able to:</p>
+<ul>
+<li>build a Column expression from <code>col</code>, <code>lit</code> and <code>alias</code>, and say what each part contributes;</li>
+<li>combine columns and constants with arithmetic, and ask true-or-false questions with comparisons;</li>
+<li>create a conditional column with <code>when</code> and <code>otherwise</code>, including several branches tried in order;</li>
+<li>find and use functions from <code>pyspark.sql.functions</code>, the module where Spark keeps its built-in functions <span class="src">[S31]</span>;</li>
+<li>round numbers, remove a sign with <code>abs</code>, pick the largest of several columns with <code>greatest</code>, and bucket a year into its decade with <code>floor</code>;</li>
+<li>add several columns in one readable step with <code>withColumns</code>.</li>
+</ul>
+<p>You need Module 2 Topic 3 first: <code>select</code>, <code>filter</code>, <code>withColumn</code>, Column expressions and laziness. You also need the Module 2 Topic 1 basics of starting a <code>SparkSession</code>, creating a small DataFrame with <code>createDataFrame</code>, and stopping the session. This topic does not teach grouping or aggregation, joining tables, window functions, writing SQL text, or writing your own functions for Spark to run. It also does not explain missing values: when a <code>when</code> expression has no <code>otherwise</code>, unmatched rows receive <strong>null</strong>, and null is named here only so you can recognise it in the output. What null means, and how to handle it, is Topic 2.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Think of each expression as a small instruction card that Spark applies to every row in turn. The card might say "take this row's marks, divide by 100, and call the answer percentage", or "if this row's marks are at least 85 write distinction, else if they are at least 70 write pass, otherwise write retry". Writing the card does not fill in any answers. Spark stores the card as part of the plan, and only when an action runs does it read the card once per row and produce the values <span class="src">[S8]</span>.</p>
+<p>Three kinds of ingredient go on the card. A column reference such as <code>col("marks")</code> means "the value in this column, which is different on each row" <span class="src">[S28]</span>. A <strong>literal</strong> such as <code>lit(100)</code> means "this exact constant, the same on every row". An operation or function — adding, comparing, rounding, choosing between branches — combines ingredients into a bigger expression, and <code>alias</code> writes a name on the result so the new column has a heading you chose <span class="src">[S28]</span>.</p>
+<p>The analogy stops in two places. First, an instruction card is read by one person from top to bottom, while Spark may apply your expression to many rows at the same time on different executors; the expression must therefore describe each row on its own, with no memory of the row before it. Second, a paper card can say anything, but Spark checks your expression against the table's schema: a condition that is not true-or-false, or branches that disagree about type, are rejected, as the error examples in the Code section show from real runs.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Column expression</b><p>A <strong>Column expression</strong> is a description of a value to be computed for each row of a DataFrame, built from column references such as <code>col("marks")</code> or <code>df["marks"]</code>, constants, operators and function calls, for example <code>(col("marks") / lit(100) * 100).alias("percentage")</code>. It is an instruction, not a list of values: selecting a column returns a <code>Column</code> without triggering computation <span class="src">[S8], and</span> the values appear only when an action runs a plan that uses the expression.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Literal</b><p>A <strong>literal</strong> is a constant value turned into a Column expression with <code>lit</code>, for example <code>lit(100)</code> or <code>lit("2026-27")</code>, so that the same value is produced for every row <span class="src">[S31]</span>. It is how a fixed number or piece of text takes part in an expression alongside columns whose values change from row to row.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Conditional expression</b><p>A <strong>conditional expression</strong> is a Column expression built with <code>when(condition, value)</code>, optionally followed by further <code>.when(...)</code> branches and a final <code>.otherwise(value)</code>, which produces, for each row, the value of the first branch whose condition is true for that row, or the <code>otherwise</code> value if no condition is true <span class="src">[S31][S28]</span>. If there is no <code>otherwise</code>, rows matching no branch receive null; null itself is taught in Topic 2.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Built-in function</b><p>A <strong>built-in function</strong> is a ready-made function supplied by Spark in the <code>pyspark.sql.functions</code> module — for example <code>col</code>, <code>lit</code>, <code>when</code>, <code>round</code>, <code>abs</code> and <code>greatest</code> — that takes Column expressions (and sometimes plain values such as a number of decimal places) and returns a new Column expression <span class="src">[S31]</span>. Calling one builds part of the plan; it does not compute any rows by itself <span class="src">[S8]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the two shapes you will use most: an expression tree that combines a column with a constant and names the result, and a <code>when</code> expression whose branches are tried in order for each row.</p>
+<figure class="figure"><img src="/preview/spark/m3/expression-tree-when-branches.svg" alt="Diagram with two panels. Left, an expression tree: col marks, the value from each row, and lit 100, the same constant on every row, feed into division and multiplication, whose result is named with alias percentage. Right, when branches: marks at least 85 gives distinction, otherwise marks at least 70 gives pass, otherwise retry; the first true condition wins, and with no otherwise unmatched rows get null. A footer notes that building the expression computes nothing and an action such as show runs it for every row" loading="lazy"><figcaption>Caption: Notice that the left panel mixes a per-row value with a constant, while the right panel tries its conditions in order and stops at the first true one. Original diagram made for this course.</figcaption></figure>
+<p>The running example extends the class table from Module 2. Each of the four students now also has previous marks, makeup-exam marks and a fee: Ayesha (marks 82, previous 75, makeup 88, fee 1234.567), Bilal (91, 95, 85, 999.995), Chen (64, 70, 64, 500.004) and Dana (77, 77, 80, 750.5). Work one row by hand before reading on. For Ayesha: her change since last time is 82 − 75 = <strong>7</strong>; her best of the three marks is the greatest of 82, 75 and 88, which is <strong>88</strong>; her fee rounded to two decimal places is <strong>1234.57</strong>; and her grade band is "pass", because 82 is not at least 85 but is at least 70. Every output in the Code section can be checked against the four rows in this way.</p></div><div class="page" hidden><h3>Column expressions revisited: col, lit and alias</h3>
+<p>Module 2 wrote a column reference two ways: <code>df["marks"]</code>, which asks a particular DataFrame for its column, and <code>col("marks")</code>, imported from <code>pyspark.sql.functions</code>, which names a column without tying the expression to one DataFrame variable <span class="src">[S28][S31]</span>. Both produce a <code>Column</code>, and printing either one in the Code section shows <code>Column&lt;'marks'&gt;</code>. This topic mostly uses <code>col(...)</code>, because expressions built from <code>col</code> read the same wherever they are used, and because it sits naturally next to the other functions imported from the same module. Whichever spelling you choose, the meaning is identical: the value in that column, row by row.</p>
+<p><code>lit</code> solves a problem you may not have noticed yet. In <code>df["marks"] + 5</code>, the plain Python number 5 is accepted as part of the expression. But a plain string is not: in <code>select</code>, a string means "the column with this name", so <code>df.select("id", "pass")</code> looks for a column called <code>pass</code> and fails, as a real error in the Code section shows. <code>lit("pass")</code> says instead "the constant text pass, on every row". The same applies to numbers when you want the constant to be explicit, or when a function expects a Column: <code>lit(100)</code>, <code>lit(0.02)</code> and <code>lit("2026-27")</code> are all Column expressions, and printing them shows <code>Column&lt;'100'&gt;</code> and <code>Column&lt;''2026-27''&gt;</code> in the run below. The functions index lists <code>col</code> and <code>lit</code> among the basic building blocks of the module <span class="src">[S31]</span>.</p>
+<p><code>alias</code> gives an expression the name its result column will carry: <code>(col("marks") + lit(5)).alias("marks_plus_5")</code> returns the column aliased with the new name <span class="src">[S28]</span>. Without an alias, Spark invents a heading from the expression text, which is rarely what a reader of your output wants. Two habits follow. Name every computed column you select, so the output explains itself. And treat the alias as a label on the result rather than a handle for reuse: to use a computed value again, either repeat the expression, store it in a Python variable first, or add it as a real column with <code>withColumn</code> or <code>withColumns</code> and then refer to that column.</p></div><div class="page" hidden><h3>Arithmetic and comparison expressions</h3>
+<p>Arithmetic combines expressions with <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code> and <code>%</code> (remainder). The operands can be columns, literals, plain numbers, or bigger expressions: <code>col("marks") - col("previous_marks")</code> is the change per student, <code>col("fee") * lit(0.95)</code> is the fee after a <strong>5%</strong> discount, and <code>col("marks") % lit(10)</code> is the last digit of the marks. Division produces decimal results even from whole numbers: marks divided by 10 gives 8.2, 9.1, 6.4 and 7.7 in the run below, not whole numbers. Parentheses group sub-expressions exactly as in ordinary arithmetic, and using them generously is part of writing readable expressions.</p>
+<p>One output deserves a second look. Bilal's discounted fee prints as 949.9952499999999, a long tail of 9s. The fee column holds decimal values stored approximately, so arithmetic on them can produce results that are very close to, but not exactly, the tidy decimal you would write by hand. This is normal for decimal columns of this kind, and the practical answer inside this topic is <code>round</code>, covered below, when you need a value at a fixed number of decimal places for display or reporting.</p>
+<p>Comparison expressions ask a true-or-false question per row: <code>==</code> equal, <code>!=</code> not equal, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code>. The result is a Column expression whose value on each row is true or false, ready to be selected as a flag column, used in <code>filter</code> as in Module 2, or used as the condition of a <code>when</code>. Conditions combine with <code>&amp;</code> (and), <code>|</code> (or) and <code>~</code> (not), with parentheses around every comparison, exactly as Module 2 taught for <code>filter</code>: <code>(col("marks") &gt;= 70) &amp; (col("marks") &lt; 85)</code> is true only for students who passed without a distinction. The Python words <code>and</code>, <code>or</code> and <code>not</code> still do not work on Column expressions, because Python tries to turn the whole expression into one true-or-false value; the Code section shows that error from a real run, in its <code>if</code> form.</p></div><div class="page" hidden><h3>Conditional columns with when and otherwise</h3>
+<p><code>when(condition, value)</code> starts a conditional expression: on rows where the condition is true, the result is <code>value</code>; the functions index lists <code>when</code> as Spark's conditional function <span class="src">[S31]</span>. Chaining <code>.when(...)</code> adds more branches, which are tried in order, and <code>.otherwise(value)</code> supplies the result for rows that matched no branch <span class="src">[S28]</span>. The grade band is the pattern to memorise:</p>
+<ul>
+<li><code>when(col("marks") &gt;= 85, "distinction")</code> — Bilal, with 91, matches here and stops.</li>
+<li><code>.when(col("marks") &gt;= 70, "pass")</code> — Ayesha (82) and Dana (77) fail the first test and match this one.</li>
+<li><code>.otherwise("retry")</code> — Chen (64) matches neither, so he gets the otherwise value.</li>
+</ul>
+<p>Order matters, because the first true condition wins. If the two branches were swapped, Bilal would match "at least 70" first and be labelled "pass", and the distinction branch would never be reached by anyone. Write conditional branches from the most specific test to the most general, and check the boundaries by hand: a student with exactly 85 gets a distinction, and a student with exactly 70 passes, because both tests use <code>&gt;=</code>.</p>
+<p>The values in the branches can be text, numbers or whole expressions, but they must agree in type. <code>when(col("marks") &gt;= 70, lit(1)).otherwise(lit(0))</code> builds a numeric flag column of 1s and 0s. Mixing types, such as text in one branch and a number in <code>otherwise</code>, makes Spark try to convert one branch to the other's type, and the Code section shows the resulting error from a real run: it tried to read the text "pass" as a whole number and failed. Invalid operations raising errors instead of quietly producing a value is the behaviour of Spark's <strong>ANSI mode</strong> — ANSI is the American National Standards Institute, whose SQL standard behaviour the mode follows — which is on by default <span class="src">[S32]</span>; Topic 2 returns to this properly.</p>
+<p>Leaving out <code>otherwise</code> is allowed. <code>when(col("marks") &gt;= 90, "honours")</code> labels Bilal and gives the other three students null, printed as <code>NULL</code> by <code>show</code>. For now, treat that as a warning sign to notice in output: a conditional column with holes in it. Whether holes are acceptable, and how to fill or test them, is Topic 2. Until then, give every <code>when</code> an <code>otherwise</code> unless you deliberately want unmatched rows marked.</p>
+<p>Finally, <code>when</code> is not Python's <code>if</code>. An <code>if</code> statement makes one decision for the whole program, at the moment it runs. A <code>when</code> expression makes one decision per row, later, when an action runs the plan. Writing <code>if col("marks") &gt;= 70:</code> asks Python to decide whether an entire column is true, which is meaningless, and Spark raises the error shown in the Code section. Whenever you catch yourself reaching for <code>if</code> about column values, reach for <code>when</code> instead.</p></div><div class="page" hidden><h3>Built-in functions from pyspark.sql.functions</h3>
+<p>Spark ships a large library of ready-made functions in the module <code>pyspark.sql.functions</code>, listed in its functions index <span class="src">[S31]</span>. The index groups them into families: basic building blocks such as <code>col</code> and <code>lit</code>; conditional functions such as <code>when</code>; mathematical functions such as <code>abs</code>, <code>round</code>, <code>greatest</code> and <code>least</code>; string functions; date and time functions; and aggregate functions that summarise many rows into one value <span class="src">[S31]</span>. This topic uses the first three families. String and date functions arrive in Topic 3, and aggregate functions in Topic 4, where grouping gives them something to summarise. Knowing the families exist matters now, because the first question to ask about any column calculation is "does Spark already have a function for this?" — built-in functions are the preferred tool, and writing your own function for Spark to run is a much later topic.</p>
+<p>There are two common ways to import them. You can import names directly, <code>from pyspark.sql.functions import col, lit, when</code>, which suits the few functions you use constantly. Or you can import the module under a short name, <code>from pyspark.sql import functions as F</code>, and write <code>F.round(...)</code>, <code>F.abs(...)</code>, <code>F.greatest(...)</code>. The <code>F.</code> prefix has a practical advantage: <code>round</code> and <code>abs</code> are also names of Python's own built-in functions, and importing Spark's versions under the same names would shadow Python's in your program, so later code calling plain <code>round(...)</code> on a Python number would silently call Spark's version instead. This course therefore imports <code>col</code>, <code>lit</code> and <code>when</code> directly, and reaches everything else through <code>F.</code>. The Code section runs both spellings of <code>abs</code> side by side to show they are the same function.</p>
+<p>Every built-in function follows the same contract: it takes Column expressions (some also accept a column name as a string, or a plain value for a setting such as decimal places) and returns a new Column expression <span class="src">[S31]</span>. Nothing is computed when you call it. <code>F.round(col("fee"), 2)</code> is a recipe that becomes part of the plan, and the rounding happens row by row when an action runs <span class="src">[S8]</span>. That also means functions compose freely: <code>F.abs(F.round(col("temp_c") - col("reference_c"), 1))</code> rounds a difference and then removes its sign, in one expression, as one of the practice examples shows.</p></div><div class="page" hidden><h3>Rounding and numeric functions: round, abs and greatest</h3>
+<p><code>F.round(column, scale)</code> rounds a numeric column to <code>scale</code> decimal places <span class="src">[S31]</span>. The scale is a plain integer, not a column of values to look up: <code>F.round(col("fee"), 2)</code> keeps two decimal places, so 1234.567 becomes 1234.57 and 500.004 becomes 500.0. Leaving the scale out rounds to a whole number: 750.5 becomes 751.0. A negative scale rounds to tens, hundreds and so on: <code>F.round(col("fee"), -1)</code> gives the fee to the nearest ten, so 1234.567 becomes 1230.0. Note that the results still print with a decimal point — 500.0, not 500 — because rounding changes the value, not the column's decimal type.</p>
+<p>Halfway values round away from zero. The functions index describes <code>round</code> as HALF_UP rounding <span class="src">[S31], and</span> the Code section verifies it with a small table built for the purpose: 2.5 rounds to 3.0, 3.5 to 4.0, and −2.5 to −3.0, while 2.4 rounds down to 2.0 and 2.6 up to 3.0. This differs from Python's own <code>round</code>, which rounds halfway values to the nearest even number, so do not carry Python expectations into Spark output. If a report's rounding rule matters — for money, say — state the rule you used; here it is HALF_UP <span class="src">[S31]</span>.</p>
+<p><code>F.abs(column)</code> returns the absolute value: the size of a number with its sign removed <span class="src">[S31]</span>. It answers "how far apart?" without caring about direction. The change column, marks minus previous marks, is 7, −4, −6 and 0; applying <code>F.abs</code> gives 7, 4, 6 and 0, the size of each student's movement. Keep the signed version when direction matters — improving and slipping are different stories — and use <code>abs</code> when only the size of a gap matters, such as how far a balance is from covering a withdrawal.</p>
+<p><code>F.greatest(column1, column2, ...)</code> returns, for each row, the largest of the values across the columns you list <span class="src">[S31]</span>. <code>F.greatest(col("marks"), col("previous_marks"), col("makeup_marks"))</code> gives each student's best mark from three attempts: 88 for Ayesha, 95 for Bilal, 70 for Chen and 80 for Dana. It needs at least two columns; calling it with one raises an error, shown in the Code section. Its mirror image <code>least</code> returns the smallest <span class="src">[S31]</span>. Do not confuse <code>greatest</code> with a maximum over rows: <code>greatest</code> looks across columns within one row and returns one value per row, so the table keeps its shape. A maximum down a column, collapsing many rows into one answer, is aggregation, which is Topic 4.</p>
+<p><code>F.floor(column)</code> returns the largest whole number that is less than or equal to the value <span class="src">[S31]</span>: <code>floor</code> of 1.9 is <strong>1</strong>, and <code>floor</code> of −1.2 is <strong>−2</strong>, not −1, because −2 is the whole number below −1.2. Flooring is not rounding and not chopping off the decimal part. Its classic use in this course is decade bucketing: <code>(F.floor(col("release_year") / 10) * 10).cast("int")</code> sends 1998 to 199.8, floors it to 199, and multiplies back to the <strong>1990</strong> decade; 2006 lands in <strong>2000</strong> and 1962 in <strong>1960</strong>, all run in the Code section. Rounding would be wrong here, because 1998 rounded to the nearest ten is 2000, a decade the year does not belong to. A missing year stays missing: <code>floor</code> of null is null in the same run.</p></div><div class="page" hidden><h3>Chaining expressions readably with withColumns</h3>
+<p>Module 2 added one column at a time with <code>withColumn(name, expression)</code>, which returns a new DataFrame with that column added or replaced <span class="src">[S27]</span>. Adding five columns that way means five chained calls, each repeating the method name, and the reader has to scan past the machinery to find the actual calculations. <code>withColumns</code> takes a dictionary mapping each new column's name to its expression, and adds or replaces all of them in one step <span class="src">[S27]</span>:</p>
+<ul>
+<li>the keys of the dictionary are the column names, so no <code>alias</code> is needed inside;</li>
+<li>each value is an ordinary Column expression, built from <code>col</code>, <code>lit</code>, <code>when</code> and <code>F.</code> functions as before;</li>
+<li>the original DataFrame is unchanged, exactly as with <code>withColumn</code> <span class="src">[S27],</span> which the Code section proves by printing the original column list afterwards.</li>
+</ul>
+<p>In the run below, an expression inside <code>withColumns</code> was also able to refer to a column added earlier in the same dictionary — <code>abs_change</code> was built from the just-added <code>change</code> column, and it produced the correct values on Spark 4.3.0. Treat that as a convenience to use sparingly: a reader must then know the dictionary's order matters, whereas repeating a short expression, or storing it in a variable first, keeps each line understandable on its own.</p>
+<p>Readability is the real subject of this subtopic, because expressions grow quickly. The habits that keep them readable, all shown in the Code section, are:</p>
+<ul>
+<li>One transformation per line, with the chain wrapped in parentheses so each line can start with a dot: <code>.withColumns(...)</code>, then <code>.select(...)</code>, then <code>.orderBy(...)</code>.</li>
+<li>One dictionary entry per line inside <code>withColumns</code>, name first, expression second, so the new columns can be scanned like a list.</li>
+<li>Long conditional expressions stored in a named Python variable first — <code>grade_expr = (when(...).when(...).otherwise(...))</code> — so the main chain stays short and the variable's name explains what the branches mean.</li>
+<li>An <code>alias</code> on every computed column in a <code>select</code>, and parentheses around every comparison joined by <code>&amp;</code>, <code>|</code> or <code>~</code>.</li>
+<li>Sorting with <code>orderBy</code> before <code>show</code> when the printed order matters, as this topic does throughout, so the output you check by hand is in a known order. Sorting is formalised in Topic 4; here <code>orderBy("id")</code> simply puts rows in id order for display.</li>
+</ul>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>An expression is a per-row recipe built from columns, literals, operators and built-in functions. <code>when</code> chooses between values row by row, first true branch wins, and <code>otherwise</code> covers the rest. Nothing computes until an action runs the plan <span class="src">[S8]</span>.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Grade bands for a class (imagined)</b><p>Imagine a teacher who must label each student "distinction", "pass" or "retry" from their marks, with boundaries at 85 and 70. A single conditional expression does it for the whole table: <code>when</code> marks at least 85 gives "distinction", a chained <code>when</code> marks at least 70 gives "pass", and <code>otherwise</code> gives "retry". The order of the branches is the logic: distinction is tested first because every distinction student also satisfies the pass test. Adding the label with <code>withColumns</code> alongside a change column and a best-mark column produces the whole report in one readable step, and the original marks table is untouched for the next question.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: A bank fee with a discount (imagined)</b><p>Imagine a bank that charges an account fee and gives some customers a <strong>5%</strong> discount. The discounted fee is arithmetic: fee multiplied by <code>lit(0.95)</code>, the same constant for every row. Because the raw product prints with a long tail of decimal places, the bank rounds it with <code>F.round(..., 2)</code> for statements, using HALF_UP rounding <span class="src">[S31], and</span> records that rule so a customer querying a half-cent can be answered. A <code>when</code> expression adds a flag column marking accounts whose balance covers a planned withdrawal, and <code>F.abs</code> reports the size of any shortfall without a sign. Each piece is one expression; together they are the statement logic.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Flagging temperatures on a ward (imagined)</b><p>Imagine a ward table with each patient's temperature and a reference temperature. The difference, temperature minus reference, is negative for some patients and positive for others. Rounding the difference to one decimal place makes it readable, <code>F.abs</code> gives how far from the reference each patient is regardless of direction, and a <code>when</code> expression flags temperatures of 38.0 or above for review while everything else is routine. The flag is a label for a human to act on, not a diagnosis; the expression simply applies the ward's stated threshold consistently to every row. This example is run for real as a practice example in the Code section, with three imagined patients.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Watching server load (imagined)</b><p>Imagine an operations team with a table of servers and their processor use as a percentage. They want the percentage rounded to one decimal place and a load band per server: "critical" at 90 or above, "busy" at 75 or above, otherwise "normal". That is the grade-band pattern in different clothes — two <code>when</code> branches from most to least severe, then <code>otherwise</code>. Because the expression is a recipe, the same code labels ten servers or ten thousand, and re-running it on tomorrow's table needs no changes. This example is also run in the Code section.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: an analyst computes a discounted fee with a literal rate, rounds it to two decimal places with a stated HALF_UP rule <span class="src">[S31], and</span> flags accounts where a withdrawal exceeds the balance, all as expressions on the existing table. Medical: a hospital team adds a rounded difference-from-reference column and a threshold flag to a ward table, leaving the source measurements unchanged for audit. Business and marketing: a retailer adds an order total, a size band from <code>when</code> and <code>otherwise</code>, and a constant campaign rate with <code>lit</code>, in one <code>withColumns</code> step a colleague can read. Tech industry: an engineer labels server load bands with chained <code>when</code> branches and rounds utilisation figures for a dashboard, using built-in functions from <code>pyspark.sql.functions</code> rather than hand-written code <span class="src">[S31]</span>. Research and education: a university group derives grade bands and best-of-attempts marks with <code>greatest</code>, keeping the raw marks intact so a different banding can be tried later. Illustrative uses, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run as one program on Spark 4.3.0 in local mode, and the outputs are the real outputs of that run. The main blocks below are that program in order: run them top to bottom in one file or notebook session. The error blocks are separate snippets that were run to produce the errors shown; running one raises its error, so try those individually rather than as part of the main program. In the main blocks, every <code>show</code> is preceded by <code>orderBy</code> so the rows print in a known order you can check by hand.</p></div><div class="page" hidden><h3>Setting up the example table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.functions import col, lit, when
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;expressions-functions&quot;)
+         .getOrCreate())
+
+df = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;, 82, 75, 88, 1234.567),
+     (2, &quot;Bilal&quot;, 91, 95, 85, 999.995),
+     (3, &quot;Chen&quot;, 64, 70, 64, 500.004),
+     (4, &quot;Dana&quot;, 77, 77, 80, 750.5)],
+    [&quot;id&quot;, &quot;name&quot;, &quot;marks&quot;, &quot;previous_marks&quot;, &quot;makeup_marks&quot;, &quot;fee&quot;])
+df.orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+--------------+------------+--------+
+| id|  name|marks|previous_marks|makeup_marks|     fee|
++---+------+-----+--------------+------------+--------+
+|  1|Ayesha|   82|            75|          88|1234.567|
+|  2| Bilal|   91|            95|          85| 999.995|
+|  3|  Chen|   64|            70|          64| 500.004|
+|  4|  Dana|   77|            77|          80|   750.5|
++---+------+-----+--------------+------------+--------+</pre>
+<p>Line by line: the imports bring in <code>SparkSession</code> (Module 2 Topic 1), the functions module as <code>F</code>, and the three functions used constantly — <code>col</code>, <code>lit</code> and <code>when</code> — by name. The builder starts a local session with one thread, as before. <code>createDataFrame</code> builds the four-row table, and <code>orderBy("id")</code> sorts the rows by id before <code>show</code>, the action, prints them. The marks columns hold whole numbers and <code>fee</code> holds decimal values, which is why fees print with decimal places.</p></div><div class="page" hidden><h3>Printing expressions before running them</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(col(&quot;marks&quot;))
+print(df[&quot;marks&quot;])
+print(lit(100))
+print(lit(&quot;2026-27&quot;))
+print((col(&quot;marks&quot;) + lit(5)).alias(&quot;marks_plus_5&quot;))
+print(when(col(&quot;marks&quot;) &gt;= 70, &quot;pass&quot;).otherwise(&quot;retry&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Column&lt;&#x27;marks&#x27;&gt;
+Column&lt;&#x27;marks&#x27;&gt;
+Column&lt;&#x27;100&#x27;&gt;
+Column&lt;&#x27;&#x27;2026-27&#x27;&#x27;&gt;
+Column&lt;&#x27;+(marks, 5) AS marks_plus_5&#x27;&gt;
+Column&lt;&#x27;CASE WHEN &gt;=(marks, 70) THEN &#x27;pass&#x27; ELSE &#x27;retry&#x27; END&#x27;&gt;</pre>
+<p>Each line prints a description, not values, because there is no action in this block. <code>col("marks")</code> and <code>df["marks"]</code> describe the same column. The literals print as constants. The alias appears as <code>AS marks_plus_5</code>, and the conditional expression prints in a case-when shape: when marks are at least 70 then "pass", else "retry". Printing an expression like this is a quick way to check you built what you meant before running it.</p></div><div class="page" hidden><h3>col, lit and alias in a select</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;id&quot;, &quot;name&quot;, col(&quot;marks&quot;),
+          lit(100).alias(&quot;total_marks&quot;),
+          lit(&quot;2026-27&quot;).alias(&quot;term&quot;),
+          (col(&quot;marks&quot;) / lit(100) * 100).alias(&quot;percentage&quot;)
+          ).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+-----------+-------+----------+
+| id|  name|marks|total_marks|   term|percentage|
++---+------+-----+-----------+-------+----------+
+|  1|Ayesha|   82|        100|2026-27|      82.0|
+|  2| Bilal|   91|        100|2026-27|      91.0|
+|  3|  Chen|   64|        100|2026-27|      64.0|
+|  4|  Dana|   77|        100|2026-27|      77.0|
++---+------+-----+-----------+-------+----------+</pre>
+<p>The <code>total_marks</code> and <code>term</code> columns are the same on every row, because they come from literals. The <code>percentage</code> column mixes a per-row value with a constant: marks divided by 100, multiplied by 100. It prints as 82.0 rather than 82 because division produces a decimal result. Each computed column carries the alias chosen for it as its heading.</p></div><div class="page" hidden><h3>Arithmetic expressions</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;id&quot;, &quot;name&quot;,
+          (col(&quot;marks&quot;) - col(&quot;previous_marks&quot;)).alias(&quot;change&quot;),
+          (col(&quot;marks&quot;) + col(&quot;makeup_marks&quot;)).alias(&quot;combined&quot;),
+          (col(&quot;fee&quot;) * lit(0.95)).alias(&quot;fee_after_5pct_discount&quot;),
+          (col(&quot;marks&quot;) / lit(10)).alias(&quot;marks_out_of_10&quot;),
+          (col(&quot;marks&quot;) % lit(10)).alias(&quot;marks_remainder_10&quot;)
+          ).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+------+--------+-----------------------+---------------+------------------+
+| id|  name|change|combined|fee_after_5pct_discount|marks_out_of_10|marks_remainder_10|
++---+------+------+--------+-----------------------+---------------+------------------+
+|  1|Ayesha|     7|     170|             1172.83865|            8.2|                 2|
+|  2| Bilal|    -4|     176|      949.9952499999999|            9.1|                 1|
+|  3|  Chen|    -6|     128|               475.0038|            6.4|                 4|
+|  4|  Dana|     0|     157|                712.975|            7.7|                 7|
++---+------+------+--------+-----------------------+---------------+------------------+</pre>
+<p>Check Ayesha by hand: change 82 − 75 = 7, combined 82 + 88 = 170, discounted fee 1234.567 × 0.95 = 1172.83865, marks out of 10 is 8.2, and the remainder of 82 divided by 10 is 2. Bilal's discounted fee shows the long tail of 9s discussed earlier: decimal arithmetic is approximate, and <code>round</code> is the tool when a fixed number of decimal places is needed.</p></div><div class="page" hidden><h3>Comparison expressions</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;id&quot;, &quot;name&quot;,
+          (col(&quot;marks&quot;) &gt;= 70).alias(&quot;passed&quot;),
+          (col(&quot;marks&quot;) &gt; col(&quot;previous_marks&quot;)).alias(&quot;improved&quot;),
+          (col(&quot;marks&quot;) == col(&quot;makeup_marks&quot;)).alias(&quot;same_as_makeup&quot;),
+          (col(&quot;marks&quot;) != 77).alias(&quot;not_77&quot;),
+          ((col(&quot;marks&quot;) &gt;= 70) &amp; (col(&quot;marks&quot;) &lt; 85)).alias(&quot;pass_not_distinction&quot;),
+          ((col(&quot;marks&quot;) &lt; 70) | (col(&quot;marks&quot;) &gt;= 90)).alias(&quot;retry_or_honours_range&quot;),
+          (~(col(&quot;marks&quot;) &gt;= 70)).alias(&quot;did_not_pass&quot;)
+          ).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+------+--------+--------------+------+--------------------+----------------------+------------+
+| id|  name|passed|improved|same_as_makeup|not_77|pass_not_distinction|retry_or_honours_range|did_not_pass|
++---+------+------+--------+--------------+------+--------------------+----------------------+------------+
+|  1|Ayesha|  true|    true|         false|  true|                true|                 false|       false|
+|  2| Bilal|  true|   false|         false|  true|               false|                  true|       false|
+|  3|  Chen| false|   false|          true|  true|               false|                  true|        true|
+|  4|  Dana|  true|   false|         false| false|                true|                 false|       false|
++---+------+------+--------+--------------+------+--------------------+----------------------+------------+</pre>
+<p>Every comparison answers true or false per row. Ayesha passed and improved; Bilal passed but did not improve on his previous 95; Chen's marks equal his makeup marks, so <code>same_as_makeup</code> is true only for him; Dana is the one student for whom <code>not_77</code> is false. The combined conditions behave as Module 2 taught: <code>&amp;</code> needs both sides true, <code>|</code> needs either, and <code>~</code> flips the answer, with parentheses around each comparison.</p></div><div class="page" hidden><h3>Conditional columns in code</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;id&quot;, &quot;name&quot;, &quot;marks&quot;,
+          when(col(&quot;marks&quot;) &gt;= 85, &quot;distinction&quot;)
+          .when(col(&quot;marks&quot;) &gt;= 70, &quot;pass&quot;)
+          .otherwise(&quot;retry&quot;).alias(&quot;grade_band&quot;)
+          ).orderBy(&quot;id&quot;).show()
+
+df.select(&quot;id&quot;, &quot;name&quot;, &quot;marks&quot;,
+          when(col(&quot;marks&quot;) &gt;= 90, &quot;honours&quot;).alias(&quot;honour_label&quot;)
+          ).orderBy(&quot;id&quot;).show()
+
+df.select(&quot;id&quot;, &quot;name&quot;,
+          when(col(&quot;marks&quot;) &gt;= 70, lit(1)).otherwise(lit(0)).alias(&quot;passed_flag&quot;)
+          ).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+-----------+
+| id|  name|marks| grade_band|
++---+------+-----+-----------+
+|  1|Ayesha|   82|       pass|
+|  2| Bilal|   91|distinction|
+|  3|  Chen|   64|      retry|
+|  4|  Dana|   77|       pass|
++---+------+-----+-----------+
+
++---+------+-----+------------+
+| id|  name|marks|honour_label|
++---+------+-----+------------+
+|  1|Ayesha|   82|        NULL|
+|  2| Bilal|   91|     honours|
+|  3|  Chen|   64|        NULL|
+|  4|  Dana|   77|        NULL|
++---+------+-----+------------+
+
++---+------+-----------+
+| id|  name|passed_flag|
++---+------+-----------+
+|  1|Ayesha|          1|
+|  2| Bilal|          1|
+|  3|  Chen|          0|
+|  4|  Dana|          1|
++---+------+-----------+</pre>
+<p>The grade band tries distinction first, then pass, then otherwise, exactly as worked by hand earlier. The honour label has no <code>otherwise</code>, so the three students below 90 show <code>NULL</code> — the hole to recognise now and understand in Topic 2. The passed flag shows branch values as numbers instead of text, with <code>lit</code> making each constant explicit.</p></div><div class="page" hidden><h3>Built-in functions: two import styles</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql.functions import abs as spark_abs
+
+df.select(&quot;id&quot;,
+          F.abs(col(&quot;marks&quot;) - col(&quot;previous_marks&quot;)).alias(&quot;abs_change_F&quot;),
+          spark_abs(col(&quot;marks&quot;) - col(&quot;previous_marks&quot;)).alias(&quot;abs_change_direct&quot;)
+          ).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------------+-----------------+
+| id|abs_change_F|abs_change_direct|
++---+------------+-----------------+
+|  1|           7|                7|
+|  2|           4|                4|
+|  3|           6|                6|
+|  4|           0|                0|
++---+------------+-----------------+</pre>
+<p><code>F.abs</code> and the directly imported <code>spark_abs</code> are the same function and give identical columns. The direct import renames it to <code>spark_abs</code> so it does not shadow Python's own <code>abs</code>. This course uses the <code>F.</code> prefix for such functions, which needs no renaming and makes it obvious at a glance that the function is Spark's.</p></div><div class="page" hidden><h3>Rounding and numeric functions in code</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;id&quot;, &quot;name&quot;, &quot;fee&quot;,
+          F.round(col(&quot;fee&quot;), 2).alias(&quot;fee_2dp&quot;),
+          F.round(col(&quot;fee&quot;)).alias(&quot;fee_0dp&quot;),
+          F.round(col(&quot;fee&quot;), -1).alias(&quot;fee_nearest_10&quot;),
+          F.abs(col(&quot;marks&quot;) - col(&quot;previous_marks&quot;)).alias(&quot;abs_change&quot;),
+          F.greatest(col(&quot;marks&quot;), col(&quot;previous_marks&quot;),
+                     col(&quot;makeup_marks&quot;)).alias(&quot;best_of_three&quot;)
+          ).orderBy(&quot;id&quot;).show()
+
+half = spark.createDataFrame(
+    [(1, 2.5), (2, 3.5), (3, 2.4), (4, 2.6), (5, -2.5)],
+    [&quot;id&quot;, &quot;value&quot;])
+half.select(&quot;id&quot;, &quot;value&quot;,
+            F.round(col(&quot;value&quot;)).alias(&quot;rounded_0dp&quot;),
+            F.round(col(&quot;value&quot;), 1).alias(&quot;rounded_1dp&quot;)
+            ).orderBy(&quot;id&quot;).show()
+
+years = spark.createDataFrame(
+    [(1, 1998), (2, 2006), (3, 1962), (4, None)],
+    [&quot;id&quot;, &quot;release_year&quot;])
+years.select(&quot;id&quot;, &quot;release_year&quot;,
+             (F.floor(col(&quot;release_year&quot;) / 10) * 10)
+             .cast(&quot;int&quot;).alias(&quot;release_decade&quot;)
+             ).orderBy(&quot;id&quot;).show()
+
+values = spark.createDataFrame(
+    [(1, 1.9), (2, -1.2), (3, -2.0)], [&quot;id&quot;, &quot;value&quot;])
+values.select(&quot;id&quot;, &quot;value&quot;,
+              F.floor(&quot;value&quot;).alias(&quot;floored&quot;)).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+--------+-------+-------+--------------+----------+-------------+
+| id|  name|     fee|fee_2dp|fee_0dp|fee_nearest_10|abs_change|best_of_three|
++---+------+--------+-------+-------+--------------+----------+-------------+
+|  1|Ayesha|1234.567|1234.57| 1235.0|        1230.0|         7|           88|
+|  2| Bilal| 999.995| 1000.0| 1000.0|        1000.0|         4|           95|
+|  3|  Chen| 500.004|  500.0|  500.0|         500.0|         6|           70|
+|  4|  Dana|   750.5|  750.5|  751.0|         750.0|         0|           80|
++---+------+--------+-------+-------+--------------+----------+-------------+
+
++---+-----+-----------+-----------+
+| id|value|rounded_0dp|rounded_1dp|
++---+-----+-----------+-----------+
+|  1|  2.5|        3.0|        2.5|
+|  2|  3.5|        4.0|        3.5|
+|  3|  2.4|        2.0|        2.4|
+|  4|  2.6|        3.0|        2.6|
+|  5| -2.5|       -3.0|       -2.5|
++---+-----+-----------+-----------+
+
++---+------------+--------------+
+| id|release_year|release_decade|
++---+------------+--------------+
+|  1|        1998|          1990|
+|  2|        2006|          2000|
+|  3|        1962|          1960|
+|  4|        NULL|          NULL|
++---+------------+--------------+
+
++---+-----+-------+
+| id|value|floored|
++---+-----+-------+
+|  1|  1.9|      1|
+|  2| -1.2|     -2|
+|  3| -2.0|     -2|
++---+-----+-------+</pre>
+<p>The three roundings of the fee show the scale parameter at work: two decimal places, no scale argument for whole numbers, and −1 for the nearest ten. Bilal's fee of 999.995 rounds to 1000.0 at two decimal places in this run, a reminder that the stored decimal value is approximate and the printed result is what counts. The small <code>half</code> table verifies HALF_UP rounding <span class="src">[S31]</span>: 2.5 and 3.5 round up, −2.5 rounds away from zero to −3.0, and rounding to one decimal place leaves these values unchanged. <code>abs_change</code> removes the sign from each change, and <code>best_of_three</code> picks each student's largest mark across the three columns, one value per row. The last two tables are <code>floor</code> at work: dividing a release year by 10, flooring and multiplying back buckets 1998 into the 1990 decade, 2006 into 2000 and 1962 into 1960, while a missing year gives a null decade; and flooring −1.2 gives −2, the whole number below it, not the −1 that chopping off the decimal part would give.</p></div><div class="page" hidden><h3>Adding several columns with withColumns</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>result = df.withColumns({
+    &quot;change&quot;: col(&quot;marks&quot;) - col(&quot;previous_marks&quot;),
+    &quot;grade_band&quot;: when(col(&quot;marks&quot;) &gt;= 85, &quot;distinction&quot;)
+                  .when(col(&quot;marks&quot;) &gt;= 70, &quot;pass&quot;)
+                  .otherwise(&quot;retry&quot;),
+    &quot;fee_rounded&quot;: F.round(col(&quot;fee&quot;), 2),
+})
+result.select(&quot;id&quot;, &quot;name&quot;, &quot;marks&quot;, &quot;change&quot;, &quot;grade_band&quot;,
+              &quot;fee_rounded&quot;).orderBy(&quot;id&quot;).show()
+print(df.columns)
+
+df.withColumns({
+    &quot;change&quot;: col(&quot;marks&quot;) - col(&quot;previous_marks&quot;),
+    &quot;abs_change&quot;: F.abs(col(&quot;change&quot;)),
+}).select(&quot;id&quot;, &quot;change&quot;, &quot;abs_change&quot;).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+------+-----------+-----------+
+| id|  name|marks|change| grade_band|fee_rounded|
++---+------+-----+------+-----------+-----------+
+|  1|Ayesha|   82|     7|       pass|    1234.57|
+|  2| Bilal|   91|    -4|distinction|     1000.0|
+|  3|  Chen|   64|    -6|      retry|      500.0|
+|  4|  Dana|   77|     0|       pass|      750.5|
++---+------+-----+------+-----------+-----------+
+
+[&#x27;id&#x27;, &#x27;name&#x27;, &#x27;marks&#x27;, &#x27;previous_marks&#x27;, &#x27;makeup_marks&#x27;, &#x27;fee&#x27;]
++---+------+----------+
+| id|change|abs_change|
++---+------+----------+
+|  1|     7|         7|
+|  2|    -4|         4|
+|  3|    -6|         6|
+|  4|     0|         0|
++---+------+----------+</pre>
+<p>One dictionary added three columns, with the keys as their names. Printing <code>df.columns</code> afterwards proves the original DataFrame still has only its six starting columns: <code>withColumns</code>, like <code>withColumn</code>, returns a new DataFrame and leaves the original unchanged <span class="src">[S27]</span>. The second block shows the convenience noted earlier: <code>abs_change</code> referred to the <code>change</code> column added just above it in the same dictionary, and produced the correct values in this run.</p></div><div class="page" hidden><h3>A readable chain</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>grade_expr = (when(col(&quot;marks&quot;) &gt;= 85, &quot;distinction&quot;)
+              .when(col(&quot;marks&quot;) &gt;= 70, &quot;pass&quot;)
+              .otherwise(&quot;retry&quot;))
+
+report = (df.withColumns({
+              &quot;change&quot;: col(&quot;marks&quot;) - col(&quot;previous_marks&quot;),
+              &quot;grade_band&quot;: grade_expr,
+              &quot;best_mark&quot;: F.greatest(col(&quot;marks&quot;), col(&quot;makeup_marks&quot;)),
+          })
+          .select(&quot;id&quot;, &quot;name&quot;, &quot;marks&quot;, &quot;change&quot;, &quot;grade_band&quot;, &quot;best_mark&quot;)
+          .orderBy(&quot;id&quot;))
+report.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+------+-----------+---------+
+| id|  name|marks|change| grade_band|best_mark|
++---+------+-----+------+-----------+---------+
+|  1|Ayesha|   82|     7|       pass|       88|
+|  2| Bilal|   91|    -4|distinction|       91|
+|  3|  Chen|   64|    -6|      retry|       64|
+|  4|  Dana|   77|     0|       pass|       80|
++---+------+-----+------+-----------+---------+</pre>
+<p>The conditional expression is named once, as <code>grade_expr</code>, and then used inside the dictionary. The chain reads top to bottom: add three columns, choose the columns to display, sort by id. <code>report.show()</code> is the action that runs the whole plan <span class="src">[S8]</span>. Compare this with the same logic squeezed onto one line and the value of the layout is obvious.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<p>These signatures were verified against the installed Spark 4.3.0 API. "No default" means you must supply the argument.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changing it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>col(name)</code></td>
+<td><code>name</code></td>
+<td>The name of a column, as a string <span class="src">[S31]</span></td>
+<td>No default</td>
+<td>Names a different column; a name that does not exist fails when the plan is checked, as in Module 2</td>
+</tr>
+<tr>
+<td><code>lit(value)</code></td>
+<td><code>value</code></td>
+<td>A constant — number, text or similar — to produce on every row <span class="src">[S31]</span></td>
+<td>No default</td>
+<td>A different constant on every row; <code>lit("pass")</code> is text, while a bare <code>"pass"</code> in <code>select</code> means a column name</td>
+</tr>
+<tr>
+<td><code>alias(name)</code></td>
+<td><code>name</code></td>
+<td>The heading the expression's result column will carry <span class="src">[S28]</span></td>
+<td>No default</td>
+<td>Changes only the name, never the values</td>
+</tr>
+<tr>
+<td><code>when(condition, value)</code></td>
+<td><code>condition</code>, then <code>value</code></td>
+<td>A true-or-false Column expression, and the result for rows where it is true <span class="src">[S31]</span></td>
+<td>No default for either</td>
+<td>A stricter condition matches fewer rows; the value can be text, a number, a literal or a whole expression</td>
+</tr>
+<tr>
+<td><code>.when(condition, value)</code></td>
+<td><code>condition</code>, then <code>value</code></td>
+<td>A further branch, tried only if earlier branches were false <span class="src">[S28]</span></td>
+<td>No default for either</td>
+<td>More branches mean more bands; order decides which matching branch wins</td>
+</tr>
+<tr>
+<td><code>.otherwise(value)</code></td>
+<td><code>value</code></td>
+<td>The result for rows matching no branch <span class="src">[S28]</span></td>
+<td>No default; the whole call may be omitted</td>
+<td>Omitting it leaves unmatched rows as null, shown as <code>NULL</code>; supplying it fills every row</td>
+</tr>
+<tr>
+<td><code>F.round(column, scale)</code></td>
+<td><code>column</code>, then <code>scale</code></td>
+<td>The numeric column to round, and how many decimal places to keep <span class="src">[S31]</span></td>
+<td><code>scale</code> defaults to none, which rounds to a whole number, as <code>fee_0dp</code> showed</td>
+<td>A larger scale keeps more decimal places; <code>2</code> keeps hundredths, <code>-1</code> rounds to the nearest ten</td>
+</tr>
+<tr>
+<td><code>F.abs(column)</code></td>
+<td><code>column</code></td>
+<td>The numeric column whose sign is removed <span class="src">[S31]</span></td>
+<td>No default</td>
+<td>Only the sign changes; 7 stays 7 and −6 becomes 6</td>
+</tr>
+<tr>
+<td><code>F.floor(column)</code></td>
+<td><code>column</code></td>
+<td>The numeric column to floor to a whole number <span class="src">[S31]</span></td>
+<td>No default</td>
+<td>1.9 becomes 1 and −1.2 becomes −2; <code>(F.floor(year / 10) * 10).cast("int")</code> buckets a year into its decade</td>
+</tr>
+<tr>
+<td><code>F.greatest(column1, column2, ...)</code></td>
+<td>Two or more columns</td>
+<td>The columns to compare within each row <span class="src">[S31]</span></td>
+<td>No default</td>
+<td>More columns means more candidates per row; one column alone raises an error, shown below</td>
+</tr>
+<tr>
+<td><code>withColumn(name, expression)</code></td>
+<td><code>name</code>, then <code>expression</code></td>
+<td>One column to add or replace, and its recipe <span class="src">[S27]</span></td>
+<td>No default</td>
+<td>An existing name replaces that column; a new name adds one</td>
+</tr>
+<tr>
+<td><code>withColumns({name: expression, ...})</code></td>
+<td>A dictionary</td>
+<td>Several columns to add or replace at once, names as keys <span class="src">[S27]</span></td>
+<td>No default</td>
+<td>More entries add more columns in one step; the original DataFrame is unchanged</td>
+</tr>
+<tr>
+<td><code>select(...)</code></td>
+<td>Column names and expressions</td>
+<td>The columns the result will have, in order <span class="src">[S27]</span></td>
+<td>No default</td>
+<td>More arguments mean more columns; computed expressions need an <code>alias</code> for a clear heading</td>
+</tr>
+<tr>
+<td><code>orderBy(column)</code></td>
+<td>The column to sort by</td>
+<td>Puts rows in order before display; formalised in Topic 4 <span class="src">[S27]</span></td>
+<td>No default</td>
+<td>Sorting by a different column changes the printed order, never the values</td>
+</tr>
+<tr>
+<td><code>show(n, truncate, vertical)</code></td>
+<td>Rows to print, whether to shorten long values, whether to print one column per line</td>
+<td>Prints rows as a table; an action</td>
+<td><code>n</code> is <strong>20</strong>, <code>truncate</code> is true, <code>vertical</code> is false</td>
+<td><code>show(2)</code> prints two rows and notes that only the top 2 are showing, as in Module 2</td>
+</tr>
+</tbody>
+</table></div>
+<p>Arithmetic and comparison operators take two expression operands and have no defaults: <code>col("marks") - col("previous_marks")</code> subtracts per row, and swapping the operands reverses the sign of every result. The combining symbols <code>&amp;</code>, <code>|</code> and <code>~</code> take true-or-false expressions, and each comparison they join needs its own parentheses.</p></div><div class="page" hidden><h3>Common errors, from real runs</h3>
+<p>Each error below was produced by running the code shown. Error messages are trimmed to their first line and labelled as trimmed; your full message will include more detail after that line.</p>
+<p>Using Python's <code>if</code> on a Column:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>if col(&quot;marks&quot;) &gt;= 70:
+    print(&quot;yes&quot;)</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>PySparkValueError: [CANNOT_CONVERT_COLUMN_INTO_BOOL] Cannot convert column into bool (offending column: &gt;=(marks, 70)): please use &#x27;&amp;&#x27; for &#x27;and&#x27;, &#x27;|&#x27; for &#x27;or&#x27;, &#x27;~&#x27; for &#x27;not&#x27; when building DataFrame boolean expressions.</pre>
+<p>Python tried to decide whether a whole column is true. A condition about column values belongs in <code>when</code>, which decides per row, or in <code>filter</code>. The same error appears with <code>and</code>, <code>or</code> and <code>not</code> between conditions, as Module 2 showed.</p>
+<p>Branch values of different types in <code>when</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;id&quot;, when(col(&quot;marks&quot;) &gt;= 70, &quot;pass&quot;).otherwise(0).alias(&quot;mixed&quot;)
+          ).orderBy(&quot;id&quot;).show()</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>NumberFormatException: [CAST_INVALID_INPUT] The value &#x27;pass&#x27; of the type &quot;STRING&quot; cannot be cast to &quot;BIGINT&quot; because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018</pre>
+<p>One branch produces text and the other a whole number, so Spark tried to convert "pass" into a number and failed when the action ran. Invalid operations raising errors like this, instead of quietly producing a value, is ANSI mode behaviour, on by default <span class="src">[S32]</span>. Fix: make every branch the same type — all text, or all numbers with <code>lit</code>.</p>
+<p>A condition that is not true-or-false:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;id&quot;, when(col(&quot;marks&quot;), &quot;x&quot;).otherwise(&quot;y&quot;).alias(&quot;bad_cond&quot;)
+          ).orderBy(&quot;id&quot;).show()</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>AnalysisException: [DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] Cannot resolve &quot;CASE WHEN marks THEN x ELSE y END&quot; due to data type mismatch: The first parameter requires the &quot;BOOLEAN&quot; type, however &quot;marks&quot; has the type &quot;BIGINT&quot;. SQLSTATE: 42K09;</pre>
+<p>The condition must be a comparison or another true-or-false expression. <code>col("marks")</code> alone is a number per row, not an answer. Fix: write the test out, for example <code>when(col("marks") &gt;= 70, "x")</code>.</p>
+<p>A bare string where a constant was meant:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;id&quot;, &quot;pass&quot;).show()</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `pass` cannot be resolved. Did you mean one of the following? [`id`, `fee`, `marks`, `name`, `makeup_marks`]. SQLSTATE: 42703;</pre>
+<p>In <code>select</code>, a string names a column, and there is no column called <code>pass</code>. Fix: <code>lit("pass").alias("result")</code> for constant text on every row. Spark even lists the column names that do exist, which makes spelling mistakes easy to spot.</p>
+<p>Too few columns for <code>greatest</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>F.greatest(col(&quot;marks&quot;))</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>PySparkValueError: [WRONG_NUM_COLUMNS] Function `greatest` should take at least 2 columns.</pre>
+<p><code>greatest</code> compares columns within a row, so it needs at least two candidates <span class="src">[S31]</span>. With one column there is nothing to compare, and the column itself is already the answer.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: the shop orders from Module 2, with a size band added.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders = spark.createDataFrame(
+    [(101, &quot;pen&quot;, 3, 50.0), (102, &quot;book&quot;, 2, 400.0), (103, &quot;bag&quot;, 1, 900.0)],
+    [&quot;order_id&quot;, &quot;item&quot;, &quot;quantity&quot;, &quot;price&quot;])
+orders.withColumns({
+    &quot;total&quot;: col(&quot;quantity&quot;) * col(&quot;price&quot;),
+    &quot;size&quot;: when(col(&quot;quantity&quot;) * col(&quot;price&quot;) &gt;= 500, &quot;large&quot;)
+            .otherwise(&quot;small&quot;),
+}).select(&quot;order_id&quot;, &quot;item&quot;, &quot;total&quot;, &quot;size&quot;).orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+----+-----+-----+
+|order_id|item|total| size|
++--------+----+-----+-----+
+|     101| pen|150.0|small|
+|     102|book|800.0|large|
+|     103| bag|900.0|large|
++--------+----+-----+-----+</pre>
+<p>The total expression is written twice, once for the column and once inside the condition, so each dictionary entry stands on its own. The pen order totals 150.0 and is "small"; the other two reach 500 and are "large".</p>
+<p>Practice 2: a finance check — does the balance cover the withdrawal?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>accounts = spark.createDataFrame(
+    [(1, &quot;A-1&quot;, 1000.0, 250.0), (2, &quot;A-2&quot;, 300.0, 450.0),
+     (3, &quot;A-3&quot;, 800.0, 800.0)],
+    [&quot;id&quot;, &quot;account&quot;, &quot;balance&quot;, &quot;withdrawal&quot;])
+accounts.select(&quot;id&quot;, &quot;account&quot;,
+                (col(&quot;balance&quot;) - col(&quot;withdrawal&quot;)).alias(&quot;balance_after&quot;),
+                when(col(&quot;balance&quot;) &gt;= col(&quot;withdrawal&quot;), &quot;covered&quot;)
+                .otherwise(&quot;shortfall&quot;).alias(&quot;status&quot;),
+                F.abs(col(&quot;balance&quot;) - col(&quot;withdrawal&quot;)).alias(&quot;gap&quot;)
+                ).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+-------+-------------+---------+-----+
+| id|account|balance_after|   status|  gap|
++---+-------+-------------+---------+-----+
+|  1|    A-1|        750.0|  covered|750.0|
+|  2|    A-2|       -150.0|shortfall|150.0|
+|  3|    A-3|          0.0|  covered|  0.0|
++---+-------+-------------+---------+-----+</pre>
+<p>Account A-3 exactly covers its withdrawal, and because the test is <code>&gt;=</code>, it counts as covered with a balance after of 0.0. The signed <code>balance_after</code> shows direction, while <code>gap</code> from <code>F.abs</code> shows only the size.</p>
+<p>Practice 3: the ward temperatures from Example 3, run for real.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>patients = spark.createDataFrame(
+    [(1, &quot;P-1&quot;, 36.6, 37.0), (2, &quot;P-2&quot;, 38.4, 37.0), (3, &quot;P-3&quot;, 35.9, 37.0)],
+    [&quot;id&quot;, &quot;patient&quot;, &quot;temp_c&quot;, &quot;reference_c&quot;])
+patients.select(&quot;id&quot;, &quot;patient&quot;,
+                F.round(col(&quot;temp_c&quot;) - col(&quot;reference_c&quot;), 1)
+                 .alias(&quot;diff_from_reference&quot;),
+                F.abs(F.round(col(&quot;temp_c&quot;) - col(&quot;reference_c&quot;), 1))
+                 .alias(&quot;abs_diff&quot;),
+                when(col(&quot;temp_c&quot;) &gt;= 38.0, &quot;review&quot;)
+                .otherwise(&quot;routine&quot;).alias(&quot;flag&quot;)
+                ).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+-------+-------------------+--------+-------+
+| id|patient|diff_from_reference|abs_diff|   flag|
++---+-------+-------------------+--------+-------+
+|  1|    P-1|               -0.4|     0.4|routine|
+|  2|    P-2|                1.4|     1.4| review|
+|  3|    P-3|               -1.1|     1.1|routine|
++---+-------+-------------------+--------+-------+</pre>
+<p>Functions compose: the difference is rounded to one decimal place, and <code>F.abs</code> wraps that rounded expression to remove the sign. Only P-2 reaches the 38.0 threshold and is flagged for review.</p>
+<p>Practice 4: sales against target, with a constant bonus rate.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>staff = spark.createDataFrame(
+    [(1, &quot;Mina&quot;, 4200.0, 3800.0), (2, &quot;Omar&quot;, 5100.0, 5400.0),
+     (3, &quot;Lee&quot;, 3900.0, 3900.0)],
+    [&quot;id&quot;, &quot;name&quot;, &quot;sales&quot;, &quot;target&quot;])
+staff.withColumns({
+    &quot;best&quot;: F.greatest(col(&quot;sales&quot;), col(&quot;target&quot;)),
+    &quot;met_target&quot;: col(&quot;sales&quot;) &gt;= col(&quot;target&quot;),
+    &quot;bonus_rate&quot;: lit(0.02),
+}).select(&quot;id&quot;, &quot;name&quot;, &quot;sales&quot;, &quot;target&quot;, &quot;best&quot;, &quot;met_target&quot;,
+          &quot;bonus_rate&quot;).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+----+------+------+------+----------+----------+
+| id|name| sales|target|  best|met_target|bonus_rate|
++---+----+------+------+------+----------+----------+
+|  1|Mina|4200.0|3800.0|4200.0|      true|      0.02|
+|  2|Omar|5100.0|5400.0|5400.0|     false|      0.02|
+|  3| Lee|3900.0|3900.0|3900.0|      true|      0.02|
++---+----+------+------+------+----------+----------+</pre>
+<p><code>greatest</code> picks the larger of sales and target per person, the comparison gives a true-or-false flag, and <code>lit(0.02)</code> puts the same bonus rate on every row. Lee exactly met the target, so <code>met_target</code> is true.</p>
+<p>Practice 5: the server load bands from Example 4, run for real.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>servers = spark.createDataFrame(
+    [(1, &quot;s1&quot;, 82.345), (2, &quot;s2&quot;, 45.0), (3, &quot;s3&quot;, 97.89)],
+    [&quot;id&quot;, &quot;server&quot;, &quot;cpu_pct&quot;])
+servers.select(&quot;id&quot;, &quot;server&quot;,
+               F.round(col(&quot;cpu_pct&quot;), 1).alias(&quot;cpu_1dp&quot;),
+               when(col(&quot;cpu_pct&quot;) &gt;= 90, &quot;critical&quot;)
+               .when(col(&quot;cpu_pct&quot;) &gt;= 75, &quot;busy&quot;)
+               .otherwise(&quot;normal&quot;).alias(&quot;load_band&quot;)
+               ).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-------+---------+
+| id|server|cpu_1dp|load_band|
++---+------+-------+---------+
+|  1|    s1|   82.3|     busy|
+|  2|    s2|   45.0|   normal|
+|  3|    s3|   97.9| critical|
++---+------+-------+---------+</pre>
+<p>The band is decided from the original percentage, while the displayed value is rounded to one decimal place: 97.89 shows as 97.9 and is "critical" because it is at least 90.</p>
+<p>Practice 6: a constant label, and an expression that changes nothing.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;id&quot;, &quot;name&quot;,
+          lit(&quot;marks&quot;).alias(&quot;measure&quot;),
+          (col(&quot;marks&quot;) + lit(0)).alias(&quot;marks_unchanged&quot;)
+          ).orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-------+---------------+
+| id|  name|measure|marks_unchanged|
++---+------+-------+---------------+
+|  1|Ayesha|  marks|             82|
+|  2| Bilal|  marks|             91|
+|  3|  Chen|  marks|             64|
+|  4|  Dana|  marks|             77|
++---+------+-------+---------------+</pre>
+<p><code>lit("marks")</code> is the constant text "marks" on every row, not the marks column — the clearest possible contrast with <code>col("marks")</code>. Adding <code>lit(0)</code> leaves each value unchanged, which is occasionally useful when building expressions from parts, and harmless here.</p>
+<p>Finally, stop the session, as in Module 2:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()</pre></div></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Writing <code>if</code> about a column, or joining conditions with <code>and</code>, <code>or</code> or <code>not</code>, asks Python to turn a whole Column expression into one true-or-false value and raises an error. Use <code>when</code> for per-row choices and <code>&amp;</code>, <code>|</code> and <code>~</code>, with parentheses, for combining conditions.</p></div>
+<ul>
+<li><strong>Putting the general branch first in <code>when</code>.</strong> The first true condition wins, so <code>when(marks &gt;= 70, "pass").when(marks &gt;= 85, "distinction")</code> labels every distinction student "pass". Order branches from most specific to most general, and test the boundary values by hand.</li>
+<li><strong>Mixing types across branches.</strong> Text in one branch and a number in <code>otherwise</code> makes Spark try to convert one to the other, and the conversion can fail when the action runs, as the real error above shows. Keep every branch the same type.</li>
+<li><strong>Forgetting <code>otherwise</code> without meaning to.</strong> Unmatched rows become null and print as <code>NULL</code>. That is sometimes intended, but until Topic 2 teaches null handling, treat an unexpected <code>NULL</code> in output as a bug to investigate.</li>
+<li><strong>Using a bare string for constant text.</strong> In <code>select</code>, <code>"pass"</code> names a column and fails if no such column exists. Constant text needs <code>lit("pass")</code>, with an <code>alias</code> for its heading.</li>
+<li><strong>Importing Spark's <code>round</code> or <code>abs</code> under Python's names.</strong> <code>from pyspark.sql.functions import round</code> shadows Python's built-in <code>round</code> in your program. Reach these through <code>F.</code> instead, or rename on import as the Code section does.</li>
+<li><strong>Expecting Python's rounding rule.</strong> Spark's <code>round</code> is HALF_UP <span class="src">[S31]</span>: 2.5 becomes 3.0 and −2.5 becomes −3.0 in the run above. Python's built-in <code>round</code> behaves differently at halfway values, so check which one produced a number before querying it.</li>
+<li><strong>Confusing <code>greatest</code> with a maximum over rows.</strong> <code>greatest</code> compares columns within one row and keeps one output row per input row <span class="src">[S31]</span>. Collapsing a column of many rows into a single maximum is aggregation, in Topic 4.</li>
+<li><strong>Expecting an alias to be reusable in the same expression.</strong> Treat an <code>alias</code> as a label on a result, not as a handle other expressions can build on. Repeat the expression, store it in a variable, or add it with <code>withColumns</code> first and refer to that column.</li>
+<li><strong>Writing one unreadable line.</strong> A chain with five transformations and three nested branches on one line is where boundary and parenthesis errors hide. One transformation per line, one dictionary entry per line, and named variables for long conditional expressions cost nothing and prevent real bugs.</li>
+<li><strong>Forgetting that nothing has run yet.</strong> Building expressions, however elaborate, computes no rows until an action runs the plan <span class="src">[S8]</span>. If output is missing, check that an action such as <code>show</code> is actually called, and that the result was assigned or chained rather than thrown away.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: building expressions</b><ul>
+<li><code>col("marks")</code> and <code>df["marks"]</code> name a per-row value; <code>lit(100)</code> and <code>lit("2026-27")</code> are constants on every row; <code>alias</code> names the result <span class="src">[S28][S31]</span>.</li>
+<li>Arithmetic (<code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, <code>%</code>) and comparisons (<code>==</code>, <code>!=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code>) combine expressions into bigger expressions; division gives decimal results.</li>
+<li>Conditions combine with <code>&amp;</code>, <code>|</code> and <code>~</code> and parentheses, never with Python's <code>and</code>, <code>or</code>, <code>not</code> or <code>if</code>.</li>
+<li>An expression is a recipe: building it computes nothing, and an action runs it row by row <span class="src">[S8]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: when and built-in functions</b><ul>
+<li><code>when(condition, value).when(...).otherwise(value)</code> picks the first branch whose condition is true for that row; without <code>otherwise</code>, unmatched rows are null, taught properly in Topic 2 <span class="src">[S31][S28]</span>.</li>
+<li>Branch values must agree in type, and the condition must be true-or-false; both errors were shown from real runs, and invalid operations raising errors is ANSI mode, on by default <span class="src">[S32]</span>.</li>
+<li>Built-in functions live in <code>pyspark.sql.functions</code> <span class="src">[S31]</span>; import <code>col</code>, <code>lit</code> and <code>when</code> directly and reach the rest through <code>F.</code> so names such as <code>round</code> and <code>abs</code> do not shadow Python's.</li>
+<li><code>F.round(column, scale)</code> rounds HALF_UP <span class="src">[S31],</span> with no scale meaning whole numbers and a negative scale rounding to tens; <code>F.abs</code> removes a sign; <code>F.floor</code> gives the largest whole number at or below the value, so <code>(F.floor(year / 10) * 10).cast("int")</code> is a decade bucket; <code>F.greatest</code> returns the largest across columns within each row and needs at least two columns.</li>
+<li><code>withColumns</code> adds several columns from one dictionary and leaves the original DataFrame unchanged <span class="src">[S27]</span>; one entry per line and named variables for long expressions keep chains readable.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> What is the difference between <code>col("marks")</code>, <code>lit("marks")</code> and the bare string <code>"marks"</code> inside a <code>select</code>?
+</summary><p><code>col("marks")</code> is a Column expression giving each row's value in the marks column <span class="src">[S28][S31]</span>. <code>lit("marks")</code> is a literal: the constant text "marks" produced on every row <span class="src">[S31],</span> as Practice 6 showed. A bare string <code>"marks"</code> in <code>select</code> is also read as a column name, so it selects the marks column; a bare string that matches no column, such as <code>"pass"</code> in the error example, raises an unresolved-column error instead of producing constant text.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A student writes the grade band as <code>when(col("marks") &gt;= 70, "pass").when(col("marks") &gt;= 85, "distinction").otherwise("retry")</code>. What label does a student with 91 marks receive, and why?
+</summary><p>The student is labelled "pass". Branches are tried in order and the first true condition wins: 91 is at least 70, so the first branch matches and the distinction branch is never reached for that row. The branches must be ordered from most specific to most general — distinction at 85 first, then pass at 70, then <code>otherwise</code> — as in the Code section, where 91 correctly produced "distinction".</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> State what <code>F.round(col("fee"))</code>, <code>F.round(col("fee"), 2)</code> and <code>F.round(col("fee"), -1)</code> each do to a fee of 1234.567, and name the rounding rule.
+</summary><p>With no scale argument the fee rounds to a whole number, 1235.0. With scale 2 it keeps two decimal places, 1234.57. With scale −1 it rounds to the nearest ten, 1230.0. All three results are from the real run in the Code section. The rule is HALF_UP <span class="src">[S31],</span> verified there by 2.5 rounding to 3.0 and −2.5 to −3.0: halfway values round away from zero.</p></details>
+<details class="written"><summary><strong>Short question 4.</strong> Why does <code>if col("marks") &gt;= 70:</code> fail, and what should be written instead to label rows?
+</summary><p><code>col("marks") &gt;= 70</code> is a Column expression, a recipe giving one true-or-false answer per row, not a single Python boolean. Python's <code>if</code> tries to convert it to one boolean and Spark raises an error saying a column cannot be converted into bool. Per-row choice is <code>when(col("marks") &gt;= 70, "pass").otherwise("retry")</code>, which builds a conditional expression that an action later evaluates row by row <span class="src">[S31][S8]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague has a DataFrame of orders with columns <code>order_id</code>, <code>quantity</code>, <code>price</code> and <code>previous_price</code>. They want a report showing each order's total, whether the price rose since last time, the size of the price change regardless of direction, the larger of the current and previous price, and a band: "large" for totals of at least 500, "medium" for totals of at least 100, otherwise "small". Describe the expressions you would build, how you would add them readably, and two mistakes to avoid, explaining your reasoning.
+</summary><p>Build each result as a Column expression. The total is arithmetic, <code>col("quantity") * col("price")</code>. Whether the price rose is a comparison, <code>col("price") &gt; col("previous_price")</code>, giving true or false per row. The size of the change is <code>F.abs(col("price") - col("previous_price"))</code>, removing the sign so rises and falls of the same size look equal. The larger price is <code>F.greatest(col("price"), col("previous_price"))</code>, which compares columns within each row and needs at least two columns <span class="src">[S31]</span>. The band is a conditional expression, <code>when(total &gt;= 500, "large").when(total &gt;= 100, "medium").otherwise("small")</code>, with branches ordered most specific first because the first true condition wins, and an <code>otherwise</code> so no row is left null. Add them in one <code>withColumns</code> dictionary, one entry per line, storing the band expression in a named variable first if it is long, then <code>select</code> the report columns and <code>orderBy("order_id")</code> before <code>show</code>, so the printed order is known; <code>show</code> is the action that runs the lazy plan <span class="src">[S8][S27]</span>. Two mistakes to avoid: writing Python's <code>if</code> or <code>and</code> about column values, which raises the cannot-convert-column-into-bool error because a condition is per row, not one boolean; and mixing branch types in <code>when</code>, such as text bands with a numeric <code>otherwise</code>, which makes Spark attempt a conversion that can fail when the action runs, as shown in the error examples, consistent with ANSI mode raising errors for invalid operations by default <span class="src">[S32]</span>. A further check is to verify a boundary order by hand: a total of exactly 500 must be "large" and exactly 100 must be "medium", because both tests use <code>&gt;=</code>.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S8</b> Quickstart: DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/getting_started/quickstart_df.html">Open the source</a></li><li><b>S27</b> pyspark.sql.DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.html">Open the source</a></li><li><b>S28</b> pyspark.sql.Column, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.Column.html">Open the source</a></li><li><b>S31</b> Functions (pyspark.sql.functions index), PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/functions.html">Open the source</a></li><li><b>S32</b> ANSI Compliance, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-ref-ansi-compliance.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

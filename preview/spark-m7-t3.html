@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>MLlib pipelines and features · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m7-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how MLlib turns raw columns into the single numeric <strong>feature vector</strong> a model consumes, packaged in one <strong>Pipeline</strong> so training and later data are processed identically. ML Pipelines are uniform high-level APIs on DataFrames <span class="src">[S108]</span>. You will learn <strong>Transformer</strong> versus <strong>Estimator</strong> <span class="src">[S108]</span>; the <strong>label</strong>, <strong>feature vector</strong> and <strong>prediction</strong> columns <span class="src">[S108]</span>; <code>StringIndexer</code> and <code>IndexToString</code> <span class="src">[S109]</span>; <code>OneHotEncoder</code> and sparse-vector notation <span class="src">[S109]</span>; <code>VectorAssembler</code> and its <code>handleInvalid</code> behaviour <span class="src">[S109]</span>; and <code>StandardScaler</code> fitted on training data <span class="src">[S109]</span>. By the end you can build, fit and inspect a feature pipeline, predict unseen-category behaviour, and explain why fitting preprocessing inside the pipeline, on training data only, prevents <strong>leakage</strong>.</p>
+<p>You need DataFrames from Modules 2 to 4: selecting columns, ordering rows before display, and the idea that a transformation produces a new DataFrame. No machine-learning theory is assumed. Named only, taught in Topic 4: training a classifier such as logistic regression, evaluating it, and tuning its parameters. A final classifier may be named in this topic as the consumer of the <code>features</code> column, but it is not taught here; this topic stops at a fitted feature pipeline. Model serving and deployment belong to Module 8.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a kitchen preparing ingredients for a recipe that accepts only weighed, chopped, uniform pieces. Raw shopping arrives in mixed forms: whole onions, a bag of flour, eggs in a shell. Before cooking can start, someone must decide how each ingredient is prepared — and, crucially, tomorrow's shopping must be prepared by the same decisions, or the recipe receives something different from what it was developed with. If the cook re-decides the chopping size every day by looking at that day's onions, the dish drifts. The preparation rules are fixed once, from the first batch, and then applied unchanged to every later batch.</p>
+<p>Machine learning has the same shape. A model reads one vector of numbers per row, not a string such as <code>'north'</code> or loose columns on different scales. So categories become numbers, numbers are gathered into a vector, and features are rescaled. Some rules are fixed in advance; others must be learned from data — which categories exist, and each feature's average and spread. Those learned rules are the dangerous ones: learn them from all your data, including test data, and test information has influenced training. That is <strong>leakage</strong>, and it makes evaluation optimistic invisibly. The defence is mechanical: put every step inside one Pipeline, fit it on training data only, and apply the fitted Pipeline to test data unchanged, so both receive identical processing <span class="src">[S108]</span>.</p>
+<p>The analogy stops in three places. First, the "recipe" — the model — is not in this topic at all; we prepare ingredients and stop. Second, the preparation steps here are typed objects with named input and output columns, not informal habits, and Spark checks column names and types at run time rather than compile time <span class="src">[S108]</span>. Third, some learned rules have sharp edges the kitchen does not: a category that never appeared in training has no number waiting for it, and what happens then is a setting you must choose deliberately, as the code below shows with a real error and three different remedies.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Transformer</b><p>A <strong>Transformer</strong> transforms one DataFrame into another through its <code>transform()</code> method, generally by appending one or more columns <span class="src">[S108]</span>. Feature transformers, which convert one DataFrame into another with new columns, and learned models are both Transformers <span class="src">[S108]</span>. A Transformer applies a fixed rule: everything it needs to know is already inside it before <code>transform()</code> is called.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Estimator and Model</b><p>An <strong>Estimator</strong> is fitted on a DataFrame through its <code>fit()</code> method, and <code>fit()</code> produces a <strong>Model</strong> <span class="src">[S108]</span>. A Model is itself a Transformer <span class="src">[S108]</span>. For example, fitting a logistic-regression Estimator produces a logistic-regression Model that can transform new data <span class="src">[S108]</span> — the classifier itself is Topic 4; the pattern, Estimator in and Transformer out, is this topic.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Pipeline and PipelineModel</b><p>A <strong>Pipeline</strong> chains Transformers and Estimators together in a stated order, and a Pipeline is itself an Estimator <span class="src">[S108]</span>. Calling <code>fit()</code> on a Pipeline fits each Estimator stage in turn and produces a <strong>PipelineModel</strong>, whose stages are all Transformers <span class="src">[S108]</span>. Applying the PipelineModel to training data and to test data therefore runs identical feature processing on both <span class="src">[S108]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Feature vector, label and prediction</b><p>In an ML DataFrame, each row can hold text, a <strong>feature vector</strong> of numbers, the true <strong>label</strong> the model is meant to predict, and later the model's <strong>prediction</strong> <span class="src">[S108]</span>. The DataFrame is the ML dataset, and it can use ML Vector types for the feature column <span class="src">[S108]</span>. The label is the answer for training rows; it is never part of the feature vector, because at prediction time the answer is what you do not have.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>StandardScaler, with and without centring</b><p>Two plain-words ideas first. The <strong>variance</strong> of a set of numbers measures their spread: it is the average of the squared distances from their mean, so values far from the mean count heavily. The <strong>standard deviation</strong> is the square root of the variance, which puts the spread back into the original units — roughly, the typical distance of a value from the mean. A column that never changes has variance and standard deviation <strong>0</strong>; a widely spread column has large ones. For feature $j$ of a row, let $x_j$ be its raw value, $\mu_j$ the mean of feature $j$ over the training rows, and $\sigma_j$ its standard deviation over the training rows. The two switches act independently: with <code>withStd</code> alone the value becomes $x_j / \sigma_j$; with <code>withMean</code> alone it becomes $x_j - \mu_j$, with no division; only with both set does it become $(x_j - \mu_j) / \sigma_j$ (all three observed in this topic's runs). Here $\sigma_j$ is the sample (unbiased) standard deviation, dividing by $n - 1$ rather than $n$ for $n$ training rows, as observed from the fitted <code>std</code> values in the run. <code>StandardScaler</code> normalises each feature to unit standard deviation and/or zero mean, with <code>withStd</code> true by default and <code>withMean</code> false by default <span class="src">[S109]</span>. A feature with zero variance returns <strong>0.0</strong> rather than dividing by zero <span class="src">[S109]</span>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: fit preprocessing inside the Pipeline, on training data only</b><p>Every stage that learns from data — the category list, the category count, the scaler's means and standard deviations — must learn from training data only, inside the Pipeline. The fitted PipelineModel then applies those frozen values to test data. Fitting any of those stages on test data, or on training and test data combined, leaks test information into training and silently invalidates the evaluation Topic 4 will teach.</p></div>
+<p>Two precision notes before the mechanics. First, pipeline stages are specified implicitly as a directed acyclic graph through their input and output column names, and stages must be given in topological order — a stage that reads <code>region_idx</code> must come after the stage that writes it <span class="src">[S108]</span>. Second, stages should be unique instances with unique IDs <span class="src">[S108]</span>; reusing one object twice in a stage list is a mistake the Code section triggers deliberately so you can recognise its error.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the exact pipeline this topic builds and runs. Read it left to right: raw columns <code>region</code>, <code>visits</code> and <code>spend</code> enter; <code>StringIndexer</code> numbers the category; <code>OneHotEncoder</code> expands that number into a binary vector; <code>VectorAssembler</code> gathers the binary vector and the two numeric columns into <code>raw_features</code>; <code>StandardScaler</code> rescales that vector into <code>features</code>. The badges mark the topic's central distinction: <code>StringIndexer</code>, <code>OneHotEncoder</code> and <code>StandardScaler</code> are Estimators that learn from training data, while <code>VectorAssembler</code> is a Transformer that only rearranges columns. The band above is the Pipeline being fitted; the band below is the PipelineModel that results, in which every stage has become a Transformer.</p>
+<figure class="figure"><img src="/preview/spark/m7/ml-pipeline-stages.svg" alt="Diagram of a four-stage MLlib feature pipeline. Raw columns region (a string), visits and spend enter from the left. StringIndexer, badged Estimator, turns region into region_idx. OneHotEncoder, badged Estimator, turns region_idx into the binary vector region_vec. VectorAssembler, badged Transformer, gathers region_vec, visits and spend into raw_features. StandardScaler, badged Estimator, rescales raw_features into the single features vector per row. A band above reads: Pipeline, an Estimator, fit on training data only. A band below reads: PipelineModel, every stage now a Transformer, transform reuses the fitted values on test data. A note adds that the label column is not a feature and stays beside features for the model taught in Topic 4." loading="lazy"><figcaption>Notice that only three of the four stages learn anything, and everything they learn — the label list, the category size, the means and standard deviations — is learned once, at <code>fit()</code> time, from the training rows alone. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The running example is imagined and deliberately tiny: <strong>8</strong> training rows, each with an <code>id</code>, a string <code>region</code> (<code>north</code> four times, <code>south</code> three times, <code>east</code> once), two numeric columns <code>visits</code> and <code>spend</code>, and a <code>label</code> of 0 or 1. The unequal category frequencies are chosen so that the default ordering rule of <code>StringIndexer</code> is visible rather than accidental, and <code>spend</code> is exactly five times <code>visits</code> in every row so that the scaler's arithmetic can be checked by hand. Nothing about these rows is real, and no conclusion about any real population should be drawn from them; they exist so that every number the pipeline produces can be verified against arithmetic you can do yourself. All code was run on Spark <strong>4.3.0</strong>, and every output below is the real output of that run.</p></div><div class="page" hidden><h3>Transformers, estimators and pipeline stages</h3>
+<p>The Transformer–Estimator distinction is a distinction about when knowledge enters. A Transformer already knows its rule: <code>VectorAssembler</code> knows the list of columns and their order because you told it, and <code>transform()</code> merely applies that rule row by row. An Estimator does not yet know its rule: <code>StringIndexer</code> cannot number categories until it has seen which categories exist, and <code>StandardScaler</code> cannot rescale until it has measured means and standard deviations. <code>fit()</code> is the act of learning, and its product — a Model — is a Transformer because after fitting, the rule is fixed <span class="src">[S108]</span>. This is why the fitted stage types in the code read <code>StringIndexerModel</code>, <code>OneHotEncoderModel</code>, <code>VectorAssembler</code>, <code>StandardScalerModel</code>: three stages changed type when they learned, and the one that never needed to learn kept its name.</p>
+<p>A Pipeline holds an ordered list of stages and is itself an Estimator <span class="src">[S108]</span>. <code>pipeline.fit(train)</code> works through the list: Transformers transform, Estimators are fitted on the data as transformed so far and then transform it, so each stage sees columns earlier stages wrote. Order is not cosmetic — <code>OneHotEncoder</code> reads <code>region_idx</code>, so it follows <code>StringIndexer</code>. Spark calls this a directed acyclic graph specified by input/output column names, in topological order <span class="src">[S108]</span>; for a linear chain, that is reading order.</p>
+<p>Two consequences follow. First, schema checking happens at run time, not compile time <span class="src">[S108]</span>: a misspelled input column is not caught when you construct the stage, only when <code>fit()</code> or <code>transform()</code> runs, and the Code section shows that error. Second, stages should be unique instances with unique IDs <span class="src">[S108]</span>. If you need the same kind of stage twice — indexing two different columns, say — construct two objects. Putting the same object in the list twice makes its output column collide with itself, which the common-errors block demonstrates.</p>
+<p>Parameters tie the pattern together. A <strong>Param</strong> is a named parameter with documentation, and a <strong>ParamMap</strong> is a set of (parameter, value) pairs <span class="src">[S108]</span>. Parameters can be set on the instance or passed as a ParamMap to <code>fit()</code> or <code>transform()</code>, overriding instance settings for that call <span class="src">[S108], and</span> they belong to specific instances <span class="src">[S108]</span>. The Code section fits one indexer alphabetically through a ParamMap while its own setting stays at the default. Topic 4's tuning tries many ParamMaps against one Pipeline, so carry forward that mental model.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: fitting outside the Pipeline breaks the guarantee</b><p>If you fit a <code>StringIndexer</code> on all your data, transform everything, and only then split into training and test sets, the category list already contains test-only categories and the scaler already knows test means. Nothing errors, and the leak is invisible in the output. The Pipeline is not bureaucracy; fitting it on training data only is the mechanism that keeps test data untouched until evaluation.</p></div></div><div class="page" hidden><h3>Labels, feature vectors and prediction columns</h3>
+<p>An ML DataFrame is an ordinary DataFrame whose columns play ML roles <span class="src">[S108]</span>. In the transformed output of the Code section the columns are <code>id</code>, <code>region</code>, <code>visits</code>, <code>spend</code>, <code>label</code>, <code>region_idx</code>, <code>region_vec</code>, <code>raw_features</code> and <code>features</code>. The original columns are all still there, because Transformers generally append columns rather than replacing the DataFrame <span class="src">[S108]</span>. That append-only habit is worth internalising: after <code>model.transform(train)</code> you have not lost <code>region</code> or <code>label</code>; you have gained the derived columns beside them, and you select what you need.</p>
+<p>Three roles matter. The <strong>feature vector</strong>, here <code>features</code>, is the single vector column a model reads; ML DataFrames can hold ML Vector types for exactly this purpose <span class="src">[S108]</span>. The <strong>label</strong> is the true answer for training rows — 0 or 1 in the imagined data — kept beside the features so a classifier can learn the mapping and an evaluator can later compare against it. The <strong>prediction</strong> column does not exist yet in this topic: it will be appended by a fitted classifier's <code>transform()</code> in Topic 4, when a Model that is a Transformer in the sense of the definition above <span class="src">[S108]</span> adds its guesses as a new column. Naming it now matters because students often go looking for predictions inside the feature pipeline; there are none, by design. This topic's contract ends at <code>features</code> plus <code>label</code>.</p>
+<p>Keeping the roles straight prevents the most damaging beginner error in feature work: letting the label, or anything derived from it, into the feature vector. If <code>label</code> were included in the assembler's input list, the model would learn to read the answer, training would look perfect, and prediction on genuinely new rows — where the label is unknown — would be impossible or meaningless. The assembler's input list in this topic is <code>region_vec</code>, <code>visits</code>, <code>spend</code>: exactly the information available for a future row, and nothing else. When you design your own pipeline, that list is the sentence to audit: every entry must be knowable at prediction time.</p>
+<p>Intermediate columns (<code>region_idx</code>, <code>region_vec</code>, <code>raw_features</code>) are scaffolding: necessary for the next stage, useless to the model, and helpful to keep while debugging because you can see each stage's work.</p></div><div class="page" hidden><h3>StringIndexer and categorical features</h3>
+<p>Models consume numbers, so a string category must become a number before anything else can happen. <code>StringIndexer</code> encodes a string label column into label indices in the range <strong>[0, numLabels)</strong>, where <code>numLabels</code> is the number of distinct labels seen during fitting <span class="src">[S109]</span>. It can encode several columns at once <span class="src">[S109], and</span> if the input is numeric it is cast to string first <span class="src">[S109]</span> — a behaviour to know about before feeding it a numeric code column and being surprised that the codes were treated as text.</p>
+<p><code>stringOrderType</code> decides which label gets which index: <code>frequencyDesc</code> (default), <code>frequencyAsc</code>, <code>alphabetDesc</code>, <code>alphabetAsc</code>, with frequency ties broken alphabetically <span class="src">[S109]</span>. With <code>north</code> <strong>4</strong> times, <code>south</code> <strong>3</strong> and <code>east</code> once, the default gives <code>['north', 'south', 'east']</code> and indices 0.0, 1.0, 2.0 — doubles, as the output shows. The ordering is no ranking and carries no magnitude: <code>east</code> at 2.0 is not "twice" <code>south</code>. That false arithmetic is why the next stage exists.</p>
+<p>Print the fitted label list whenever you fit an indexer: it is the contract later rows are judged against. In PySpark 4.3.0 the attribute is <code>labels</code>, as observed. <code>IndexToString</code> maps indices back to labels, inferred from metadata or supplied explicitly <span class="src">[S109]</span>; the code round-trips every row as a correctness check, the same move that later turns numeric predictions into readable names.</p>
+<p>The sharp edge is the unseen label: a category absent during fitting has no index. <code>handleInvalid</code> offers <code>error</code> (the default, throws), <code>skip</code> (drops the row) and <code>keep</code> (extra bucket at index <code>numLabels</code>) <span class="src">[S109]</span>. In the run a <code>west</code> row fails under the default, gets index <strong>3.0</strong> under <code>keep</code>, and returns <strong>0</strong> rows under <code>skip</code>. None is universally right: <code>error</code> is honest in development and dangerous in production; <code>skip</code> silently changes row counts; <code>keep</code> preserves the row but downstream stages must handle the extra index, so the code sets the encoder to <code>keep</code> too. Choosing is a data-policy decision, recorded in the pipeline.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example: reading the fitted labels (imagined data, real run)</b><p>The imagined training rows contain <code>north</code> <strong>4</strong> times, <code>south</code> <strong>3</strong> times and <code>east</code> once. Under the default <code>frequencyDesc</code> ordering <span class="src">[S109]</span> the fitted labels are <code>['north', 'south', 'east']</code>, so <code>north</code> encodes as 0.0, <code>south</code> as 1.0 and <code>east</code> as 2.0. Under <code>alphabetAsc</code>, fitted through a ParamMap in the code, the labels are <code>['east', 'north', 'south']</code> and every index changes — while the data has not changed at all. Indices are artefacts of a fitted ordering, never properties of the categories themselves.</p></div></div><div class="page" hidden><h3>OneHotEncoder and sparse vectors</h3>
+<p><code>OneHotEncoder</code> maps a categorical label index to a binary vector with at most a single one <span class="src">[S109]</span>. It is commonly placed after <code>StringIndexer</code> <span class="src">[S109],</span> exactly as here, and can transform several columns at once <span class="src">[S109]</span>. The point of the expansion is to remove false magnitude: instead of one number that pretends <code>east</code> (2.0) is further from <code>north</code> (0.0) than <code>south</code> (1.0) is, the model receives separate positions, one per category, with a single 1 marking which category the row belongs to. Each category becomes its own feature, and the model can weight them independently.</p>
+<p>How many positions? The fitted encoder reports <code>categorySizes</code> as <code>[3]</code> — one column, <strong>3</strong> categories — yet its vectors have size <strong>2</strong>: <code>north</code> is <code>(2,[0],[1.0])</code>, <code>south</code> is <code>(2,[1],[1.0])</code>, <code>east</code> is <code>(2,[],[])</code>. That is <code>dropLast</code>, whose default <code>True</code> is not stated in <span class="src">[S109] and</span> was printed from the run with <code>getOrDefault</code>, reported here as observed: the last category gets no position and is all zeros. Practice 1 refits with <code>dropLast=False</code>; vectors grow to size <strong>3</strong> and <code>east</code> becomes <code>(3,[2],[1.0])</code>. Either choice can be right, but the size and meaning of every position in <code>features</code> depends on it and on the fitted category count — one more reason to fit the chain once and reuse it.</p>
+<p><code>(2,[0],[1.0])</code> is a <strong>sparse vector</strong>: size, non-zero positions, values. It means dense <code>[1.0, 0.0]</code>; <code>(2,[1],[1.0])</code> is <code>[0.0, 1.0]</code>; <code>(2,[],[])</code> is <code>[0.0, 0.0]</code>, the dropped last category. Sparse storage matters with many categories — a one-hot vector over a thousand values stores one position and one value. Misreading <code>(2,[],[])</code> as missing is a common stumble: it is not null or invalid; it is <code>east</code>.</p>
+<p>The encoder has its own <code>handleInvalid</code>, with <code>keep</code> and <code>error</code> options <span class="src">[S109]</span>; its default, again printed from the run rather than taken from <span class="src">[S109],</span> is observed to be <code>error</code>. The interaction with the indexer's <code>keep</code> bucket is the subtle part, and the run shows it concretely: when both stages use <code>keep</code>, the fitted <code>categorySizes</code> becomes <code>[4]</code> and the unseen <code>west</code> row encodes as <code>(4,[3],[1.0])</code>, a size-4 vector with its one in the extra position. Notice the consequence: the feature vector for that pipeline is longer than the default pipeline's, because the extra bucket is a real position. A model fitted on one of these pipelines cannot consume the other's vectors. Consistency of the whole chain, again, is the point.</p></div><div class="page" hidden><h3>VectorAssembler and handleInvalid</h3>
+<p><code>VectorAssembler</code> is a Transformer combining columns into one vector <span class="src">[S109]</span>. It accepts numeric, boolean and vector inputs, concatenates in the specified order, and is the standard way to build a feature vector for models such as logistic regression <span class="src">[S109]</span>. Here it produces <code>raw_features</code> of size <strong>4</strong>; row 1 is <code>[1.0, 0.0, 2.0, 10.0]</code>, readable position by position against the input list. Order is meaning: Practice 4 swaps it and positions swap meanings, with no size change to trigger an error. The input list is part of the fitted contract even though the assembler learns nothing.</p>
+<p>Because the assembler is a Transformer, there is no <code>fit()</code> and no learned state; it can be applied to any DataFrame with the named columns. That makes it tempting to use standalone, outside a pipeline, and for pure rearrangement that is safe. The danger is only ever in the stages that learn.</p>
+<p>Invalid values are the assembler's sharp edge. Its <code>handleInvalid</code> governs null and NaN inputs; the default is not stated in <span class="src">[S109],</span> was printed from the run, and is observed to be <code>error</code>. On a three-row imagined table with null and NaN <code>visits</code>: under <code>error</code> the transform fails; under <code>skip</code> only the clean row survives, with the same row-count hazard as the indexer's <code>skip</code>; under <code>keep</code> all rows survive with <code>nan</code> inside the vector, passing the problem downstream. Decide the policy per stage, in the pipeline, before real data decides for you. The observed defaults — <code>error</code> at every stage — are the fail-loud option, right while you are learning what your data contains.</p>
+<p>Boolean inputs deserve one line: the assembler accepts them <span class="src">[S109], and</span> Practice 5 shows <code>true</code> becoming 1.0 and <code>false</code> becoming 0.0 in the assembled vector, as observed in the run. A boolean flag therefore needs no indexer; it is already numeric in the only sense that matters.</p></div><div class="page" hidden><h3>StandardScaler and fitting inside a pipeline</h3>
+<p><code>StandardScaler</code> normalises each feature to unit standard deviation and/or zero mean <span class="src">[S109]</span>. It is an Estimator: fitting it computes summary statistics over the training rows and produces a <code>StandardScalerModel</code> that applies the rescaling <span class="src">[S109]</span>. The defaults are documented: <code>withStd</code> is true and <code>withMean</code> is false <span class="src">[S109],</span> so by default each feature is divided by its training standard deviation but not centred. Centring builds dense output, so care is needed with sparse input <span class="src">[S109]</span> — subtracting a mean from every position turns stored zeros into non-zero values and destroys sparsity. Practice 2 fits with <code>withMean=True</code> and the output vectors are indeed <code>DenseVector</code> instances with no zero positions, as observed.</p>
+<p>The fitted scaler reports mean <code>[0.5, 0.375, 9.0, 45.0]</code> and standard deviation about <code>[0.535, 0.518, 4.899, 24.495]</code>. Check by hand: <code>visits</code> (2 to 16) has mean <strong>9.0</strong> and standard deviation about <strong>4.899</strong>, so row 1 scales to $2.0 / 4.899 \approx 0.408$, matching the printed value. Row 6 (<code>east</code>) scales <code>[0.0, 0.0, 12.0, 60.0]</code> to <code>[0.0, 0.0, 2.449..., 2.449...]</code>: zeros stay zero without centring, and <code>visits</code>/<code>spend</code> match because <code>spend</code> is exactly five times <code>visits</code> in the imagined data.</p>
+<p>Why scale? <code>spend</code> in the tens and one-hot values in {0, 1} differ purely by units; dividing by training spread puts positions on a comparable footing. How much a given model needs this is Topic 4 theory, and this topic makes no accuracy claim. The fitting discipline belongs here: statistics are frozen from training rows. The Code section transforms a new row at exactly the training means (<code>visits</code> 9.0, <code>spend</code> 45.0) and its scaled positions are about <strong>1.837</strong> ($9.0 / 4.899$), not zero — with <code>withMean</code> false there is no centring, so an average value does not map to zero. For that, set <code>withMean=True</code> and accept dense output <span class="src">[S109]</span>.</p>
+<p>A zero-variance feature — a position that never changes in training — returns <strong>0.0</strong> after scaling rather than dividing by zero <span class="src">[S109]</span>. Practice 6 runs exactly that case: a constant column of 7.0 assembles and scales to 0.0 in every row, with printed standard deviation 0.0. A constant feature carries no information for distinguishing rows, and the scaler's behaviour quietly neutralises it instead of crashing the pipeline.</p>
+<p>This stage is also where the leakage message is easiest to see numerically. The scaler's statistics are summaries of whichever rows it was fitted on. Fit it on training plus test rows and every scaled training value shifts slightly toward the test distribution; the model then trains on features that already encode test information. No error is raised and no output looks wrong. The only protection is structural: the scaler sits inside the Pipeline, the Pipeline is fitted on training data only, and the resulting PipelineModel — all Transformers <span class="src">[S108]</span> — is the single object you apply to everything else.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the fitted PipelineModel is the unit of reuse</b><p>After <code>pipeline.fit(train)</code>, keep the PipelineModel, not the stages. Its label list, category sizes, assembler order and scaler statistics form one consistent contract. Transforming test data with that object guarantees identical processing <span class="src">[S108]</span>; refitting any stage on test data, or reassembling stages by hand, breaks the contract silently.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: One row through the whole pipeline, by hand (imagined)</b><p>Take imagined row 3: <code>south</code>, <code>visits</code> 6.0, <code>spend</code> 30.0, <code>label</code> 1. The indexer maps <code>south</code> to 1.0 under the fitted labels <code>['north', 'south', 'east']</code>. The encoder maps 1.0 to the sparse vector <code>(2,[1],[1.0])</code>, dense form <code>[0.0, 1.0]</code>, because <code>dropLast</code> is observed to default to true and <code>east</code> owns the all-zeros representation. The assembler concatenates in list order to give <code>raw_features</code> <code>[0.0, 1.0, 6.0, 30.0]</code>. The scaler divides each position by the fitted standard deviations, giving <code>features</code> approximately <code>[0.0, 1.932, 1.225, 1.225]</code>. The label 1 sits beside the vector, untouched and unused by every stage. Every number here is from the run below.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The dropped category is not missing data (imagined)</b><p>Imagined row 6 is the only <code>east</code> row. Its <code>region_vec</code> prints as <code>(2,[],[])</code> — size 2, no non-zero positions — and its <code>raw_features</code> is <code>[0.0, 0.0, 12.0, 60.0]</code>. A student scanning output for problems might flag the empty-looking vector as a failed encoding. It is the opposite: it is the correct encoding of the last fitted category under the observed <code>dropLast</code> default, and Practice 1 shows the same row as <code>(3,[2],[1.0])</code> when <code>dropLast=False</code>. Reading sparse notation fluently — size, positions, values — is what separates "all zeros by design" from "invalid".</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: An unseen category under three policies (imagined)</b><p>A ninth row arrives with region <code>west</code>, unseen in training. Under default <code>error</code> <span class="src">[S109]</span> the transform throws. Under <code>skip</code> the row vanishes (<strong>0</strong> output rows). Under <code>keep</code> on both stages, <code>west</code> gets index <strong>3.0</strong> <span class="src">[S109],</span> encodes as <code>(4,[3],[1.0])</code>, and flows through with a size-6 raw vector. "Handle unseen categories" is a chain of decisions, recorded in the pipeline.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Why the same pipeline must transform test data (imagined)</b><p>Fit the scaler separately on a test set with higher <code>visits</code> and identical raw rows receive different <code>features</code> in training and test; the model judges test rows in a coordinate system it never trained in, and nothing errors. Fitting once inside the Pipeline and transforming with the PipelineModel <span class="src">[S108]</span> removes this silent mismatch class.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank preparing transaction rows for a later fraud model: merchant category is a string, amount and hour numeric. One pipeline is fitted on last quarter's labelled transactions only and transforms this quarter's unchanged. A new merchant category hits the chosen <code>handleInvalid</code> policy instead of crashing the nightly job or silently dropping transactions.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital preparing appointment rows: clinic site is a string, days booked ahead and previous visits numeric. Fitted on training months only, a newly opened clinic is genuinely unseen, so the team decides in advance between error, skip and keep. Scaler statistics from training months let seasonal shifts show up instead of being normalised away by refitting.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer preparing customer rows for a churn model — region, visits, spend, as in this topic at real scale. Each monthly extract is transformed with the same PipelineModel, so numbering and scaling cannot drift. A new region gets the keep-bucket encoding on day one instead of an exception.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university team preparing student rows: faculty frequencies are unequal, so <code>frequencyDesc</code> <span class="src">[S109]</span> numbers the largest faculty 0.0, an artefact not to misread as a ranking. They print <code>labels</code> and <code>categorySizes</code>, round-trip with <code>IndexToString</code> <span class="src">[S109], and</span> archive the PipelineModel so preparation is reproducible.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer preparing machine rows: production line is a string; temperature and vibration sit on different scales. <code>StandardScaler</code> fitted on training weeks puts them on comparable footing, <code>withMean</code> false so one-hot positions stay sparse <span class="src">[S109]</span>. A flatlined sensor scales to 0.0 rather than dividing by zero <span class="src">[S109]</span> — a signal to inspect the sensor.</p></div>
+<p>Illustrative uses, not claims about named organisations: one fitted PipelineModel, applied unchanged to everything after training.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order: run them top to bottom in one session. One setup note: <code>pyspark.ml</code> needs NumPy, which a plain <code>pip install pyspark</code> does not bring in; install with the course's pinned command from Module 2, <code>pip install "pyspark[connect,ml]==4.3.0" "pandas&lt;3"</code>, which already includes the ML extra before running this topic, or the <code>pyspark.ml</code> imports will fail. The dataset is the imagined <strong>8</strong>-row table from How it works, built with a <code>VALUES</code> clause so the rows are exactly as printed, and every display is ordered by <code>id</code> so row order is guaranteed rather than incidental. Defaults that <span class="src">[S108] and [S109]</span> do not state are printed from the run with <code>getOrDefault</code> and labelled observed where they are used.</p></div><div class="page" hidden><h3>Setting up: the imagined training table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import re
+
+from pyspark.sql import SparkSession
+from pyspark.ml import Pipeline
+from pyspark.ml.feature import (StringIndexer, OneHotEncoder,
+                                VectorAssembler, StandardScaler,
+                                IndexToString)
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;mllib-pipelines-and-features&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+print(&quot;Spark version:&quot;, spark.version)
+
+train = spark.sql(&quot;&quot;&quot;
+SELECT * FROM VALUES
+ (1, &#x27;north&#x27;, CAST(2.0 AS DOUBLE), CAST(10.0 AS DOUBLE), 0),
+ (2, &#x27;north&#x27;, CAST(4.0 AS DOUBLE), CAST(20.0 AS DOUBLE), 0),
+ (3, &#x27;south&#x27;, CAST(6.0 AS DOUBLE), CAST(30.0 AS DOUBLE), 1),
+ (4, &#x27;north&#x27;, CAST(8.0 AS DOUBLE), CAST(40.0 AS DOUBLE), 1),
+ (5, &#x27;south&#x27;, CAST(10.0 AS DOUBLE), CAST(50.0 AS DOUBLE), 1),
+ (6, &#x27;east&#x27;, CAST(12.0 AS DOUBLE), CAST(60.0 AS DOUBLE), 0),
+ (7, &#x27;north&#x27;, CAST(14.0 AS DOUBLE), CAST(70.0 AS DOUBLE), 1),
+ (8, &#x27;south&#x27;, CAST(16.0 AS DOUBLE), CAST(80.0 AS DOUBLE), 0)
+AS t(id, region, visits, spend, label)&quot;&quot;&quot;)
+train.orderBy(&quot;id&quot;).show()
+print(&quot;training rows:&quot;, train.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Spark version: 4.3.0
++---+------+------+-----+-----+
+| id|region|visits|spend|label|
++---+------+------+-----+-----+
+|  1| north|   2.0| 10.0|    0|
+|  2| north|   4.0| 20.0|    0|
+|  3| south|   6.0| 30.0|    1|
+|  4| north|   8.0| 40.0|    1|
+|  5| south|  10.0| 50.0|    1|
+|  6|  east|  12.0| 60.0|    0|
+|  7| north|  14.0| 70.0|    1|
+|  8| south|  16.0| 80.0|    0|
++---+------+------+-----+-----+
+
+training rows: 8</pre>
+<p>The builder runs locally with one thread. <code>spark.sql</code> builds the table from literal values; the <code>CAST</code> wrappers make <code>visits</code> and <code>spend</code> doubles, while <code>region</code> stays a string and <code>label</code> an integer. The ordered <code>show()</code> displays all <strong>8</strong> imagined rows and <code>count()</code> confirms <strong>8</strong>. Keep the frequencies in mind: the indexer's default ordering uses them.</p></div><div class="page" hidden><h3>Transformers, estimators and pipeline stages</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>indexer = StringIndexer(inputCol=&quot;region&quot;, outputCol=&quot;region_idx&quot;)
+encoder = OneHotEncoder(inputCols=[&quot;region_idx&quot;],
+                        outputCols=[&quot;region_vec&quot;])
+assembler = VectorAssembler(
+    inputCols=[&quot;region_vec&quot;, &quot;visits&quot;, &quot;spend&quot;],
+    outputCol=&quot;raw_features&quot;)
+scaler = StandardScaler(inputCol=&quot;raw_features&quot;,
+                        outputCol=&quot;features&quot;)
+for stage in [indexer, encoder, assembler, scaler]:
+    print(type(stage).__name__)
+pipeline = Pipeline(stages=[indexer, encoder, assembler, scaler])
+print(&quot;before fit:&quot;, type(pipeline).__name__)
+model = pipeline.fit(train)
+print(&quot;after fit:&quot;, type(model).__name__)
+print(&quot;fitted stage types:&quot;,
+      [type(stage).__name__ for stage in model.stages])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>StringIndexer
+OneHotEncoder
+VectorAssembler
+StandardScaler
+before fit: Pipeline
+after fit: PipelineModel
+fitted stage types: [&#x27;StringIndexerModel&#x27;, &#x27;OneHotEncoderModel&#x27;, &#x27;VectorAssembler&#x27;, &#x27;StandardScalerModel&#x27;]</pre>
+<p>Each stage names its input and output columns, forming a chain: <code>region</code> → <code>region_idx</code> → <code>region_vec</code>, assembled with <code>visits</code> and <code>spend</code> into <code>raw_features</code>, scaled to <code>features</code> — topological order <span class="src">[S108]</span> made concrete. <code>Pipeline</code> is itself an Estimator <span class="src">[S108]</span>; <code>fit(train)</code> learns from the training rows. Before fitting, a <code>Pipeline</code>; after, a <code>PipelineModel</code> whose stages gained the <code>Model</code> suffix except the assembler, a pure Transformer. From here, <code>model</code> transforms data.</p></div><div class="page" hidden><h3>Labels, feature vectors and prediction columns</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>transformed = model.transform(train)
+(transformed
+ .select(&quot;id&quot;, &quot;region&quot;, &quot;region_idx&quot;, &quot;region_vec&quot;,
+         &quot;raw_features&quot;, &quot;features&quot;, &quot;label&quot;)
+ .orderBy(&quot;id&quot;)
+ .show(truncate=False))
+print(&quot;columns:&quot;, transformed.columns)</pre></div>
+<p>Output (the wide table is shown untruncated, as printed):</p>
+<pre>+---+------+----------+-------------+-------------------+--------------------------------------------------------------+-----+
+|id |region|region_idx|region_vec   |raw_features       |features                                                      |label|
++---+------+----------+-------------+-------------------+--------------------------------------------------------------+-----+
+|1  |north |0.0       |(2,[0],[1.0])|[1.0,0.0,2.0,10.0] |[1.8708286933869707,0.0,0.4082482904638631,0.408248290463863] |0    |
+|2  |north |0.0       |(2,[0],[1.0])|[1.0,0.0,4.0,20.0] |[1.8708286933869707,0.0,0.8164965809277261,0.816496580927726] |0    |
+|3  |south |1.0       |(2,[1],[1.0])|[0.0,1.0,6.0,30.0] |[0.0,1.9321835661585918,1.2247448713915892,1.2247448713915892]|1    |
+|4  |north |0.0       |(2,[0],[1.0])|[1.0,0.0,8.0,40.0] |[1.8708286933869707,0.0,1.6329931618554523,1.632993161855452] |1    |
+|5  |south |1.0       |(2,[1],[1.0])|[0.0,1.0,10.0,50.0]|[0.0,1.9321835661585918,2.041241452319315,2.041241452319315]  |1    |
+|6  |east  |2.0       |(2,[],[])    |[0.0,0.0,12.0,60.0]|[0.0,0.0,2.4494897427831783,2.4494897427831783]               |0    |
+|7  |north |0.0       |(2,[0],[1.0])|[1.0,0.0,14.0,70.0]|[1.8708286933869707,0.0,2.8577380332470415,2.8577380332470415]|1    |
+|8  |south |1.0       |(2,[1],[1.0])|[0.0,1.0,16.0,80.0]|[0.0,1.9321835661585918,3.2659863237109046,3.265986323710904] |0    |
++---+------+----------+-------------+-------------------+--------------------------------------------------------------+-----+
+
+columns: [&#x27;id&#x27;, &#x27;region&#x27;, &#x27;visits&#x27;, &#x27;spend&#x27;, &#x27;label&#x27;, &#x27;region_idx&#x27;, &#x27;region_vec&#x27;, &#x27;raw_features&#x27;, &#x27;features&#x27;]</pre>
+<p><code>model.transform(train)</code> appends four derived columns to the original five <span class="src">[S108]</span>; the column list proves nothing was dropped. Row 1 reads across: <code>north</code>, 0.0, <code>(2,[0],[1.0])</code>, <code>[1.0, 0.0, 2.0, 10.0]</code>, scaled to about <code>[1.871, 0.0, 0.408, 0.408]</code>, <code>label</code> 0 beside it. No prediction column exists yet — that arrives in Topic 4. <code>features</code> plus <code>label</code> is the pair a classifier will consume.</p></div><div class="page" hidden><h3>StringIndexer and categorical features</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;fitted labels:&quot;, model.stages[0].labels)
+back = IndexToString(inputCol=&quot;region_idx&quot;,
+                     outputCol=&quot;region_back&quot;,
+                     labels=model.stages[0].labels)
+(back.transform(transformed)
+ .select(&quot;id&quot;, &quot;region&quot;, &quot;region_idx&quot;, &quot;region_back&quot;)
+ .orderBy(&quot;id&quot;)
+ .show())
+alpha = StringIndexer(inputCol=&quot;region&quot;, outputCol=&quot;region_idx&quot;)
+alpha_model = alpha.fit(
+    train, {alpha.stringOrderType: &quot;alphabetAsc&quot;})
+print(&quot;alphabetAsc labels:&quot;, alpha_model.labels)
+print(&quot;indexer setting afterwards:&quot;,
+      alpha.getOrDefault(alpha.stringOrderType))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>fitted labels: [&#x27;north&#x27;, &#x27;south&#x27;, &#x27;east&#x27;]
++---+------+----------+-----------+
+| id|region|region_idx|region_back|
++---+------+----------+-----------+
+|  1| north|       0.0|      north|
+|  2| north|       0.0|      north|
+|  3| south|       1.0|      south|
+|  4| north|       0.0|      north|
+|  5| south|       1.0|      south|
+|  6|  east|       2.0|       east|
+|  7| north|       0.0|      north|
+|  8| south|       1.0|      south|
++---+------+----------+-----------+
+
+alphabetAsc labels: [&#x27;east&#x27;, &#x27;north&#x27;, &#x27;south&#x27;]
+indexer setting afterwards: frequencyDesc</pre>
+<p>Fitted <code>labels</code> is <code>['north', 'south', 'east']</code>: descending frequency, the documented default <span class="src">[S109]</span>. <code>IndexToString</code> maps indices back <span class="src">[S109] and</span> the round trip reproduces <code>region</code> for all <strong>8</strong> rows — do this check every time you fit an indexer. The ParamMap <code>{alpha.stringOrderType: "alphabetAsc"}</code> overrides the instance setting for that <code>fit()</code> call only <span class="src">[S108]</span>: labels come back alphabetical while the indexer's own setting still reads <code>frequencyDesc</code>.</p></div><div class="page" hidden><h3>OneHotEncoder and sparse vectors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;categorySizes:&quot;, model.stages[1].categorySizes)
+for row in transformed.orderBy(&quot;id&quot;).collect():
+    print(row[&quot;id&quot;], row[&quot;region&quot;], row[&quot;region_idx&quot;],
+          row[&quot;region_vec&quot;])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>categorySizes: [3]
+1 north 0.0 (2,[0],[1.0])
+2 north 0.0 (2,[0],[1.0])
+3 south 1.0 (2,[1],[1.0])
+4 north 0.0 (2,[0],[1.0])
+5 south 1.0 (2,[1],[1.0])
+6 east 2.0 (2,[],[])
+7 north 0.0 (2,[0],[1.0])
+8 south 1.0 (2,[1],[1.0])</pre>
+<p><code>categorySizes</code> is <code>[3]</code>, yet every <code>region_vec</code> has size <strong>2</strong>: the observed <code>dropLast</code> default of <code>True</code>, printed in the defaults block below. Read sparse notation as size, non-zero positions, values: <code>(2,[0],[1.0])</code> is <code>[1.0, 0.0]</code>, <code>(2,[1],[1.0])</code> is <code>[0.0, 1.0]</code>, <code>(2,[],[])</code> is <code>[0.0, 0.0]</code>, the dropped last category. No vector has more than one non-zero entry, honouring the documented contract <span class="src">[S109]</span>.</p>
+<p>The unseen-category policies belong to this stage pair, so they are run here. A <code>west</code> row is transformed under each <code>handleInvalid</code> choice:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>test = spark.sql(&quot;&quot;&quot;
+SELECT * FROM VALUES
+ (9, &#x27;west&#x27;, CAST(5.0 AS DOUBLE), CAST(25.0 AS DOUBLE), 1)
+AS t(id, region, visits, spend, label)&quot;&quot;&quot;)
+try:
+    model.transform(test).select(&quot;id&quot;, &quot;region&quot;).collect()
+    print(&quot;unseen region: no error&quot;)
+except Exception as error:
+    lines = [line.strip() for line in str(error).splitlines()
+             if &quot;unseen&quot; in line.lower()]
+    print(&quot;unseen region -&gt;&quot;, type(error).__name__)
+    print(re.sub(r&quot;0x[0-9a-f]+&quot;, &quot;&lt;address&gt;&quot;, lines[0])[:160]
+          if lines else &quot;no unseen-label line&quot;)
+keep_model = Pipeline(stages=[
+    StringIndexer(inputCol=&quot;region&quot;, outputCol=&quot;region_idx&quot;,
+                  handleInvalid=&quot;keep&quot;),
+    OneHotEncoder(inputCols=[&quot;region_idx&quot;],
+                  outputCols=[&quot;region_vec&quot;],
+                  handleInvalid=&quot;keep&quot;),
+    VectorAssembler(inputCols=[&quot;region_vec&quot;, &quot;visits&quot;, &quot;spend&quot;],
+                    outputCol=&quot;raw_features&quot;),
+    StandardScaler(inputCol=&quot;raw_features&quot;,
+                   outputCol=&quot;features&quot;)]).fit(train)
+print(&quot;keep categorySizes:&quot;, keep_model.stages[1].categorySizes)
+(keep_model.transform(test)
+ .select(&quot;id&quot;, &quot;region&quot;, &quot;region_idx&quot;, &quot;region_vec&quot;,
+         &quot;raw_features&quot;, &quot;features&quot;)
+ .show(truncate=False))
+skip_model = Pipeline(stages=[
+    StringIndexer(inputCol=&quot;region&quot;, outputCol=&quot;region_idx&quot;,
+                  handleInvalid=&quot;skip&quot;),
+    OneHotEncoder(inputCols=[&quot;region_idx&quot;],
+                  outputCols=[&quot;region_vec&quot;]),
+    VectorAssembler(inputCols=[&quot;region_vec&quot;, &quot;visits&quot;, &quot;spend&quot;],
+                    outputCol=&quot;raw_features&quot;),
+    StandardScaler(inputCol=&quot;raw_features&quot;,
+                   outputCol=&quot;features&quot;)]).fit(train)
+print(&quot;skip: rows kept for unseen region:&quot;,
+      skip_model.transform(test).count())</pre></div>
+<p>Output (the error line is trimmed by the code itself to the first line mentioning the unseen label, with the run-specific JVM lambda address replaced by <code>&lt;address&gt;</code>, and labelled as trimmed):</p>
+<pre>unseen region -&gt; Py4JJavaError
+: org.apache.spark.SparkException: [FAILED_EXECUTE_UDF] User defined function (`StringIndexerModel$$Lambda/&lt;address&gt;`: (string) =&gt; double) failed due to: org.ap
+keep categorySizes: [4]
++---+------+----------+-------------+--------------------------+-------------------------------------------------------+
+|id |region|region_idx|region_vec   |raw_features              |features                                               |
++---+------+----------+-------------+--------------------------+-------------------------------------------------------+
+|9  |west  |3.0       |(4,[3],[1.0])|[0.0,0.0,0.0,1.0,5.0,25.0]|[0.0,0.0,0.0,0.0,1.0206207261596576,1.0206207261596576]|
++---+------+----------+-------------+--------------------------+-------------------------------------------------------+
+
+skip: rows kept for unseen region: 0</pre>
+<p>Under default <code>error</code> <span class="src">[S109]</span> the transform throws. Under <code>keep</code> on both stages, <code>west</code> gets index <strong>3.0</strong>, the extra bucket at <code>numLabels</code> <span class="src">[S109],</span> <code>categorySizes</code> grows to <code>[4]</code>, and the row encodes as <code>(4,[3],[1.0])</code> with a size-6 raw vector; the scaled keep position is 0.0, a zero-variance feature returning 0.0 <span class="src">[S109]</span>. Under <code>skip</code> the count is <strong>0</strong>. An exception, a longer vector, or a missing row: choose in the pipeline, on purpose.</p></div><div class="page" hidden><h3>VectorAssembler and handleInvalid</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>bad = spark.sql(&quot;&quot;&quot;
+SELECT * FROM VALUES
+ (1, CAST(2.0 AS DOUBLE), CAST(10.0 AS DOUBLE)),
+ (2, CAST(NULL AS DOUBLE), CAST(20.0 AS DOUBLE)),
+ (3, CAST(&#x27;NaN&#x27; AS DOUBLE), CAST(30.0 AS DOUBLE))
+AS t(id, visits, spend)&quot;&quot;&quot;)
+for mode in [&quot;error&quot;, &quot;skip&quot;, &quot;keep&quot;]:
+    trial = VectorAssembler(inputCols=[&quot;visits&quot;, &quot;spend&quot;],
+                            outputCol=&quot;v&quot;, handleInvalid=mode)
+    try:
+        rows = trial.transform(bad).orderBy(&quot;id&quot;).collect()
+        print(mode, &quot;-&gt;&quot;, [(row[&quot;id&quot;], str(row[&quot;v&quot;]))
+                           for row in rows])
+    except Exception as error:
+        lines = [line.strip() for line in str(error).splitlines()
+                 if &quot;invalid&quot; in line.lower()
+                 or &quot;null&quot; in line.lower()]
+        print(mode, &quot;-&gt;&quot;, type(error).__name__)
+        print(&quot;   &quot;, (re.sub(r&quot;0x[0-9a-f]+&quot;, &quot;&lt;address&gt;&quot;,
+                             lines[0])[:150] if lines
+                      else &quot;no invalid-value line&quot;))</pre></div>
+<p>Output (the error line is trimmed by the code itself, with the run-specific JVM lambda address replaced by <code>&lt;address&gt;</code>, and labelled as trimmed):</p>
+<pre>error -&gt; Py4JJavaError
+    : org.apache.spark.SparkException: [FAILED_EXECUTE_UDF] User defined function (`VectorAssembler$$Lambda/&lt;address&gt;`: (struct&lt;visits:double,spend:double
+skip -&gt; [(1, &#x27;[2.0,10.0]&#x27;)]
+keep -&gt; [(1, &#x27;[2.0,10.0]&#x27;), (2, &#x27;[nan,20.0]&#x27;), (3, &#x27;[nan,30.0]&#x27;)]</pre>
+<p>This block isolates invalid-value behaviour: row 2 has null <code>visits</code>, row 3 NaN. Under <code>error</code>, the observed default, the transform fails; under <code>skip</code> only row 1 survives; under <code>keep</code> all rows survive with <code>nan</code> in the vector. MLlib stages share the <code>handleInvalid</code> vocabulary, so a pipeline's data policy is the combination of its stages' settings. Treat assembler <code>keep</code> with suspicion: NaN inside <code>features</code> propagates instead of failing where it entered.</p></div><div class="page" hidden><h3>StandardScaler and fitting inside a pipeline</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;scaler mean:&quot;, model.stages[3].mean)
+print(&quot;scaler std:&quot;, model.stages[3].std)
+new_row = spark.sql(&quot;&quot;&quot;
+SELECT * FROM VALUES
+ (10, &#x27;south&#x27;, CAST(9.0 AS DOUBLE), CAST(45.0 AS DOUBLE), 1)
+AS t(id, region, visits, spend, label)&quot;&quot;&quot;)
+(model.transform(new_row)
+ .select(&quot;id&quot;, &quot;region&quot;, &quot;raw_features&quot;, &quot;features&quot;, &quot;label&quot;)
+ .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>scaler mean: [0.5,0.375,9.0,45.0]
+scaler std: [0.5345224838248488,0.5175491695067657,4.898979485566356,24.49489742783178]
++---+------+------------------+--------------------------------------------------------------+-----+
+|id |region|raw_features      |features                                                      |label|
++---+------+------------------+--------------------------------------------------------------+-----+
+|10 |south |[0.0,1.0,9.0,45.0]|[0.0,1.9321835661585918,1.8371173070873839,1.8371173070873836]|1    |
++---+------+------------------+--------------------------------------------------------------+-----+</pre>
+<p>The scaler's <code>mean</code> and <code>std</code> are training statistics frozen at fit time. The new row, at exactly the training means, transforms to about <code>[0.0, 1.932, 1.837, 1.837]</code> — not zero in the numeric positions, because <code>withMean</code> defaults to false <span class="src">[S109] and</span> $9.0 / 4.899 \approx 1.837$. The new row was scaled by training statistics, not statistics including itself: the discipline in miniature.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>fresh_indexer = StringIndexer(inputCol=&quot;region&quot;,
+                              outputCol=&quot;region_idx&quot;)
+fresh_encoder = OneHotEncoder(inputCols=[&quot;region_idx&quot;],
+                              outputCols=[&quot;region_vec&quot;])
+fresh_assembler = VectorAssembler(
+    inputCols=[&quot;region_vec&quot;, &quot;visits&quot;, &quot;spend&quot;],
+    outputCol=&quot;raw_features&quot;)
+fresh_scaler = StandardScaler(inputCol=&quot;raw_features&quot;,
+                              outputCol=&quot;features&quot;)
+print(&quot;StringIndexer stringOrderType:&quot;,
+      fresh_indexer.getOrDefault(fresh_indexer.stringOrderType))
+print(&quot;StringIndexer handleInvalid:&quot;,
+      fresh_indexer.getOrDefault(fresh_indexer.handleInvalid))
+print(&quot;OneHotEncoder dropLast:&quot;,
+      fresh_encoder.getOrDefault(fresh_encoder.dropLast))
+print(&quot;OneHotEncoder handleInvalid:&quot;,
+      fresh_encoder.getOrDefault(fresh_encoder.handleInvalid))
+print(&quot;VectorAssembler handleInvalid:&quot;,
+      fresh_assembler.getOrDefault(fresh_assembler.handleInvalid))
+print(&quot;StandardScaler withMean:&quot;,
+      fresh_scaler.getOrDefault(fresh_scaler.withMean))
+print(&quot;StandardScaler withStd:&quot;,
+      fresh_scaler.getOrDefault(fresh_scaler.withStd))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>StringIndexer stringOrderType: frequencyDesc
+StringIndexer handleInvalid: error
+OneHotEncoder dropLast: True
+OneHotEncoder handleInvalid: error
+VectorAssembler handleInvalid: error
+StandardScaler withMean: False
+StandardScaler withStd: True</pre>
+<p>Every default relied on is printed with <code>getOrDefault</code>. Keep the distinction in the table: documented defaults from <span class="src">[S108]</span>/<span class="src">[S109], and</span> observed defaults printed from this PySpark 4.3.0 run. Never quote the second kind from memory for another version; print it.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>StringIndexer</code></td>
+<td><code>inputCol</code> / <code>outputCol</code></td>
+<td>String column to encode; index column written</td>
+<td>You set both; indices lie in [0, numLabels) <span class="src">[S109]</span></td>
+</tr>
+<tr>
+<td><code>StringIndexer</code></td>
+<td><code>stringOrderType</code></td>
+<td>Ordering that assigns indices: <code>frequencyDesc</code>, <code>frequencyAsc</code>, <code>alphabetDesc</code>, <code>alphabetAsc</code>; frequency ties break alphabetically <span class="src">[S109]</span></td>
+<td><code>frequencyDesc</code> <span class="src">[S109],</span> confirmed in run</td>
+</tr>
+<tr>
+<td><code>StringIndexer</code></td>
+<td><code>handleInvalid</code></td>
+<td>Unseen or null label policy: <code>error</code>, <code>skip</code>, <code>keep</code> (extra bucket at index numLabels) <span class="src">[S109]</span></td>
+<td><code>error</code> <span class="src">[S109],</span> confirmed in run</td>
+</tr>
+<tr>
+<td><code>OneHotEncoder</code></td>
+<td><code>inputCols</code> / <code>outputCols</code></td>
+<td>Index columns to expand; binary vector columns written; at most a single one per vector <span class="src">[S109]</span></td>
+<td>You set both</td>
+</tr>
+<tr>
+<td><code>OneHotEncoder</code></td>
+<td><code>dropLast</code></td>
+<td>Whether the last category gets no position and encodes as all zeros</td>
+<td><code>True</code>, observed in run (not stated in <span class="src">[S109]</span>)</td>
+</tr>
+<tr>
+<td><code>OneHotEncoder</code></td>
+<td><code>handleInvalid</code></td>
+<td>Invalid index policy: <code>keep</code> or <code>error</code> <span class="src">[S109]</span></td>
+<td><code>error</code>, observed in run</td>
+</tr>
+<tr>
+<td><code>VectorAssembler</code></td>
+<td><code>inputCols</code> / <code>outputCol</code></td>
+<td>Columns concatenated, in the specified order, into one vector; numeric, boolean and vector inputs accepted <span class="src">[S109]</span></td>
+<td>You set both</td>
+</tr>
+<tr>
+<td><code>VectorAssembler</code></td>
+<td><code>handleInvalid</code></td>
+<td>Null or NaN policy: <code>error</code>, <code>skip</code>, <code>keep</code> as observed in run</td>
+<td><code>error</code>, observed in run (not stated in <span class="src">[S109]</span>)</td>
+</tr>
+<tr>
+<td><code>StandardScaler</code></td>
+<td><code>inputCol</code> / <code>outputCol</code></td>
+<td>Vector column rescaled; scaled vector written</td>
+<td>You set both</td>
+</tr>
+<tr>
+<td><code>StandardScaler</code></td>
+<td><code>withStd</code></td>
+<td>Divide each feature by its training standard deviation <span class="src">[S109]</span></td>
+<td><code>True</code> <span class="src">[S109],</span> confirmed in run</td>
+</tr>
+<tr>
+<td><code>StandardScaler</code></td>
+<td><code>withMean</code></td>
+<td>Subtract the training mean before dividing; centring builds dense output, so care with sparse input <span class="src">[S109]</span></td>
+<td><code>False</code> <span class="src">[S109],</span> confirmed in run</td>
+</tr>
+<tr>
+<td><code>Pipeline</code></td>
+<td><code>stages</code></td>
+<td>Ordered Transformers and Estimators; unique instances, topological order by column names <span class="src">[S108]</span></td>
+<td>You set the list</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>same_stage = StringIndexer(inputCol=&quot;region&quot;,
+                           outputCol=&quot;region_idx&quot;)
+try:
+    Pipeline(stages=[same_stage, same_stage]).fit(train)
+    print(&quot;same stage twice: no error&quot;)
+except Exception as error:
+    print(&quot;same stage twice -&gt;&quot;, type(error).__name__ + &quot;:&quot;,
+          str(error).strip().splitlines()[0][:120])
+try:
+    StringIndexer(inputCol=&quot;no_such_column&quot;,
+                  outputCol=&quot;x_idx&quot;).fit(train)
+    print(&quot;missing input column: no error&quot;)
+except Exception as error:
+    lines = [line.strip() for line in str(error).splitlines()
+             if &quot;no_such_column&quot; in line]
+    print(&quot;missing input column -&gt;&quot;, type(error).__name__)
+    print(&quot;   &quot;, (lines[0][:150] if lines
+                  else &quot;no column line&quot;))</pre></div>
+<p>Output (error messages trimmed by the code itself, and labelled as trimmed):</p>
+<pre>same stage twice -&gt; IllegalArgumentException: requirement failed: Output column region_idx already exists.
+missing input column -&gt; Py4JJavaError
+    : org.apache.spark.SparkException: Input column no_such_column does not exist.</pre>
+<p>Both mistakes surface only at <code>fit()</code>, because schemas are checked at run time <span class="src">[S108]</span>. The same stage object twice fails with "Output column region_idx already exists": use unique instances <span class="src">[S108]</span>. A missing input column fails naming the column; check spelling and that an earlier stage writes it. The unseen-category error above is the third common error; its fix is a policy choice.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: keep the last category. Refit the indexer and encoder with <code>dropLast=False</code> and compare vector sizes.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>full = Pipeline(stages=[
+    StringIndexer(inputCol=&quot;region&quot;, outputCol=&quot;region_idx&quot;),
+    OneHotEncoder(inputCols=[&quot;region_idx&quot;],
+                  outputCols=[&quot;region_vec&quot;], dropLast=False)
+]).fit(train)
+print(&quot;dropLast=False categorySizes:&quot;,
+      full.stages[1].categorySizes)
+(full.transform(train)
+ .select(&quot;id&quot;, &quot;region&quot;, &quot;region_idx&quot;, &quot;region_vec&quot;)
+ .orderBy(&quot;id&quot;)
+ .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>dropLast=False categorySizes: [3]
++---+------+----------+-------------+
+|id |region|region_idx|region_vec   |
++---+------+----------+-------------+
+|1  |north |0.0       |(3,[0],[1.0])|
+|2  |north |0.0       |(3,[0],[1.0])|
+|3  |south |1.0       |(3,[1],[1.0])|
+|4  |north |0.0       |(3,[0],[1.0])|
+|5  |south |1.0       |(3,[1],[1.0])|
+|6  |east  |2.0       |(3,[2],[1.0])|
+|7  |north |0.0       |(3,[0],[1.0])|
+|8  |south |1.0       |(3,[1],[1.0])|
++---+------+----------+-------------+</pre>
+<p><code>categorySizes</code> stays <code>[3]</code> but vectors grow to size <strong>3</strong> and <code>east</code> becomes <code>(3,[2],[1.0])</code>. Category count and vector size are different things; the Pipeline keeps your choice consistent downstream.</p>
+<p>Practice 2: centre as well as scale. Refit the whole pipeline with <code>withMean=True</code> and inspect the first three scaled vectors.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>centred = Pipeline(stages=[
+    StringIndexer(inputCol=&quot;region&quot;, outputCol=&quot;region_idx&quot;),
+    OneHotEncoder(inputCols=[&quot;region_idx&quot;],
+                  outputCols=[&quot;region_vec&quot;]),
+    VectorAssembler(inputCols=[&quot;region_vec&quot;, &quot;visits&quot;, &quot;spend&quot;],
+                    outputCol=&quot;raw_features&quot;),
+    StandardScaler(inputCol=&quot;raw_features&quot;,
+                   outputCol=&quot;features&quot;, withMean=True)
+]).fit(train)
+for row in centred.transform(train).orderBy(&quot;id&quot;).collect()[:3]:
+    print(row[&quot;id&quot;], row[&quot;region&quot;], row[&quot;features&quot;],
+          type(row[&quot;features&quot;]).__name__)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1 north [0.9354143466934853,-0.7245688373094719,-1.4288690166235207,-1.4288690166235207] DenseVector
+2 north [0.9354143466934853,-0.7245688373094719,-1.0206207261596576,-1.0206207261596576] DenseVector
+3 south [-0.9354143466934853,1.20761472884912,-0.6123724356957946,-0.6123724356957946] DenseVector</pre>
+<p>Vectors are now <code>DenseVector</code> with no zeros — the dense output centring produces <span class="src">[S109]</span>. Row 1's second position is $(0.0 - 0.375) / 0.518 \approx -0.725$. Centring makes "average" mean zero at the price of sparsity; judge by vector width.</p>
+<p>Practice 3: reverse the frequency ordering. Fit an indexer with <code>stringOrderType="frequencyAsc"</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>freq_asc = StringIndexer(inputCol=&quot;region&quot;,
+                         outputCol=&quot;region_idx&quot;,
+                         stringOrderType=&quot;frequencyAsc&quot;)
+print(&quot;frequencyAsc labels:&quot;, freq_asc.fit(train).labels)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>frequencyAsc labels: [&#x27;east&#x27;, &#x27;south&#x27;, &#x27;north&#x27;]</pre>
+<p>Rarest first <span class="src">[S109]</span>: same data, completely different indices. The fitted <code>labels</code> list is the only trustworthy record of what an index means.</p>
+<p>Practice 4: assembler order is meaning. Assemble <code>spend</code> before <code>visits</code> and read the vectors.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>swapped = VectorAssembler(inputCols=[&quot;spend&quot;, &quot;visits&quot;],
+                          outputCol=&quot;v&quot;)
+(swapped.transform(train)
+ .select(&quot;id&quot;, &quot;visits&quot;, &quot;spend&quot;, &quot;v&quot;)
+ .orderBy(&quot;id&quot;)
+ .show(3, truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+----------+
+|id |visits|spend|v         |
++---+------+-----+----------+
+|1  |2.0   |10.0 |[10.0,2.0]|
+|2  |4.0   |20.0 |[20.0,4.0]|
+|3  |6.0   |30.0 |[30.0,6.0]|
++---+------+-----+----------+
+only showing top 3 rows</pre>
+<p>Row 1 is <code>[10.0, 2.0]</code>, spend first because the list said so <span class="src">[S109]</span>. Same size as the visits-first version, so no type check catches a swap; let the Pipeline carry the order.</p>
+<p>Practice 5: boolean columns assemble directly. A <code>member</code> flag needs no indexer.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>flags = spark.sql(&quot;&quot;&quot;
+SELECT * FROM VALUES
+ (1, true, CAST(2.0 AS DOUBLE)),
+ (2, false, CAST(4.0 AS DOUBLE))
+AS t(id, member, visits)&quot;&quot;&quot;)
+(VectorAssembler(inputCols=[&quot;member&quot;, &quot;visits&quot;], outputCol=&quot;v&quot;)
+ .transform(flags)
+ .orderBy(&quot;id&quot;)
+ .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+------+---------+
+|id |member|visits|v        |
++---+------+------+---------+
+|1  |true  |2.0   |[1.0,2.0]|
+|2  |false |4.0   |[0.0,4.0]|
++---+------+------+---------+</pre>
+<p><code>true</code> becomes 1.0 and <code>false</code> becomes 0.0 in the assembled vector, as observed. The assembler accepts boolean inputs <span class="src">[S109],</span> so flags can join the feature list as they are. Reserve <code>StringIndexer</code> for genuine string categories.</p>
+<p>Practice 6: a constant feature scales to zero. Assemble a fixed column with <code>visits</code> and scale.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>constant = spark.sql(&quot;&quot;&quot;
+SELECT * FROM VALUES
+ (1, CAST(7.0 AS DOUBLE), CAST(2.0 AS DOUBLE)),
+ (2, CAST(7.0 AS DOUBLE), CAST(4.0 AS DOUBLE)),
+ (3, CAST(7.0 AS DOUBLE), CAST(6.0 AS DOUBLE))
+AS t(id, fixed, visits)&quot;&quot;&quot;)
+const_model = Pipeline(stages=[
+    VectorAssembler(inputCols=[&quot;fixed&quot;, &quot;visits&quot;],
+                    outputCol=&quot;raw&quot;),
+    StandardScaler(inputCol=&quot;raw&quot;, outputCol=&quot;scaled&quot;)
+]).fit(constant)
+print(&quot;mean:&quot;, const_model.stages[1].mean)
+print(&quot;std:&quot;, const_model.stages[1].std)
+(const_model.transform(constant)
+ .select(&quot;id&quot;, &quot;raw&quot;, &quot;scaled&quot;)
+ .orderBy(&quot;id&quot;)
+ .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>mean: [7.0,4.0]
+std: [0.0,2.0]
++---+---------+---------+
+|id |raw      |scaled   |
++---+---------+---------+
+|1  |[7.0,2.0]|[0.0,1.0]|
+|2  |[7.0,4.0]|[0.0,2.0]|
+|3  |[7.0,6.0]|[0.0,3.0]|
++---+---------+---------+</pre>
+<p>The constant position (mean 7.0, standard deviation 0.0) scales to 0.0 in every row <span class="src">[S109]</span>; <code>visits</code> scales normally. A constant real column usually means a broken sensor — ask why, even though the scaler neutralises it.</p>
+<p>Practice 7: index two string columns at once. <code>StringIndexer</code> can encode multiple columns <span class="src">[S109]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>two = spark.sql(&quot;&quot;&quot;
+SELECT * FROM VALUES
+ (1, &#x27;north&#x27;, &#x27;web&#x27;), (2, &#x27;south&#x27;, &#x27;shop&#x27;),
+ (3, &#x27;north&#x27;, &#x27;shop&#x27;), (4, &#x27;south&#x27;, &#x27;web&#x27;),
+ (5, &#x27;north&#x27;, &#x27;web&#x27;)
+AS t(id, region, channel)&quot;&quot;&quot;)
+multi = StringIndexer(inputCols=[&quot;region&quot;, &quot;channel&quot;],
+                      outputCols=[&quot;region_idx&quot;, &quot;channel_idx&quot;])
+multi_model = multi.fit(two)
+print(&quot;labelsArray:&quot;, multi_model.labelsArray)
+(multi_model.transform(two)
+ .orderBy(&quot;id&quot;)
+ .show(truncate=False))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>labelsArray: [[&#x27;north&#x27;, &#x27;south&#x27;], [&#x27;web&#x27;, &#x27;shop&#x27;]]
++---+------+-------+----------+-----------+
+|id |region|channel|region_idx|channel_idx|
++---+------+-------+----------+-----------+
+|1  |north |web    |0.0       |0.0        |
+|2  |south |shop   |1.0       |1.0        |
+|3  |north |shop   |0.0       |1.0        |
+|4  |south |web    |1.0       |0.0        |
+|5  |north |web    |0.0       |0.0        |
++---+------+-------+----------+-----------+</pre>
+<p><code>labelsArray</code> holds one list per column, each by descending frequency <span class="src">[S109]</span>; <code>OneHotEncoder</code> likewise handles multiple columns <span class="src">[S109]</span>. Multi-column stages shorten the stage list at the cost of one shared <code>handleInvalid</code> policy.</p>
+<p>Finally, stop the session you started:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;session stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>session stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: fitting preprocessing on all the data, then splitting</b><p>Fitting the indexer, encoder or scaler before the train–test split leaks test categories and test statistics into training. No error is raised and scores look better than they should. Fit the Pipeline on training data only and transform test data with the fitted PipelineModel <span class="src">[S108]</span>.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: reading the index as a quantity</b><p><code>east</code> at index 2.0 is not more than <code>south</code> at 1.0; indices are artefacts of a fitted ordering <span class="src">[S109]</span>. Feeding <code>region_idx</code> directly to a model as a numeric feature teaches it false arithmetic. Expand it with <code>OneHotEncoder</code> <span class="src">[S109],</span> or use a model that understands categorical indices — a Topic 4 consideration, not an excuse to skip the encoding here.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: treating the all-zeros vector as missing</b><p><code>(2,[],[])</code> is the correct encoding of the dropped last category under the observed <code>dropLast</code> default, not a null and not a failure. Misreading sparse notation leads students to "fix" healthy data. Read size, positions and values before judging a vector.</p></div>
+<p>Also: refitting stages on test data because the category count changed, instead of choosing a <code>handleInvalid</code> policy <span class="src">[S109]</span>; letting the label or anything derived from it into the assembler's input list; swapping assembler input order between training and scoring, which no type check catches; choosing <code>skip</code> without realising row counts change downstream; choosing assembler <code>keep</code> and letting NaN propagate into <code>features</code>; reusing one stage object twice in a stage list instead of unique instances <span class="src">[S108]</span>; assuming <code>withMean</code> centres by default when it defaults to false <span class="src">[S109]</span>; and quoting defaults such as <code>dropLast</code> from memory for a version you have not printed them on.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: stages and fitting</b><p>A Transformer applies a fixed rule through <code>transform()</code>; an Estimator learns through <code>fit()</code> and produces a Model, which is a Transformer <span class="src">[S108]</span>. A Pipeline chains stages in topological order by column names, is itself an Estimator, and fits to a PipelineModel whose stages are all Transformers, so training and test data receive identical processing <span class="src">[S108]</span>. Stages are unique instances <span class="src">[S108], and</span> a ParamMap passed to <code>fit()</code> overrides instance settings for that call without mutating the instance <span class="src">[S108]</span>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: the four feature stages</b><p><code>StringIndexer</code> encodes strings to indices in [0, numLabels), ordered by <code>frequencyDesc</code> by default, with <code>error</code>/<code>skip</code>/<code>keep</code> for unseen labels <span class="src">[S109]</span>; <code>IndexToString</code> maps indices back <span class="src">[S109]</span>. <code>OneHotEncoder</code> expands an index to a binary vector with at most a single one <span class="src">[S109],</span> with <code>dropLast</code> observed to default to true, so the last category is all zeros. <code>VectorAssembler</code> concatenates numeric, boolean and vector columns in the specified order <span class="src">[S109],</span> with <code>handleInvalid</code> observed to default to <code>error</code>. <code>StandardScaler</code> divides by training standard deviation by default and centres only when <code>withMean</code> is set, centring producing dense output <span class="src">[S109]</span>; zero-variance features return 0.0 <span class="src">[S109]</span>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: the discipline</b><p>Fit preprocessing inside the Pipeline, on training data only. The fitted PipelineModel — label list, category sizes, assembler order, scaler statistics — is the single contract applied unchanged to test data. That structure, not vigilance, is what prevents leakage and train–test mismatch.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. A Pipeline contains <code>StringIndexer</code>, <code>OneHotEncoder</code>, <code>VectorAssembler</code> and <code>StandardScaler</code>. Which stages are Estimators, what does <code>pipeline.fit(train)</code> return, and what kind of stages does the returned object contain?</p>
+<details class="written"><summary></summary><p><code>StringIndexer</code>, <code>OneHotEncoder</code> and <code>StandardScaler</code> are Estimators because each learns from data — the label list, the category sizes, and the means and standard deviations respectively — while <code>VectorAssembler</code> is a Transformer that only concatenates columns in a specified order <span class="src">[S109]</span>. A Pipeline is itself an Estimator <span class="src">[S108],</span> so <code>fit()</code> returns a PipelineModel. Its stages are all Transformers <span class="src">[S108]</span>: the three fitted Models plus the assembler, which is why the same object can transform training and test data identically.</p></details>
+<p>Short question 2. Training regions are <code>north</code> (4 rows), <code>south</code> (3 rows) and <code>east</code> (1 row). State the fitted <code>labels</code> under the default ordering, the <code>region_vec</code> for an <code>east</code> row under default settings, and what happens to a later <code>west</code> row under each <code>handleInvalid</code> policy of the indexer.</p>
+<details class="written"><summary></summary><p>The default ordering is <code>frequencyDesc</code> <span class="src">[S109],</span> so <code>labels</code> is <code>['north', 'south', 'east']</code> and <code>east</code> has index 2.0. With <code>dropLast</code> observed to default to true, <code>east</code> is the dropped last category and encodes as the all-zeros sparse vector <code>(2,[],[])</code>. For unseen <code>west</code>: <code>error</code>, the default, throws <span class="src">[S109]</span>; <code>skip</code> drops the row; <code>keep</code> assigns the extra bucket at index <code>numLabels</code>, here 3.0 <span class="src">[S109],</span> which downstream stages must also be configured to handle.</p></details>
+<p>Short question 3. A fitted scaler reports mean <code>[0.5, 0.375, 9.0, 45.0]</code> and standard deviation approximately <code>[0.535, 0.518, 4.899, 24.495]</code>, with default settings. A new row has raw vector <code>[0.0, 1.0, 9.0, 45.0]</code>. Compute its scaled vector and explain why the last two positions are not zero.</p>
+<details class="written"><summary></summary><p>The defaults are <code>withStd</code> true and <code>withMean</code> false <span class="src">[S109],</span> so each position is divided by its standard deviation without subtracting the mean: approximately <code>[0.0, 1.932, 1.837, 1.837]</code>. The last two positions are $9.0 / 4.899$ and $45.0 / 24.495$; they are not zero because no centring occurs under the defaults, even though the raw values equal the training means. Setting <code>withMean=True</code> would centre them to zero, at the cost of dense output <span class="src">[S109]</span>.</p></details>
+<p><strong>Long question.</strong> A team builds features as follows: they fit a <code>StringIndexer</code> and <code>StandardScaler</code> on their full dataset, transform everything, then split into training and test sets, train a classifier, and report a strong test score. In production, the job crashes the first time a new category appears, and a colleague proposes refitting the indexer on production data each night. Identify every problem with this workflow, explain the mechanism of each, and describe the corrected workflow, including how unseen categories and invalid numeric values should be handled and what you would print to verify the fitted pipeline.</p>
+<details class="written"><summary></summary><p>The first problem is leakage: the indexer's label list and the scaler's means and standard deviations were fitted on data that includes the test set, so test information influenced the features the model trained on, and the reported score is optimistic for a reason invisible in the output. The correction is structural: place indexer, encoder, assembler and scaler inside one Pipeline, split first, fit the Pipeline on training data only, and transform test data with the resulting PipelineModel, whose stages are all Transformers applying identical processing <span class="src">[S108]</span>. The production crash is the indexer's default <code>handleInvalid</code> of <code>error</code> meeting an unseen category <span class="src">[S109]</span>; it should have been anticipated by choosing a policy in the pipeline — <code>keep</code>, giving unseen labels the extra bucket at index numLabels with the encoder also set to <code>keep</code> <span class="src">[S109],</span> or <code>skip</code> if dropping such rows is acceptable and downstream counts are adjusted — rather than discovered in production. Refitting nightly on production data is the worst proposal: the label list and category sizes would change under a model fitted for the old encoding, vector sizes and position meanings would shift silently, and training and production features would no longer be comparable. Invalid numeric values need the same deliberate treatment at the assembler, whose <code>handleInvalid</code> was observed to default to <code>error</code>, with <code>skip</code> dropping rows and <code>keep</code> carrying NaN into the feature vector; the fail-loud default is appropriate until the data's invalid-value behaviour is understood. Verification prints: the fitted <code>labels</code> for each indexed column, the encoder's <code>categorySizes</code>, the scaler's <code>mean</code> and <code>std</code>, the fitted stage types confirming a PipelineModel of Transformers, an <code>IndexToString</code> round trip <span class="src">[S109], and</span> a transformed sample ordered deterministically so sparse vectors can be read position by position. Defaults not stated in the documentation, such as <code>dropLast</code>, should be printed with <code>getOrDefault</code> for the exact version in use rather than quoted from memory.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S108</b> ML Pipelines, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/ml-pipeline.html">Open the source</a></li><li><b>S109</b> Extracting, transforming and selecting features, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/ml-features.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

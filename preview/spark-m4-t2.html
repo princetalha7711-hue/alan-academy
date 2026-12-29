@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Window functions · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m4-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to compute a value for <strong>every row</strong> from the rows around it, without collapsing the table the way <code>groupBy</code> did in Module 3: define a <strong>window</strong> with <code>Window.partitionBy(...)</code> and <code>orderBy(...)</code>, attach it to a function with <code>.over(window)</code>, rank rows with <code>row_number</code>, <code>rank</code> and <code>dense_rank</code>, look at neighbouring rows with <code>lag</code> and <code>lead</code>, put ordinary aggregates such as <code>sum</code> and <code>avg</code> over a window, control exactly which rows each row can see with a <strong>frame</strong> (<code>rowsBetween</code> and <code>rangeBetween</code>), and keep the top rows per group in a way that handles ties deterministically.</p>
+<p>You need Module 3 Topic 4 first (grouping, aggregates, aliases, deterministic <code>orderBy</code> with tie-breakers), Module 3 Topic 1 (Column expressions and arithmetic), and Module 2 (<code>select</code>, <code>filter</code>, <code>withColumn</code>, laziness, safe actions). This topic uses the DataFrame API only; the same windows spelled in SQL come in Topic 4 of this module. Time-based windows over streaming data are a later module, and how Spark physically moves rows so that one partition's rows meet is Module 5 and 6 territory: here, only the meaning of the result matters.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine the branch notebook from Module 3 again, one line per sale. The manager now asks questions that grouping cannot answer in one step: "What share of the branch total is this sale?", "Was this sale bigger than the previous one in the same branch?", "Show me each branch's best seller, but keep the other rows too." Each question needs a summary or a neighbour <strong>beside</strong> each original row, not instead of it.</p>
+<p>A window function does exactly that. You describe a <strong>window partition</strong> — the set of rows that belong together, such as one branch — and an ordering inside it, such as by day. Spark then computes the function for each row over its window and writes the answer into a new column. Eight rows in, eight rows out; nothing is collapsed. That row preservation is the single most important difference from <code>groupBy</code>, which turned eight rows into two branch rows.</p>
+<p>The analogy has limits. A window partition is not a physical partition of stored data, and it is not a group that replaces its rows: it is a logical neighbourhood defined per row, and neighbouring rows' neighbourhoods overlap. Also, "previous row" only means something once you state an ordering; a DataFrame on its own has no promised row order, so every window that talks about neighbours, ranks or running totals must carry its own <code>orderBy</code>.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Window, window partition and frame</b><p>A <strong>window function</strong> computes a value for each row from a set of rows related to it, and returns one value per input row, so the row count is unchanged. The set is described by a <strong>window specification</strong>: <code>Window.partitionBy(*cols)</code> splits rows into <strong>window partitions</strong> sharing the same partition-key values, <code>orderBy(*cols)</code> orders rows inside each partition, and an optional <strong>frame</strong> limits which rows of the partition a given row's calculation may use. A function is attached to a window with <code>.over(window)</code>, as in <code>F.row_number().over(Window.orderBy("day"))</code> <span class="src">[S49][S50]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Ranking and neighbour functions</b><p><code>row_number</code> numbers rows sequentially starting from <strong>1</strong> within each window partition, in the window ordering <span class="src">[S49][S50]</span>. <code>rank</code> gives tied rows the same rank and then skips ahead, leaving gaps; <code>dense_rank</code> gives tied rows the same rank with no gaps <span class="src">[S49]</span>. <code>lag(column, offset, default)</code> returns the column's value from the row <code>offset</code> rows before the current row in the window ordering, or <code>default</code> when there is no such row; <code>lead</code> does the same looking forward <span class="src">[S49]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Share of a partition total</b><p>If a row has amount $a$ and its window partition has total $T$, the row's percentage share is</p>
+<p>$\mathrm{share} = 100 \times a / T$.</p>
+<p>Here $a$ is the current row's amount, $T$ is <code>sum("amount")</code> computed over the whole window partition (the same $T$ for every row of that partition), and the result is a percentage. In the running example, Esha's share is $100 \times 200 / 400 = $ <strong>50.0%</strong> of Karachi's total.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Peer rows and deterministic ties</b><p><strong>Peer rows</strong> are rows in the same window partition whose window-ordering values are all equal — for example two Lahore sales both on day 2 when the window orders by <code>day</code> alone. A result involving ties is <strong>deterministic</strong> only when the ordering separates every pair of rows that must be distinguished, typically by adding a unique tie-breaker column such as a seller name or an id, exactly as with <code>orderBy</code> in Module 3. Where peers are deliberately kept equal, as with <code>rank</code>, the shared value is the point.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows one window partition from the running example, Lahore's four sales ordered by day, and the two frames this topic contrasts. Notice that Bilal and Chen are peer rows (both day 2), that the default frame gives both of them the same running sum of <strong>280</strong>, and that a <code>ROWS</code> frame counts physical rows one by one, giving Bilal <strong>200</strong>. That peer behaviour was verified by running it; the one-line function descriptions in the documentation do not state it <span class="src">[S49],</span> so treat it as an observed, run-verified fact of PySpark 4.3.0.</p>
+<figure class="figure"><img src="/preview/spark/m4/window-partition-frame.svg" alt="Diagram of the Lahore window partition with four sales ordered by day: Ayesha day 1 amount 120, Bilal day 2 amount 80 and Chen day 2 amount 80 marked as peer rows with the same day, and Dana day 4 amount 50; a bracket shows the default or RANGE frame covering the first three rows summing to 280 for both peers, and a second bracket shows the ROWS frame for Bilal covering the first two physical rows summing to 200" loading="lazy"><figcaption>Caption: Notice that peers share one default/RANGE value, while a ROWS frame advances one physical row at a time. Original diagram made for this course.</figcaption></figure>
+<p>The running example is a small imagined sales table with columns <code>branch</code>, <code>seller</code>, <code>day</code> and <code>amount</code>. Lahore sells 120 on day 1, 80 and 80 on day 2, and 50 on day 4 (total <strong>330</strong>). Karachi sells 200 on day 1, 50 and 50 on day 3, and 100 on day 5 (total <strong>400</strong>). The deliberate ties — equal amounts, equal days — are what make ranking, frames and top-per-group interesting, and every number below can be checked against those eight rows by hand.</p></div><div class="page" hidden><h3>Window partitions and ordering</h3>
+<p>A window specification is built in pieces. <code>Window.partitionBy("branch")</code> says rows of the same branch form one window partition, so calculations restart at each branch and never leak across branches. Adding <code>.orderBy("day", "seller")</code> orders rows inside each partition by day, breaking day-ties by seller name so the order is fully pinned down. You then attach a function: <code>F.sum("amount").over(window)</code> <span class="src">[S49][S50]</span>. The <code>Window</code> class is imported from <code>pyspark.sql</code>, alongside <code>SparkSession</code> <span class="src">[S50]</span>.</p>
+<p>Partitioning is optional in the specification, and so is ordering — but each function needs what it needs. An aggregate over <code>Window.partitionBy("branch")</code> with no ordering sees the whole partition, which is the branch-total case. Ranking and neighbour functions require an ordering, and Spark raises an error without one, shown from a real run in the Code section. A window with no <code>partitionBy</code> at all treats the whole DataFrame as one partition; that is legal, but on a large table it forces every row into one neighbourhood, so reach for it deliberately, not by forgetting <code>partitionBy</code>.</p>
+<p>The contrast with <code>groupBy</code> is worth stating as a table, because confusing the two is the classic beginner error:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th></th>
+<th><code>groupBy("branch").agg(sum)</code></th>
+<th><code>sum(...).over(Window.partitionBy("branch"))</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Output rows</td>
+<td>One per branch (<strong>2</strong> here)</td>
+<td>One per input row (<strong>8</strong> here)</td>
+</tr>
+<tr>
+<td>Original columns</td>
+<td>Only keys and aggregates survive</td>
+<td>All original columns stay</td>
+</tr>
+<tr>
+<td>Branch total</td>
+<td>On the branch's single row</td>
+<td>Repeated on every row of the branch</td>
+</tr>
+<tr>
+<td>Typical question</td>
+<td>"What is each branch's total?"</td>
+<td>"What share of its branch total is this sale?"</td>
+</tr>
+</tbody>
+</table></div>
+<p>Neither replaces the other. If you need one row per branch, group. If you need the branch total beside each sale — to compute a share, or to flag sales above the branch average — use a window, instead of grouping and then joining the totals back (a join you met in Topic 1, and a common hand-rolled substitute for this topic).</p>
+<p>One more ordering warning: the window's <code>orderBy</code> orders rows <strong>for the calculation</strong>; it does not promise the order in which <code>show</code> displays the result. Display order still needs a final <code>orderBy</code> on the DataFrame, with tie-breakers, as in every earlier topic. Every <code>show</code> in the Code section has one.</p></div><div class="page" hidden><h3>Ranking: row_number, rank and dense_rank</h3>
+<p>The three ranking functions answer three different questions about position within a partition <span class="src">[S49][S50]</span>. <code>row_number</code> gives every row a distinct sequential number starting at 1 in the window ordering <span class="src">[S50]</span>: first, second, third, with ties separated by whatever the ordering says next. <code>rank</code> gives tied rows the same rank and then skips: amounts 120, 80, 80, 50 rank <strong>1, 2, 2, 4</strong>, because three rows are ahead of the 50. <code>dense_rank</code> also shares the rank but does not skip: <strong>1, 2, 2, 3</strong>, counting distinct amount levels rather than rows ahead.</p>
+<p>To make ties visible, the ranking window must order by amount alone: <code>Window.partitionBy("branch").orderBy(F.col("amount").desc())</code>. Bilal and Chen, both 80, are peers under that ordering and share rank 2. For <code>row_number</code>, this course adds the seller as a tie-breaker — <code>orderBy(F.col("amount").desc(), F.col("seller").asc())</code> — so Bilal is deterministically 2 and Chen 3. Without a tie-breaker, which peer gets which row number is unspecified and can change between runs; the numbers would still be 2 and 3, but attached to different people. That is the same determinism lesson as sorting, now with higher stakes, because row numbers are often used to <em>choose</em> rows, as the last subtopic shows.</p>
+<p>Choose by meaning. Use <code>row_number</code> when you need exactly one row per position ("the top sale", "the latest order"). Use <code>rank</code> when ties should share a place and the next place should reflect how many rows are ahead, as in sports standings. Use <code>dense_rank</code> when you care about distinct levels ("the second-highest distinct amount", however many rows hold it). Karachi's amounts 200, 100, 50, 50 give rank 1, 2, 3, 3 and dense_rank 1, 2, 3, 3 — identical here because the tie is at the bottom; Lahore's tie in the middle is what separates the two functions.</p></div><div class="page" hidden><h3>Looking at neighbours: lag and lead</h3>
+<p><code>lag</code> and <code>lead</code> fetch a column's value from a neighbouring row in the window ordering <span class="src">[S49]</span>. <code>F.lag("amount").over(w_day)</code>, where <code>w_day</code> partitions by branch and orders by day then seller, gives each sale the previous sale's amount <strong>in the same branch</strong>: Bilal's previous amount is Ayesha's 120, and Esha, first in Karachi, has no previous row, so her <code>lag</code> is null. <code>lead</code> looks forward: Dana, last in Lahore, has a null <code>next_amount</code>. The partition boundary is respected automatically — the first Karachi row does not "see" Lahore's last row.</p>
+<p>Two parameters refine this <span class="src">[S49]</span>. The <strong>offset</strong> says how many rows back or forward to look: <code>F.lag("amount", 2, 0)</code> looks two rows back. The <strong>default</strong> says what to return when that row does not exist: <code>0</code> in that example, instead of the default null. Defaults are a reporting decision, not a convenience: a default of 0 makes "no previous sale" look like "previous sale was zero", which changes any arithmetic built on it. Notice in the run that <code>change_from_prev</code>, computed as <code>amount - lag(amount)</code> with the null default, is null for each branch's first row — honest "unknown" — whereas the two-back column with default 0 reports 0 for the first two rows of each branch.</p>
+<p>Neighbour comparisons are where windows earn their keep: change since previous reading, days since previous visit, whether this transaction follows the same account's previous one. All of them need the ordering to be the real sequence (day, timestamp, sequence number) and the partition to be the entity the sequence belongs to (branch, patient, account). Ordering by a column with ties and no tie-breaker makes "previous" ambiguous among peers: Bilal and Chen share day 2, so the seller tie-breaker is what makes Bilal Chen's predecessor rather than the reverse. If the true order within a day is unknown, say so and use a finer timestamp if one exists; do not let an arbitrary tie-break silently invent a sequence.</p></div><div class="page" hidden><h3>Aggregates over a window</h3>
+<p>Ordinary aggregate functions — <code>sum</code>, <code>avg</code>, <code>count</code>, <code>min</code>, <code>max</code> from Module 3 — become window functions when you attach <code>.over(window)</code> instead of using them in <code>agg</code>. Over <code>Window.partitionBy("branch")</code> with no ordering and no frame, each row sees its whole partition: every Lahore row carries <code>branch_total</code> 330 and <code>branch_orders</code> 4, every Karachi row 400 and 4. From there, row-versus-group questions are plain Column arithmetic: Esha's <code>share_pct</code> is <strong>50.0</strong>, Ayesha's is <strong>36.4</strong> (120 of 330, rounded to one decimal), and each 50 sale in Karachi is <strong>12.5%</strong> of its branch.</p>
+<p>Adding an ordering and a frame turns the same aggregate into a <strong>running total</strong>: <code>sum("amount")</code> over the branch partition ordered by day and seller, framed from the start of the partition to the current row, gives Lahore 120, 200, 280, 330 and Karachi 200, 250, 300, 400. The last row of each partition reaches the partition total, which is a good self-check. Running totals, cumulative counts and "so far" averages are all this one pattern with different aggregates.</p>
+<p>Null behaviour carries over from Module 3: window <code>sum</code> and <code>avg</code> ignore null amounts, and a frame containing only nulls gives null, not zero. The running example has no null amounts, so this is stated as the carried-over rule rather than re-run here; if your real data has nulls, decide — as before — whether unknown means skip, zero, or filter, and write that decision in code.</p></div><div class="page" hidden><h3>Frames: rowsBetween and rangeBetween</h3>
+<p>A <strong>frame</strong> is the sub-range of the partition that one row's aggregate may use, defined relative to the current row. <code>rowsBetween(start, end)</code> counts <strong>physical rows</strong>: <code>rowsBetween(-2, 0)</code> means the two rows before this one plus this row, however far apart their days are. <code>rangeBetween(start, end)</code> measures <strong>ordering-value distance</strong>: <code>rangeBetween(-1, 0)</code> on a window ordered by <code>day</code> means rows whose day is between this row's day minus 1 and this row's day, however many rows that is. The constants <code>Window.unboundedPreceding</code>, <code>Window.currentRow</code> and <code>Window.unboundedFollowing</code> name the partition start, the current row and the partition end. These frame behaviours are run-verified in the Code section; the documentation index describes the functions in one line and does not state frame semantics <span class="src">[S49],</span> so the claims here are labelled observational for PySpark 4.3.0.</p>
+<p>The difference bites exactly when ordering values tie or gap. Dana (day 4, amount 50): her <code>rowsBetween(-1, 0)</code> sum is <strong>130</strong> (Chen's 80 plus her 50, the previous physical row), but her <code>rangeBetween(-1, 0)</code> sum is <strong>50</strong>, because no Lahore sale falls on day 3 or 4 besides her own. Bilal and Chen (both day 2): their range sums are both <strong>280</strong>, because each one's day-window includes day 1 and both day-2 rows; their rows sums differ, 200 and 280, because physical position differs. Farah and Gopal (both day 3 in Karachi) likewise share a range sum of <strong>100</strong>, while Hana's range sum is just her own 100, day 4 being empty in Karachi.</p>
+<p>Most surprising is the <strong>default frame</strong>. When a window has an ordering but no explicit frame, the run shows the aggregate behaving like <code>rangeBetween(Window.unboundedPreceding, Window.currentRow)</code>: from the partition start to the current row <strong>including all its peers</strong>. That is why Bilal and Chen both get 280 from the default frame, not 200 and 280, and why Farah and Gopal both get 300. A student who writes a running total as <code>sum(...).over(Window.partitionBy("branch").orderBy("day"))</code> and expects it to step row by row will be silently wrong on tied days. The safe habit, used throughout this topic, is to write the frame explicitly — <code>rowsBetween(Window.unboundedPreceding, Window.currentRow)</code> for a physical running total — so the code says what it means. (Practice 5 verifies the default-equals-range claim directly.)</p>
+<p>A <strong>moving average</strong> is the everyday frame: <code>avg("amount")</code> over <code>rowsBetween(-2, 0)</code> averages this row and the two before it. Early rows have smaller frames — Esha's average is over <strong>1</strong> row, Farah's over <strong>2</strong>, Gopal's over <strong>3</strong> — which the run shows with a <code>count("*")</code> over the same frame. Whether a two-row "three-row average" at the start of a series is acceptable, or should be null until the frame is full, is a reporting decision to state, not a default to inherit. And if the series is really about time rather than row count — "average of the last 7 days", with missing days — that is a <code>rangeBetween</code> on the day column, not <code>rowsBetween</code>; confusing the two is a silent-wrong-number error of the kind Module 3 warned about. A range frame also needs a numeric (or date/time) ordering column: ordering by the seller name and asking for <code>rangeBetween(-1, 0)</code> raises an <code>AnalysisException</code>, shown in the Code section.</p></div><div class="page" hidden><h3>Top rows per group and deterministic ties</h3>
+<p>"Top sale per branch" and "top two per branch" are ranking plus filtering: compute <code>row_number</code> over the branch partition ordered by amount descending with a tie-breaker, then <code>filter</code> to <code>rn == 1</code> or <code>rn &lt;= 2</code>. The run gives top-1 as Esha (200, Karachi) and Ayesha (120, Lahore), and top-2 as exactly <strong>4</strong> rows, two per branch. This is the standard replacement for grouping, finding each group's maximum, and joining back — and unlike that route, it keeps all the winner's original columns without a join.</p>
+<p>The tie policy is the whole decision. Filtering on <code>rank &lt;= 2</code> instead keeps <strong>5</strong> rows, because Bilal and Chen tie at rank 2 in Lahore and both are kept. Neither answer is wrong: <code>row_number</code> says "exactly two rows per branch, ties broken by seller name"; <code>rank</code> says "every row whose amount is among the top two ranks, ties included". What is wrong is not knowing which you asked for, or breaking ties by an ordering with no tie-breaker, so that the chosen "top two" can change between runs. State the policy in a comment or column name, choose a tie-breaker that means something (earliest day, smallest id, alphabetical for stability), and check the output row count against the policy: exactly <code>N × groups</code> rows for <code>row_number</code>, at least that for <code>rank</code>.</p>
+<p>The same pattern with a different ordering gives "latest two sales per branch" (order by day descending, seller as tie-breaker — Practice 6) or "first transaction per account". Whenever the question is "the best/latest/first few rows <strong>per group</strong>, with the rest of each row intact", it is this subtopic. When the question is "one summary number per group", it is Module 3 grouping. Keeping those two shapes apart is most of window-function judgement.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Share of branch total (imagined)</b><p>Imagine the manager asks what fraction of each branch's sales each seller made. Grouping alone gives branch totals but loses the sellers; a window <code>sum</code> over the branch partition puts the total beside each sale, and <code>100 * amount / branch_total</code> gives the share. Esha made <strong>50.0%</strong> of Karachi's 400, while Lahore's sales are split 36.4 / 24.2 / 24.2 / 15.2 percent. The eight rows stay eight rows, so the report can still be sorted, filtered or joined afterwards.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Change since the previous reading (imagined)</b><p>Imagine a clinic recording one row per patient visit, with patient, visit day and a measured value. Partitioning by patient and ordering by day, <code>lag</code> brings the previous visit's value onto each row, and subtracting gives the change since last time. The first visit per patient has a null change — correctly unknown, not zero — unless a default is deliberately chosen and defended.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Top two products per category, ties included (imagined)</b><p>Imagine a shop ranking products by revenue inside each category for a "best sellers" page that must never arbitrarily drop a tied product. Filtering on <code>rank &lt;= 2</code> keeps both products tied at rank 2, so a category may show three products; filtering on <code>row_number &lt;= 2</code> with a product-name tie-breaker always shows exactly two. The page design decides which policy is right; the code must say which one it implements.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Seven-day totals with missing days (imagined)</b><p>Imagine daily sign-ups for a learning website, with some days missing entirely because nobody signed up. A <code>rowsBetween(-6, 0)</code> sum covers the last seven <strong>recorded rows</strong>, which may span more than seven calendar days. A <code>rangeBetween(-6, 0)</code> sum on the day column covers the last seven <strong>days</strong>, missing days contributing nothing. Same code shape, different question; the frame type is where the meaning lives.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: transactions partitioned by account and ordered by time use <code>lag</code> against the previous transaction and a running <code>sum</code> frame for the balance. Medical: visits partitioned by patient give change-since-last-visit beside every visit, and <code>row_number</code> picks the latest visit. Business and marketing: <code>rank</code> inside each category builds best-seller lists with an explicit tie policy. Tech industry: events partitioned by user support previous-event questions and moving averages. Research and education: repeated measurements keep every observation while carrying the subject's mean beside it. Illustrative uses, not claims about named organisations.</p></div>
+<p>The failures are consistent: a forgotten <code>partitionBy</code> leaking neighbours across entities, an ordering with untied peers making "previous" arbitrary, the default frame quietly including peers in a running total, and a top-N filter whose tie policy nobody chose.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code below was run on PySpark <strong>4.3.0</strong>; outputs are pasted from that run. Frame and default-frame behaviour, which the one-line documentation descriptions do not state <span class="src">[S49],</span> is labelled observational where it appears.</p></div><div class="page" hidden><h3>Setting up the example table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession, Window
+from pyspark.sql import functions as F
+
+spark = (
+    SparkSession.builder.master(&quot;local[1]&quot;)
+    .appName(&quot;window-functions&quot;)
+    .getOrCreate()
+)
+
+rows = [
+    (&quot;Lahore&quot;, &quot;Ayesha&quot;, 1, 120),
+    (&quot;Lahore&quot;, &quot;Bilal&quot;, 2, 80),
+    (&quot;Lahore&quot;, &quot;Chen&quot;, 2, 80),
+    (&quot;Lahore&quot;, &quot;Dana&quot;, 4, 50),
+    (&quot;Karachi&quot;, &quot;Esha&quot;, 1, 200),
+    (&quot;Karachi&quot;, &quot;Farah&quot;, 3, 50),
+    (&quot;Karachi&quot;, &quot;Gopal&quot;, 3, 50),
+    (&quot;Karachi&quot;, &quot;Hana&quot;, 5, 100),
+]
+sales = spark.createDataFrame(rows, [&quot;branch&quot;, &quot;seller&quot;, &quot;day&quot;, &quot;amount&quot;])
+sales.orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()
+print(&quot;COUNT&quot;, sales.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+------+
+| branch|seller|day|amount|
++-------+------+---+------+
+|Karachi|  Esha|  1|   200|
+|Karachi| Farah|  3|    50|
+|Karachi| Gopal|  3|    50|
+|Karachi|  Hana|  5|   100|
+| Lahore|Ayesha|  1|   120|
+| Lahore| Bilal|  2|    80|
+| Lahore|  Chen|  2|    80|
+| Lahore|  Dana|  4|    50|
++-------+------+---+------+
+
+COUNT 8</pre>
+<p>Note the deliberate ties: Bilal and Chen share day 2 and amount 80 in Lahore; Farah and Gopal share day 3 and amount 50 in Karachi. <code>Window</code> is imported from <code>pyspark.sql</code> <span class="src">[S50], and</span> the window functions themselves live in <code>pyspark.sql.functions</code>, imported here as <code>F</code> <span class="src">[S49]</span>.</p></div><div class="page" hidden><h3>Partition totals: window versus groupBy</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sales.groupBy(&quot;branch&quot;).agg(
+    F.sum(&quot;amount&quot;).alias(&quot;branch_total&quot;),
+    F.count(&quot;*&quot;).alias(&quot;orders&quot;),
+).orderBy(&quot;branch&quot;).show()
+
+w_branch = Window.partitionBy(&quot;branch&quot;)
+(
+    sales.withColumn(&quot;branch_total&quot;, F.sum(&quot;amount&quot;).over(w_branch))
+    .withColumn(&quot;branch_orders&quot;, F.count(&quot;*&quot;).over(w_branch))
+    .withColumn(
+        &quot;share_pct&quot;,
+        F.round(F.col(&quot;amount&quot;) * 100.0 / F.col(&quot;branch_total&quot;), 1),
+    )
+    .orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;)
+    .show()
+)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------------+------+
+| branch|branch_total|orders|
++-------+------------+------+
+|Karachi|         400|     4|
+| Lahore|         330|     4|
++-------+------------+------+
+
++-------+------+---+------+------------+-------------+---------+
+| branch|seller|day|amount|branch_total|branch_orders|share_pct|
++-------+------+---+------+------------+-------------+---------+
+|Karachi|  Esha|  1|   200|         400|            4|     50.0|
+|Karachi| Farah|  3|    50|         400|            4|     12.5|
+|Karachi| Gopal|  3|    50|         400|            4|     12.5|
+|Karachi|  Hana|  5|   100|         400|            4|     25.0|
+| Lahore|Ayesha|  1|   120|         330|            4|     36.4|
+| Lahore| Bilal|  2|    80|         330|            4|     24.2|
+| Lahore|  Chen|  2|    80|         330|            4|     24.2|
+| Lahore|  Dana|  4|    50|         330|            4|     15.2|
++-------+------+---+------+------------+-------------+---------+</pre>
+<p>Same totals, different shape: <code>groupBy</code> collapsed <strong>8</strong> rows to <strong>2</strong>; the window kept all <strong>8</strong> and repeated each branch's total on its rows, which is what makes <code>share_pct</code> a one-line Column expression. The window has no <code>orderBy</code> and no frame, so each row's aggregate covers its whole partition.</p></div><div class="page" hidden><h3>Ranking with ties</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>w_rn = Window.partitionBy(&quot;branch&quot;).orderBy(
+    F.col(&quot;amount&quot;).desc(), F.col(&quot;seller&quot;).asc()
+)
+w_rank = Window.partitionBy(&quot;branch&quot;).orderBy(F.col(&quot;amount&quot;).desc())
+
+sales.select(
+    &quot;branch&quot;,
+    &quot;seller&quot;,
+    &quot;amount&quot;,
+    F.row_number().over(w_rn).alias(&quot;row_number&quot;),
+    F.rank().over(w_rank).alias(&quot;rank&quot;),
+    F.dense_rank().over(w_rank).alias(&quot;dense_rank&quot;),
+).orderBy(&quot;branch&quot;, F.col(&quot;amount&quot;).desc(), &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+------+----------+----+----------+
+| branch|seller|amount|row_number|rank|dense_rank|
++-------+------+------+----------+----+----------+
+|Karachi|  Esha|   200|         1|   1|         1|
+|Karachi|  Hana|   100|         2|   2|         2|
+|Karachi| Farah|    50|         3|   3|         3|
+|Karachi| Gopal|    50|         4|   3|         3|
+| Lahore|Ayesha|   120|         1|   1|         1|
+| Lahore| Bilal|    80|         2|   2|         2|
+| Lahore|  Chen|    80|         3|   2|         2|
+| Lahore|  Dana|    50|         4|   4|         3|
++-------+------+------+----------+----+----------+</pre>
+<p>Read Lahore's column of ranks: 1, 2, 2, <strong>4</strong> — <code>rank</code> skips 3 because three rows are ahead of Dana. <code>dense_rank</code> reads 1, 2, 2, <strong>3</strong>, counting distinct amounts. <code>row_number</code> never ties, because its window adds the seller tie-breaker; <code>rank</code> and <code>dense_rank</code> deliberately order by amount alone so peers stay peers <span class="src">[S49][S50]</span>.</p></div><div class="page" hidden><h3>Neighbours with lag and lead</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>w_day = Window.partitionBy(&quot;branch&quot;).orderBy(&quot;day&quot;, &quot;seller&quot;)
+
+sales.select(
+    &quot;branch&quot;,
+    &quot;seller&quot;,
+    &quot;day&quot;,
+    &quot;amount&quot;,
+    F.lag(&quot;amount&quot;).over(w_day).alias(&quot;prev_amount&quot;),
+    F.lead(&quot;amount&quot;).over(w_day).alias(&quot;next_amount&quot;),
+    F.lag(&quot;amount&quot;, 2, 0).over(w_day).alias(&quot;two_back_or_0&quot;),
+    (F.col(&quot;amount&quot;) - F.lag(&quot;amount&quot;).over(w_day)).alias(&quot;change_from_prev&quot;),
+).orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+------+-----------+-----------+-------------+----------------+
+| branch|seller|day|amount|prev_amount|next_amount|two_back_or_0|change_from_prev|
++-------+------+---+------+-----------+-----------+-------------+----------------+
+|Karachi|  Esha|  1|   200|       NULL|         50|            0|            NULL|
+|Karachi| Farah|  3|    50|        200|         50|            0|            -150|
+|Karachi| Gopal|  3|    50|         50|        100|          200|               0|
+|Karachi|  Hana|  5|   100|         50|       NULL|           50|              50|
+| Lahore|Ayesha|  1|   120|       NULL|         80|            0|            NULL|
+| Lahore| Bilal|  2|    80|        120|         80|            0|             -40|
+| Lahore|  Chen|  2|    80|         80|         50|          120|               0|
+| Lahore|  Dana|  4|    50|         80|       NULL|           80|             -30|
++-------+------+---+------+-----------+-----------+-------------+----------------+</pre>
+<p>First rows have null <code>prev_amount</code> and null <code>change_from_prev</code>; last rows have null <code>next_amount</code>. The offset-and-default form <code>lag("amount", 2, 0)</code> <span class="src">[S49]</span> reports 0 where no row exists two steps back — visible, and therefore a choice to defend. Neighbours never cross the branch boundary: Esha's previous row is not Dana.</p></div><div class="page" hidden><h3>Running total with an explicit frame</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>w_run = w_day.rowsBetween(Window.unboundedPreceding, Window.currentRow)
+
+sales.select(
+    &quot;branch&quot;,
+    &quot;seller&quot;,
+    &quot;day&quot;,
+    &quot;amount&quot;,
+    F.sum(&quot;amount&quot;).over(w_branch).alias(&quot;branch_total&quot;),
+    F.sum(&quot;amount&quot;).over(w_run).alias(&quot;running_total&quot;),
+).orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+------+------------+-------------+
+| branch|seller|day|amount|branch_total|running_total|
++-------+------+---+------+------------+-------------+
+|Karachi|  Esha|  1|   200|         400|          200|
+|Karachi| Farah|  3|    50|         400|          250|
+|Karachi| Gopal|  3|    50|         400|          300|
+|Karachi|  Hana|  5|   100|         400|          400|
+| Lahore|Ayesha|  1|   120|         330|          120|
+| Lahore| Bilal|  2|    80|         330|          200|
+| Lahore|  Chen|  2|    80|         330|          280|
+| Lahore|  Dana|  4|    50|         330|          330|
++-------+------+---+------+------------+-------------+</pre>
+<p>The running total steps physical row by physical row — Bilal 200, Chen 280 — because the frame is an explicit <code>rowsBetween</code> and the ordering includes the seller tie-breaker. Each partition's last running total equals its branch total, as it must.</p></div><div class="page" hidden><h3>Frames compared: default, rows and range</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>w_day_only = Window.partitionBy(&quot;branch&quot;).orderBy(&quot;day&quot;)
+
+sales.select(
+    &quot;branch&quot;,
+    &quot;seller&quot;,
+    &quot;day&quot;,
+    &quot;amount&quot;,
+    F.sum(&quot;amount&quot;).over(w_day_only).alias(&quot;default_frame_sum&quot;),
+    F.sum(&quot;amount&quot;).over(w_run).alias(&quot;rows_unbounded_sum&quot;),
+    F.sum(&quot;amount&quot;).over(w_day.rowsBetween(-1, 0)).alias(&quot;rows_prev1_sum&quot;),
+    F.sum(&quot;amount&quot;).over(w_day_only.rangeBetween(-1, 0)).alias(&quot;range_prev1day_sum&quot;),
+).orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+------+-----------------+------------------+--------------+------------------+
+| branch|seller|day|amount|default_frame_sum|rows_unbounded_sum|rows_prev1_sum|range_prev1day_sum|
++-------+------+---+------+-----------------+------------------+--------------+------------------+
+|Karachi|  Esha|  1|   200|              200|               200|           200|               200|
+|Karachi| Farah|  3|    50|              300|               250|           250|               100|
+|Karachi| Gopal|  3|    50|              300|               300|           100|               100|
+|Karachi|  Hana|  5|   100|              400|               400|           150|               100|
+| Lahore|Ayesha|  1|   120|              120|               120|           120|               120|
+| Lahore| Bilal|  2|    80|              280|               200|           200|               280|
+| Lahore|  Chen|  2|    80|              280|               280|           160|               280|
+| Lahore|  Dana|  4|    50|              330|               330|           130|                50|
++-------+------+---+------+-----------------+------------------+--------------+------------------+</pre>
+<p>This one table is the heart of the topic (observational, run-verified on 4.3.0; the documentation index does not state frame semantics <span class="src">[S49]</span>). The <strong>default frame</strong> includes peers: Bilal and Chen both read 280, Farah and Gopal both read 300. The <strong>rows frame</strong> steps physically: 200 then 280. <code>rowsBetween(-1, 0)</code> adds the previous physical row, so Dana reads 130. <code>rangeBetween(-1, 0)</code> adds rows within one day, so Dana reads only her own 50 (no day-3 Lahore sale), while both day-2 peers read 280 and both day-3 Karachi peers read 100.</p></div><div class="page" hidden><h3>Moving average over a rows frame</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sales.select(
+    &quot;branch&quot;,
+    &quot;seller&quot;,
+    &quot;day&quot;,
+    &quot;amount&quot;,
+    F.round(F.avg(&quot;amount&quot;).over(w_day.rowsBetween(-2, 0)), 2).alias(&quot;avg_last3_rows&quot;),
+    F.count(&quot;*&quot;).over(w_day.rowsBetween(-2, 0)).alias(&quot;rows_in_frame&quot;),
+).orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+------+--------------+-------------+
+| branch|seller|day|amount|avg_last3_rows|rows_in_frame|
++-------+------+---+------+--------------+-------------+
+|Karachi|  Esha|  1|   200|         200.0|            1|
+|Karachi| Farah|  3|    50|         125.0|            2|
+|Karachi| Gopal|  3|    50|         100.0|            3|
+|Karachi|  Hana|  5|   100|         66.67|            3|
+| Lahore|Ayesha|  1|   120|         120.0|            1|
+| Lahore| Bilal|  2|    80|         100.0|            2|
+| Lahore|  Chen|  2|    80|         93.33|            3|
+| Lahore|  Dana|  4|    50|          70.0|            3|
++-------+------+---+------+--------------+-------------+</pre>
+<p><code>rows_in_frame</code> exposes the start-of-partition effect: the first "average of three" is an average of one. Publishing the frame count beside a moving average, or nulling averages until the frame fills, is the honest-reporting habit from Module 3 applied to frames.</p></div><div class="page" hidden><h3>Top rows per group, two tie policies</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>ranked = sales.withColumn(&quot;rn&quot;, F.row_number().over(w_rn)).withColumn(
+    &quot;rk&quot;, F.rank().over(w_rank)
+)
+
+ranked.filter(F.col(&quot;rn&quot;) == 1).select(
+    &quot;branch&quot;, &quot;seller&quot;, &quot;amount&quot;, &quot;rn&quot;
+).orderBy(&quot;branch&quot;).show()
+
+ranked.filter(F.col(&quot;rn&quot;) &lt;= 2).select(
+    &quot;branch&quot;, &quot;seller&quot;, &quot;amount&quot;, &quot;rn&quot;, &quot;rk&quot;
+).orderBy(&quot;branch&quot;, &quot;rn&quot;).show()
+
+ranked.filter(F.col(&quot;rk&quot;) &lt;= 2).select(
+    &quot;branch&quot;, &quot;seller&quot;, &quot;amount&quot;, &quot;rn&quot;, &quot;rk&quot;
+).orderBy(&quot;branch&quot;, F.col(&quot;amount&quot;).desc(), &quot;seller&quot;).show()
+
+print(
+    &quot;TOP2_RN_COUNT&quot;, ranked.filter(F.col(&quot;rn&quot;) &lt;= 2).count(),
+    &quot;RANK_LE2_COUNT&quot;, ranked.filter(F.col(&quot;rk&quot;) &lt;= 2).count(),
+)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+------+---+
+| branch|seller|amount| rn|
++-------+------+------+---+
+|Karachi|  Esha|   200|  1|
+| Lahore|Ayesha|   120|  1|
++-------+------+------+---+
+
++-------+------+------+---+---+
+| branch|seller|amount| rn| rk|
++-------+------+------+---+---+
+|Karachi|  Esha|   200|  1|  1|
+|Karachi|  Hana|   100|  2|  2|
+| Lahore|Ayesha|   120|  1|  1|
+| Lahore| Bilal|    80|  2|  2|
++-------+------+------+---+---+
+
++-------+------+------+---+---+
+| branch|seller|amount| rn| rk|
++-------+------+------+---+---+
+|Karachi|  Esha|   200|  1|  1|
+|Karachi|  Hana|   100|  2|  2|
+| Lahore|Ayesha|   120|  1|  1|
+| Lahore| Bilal|    80|  2|  2|
+| Lahore|  Chen|    80|  3|  2|
++-------+------+------+---+---+
+
+TOP2_RN_COUNT 4 RANK_LE2_COUNT 5</pre>
+<p><code>rn &lt;= 2</code> gives exactly <strong>4</strong> rows, two per branch, with Chen excluded by the seller tie-breaker. <code>rk &lt;= 2</code> gives <strong>5</strong>, keeping both tied Lahore sellers. The counts are the check: if your top-N output does not have the row count your stated policy predicts, the policy in the code is not the policy in your head.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<p>The table below collects every parameter this topic has used, with its default and the effect of changing it. The run after it shows the <code>lag</code>/<code>lead</code> parameters and two frame widths side by side, so the effects are visible rather than asserted.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning and default</th>
+<th>What changes when you change it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Window.partitionBy(*cols)</code></td>
+<td>Partition columns; none by default</td>
+<td>Rows sharing these values form one window partition; with no <code>partitionBy</code> the whole DataFrame is one partition</td>
+<td>More columns means smaller partitions and more restarts; omitting it lets neighbours leak across entities</td>
+</tr>
+<tr>
+<td><code>.orderBy(*cols)</code> on a window</td>
+<td>Ordering columns; none by default</td>
+<td>Orders rows inside each partition for the calculation, not for display</td>
+<td>Adding a unique tie-breaker makes peers distinguishable; ranking and neighbour functions require an ordering</td>
+</tr>
+<tr>
+<td><code>F.row_number()</code> / <code>F.rank()</code> / <code>F.dense_rank()</code></td>
+<td>No parameters</td>
+<td>Position within the partition under the window ordering <span class="src">[S49][S50]</span></td>
+<td>The choice changes tie handling only: distinct numbers, shared rank with gaps, or shared rank without gaps</td>
+</tr>
+<tr>
+<td><code>F.lag(col, offset, default)</code> / <code>F.lead(...)</code></td>
+<td><code>offset</code> defaults to <strong>1</strong>; <code>default</code> defaults to null <span class="src">[S49]</span></td>
+<td>How many rows back or forward to look, and what to return when that row does not exist</td>
+<td>A larger offset looks further away; a non-null default replaces honest "unknown" with a value you must defend</td>
+</tr>
+<tr>
+<td><code>.rowsBetween(start, end)</code></td>
+<td>Frame bounds in physical rows, relative to the current row</td>
+<td><code>rowsBetween(-2, 0)</code> is this row and the two before it, whatever their ordering values</td>
+<td>Widening the bounds adds physical rows; frames are clipped at partition boundaries</td>
+</tr>
+<tr>
+<td><code>.rangeBetween(start, end)</code></td>
+<td>Frame bounds in ordering-value distance</td>
+<td><code>rangeBetween(-1, 0)</code> on <code>day</code> is rows with day from this day minus 1 to this day</td>
+<td>Widening adds ordering-value distance, however many rows that is; the ordering column must be numeric or date/time</td>
+</tr>
+<tr>
+<td><code>Window.unboundedPreceding</code> / <code>Window.currentRow</code> / <code>Window.unboundedFollowing</code></td>
+<td>Named frame bounds</td>
+<td>Partition start, the current row (with its peers under a range frame), and partition end</td>
+<td>Replacing a numeric bound with an unbounded one extends the frame to the partition edge</td>
+</tr>
+</tbody>
+</table></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sales.select(
+    &quot;branch&quot;, &quot;seller&quot;, &quot;day&quot;, &quot;amount&quot;,
+    F.lag(&quot;amount&quot;).over(w_day).alias(&quot;lag_default&quot;),
+    F.lag(&quot;amount&quot;, 2, 0).over(w_day).alias(&quot;lag_2_or_0&quot;),
+    F.lead(&quot;amount&quot;, 1, -1).over(w_day).alias(&quot;lead_or_minus1&quot;),
+    F.count(&quot;*&quot;).over(w_day.rowsBetween(-2, 0)).alias(&quot;rows_back2&quot;),
+    F.count(&quot;*&quot;).over(w_day.rowsBetween(0, 2)).alias(&quot;rows_fwd2&quot;),
+).orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+------+-----------+----------+--------------+----------+---------+
+| branch|seller|day|amount|lag_default|lag_2_or_0|lead_or_minus1|rows_back2|rows_fwd2|
++-------+------+---+------+-----------+----------+--------------+----------+---------+
+|Karachi|  Esha|  1|   200|       NULL|         0|            50|         1|        3|
+|Karachi| Farah|  3|    50|        200|         0|            50|         2|        3|
+|Karachi| Gopal|  3|    50|         50|       200|           100|         3|        2|
+|Karachi|  Hana|  5|   100|         50|        50|            -1|         3|        1|
+| Lahore|Ayesha|  1|   120|       NULL|         0|            80|         1|        3|
+| Lahore| Bilal|  2|    80|        120|         0|            80|         2|        3|
+| Lahore|  Chen|  2|    80|         80|       120|            50|         3|        2|
+| Lahore|  Dana|  4|    50|         80|        80|            -1|         3|        1|
++-------+------+---+------+-----------+----------+--------------+----------+---------+</pre>
+<p>Read the columns against the defaults. <code>lag_default</code> uses offset <strong>1</strong> and the null default, so each branch's first row is null. <code>lag_2_or_0</code> looks two rows back and reports <strong>0</strong> where no such row exists, changing the first two rows of each branch. <code>lead_or_minus1</code> keeps offset 1 but replaces the null on each branch's last row with the sentinel <strong>-1</strong>. The two frame counts show bounds at work: <code>rowsBetween(-2, 0)</code> grows from <strong>1</strong> to <strong>3</strong> rows as the partition fills, while <code>rowsBetween(0, 2)</code> shrinks from <strong>3</strong> to <strong>1</strong> at the partition end, because frames are clipped rather than padded. There is no parameter that removes the need for a tie-breaker or an explicit frame: those defaults — peers sharing a default-frame value, as run earlier — are exactly the ones to override by writing the ordering and frame out in full.</p></div><div class="page" hidden><h3>Common errors, from real runs</h3>
+<p>Each demo below is wrapped in <code>try</code>/<code>except</code> and prints the error's first line, so the whole topic runs top to bottom; the messages are trimmed to that first line and labelled as trimmed. A window function without <code>.over(...)</code> is not a plain column expression, and Spark rejects it at analysis time:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    sales.select(
+        &quot;branch&quot;, F.lag(&quot;amount&quot;).alias(&quot;prev&quot;)).collect()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; +
+          str(error).splitlines()[0])</pre></div>
+<p>Output (trimmed):</p>
+<pre>AnalysisException: [WINDOW_FUNCTION_WITHOUT_OVER_CLAUSE] Window function &quot;lag(amount, 1, NULL)&quot; requires an OVER clause. SQLSTATE: 42601;</pre>
+<p>Ranking inside a window with no ordering is also rejected, rather than numbering rows arbitrarily:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    sales.select(
+        &quot;branch&quot;, &quot;seller&quot;,
+        F.row_number().over(
+            Window.partitionBy(&quot;branch&quot;)).alias(&quot;rn&quot;),
+    ).collect()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; +
+          str(error).splitlines()[0])</pre></div>
+<p>Output (trimmed):</p>
+<pre>AnalysisException: [WINDOW_FUNCTION_FRAME_NOT_ORDERED] Window function row_number requires the window to be ordered. You need to add an ORDER BY clause. For example: SELECT row_number() OVER (PARTITION BY window_partition ORDER BY window_ordering) FROM table. SQLSTATE: 42601</pre>
+<p><code>rank</code> over an unordered window raises the same error with its own name. Finally, a <code>rangeBetween</code> frame needs a numeric ordering column; ordering by the seller name and asking for a range of -1 to 0 is rejected:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    sales.select(
+        &quot;branch&quot;,
+        F.sum(&quot;amount&quot;).over(
+            Window.partitionBy(&quot;branch&quot;).orderBy(&quot;seller&quot;)
+            .rangeBetween(-1, 0)
+        ).alias(&quot;s&quot;),
+    ).collect()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; +
+          str(error).splitlines()[0])</pre></div>
+<p>Output (trimmed):</p>
+<pre>AnalysisException: [DATATYPE_MISMATCH.SPECIFIED_WINDOW_FRAME_UNACCEPTED_TYPE] Cannot resolve &quot;RANGE BETWEEN -1 FOLLOWING AND CURRENT ROW&quot; due to data type mismatch: The data type of the lower bound &quot;STRING&quot; does not match the expected data type (&quot;NUMERIC&quot; or &quot;INTERVAL DAY TO SECOND&quot; or &quot;INTERVAL YEAR TO MONTH&quot; or &quot;INTERVAL&quot;). SQLSTATE: 42K09;</pre>
+<p>All three errors are analysis-time <code>AnalysisException</code>s: they surface when an action runs the plan, consistent with laziness from Module 2, and no partial result is produced.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Each practice example was run against the same <code>sales</code> table and windows; check your prediction against the output before reading the explanation.</p>
+<p><strong>Practice 1.</strong> Which rows hold the second rank in their branch, <code>rank == 2</code>? Predict the row count first.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>ranked.filter(F.col(&quot;rk&quot;) == 2).select(
+    &quot;branch&quot;, &quot;seller&quot;, &quot;amount&quot;
+).orderBy(&quot;branch&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+------+
+| branch|seller|amount|
++-------+------+------+
+|Karachi|  Hana|   100|
+| Lahore| Bilal|    80|
+| Lahore|  Chen|    80|
++-------+------+------+</pre>
+<p>Three rows, not two: Lahore's tie at rank 2 keeps both sellers. "Second rank" and "second row" are different questions.</p>
+<p><strong>Practice 2.</strong> Replace the null first-row <code>lag</code> with a default of −1, so missing predecessors are visible as a sentinel value.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sales.select(
+    &quot;branch&quot;, &quot;seller&quot;, &quot;day&quot;,
+    F.lag(&quot;amount&quot;, 1, -1).over(w_day).alias(&quot;prev_or_minus1&quot;),
+).orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+--------------+
+| branch|seller|day|prev_or_minus1|
++-------+------+---+--------------+
+|Karachi|  Esha|  1|            -1|
+|Karachi| Farah|  3|           200|
+|Karachi| Gopal|  3|            50|
+|Karachi|  Hana|  5|            50|
+| Lahore|Ayesha|  1|            -1|
+| Lahore| Bilal|  2|           120|
+| Lahore|  Chen|  2|            80|
+| Lahore|  Dana|  4|            80|
++-------+------+---+--------------+</pre>
+<p>Only each branch's first row changes. A sentinel like −1 is safe only if real amounts can never be −1 and downstream code knows the convention; null plus explicit handling is usually clearer.</p>
+<p><strong>Practice 3.</strong> Flag each row that equals its branch maximum, keeping all rows.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sales.select(
+    &quot;branch&quot;, &quot;seller&quot;, &quot;amount&quot;,
+    F.max(&quot;amount&quot;).over(w_branch).alias(&quot;branch_max&quot;),
+    (F.col(&quot;amount&quot;) == F.max(&quot;amount&quot;).over(w_branch)).alias(&quot;is_branch_max&quot;),
+).orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+------+----------+-------------+
+| branch|seller|amount|branch_max|is_branch_max|
++-------+------+------+----------+-------------+
+|Karachi|  Esha|   200|       200|         true|
+|Karachi| Farah|    50|       200|        false|
+|Karachi| Gopal|    50|       200|        false|
+|Karachi|  Hana|   100|       200|        false|
+| Lahore|Ayesha|   120|       120|         true|
+| Lahore| Bilal|    80|       120|        false|
+| Lahore|  Chen|    80|       120|        false|
+| Lahore|  Dana|    50|       120|        false|
++-------+------+------+----------+-------------+</pre>
+<p>Exactly one <code>true</code> per branch here because neither maximum is tied; had two sellers shared the maximum, both would be flagged — the flag pattern has the "ties included" policy built in, unlike <code>rn == 1</code>.</p>
+<p><strong>Practice 4.</strong> Sum each row with the <strong>next</strong> physical row, <code>rowsBetween(0, 1)</code>. What happens on each branch's last row?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sales.select(
+    &quot;branch&quot;, &quot;seller&quot;, &quot;day&quot;, &quot;amount&quot;,
+    F.sum(&quot;amount&quot;).over(w_day.rowsBetween(0, 1)).alias(&quot;this_plus_next&quot;),
+).orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+------+--------------+
+| branch|seller|day|amount|this_plus_next|
++-------+------+---+------+--------------+
+|Karachi|  Esha|  1|   200|           250|
+|Karachi| Farah|  3|    50|           100|
+|Karachi| Gopal|  3|    50|           150|
+|Karachi|  Hana|  5|   100|           100|
+| Lahore|Ayesha|  1|   120|           200|
+| Lahore| Bilal|  2|    80|           160|
+| Lahore|  Chen|  2|    80|           130|
+| Lahore|  Dana|  4|    50|            50|
++-------+------+---+------+--------------+</pre>
+<p>Frames are clipped at partition boundaries: Hana's and Dana's frames contain only themselves, so the "pair sum" is just their own amount, not null and not an error.</p>
+<p><strong>Practice 5.</strong> Verify the default-frame claim directly: compare the default frame with an explicit <code>rangeBetween(Window.unboundedPreceding, Window.currentRow)</code> on the day-only ordering.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sales.select(
+    &quot;branch&quot;, &quot;seller&quot;, &quot;day&quot;, &quot;amount&quot;,
+    F.sum(&quot;amount&quot;).over(w_day_only).alias(&quot;default_sum&quot;),
+    F.sum(&quot;amount&quot;).over(
+        w_day_only.rangeBetween(Window.unboundedPreceding, Window.currentRow)
+    ).alias(&quot;range_unbounded_sum&quot;),
+).orderBy(&quot;branch&quot;, &quot;day&quot;, &quot;seller&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+------+-----------+-------------------+
+| branch|seller|day|amount|default_sum|range_unbounded_sum|
++-------+------+---+------+-----------+-------------------+
+|Karachi|  Esha|  1|   200|        200|                200|
+|Karachi| Farah|  3|    50|        300|                300|
+|Karachi| Gopal|  3|    50|        300|                300|
+|Karachi|  Hana|  5|   100|        400|                400|
+| Lahore|Ayesha|  1|   120|        120|                120|
+| Lahore| Bilal|  2|    80|        280|                280|
+| Lahore|  Chen|  2|    80|        280|                280|
+| Lahore|  Dana|  4|    50|        330|                330|
++-------+------+---+------+-----------+-------------------+</pre>
+<p>The columns agree on every row, peers included (observational, run-verified on 4.3.0). That is the evidence for the default-frame rule stated in How it works — and the reason to write frames explicitly anyway, so a reader need not know the default.</p>
+<p><strong>Practice 6.</strong> Keep the latest two sales per branch: rank by day descending, seller as tie-breaker, filter <code>rn &lt;= 2</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>w_latest = Window.partitionBy(&quot;branch&quot;).orderBy(
+    F.col(&quot;day&quot;).desc(), F.col(&quot;seller&quot;).asc()
+)
+sales.withColumn(&quot;rn&quot;, F.row_number().over(w_latest)).filter(
+    F.col(&quot;rn&quot;) &lt;= 2
+).select(&quot;branch&quot;, &quot;seller&quot;, &quot;day&quot;, &quot;amount&quot;, &quot;rn&quot;).orderBy(&quot;branch&quot;, &quot;rn&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+---+------+---+
+| branch|seller|day|amount| rn|
++-------+------+---+------+---+
+|Karachi|  Hana|  5|   100|  1|
+|Karachi| Farah|  3|    50|  2|
+| Lahore|  Dana|  4|    50|  1|
+| Lahore| Bilal|  2|    80|  2|
++-------+------+---+------+---+</pre>
+<p>Exactly two per branch. Note who the tie-breaker chose: Farah over Gopal (both day 3) and Bilal over Chen (both day 2), alphabetically. If "latest two" should keep both day-3 Karachi sales, that is the <code>rank</code> policy instead — the choice belongs in the question, not in an accident of ordering.</p>
+<p>Finally, stop the session, as in Module 2:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Expecting the row count to shrink.</strong> A window function returns one value per input row; <strong>8</strong> rows stay <strong>8</strong>. If you want one row per branch, that is <code>groupBy</code> (Module 3).</li>
+<li><strong>Forgetting <code>partitionBy</code>.</strong> Without it, the whole DataFrame is one window partition, so <code>lag</code> crosses from one branch (or account, or patient) into the next and running totals never restart. No error is raised; the numbers are just wrong.</li>
+<li><strong>Forgetting <code>.over(window)</code>.</strong> A window function alone in a <code>select</code> raises <code>WINDOW_FUNCTION_WITHOUT_OVER_CLAUSE</code>, as run above <span class="src">[S49][S50]</span>.</li>
+<li><strong>Ranking without an ordering.</strong> <code>rank</code> or <code>row_number</code> over <code>Window.partitionBy(...)</code> alone raises <code>WINDOW_FUNCTION_FRAME_NOT_ORDERED</code>. Position needs an order.</li>
+<li><strong>No tie-breaker where rows are chosen.</strong> <code>row_number</code> ordered by amount alone assigns tied peers their numbers arbitrarily; a top-N filter built on it can pick different rows between runs. Add a unique secondary key.</li>
+<li><strong>Assuming the default frame steps row by row.</strong> With an ordering and no explicit frame, peers are included together (run-verified): Bilal and Chen both read 280. Write <code>rowsBetween(Window.unboundedPreceding, Window.currentRow)</code> for a physical running total.</li>
+<li><strong>Confusing rows with range.</strong> <code>rowsBetween(-6, 0)</code> is the last seven recorded rows; <code>rangeBetween(-6, 0)</code> on a day column is the last seven days. Dana's 130 against 50 is the difference in miniature.</li>
+<li><strong>A range frame on a text ordering.</strong> <code>rangeBetween</code> needs a numeric or date/time ordering column; ordering by seller raises a datatype-mismatch <code>AnalysisException</code>.</li>
+<li><strong>Silent lag/lead defaults.</strong> <code>lag(col, 1, 0)</code> turns "no previous row" into zero and contaminates differences and averages. Keep null unless zero is the stated meaning.</li>
+<li><strong>Trusting display order.</strong> The window <code>orderBy</code> orders the calculation, not the <code>show</code>. Sort the final DataFrame, with tie-breakers, before showing or collecting.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>The dangerous window errors raise no exception: a missing <code>partitionBy</code> leaking across entities, peers sharing a default-frame running total, a rows frame used where a range frame was meant, a top-N tie broken arbitrarily. Check the output row count against your stated policy, inspect tied rows by name, and write partition, ordering, tie-breaker and frame explicitly every time.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: windows, ranking and neighbours</b><ul>
+<li>A window function computes over a <strong>window partition</strong> and returns one value per input row, preserving the row count, unlike <code>groupBy</code> which collapses to one row per group.</li>
+<li>Build the specification with <code>Window.partitionBy(...)</code> and <code>.orderBy(...)</code>, then attach a function with <code>.over(window)</code> <span class="src">[S49][S50]</span>; omitting <code>over</code> raises <code>WINDOW_FUNCTION_WITHOUT_OVER_CLAUSE</code>.</li>
+<li><code>row_number</code> numbers rows sequentially from <strong>1</strong> within each partition <span class="src">[S50]</span>; <code>rank</code> shares ranks across ties and skips (1, 2, 2, 4); <code>dense_rank</code> shares without skipping (1, 2, 2, 3) <span class="src">[S49]</span>.</li>
+<li><code>lag</code>/<code>lead</code> read neighbouring rows in the window ordering, with an offset and a default for missing neighbours <span class="src">[S49]</span>; first/last rows get null unless a default is given, and neighbours never cross a partition boundary.</li>
+<li>Ranking and neighbour functions require a window ordering; without one Spark raises <code>WINDOW_FUNCTION_FRAME_NOT_ORDERED</code> (run-verified).</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: frames and top rows per group</b><ul>
+<li>Aggregates over a partition with no frame see the whole partition (branch total beside every row, share-of-total arithmetic); with an ordering and frame they become running totals and moving averages.</li>
+<li><code>rowsBetween</code> counts physical rows; <code>rangeBetween</code> measures ordering-value distance and needs a numeric or date/time ordering column. Both behaviours, and the default frame including peer rows, are observational and run-verified on PySpark 4.3.0, as the documentation index does not state frame semantics <span class="src">[S49]</span>.</li>
+<li>Write the frame explicitly: <code>rowsBetween(Window.unboundedPreceding, Window.currentRow)</code> for a row-by-row running total.</li>
+<li>Top-N per group is <code>row_number</code> plus <code>filter</code>: exactly N rows per group with a stated tie-breaker. Filtering on <code>rank &lt;= N</code> instead keeps ties, so the count can exceed N per group — state the policy and check the count.</li>
+</ul></div>
+<p>The window ordering governs the calculation, not display order; sort the final result deterministically before showing it.</p></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Lahore's amounts in descending order are 120, 80, 80, 50. Give <code>rank</code> and <code>dense_rank</code> for each amount under a window partitioned by branch and ordered by amount descending, and explain the difference.
+</summary><p><code>rank</code> gives 1, 2, 2, 4 and <code>dense_rank</code> gives 1, 2, 2, 3 <span class="src">[S49]</span>. Tied rows share a rank in both. <code>rank</code> then skips ahead by the number of tied rows, because three rows are ahead of the 50, so it is rank 4; <code>dense_rank</code> counts distinct amount levels, and 50 is the third distinct level, so it is 3. These are the Lahore values verified in the Code section.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A student writes <code>F.sum("amount").over(Window.partitionBy("branch").orderBy("day"))</code> as a running total and finds both day-2 Lahore rows show 280, where she expected 200 and 280. Diagnose and fix.
+</summary><p>With an ordering but no explicit frame, the default frame runs from the partition start to the current row including all peer rows — rows with equal ordering values — as verified by running it on PySpark 4.3.0 (the documentation index does not state frame semantics <span class="src">[S49]</span>). Bilal and Chen are peers on day 2, so both sums include both 80s: 120 + 80 + 80 = 280. The fix is an explicit physical frame with a tie-broken ordering: <code>Window.partitionBy("branch").orderBy("day", "seller").rowsBetween(Window.unboundedPreceding, Window.currentRow)</code>, which gives Bilal 200 and Chen 280.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> What is wrong with <code>sales.select("branch", F.lag("amount").alias("prev"))</code>, and with <code>F.row_number().over(Window.partitionBy("branch"))</code>? Name the errors.
+</summary><p>Both are rejected at analysis time, as run in the Code section. A window function must be attached to a window with <code>.over(window)</code> <span class="src">[S49][S50]</span>; without it Spark raises <code>AnalysisException</code> with <code>WINDOW_FUNCTION_WITHOUT_OVER_CLAUSE</code>. Ranking additionally requires the window to be ordered, since position is meaningless without an order; <code>row_number</code> over a partition-only window raises <code>WINDOW_FUNCTION_FRAME_NOT_ORDERED</code>, and <code>rank</code> behaves the same way.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague must produce, from the eight-row sales table of this topic (Lahore: Ayesha day 1 amount 120, Bilal day 2 amount 80, Chen day 2 amount 80, Dana day 4 amount 50; Karachi: Esha day 1 amount 200, Farah day 3 amount 50, Gopal day 3 amount 50, Hana day 5 amount 100), a report with one row per sale showing each sale's share of its branch total, the change from the previous sale in the same branch, and a flag on the top two sales per branch. She proposes grouping by branch, joining totals back, and filtering to the two largest amounts per branch with <code>rank &lt;= 2</code>. Evaluate her plan, give the window-based design with exact windows, state the numbers for the tied rows, and say how you would check the result.
+</summary><p>Grouping then joining back can attach branch totals, but it is two operations doing one window's job, and it still cannot produce change-from-previous, which needs neighbours in day order. The window design keeps all eight rows throughout. Share: <code>sum("amount")</code> over <code>Window.partitionBy("branch")</code> gives 330 on every Lahore row and 400 on every Karachi row, and <code>100 * amount / branch_total</code> gives Esha 50.0%, Ayesha 36.4%, Bilal and Chen 24.2% each, Dana 15.2%, Farah and Gopal 12.5% each, Hana 25.0%. Change: <code>amount - lag("amount")</code> over <code>Window.partitionBy("branch").orderBy("day", "seller")</code> <span class="src">[S49]</span> gives null for Ayesha and Esha (first in branch, honestly unknown rather than zero), Bilal −40, Chen 0, Dana −30, Farah −150, Gopal 0, Hana +50; the seller tie-breaker is what makes Bilal precede Chen on day 2 and Farah precede Gopal on day 3, and that invented within-day sequence should be acknowledged if true times are unavailable. Top-two flag: this is where her <code>rank &lt;= 2</code> must be challenged, because it flags five rows, not four — Bilal and Chen tie at rank 2 in Lahore and both are kept. If the report must flag exactly two per branch, use <code>row_number</code> over <code>Window.partitionBy("branch").orderBy(amount desc, seller asc)</code> <span class="src">[S50] and</span> flag <code>rn &lt;= 2</code>, which flags Esha, Hana, Ayesha and Bilal, excluding Chen by the alphabetical tie-breaker; if ties must both be honoured, keep <code>rank</code> and document that a branch may show three flagged rows. Either policy is defensible; an unstated one is not. Checks: output still has eight rows; shares sum to about 100% within each branch (rounding aside); each branch's first change is null and no change crosses a branch boundary; the flagged count matches the stated policy (four for <code>row_number</code>, five for <code>rank</code>); and the final report is sorted by branch, day and seller so it is identical on every run.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S49</b> pyspark.sql.functions (window and generator sections), PySpark 4.3.0 documentation, Apache Spark project. Same index page as [S31], re-opened 2026-12-28 lines for Window Functions and Generator Functions. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/functions.html">Open the source</a></li><li><b>S50</b> pyspark.sql.functions.row_number, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.functions.row_number.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

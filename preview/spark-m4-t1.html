@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Joins: combining tables · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m4-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to combine two DataFrames into one with a <strong>join</strong>: choose a <strong>join key</strong> and a <strong>join condition</strong>, pick among <strong>inner</strong>, <strong>cross</strong>, <strong>left</strong>, <strong>right</strong> and <strong>full outer</strong>, <strong>semi</strong> and <strong>anti</strong> joins, predict how many rows each type returns, and spot the two failures that ruin real reports — <strong>fan-out</strong> from duplicate keys, which silently multiplies rows and totals, and <strong>ambiguous columns</strong>, which raise an error you fix with aliases. You will finish able to join a table to itself, for example to pair each employee with their manager.</p>
+<p>You need Module 2 <code>select</code>, <code>filter</code> and <code>show</code>, and Module 3 Column expressions, nulls and three-valued logic, and <code>groupBy</code>/<code>agg</code> with <code>count</code> and <code>sum</code>, because the checks in this topic count rows before and after joining and group joined rows. This topic is about meaning: which rows result, and how counts change. How Spark physically matches rows across machines — join strategies, shuffles, broadcast hints and skew — is named only where it helps you recognise the words; it is taught in Modules 5 and 6. Window functions, reshaping and Spark SQL are the rest of Module 4, so nothing here uses them.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a shop that keeps customers in one notebook and orders in another. The customer notebook has one line per customer: an ID and a name. The order notebook has one line per order: an order ID, the customer ID it belongs to, and an amount. Neither notebook alone answers "which customer placed order 103, and for how much?" — the answer is split across both, and the customer ID is the thread that stitches a line of one notebook to a line of the other.</p>
+<p>A join is that stitching, done by rule. You state which columns must agree — the customer ID in both tables — and Spark produces a new table whose rows are pairs of lines, one from each side, that agree. The join type then decides the fate of lines that agree with nothing: drop them, keep them with blanks where the other side would have been, or keep only the left line as evidence that a match exists or does not exist.</p>
+<p>The analogy stops in two places. First, a human stitching notebooks would notice if a customer appeared twice in the customer notebook and ask which line is real. Spark does not ask: a duplicated key matches every partner on the other side, so rows multiply — the fan-out arithmetic later in this topic. Second, a blank customer ID in one notebook and a blank in the other look like a match to the eye, but under the usual equality condition they are not: a null key never matches, not even another null. Both surprises are silent, both are common, and both are checkable with counts.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Join, join key and join condition</b><p>A <strong>join</strong> combines rows from a <strong>left</strong> DataFrame and a <strong>right</strong> DataFrame into one DataFrame. The <strong>join condition</strong> is the rule a pair of rows, one from each side, must satisfy to be combined; the columns named in that rule are the <strong>join keys</strong>. In PySpark the call is <code>left.join(right, on=None, how=None)</code>, and the default join type is inner <span class="src">[S48]</span>. The <code>on</code> argument may be a column name, a list of column names, a Column expression, or a list of Column expressions <span class="src">[S48]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Matched and unmatched rows</b><p>A left row is <strong>matched</strong> when at least one right row satisfies the join condition with it, and <strong>unmatched</strong> otherwise; the same words apply to right rows. Every join type in this topic is defined by what it does with matched pairs and with unmatched rows from each side. Under an equality condition such as <code>left.customer_id == right.customer_id</code>, a null key is never matched, because <code>null == null</code> is null, not true (three-valued logic, Module 3 Topic 2).</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>The join types</b><p><code>how</code> accepts <code>inner</code>, <code>cross</code>, <code>outer</code>, <code>full</code>, <code>left</code>, <code>right</code>, <code>semi</code> and <code>anti</code>, with synonym spellings such as <code>left_outer</code> and <code>full_outer</code> <span class="src">[S48]</span>. <strong>Inner</strong> keeps matched pairs only. <strong>Left</strong> (left outer) also keeps every unmatched left row, filling the right-side columns with null; <strong>right</strong> does the mirror image; <strong>full</strong> (full outer) keeps unmatched rows from both sides. <strong>Semi</strong> keeps each left row that has at least one match, once, with left columns only; <strong>anti</strong> keeps each left row that has no match, with left columns only <span class="src">[S48]</span>. <strong>Cross</strong> pairs every left row with every right row, with no condition at all.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Row counts for a join</b><p>If a key value appears $m$ times on the left and $n$ times on the right, an inner join produces $m \times n$ rows for that key value, and the inner-join total is the sum of $m \times n$ over all key values that appear on both sides. Here $m$ is the number of left rows carrying that key, $n$ is the number of right rows carrying it, and a key missing from either side contributes <strong>0</strong> inner rows. A cross join of a left table with $L$ rows and a right table with $R$ rows produces $L \times R$ rows.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below summarises the whole topic on the imagined tables the Code section runs for real: <strong>5</strong> customers on the left, <strong>5</strong> orders on the right, joined on <code>customer_id</code>. Notice that the seven join types return seven different row counts from the same two tables — <strong>3, 6, 5, 8, 2, 3 and 25</strong> — so choosing <code>how</code> is choosing which question you are answering, not a formatting detail.</p>
+<figure class="figure"><img src="/preview/spark/m4/join-types-rows.svg" alt="Diagram of seven join types on imagined tables of 5 customers and 5 orders joined on customer_id: inner 3 rows, left 6 rows, right 5 rows, full 8 rows, semi 2 rows, anti 3 rows, cross 25 rows, with a note that null keys never match under equality" loading="lazy"><figcaption>Caption: Notice that inner keeps only the 3 matched pairs, outer joins add back unmatched rows with nulls, semi and anti answer existence questions about the left side only, and cross multiplies the tables. Original diagram made for this course.</figcaption></figure>
+<p>The running example is imagined and small enough to check by hand. Customers: 1 Ayesha, 2 Bilal, 3 Chen, 4 Dana, and Eli whose <code>customer_id</code> is null. Orders: 101 for customer 1 amount 120, 102 for customer 1 amount 80, 103 for customer 2 amount 200, 104 for customer 9 amount 50, and 105 with a null <code>customer_id</code> amount 70. So Ayesha matches two orders, Bilal matches one, Chen, Dana and Eli match nothing, order 104 names a customer who does not exist, and order 105 names nobody. Every count in this topic comes from those ten rows.</p></div><div class="page" hidden><h3>Join keys and join conditions</h3>
+<p>The join key is the column, or columns, whose values must agree. In the running example it is <code>customer_id</code> on both sides, and the condition is equality: a customer row and an order row combine exactly when their <code>customer_id</code> values are equal. That kind of condition, equality on named keys, is called an <strong>equi-join</strong> <span class="src">[S48]</span>. Most joins you write will be equi-joins, because most tables are designed around shared ID columns.</p>
+<p>You can state the condition in two spellings, and the difference matters. Passing column names, <code>customers.join(orders, on="customer_id")</code>, tells Spark the key exists under the same name on both sides; Spark merges the two key columns into one in the result <span class="src">[S48]</span>. Passing a Column expression, <code>on=customers["customer_id"] == orders["customer_id"]</code>, states the comparison yourself; both key columns survive into the result, which is where ambiguity can bite <span class="src">[S48]</span>. A list of names, <code>on=["branch", "product"]</code>, requires agreement on every listed column, and a list of Column expressions combines several comparisons. The Code section runs both spellings and shows the resulting columns.</p>
+<p>Equality is not the only possible condition. A Column expression can compare with <code>&gt;=</code> and <code>&lt;=</code>, for example pairing each product with the price band its price falls into, as Practice 6 runs. Such conditions are legitimate but deserve extra care: a row can match several partners, or none, in ways that are harder to predict than an ID lookup, so the row-count checks below matter even more.</p>
+<p>Two key facts to carry through the topic. First, key values are compared as values: <code>1</code> matches <code>1</code>, but <code>" Lahore "</code> does not match <code>"lahore"</code>, so the Module 3 cleaning habits — trim, case-fold, cast — apply to join keys exactly as they applied to grouping keys. A join that returns suspiciously few rows is often a dirty-key problem, not a join problem. Second, null never matches under equality. Eli's null <code>customer_id</code> and order 105's null <code>customer_id</code> do not pair up, in any join type, because the condition evaluates to null rather than true. If you ever truly need null to match null, Spark has null-safe equality (<code>eqNullSafe</code> on a Column, <code>equal_null</code> in functions <span class="src">[S31]</span>); treat needing it as a design smell and justify it in words, because "unknown customer" matching "unknown customer" is usually a false claim about the data.</p></div><div class="page" hidden><h3>Inner and cross joins</h3>
+<p>An <strong>inner join</strong> keeps matched pairs and nothing else. On the running example it returns <strong>3</strong> rows: Ayesha with order 101, Ayesha with order 102, Bilal with order 103. Chen, Dana, Eli, order 104 and order 105 all vanish. Inner is the default when <code>how</code> is omitted <span class="src">[S48], and</span> it answers questions of the form "for orders whose customer is known, show the customer's name beside the amount". The silent danger is exactly the vanishing: an inner join used carelessly deletes every row whose partner is missing, and a total computed afterwards quietly excludes order 104's 50 and order 105's 70.</p>
+<p>Notice that Ayesha appears twice in the inner result, once per order. A join does not promise one output row per left row; it promises one row per matching pair. That sentence is the whole fan-out story in miniature, and it is why "join then sum" must be checked whenever the left side was supposed to be one row per customer.</p>
+<p>A <strong>cross join</strong> has no condition: every left row pairs with every right row, so <strong>5</strong> customers and <strong>5</strong> orders give <strong>25</strong> rows, and in general $L \times R$ rows. It is written <code>customers.join(orders, how="cross")</code> with no <code>on</code>. Cross joins have honest uses — pairing every branch with every product to build a complete grid of combinations that should exist, then checking which combinations are missing — but on large tables the multiplication is explosive: two tables of a million rows each would demand a trillion pairs. Treat a cross join as a deliberate, small-table tool, and treat an accidental one, usually a forgotten condition, as a bug. Because there is no condition, a cross join result carries both tables' columns in full, including both <code>customer_id</code> columns.</p></div><div class="page" hidden><h3>Left, right and full outer joins</h3>
+<p>Outer joins keep unmatched rows and fill the missing side with nulls. A <strong>left join</strong> keeps every left row: the <strong>3</strong> matched pairs, plus Chen, Dana and Eli each once with null <code>order_id</code> and null <code>amount</code>, for <strong>6</strong> rows in total. It answers "show every customer, with their orders if they have any" — the right question for a customer report, where a customer with no orders is information, not an error. The nulls it introduces are real nulls, so Module 3 rules apply downstream: <code>count("order_id")</code> after a left join counts matched orders, <code>count("*")</code> counts joined rows including the padded ones, and <code>sum("amount")</code> ignores the padded nulls. Practice 2 turns on exactly that distinction.</p>
+<p>A <strong>right join</strong> is the mirror: every right row survives, so the result is the <strong>3</strong> matched pairs plus order 104 (customer 9, who does not exist) and order 105 (null customer) with null <code>name</code>, <strong>5</strong> rows in total. Anything a right join can say, swapping the tables and using a left join says more readably, because readers naturally treat the first table as the subject of the report. This course writes left joins with the table you care about keeping on the left, and uses right joins only to recognise them in other people's code and in exam questions.</p>
+<p>A <strong>full outer join</strong> keeps unmatched rows from both sides: <strong>3</strong> matched pairs, <strong>3</strong> unmatched customers, <strong>2</strong> unmatched orders, <strong>8</strong> rows. It is the reconciliation tool: join the two systems that should agree, then filter to rows where either side's key is null to list every disagreement in both directions at once. On the running example that filter would surface Chen, Dana, Eli, order 104 and order 105 — five rows that each need a human decision. Full joins are rarely the final report; they are how you prove two tables agree, or find out precisely how they do not.</p>
+<p>One spelling detail with real consequences: because the running example joins on a column name, the merged <code>customer_id</code> column in a full join shows the surviving side's key — order 104's row shows <code>customer_id</code> 9 with a null name, not a null key. Had the join been written with a Column condition, both key columns would be present and one of them would be null on each unmatched row. Neither is wrong; they are different schemas, and downstream code must know which one it has.</p></div><div class="page" hidden><h3>Semi and anti joins</h3>
+<p>Semi and anti joins answer existence questions about the left side, and return left columns only <span class="src">[S48]</span>. A <strong>semi join</strong> keeps each left row that has at least one match, exactly once no matter how many matches it has: customers who have placed at least one order are Ayesha and Bilal, <strong>2</strong> rows, even though Ayesha matches two orders. An <strong>anti join</strong> keeps each left row with no match: Chen, Dana and Eli, <strong>3</strong> rows — customers who have never ordered, plus the customer whose ID is unknown.</p>
+<p>Compare semi with inner-then-distinct. Inner would give Ayesha twice and carry order columns you then have to drop; semi gives each qualifying customer once, with customer columns only, because the right side is used purely as a test. That is the pattern for "customers who bought X", "patients with a recorded diagnosis", "accounts with at least one flagged transaction": filter the right table to the interesting rows first, then semi-join, as Practice 4 does with big orders. Anti is the pattern for the opposite audit: "orders with no matching customer" is <code>orders.join(customers, how="anti")</code>, returning orders 104 and 105 — swap the sides, because anti always reports on its left table.</p>
+<p>Semi and anti never duplicate a left row and never pad with nulls, which makes their row counts easy to reason about: semi plus anti always equals the left row count, here <strong>2 + 3 = 5</strong> customers. If that identity ever fails in your own checking, you have misunderstood which table is on the left.</p></div><div class="page" hidden><h3>Duplicate keys, fan-out and row counts</h3>
+<p><strong>Fan-out</strong> is what happens when a key value appears more than once on both sides: the join produces every pairing, $m \times n$ rows for that key, as the formula box states. The Code section runs the smallest clear case: key 1 appears <strong>2</strong> times on the left and <strong>3</strong> times on the right, so the inner join returns <strong>2 × 3 = 6</strong> rows for key 1, and keys 2 and 3, each present on one side only, contribute nothing. No error is raised. The result is exactly what the condition asked for; whether it is what you meant is your problem to check.</p>
+<p>Fan-out becomes expensive when it meets aggregation. Joining orders to a clean customer table and summing <code>amount</code> gives <strong>400</strong> (120 + 80 + 200, the matched orders). If the customer table accidentally contains Ayesha twice — a duplicated dimension row, the classic data-quality failure — Ayesha's two orders each match both copies, her 200 of orders is counted twice, and the same sum becomes <strong>600</strong>. The Code section runs both versions. Nothing in the output looks broken; the total is simply wrong by exactly the duplicated customer's contribution. This is why the one-row-per-key assumption must be verified, not assumed: group the supposed dimension table by its key and count, or compare row counts before and after the join, before trusting any total computed from joined rows.</p>
+<p>The general row-count discipline is cheap and catches most join bugs. Know the left count and the right count. Predict the result count for the join type you chose: inner is at most the matched pairs and can exceed either input when keys duplicate; left is at least the left count; semi plus anti equals the left count; cross is the product. Then count the actual result and explain any difference before going further. A left join that returns more rows than the left table has is proof of duplicate keys on the right; an inner join that returns far fewer rows than expected points at dirty keys, type mismatches, or null keys. Counts first, conclusions second.</p>
+<p>Duplicates are not always an error. Orders genuinely repeat <code>customer_id</code> — that is the design, one customer to many orders — and the inner join correctly returns one row per order. Fan-out is a bug when both sides repeat the key and you expected at most one partner, or when a later sum or count treats the multiplied rows as if they were original facts. The question to ask of every join is: "for one row on the left, how many rows on the right may legitimately match?" If the answer is "at most one", enforce it with a count check on the right table's keys.</p></div><div class="page" hidden><h3>Ambiguous columns, aliases and self-joins</h3>
+<p>When a join condition is written as a Column expression, both key columns survive <span class="src">[S48],</span> so the result of joining customers to orders on <code>customers["customer_id"] == orders["customer_id"]</code> contains two columns both named <code>customer_id</code>. Asking for <code>select("customer_id")</code> afterwards is <strong>ambiguous</strong> — Spark cannot know which one you mean — and raises an <code>AnalysisException</code>, run for real in the Code section. The same trap waits whenever both tables share any column name, key or not: two <code>name</code> columns, two <code>amount</code> columns. Joining on column names avoids it for the key itself, because the key columns merge into one <span class="src">[S48],</span> but other shared names still collide.</p>
+<p>The fix is to say which side you mean, or to rename before joining. Qualifying with the original DataFrame, <code>customers["customer_id"]</code>, picks that side's column, and aliasing it in the <code>select</code> gives the result a clean single name. Renaming a column before the join, with <code>withColumnRenamed</code> or a <code>select</code> with aliases, prevents the collision entirely and is the tidier habit when you know both schemas. What does not work is hoping Spark picks the first match: it refuses, loudly, which is a kindness compared with the silent fan-out failure.</p>
+<p>A <strong>self-join</strong> joins a table to itself, and it forces the alias issue: the two copies must be given different names or every column reference is ambiguous. The standard example is employees and managers in one table — each row has <code>id</code>, <code>name</code> and <code>manager_id</code>, and the manager is another row of the same table. Aliasing the table as <code>e</code> for employee and <code>m</code> for manager, joining on <code>e.manager_id == m.id</code>, and selecting <code>e.name</code> beside <code>m.name</code> pairs every employee with their manager's name; a left join keeps the top manager, whose <code>manager_id</code> is null, with a null manager name. The API documentation shows exactly this ambiguity error and alias remedy <span class="src">[S48], and</span> the Code section runs both the error and the fix. References like <code>F.col("e.name")</code> name a column of an aliased table, which is how you keep the two copies apart after the join.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Customer report with no orders hidden (imagined)</b><p>Imagine the shop manager wants every customer listed with their orders, including customers who never bought anything. A left join from customers to orders gives <strong>6</strong> rows: Ayesha twice, Bilal once, and Chen, Dana and Eli once each with null order columns. An inner join would silently drop the three orderless customers and report <strong>3</strong> rows, making the customer base look smaller and more active than it is.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Reconciling two systems (imagined)</b><p>Imagine a hospital migrating patient records between two systems that should hold the same patient IDs. A full outer join on patient ID, filtered to rows where either side is unmatched, lists records present in only one system — the exact worklist for the migration team. A semi join answers the complementary question, which old-system patients are already safely in the new system, each listed once however many appointments they have.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The duplicated dimension (imagined)</b><p>Imagine a bank joining transactions to an account table that, after a faulty load, holds one account twice. Every transaction on that account matches both copies, so a grouped sum doubles that account's movement while every other account stays correct. The count check that catches it: group the account table by account ID and look for counts above <strong>1</strong>, before joining, or compare the joined row count with the transaction count.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Employee and manager (imagined)</b><p>Imagine a company directory with <code>id</code>, <code>name</code> and <code>manager_id</code> in one table. Aliasing it as employee and manager copies and left-joining on <code>manager_id == id</code> lists every employee beside their manager's name, with the chief executive's manager null. An inner join would drop the chief executive; an anti join of employees against managers would list everyone who manages nobody.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: transactions left-joined to accounts keep missing-account transactions visible as nulls, and an anti join lists those orphans. Medical: patients semi-joined to diagnoses are listed once each, while a full outer join reconciles two record systems. Business and marketing: customers left-joined to orders separates never-bought from bought. Tech industry: events joined to a user dimension must first prove one row per user, or totals fan out. Research and education: sign-ups anti-joined against completions list learners who never finished, with null keys kept unmatched. Illustrative uses, not claims about named organisations.</p></div>
+<p>The pattern is always the same — state the key, choose which unmatched rows survive, count before and after — and the failures are also the same: inner joins deleting orphans, duplicate keys multiplying totals, and null keys assumed to match.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks below form one program in order: run them top to bottom in one file or notebook session. Every <code>show</code> and <code>collect</code> is preceded by an <code>orderBy</code>, so the row order you see is guaranteed, not luck. The tables are the imagined customers and orders from How it works.</p></div><div class="page" hidden><h3>Setting up the example tables</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;joins-combining-tables&quot;)
+         .getOrCreate())
+
+customers = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;), (2, &quot;Bilal&quot;), (3, &quot;Chen&quot;),
+     (4, &quot;Dana&quot;), (None, &quot;Eli&quot;)],
+    [&quot;customer_id&quot;, &quot;name&quot;])
+orders = spark.createDataFrame(
+    [(101, 1, 120), (102, 1, 80), (103, 2, 200),
+     (104, 9, 50), (105, None, 70)],
+    [&quot;order_id&quot;, &quot;customer_id&quot;, &quot;amount&quot;])
+customers.orderBy(F.col(&quot;customer_id&quot;).asc_nulls_last()).show()
+orders.orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+------+
+|customer_id|  name|
++-----------+------+
+|          1|Ayesha|
+|          2| Bilal|
+|          3|  Chen|
+|          4|  Dana|
+|       NULL|   Eli|
++-----------+------+
+
++--------+-----------+------+
+|order_id|customer_id|amount|
++--------+-----------+------+
+|     101|          1|   120|
+|     102|          1|    80|
+|     103|          2|   200|
+|     104|          9|    50|
+|     105|       NULL|    70|
++--------+-----------+------+</pre>
+<p>Line by line: the imports and builder are the Module 2 and 3 pattern, a local session with one thread. <code>createDataFrame</code> builds the two imagined tables; <code>None</code> becomes null, so Eli's <code>customer_id</code> and order 105's <code>customer_id</code> are both null — the pair that must never match. The two <code>orderBy</code> calls pin the listing order, null key last for customers, order ID for orders. Before joining anything, fix the inputs in your head: <strong>5</strong> customers, <strong>5</strong> orders, keys 1 and 2 shared, keys 3 and 4 only on the left, key 9 only on the right, null on both sides.</p></div><div class="page" hidden><h3>Every join type counted, and the inner join shown</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for how in [&quot;inner&quot;, &quot;left&quot;, &quot;right&quot;, &quot;full&quot;, &quot;semi&quot;, &quot;anti&quot;, &quot;cross&quot;]:
+    if how == &quot;cross&quot;:
+        joined = customers.join(orders, how=how)
+    else:
+        joined = customers.join(orders, on=&quot;customer_id&quot;, how=how)
+    print(how, joined.count())
+inner = customers.join(orders, on=&quot;customer_id&quot;, how=&quot;inner&quot;)
+inner.orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>inner 3
+left 6
+right 5
+full 8
+semi 2
+anti 3
+cross 25
++-----------+------+--------+------+
+|customer_id|  name|order_id|amount|
++-----------+------+--------+------+
+|          1|Ayesha|     101|   120|
+|          1|Ayesha|     102|    80|
+|          2| Bilal|     103|   200|
++-----------+------+--------+------+</pre>
+<p>The counts are the diagram's counts, from a real run: inner <strong>3</strong>, left <strong>6</strong>, right <strong>5</strong>, full <strong>8</strong>, semi <strong>2</strong>, anti <strong>3</strong>, cross <strong>25</strong>. The <code>how</code> values are the documented spellings <span class="src">[S48], and</span> the loop is ordinary Python driving seven separate joins — each <code>count()</code> is an action that runs its join. Cross is the special case in the loop: it takes no <code>on</code>, because a cross join has no condition. The inner result shows the <strong>3</strong> matched pairs with one merged <code>customer_id</code> column, because the join was stated by column name <span class="src">[S48]</span>; Ayesha appears twice, once per order, and every unmatched row is gone.</p></div><div class="page" hidden><h3>Left, right and full outer joins</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>customers.join(orders, on=&quot;customer_id&quot;, how=&quot;left&quot;).orderBy(
+    F.col(&quot;customer_id&quot;).asc_nulls_last(),
+    F.col(&quot;order_id&quot;).asc_nulls_last()).show()
+customers.join(orders, on=&quot;customer_id&quot;, how=&quot;right&quot;).orderBy(
+    &quot;order_id&quot;).show()
+customers.join(orders, on=&quot;customer_id&quot;, how=&quot;full&quot;).orderBy(
+    F.col(&quot;customer_id&quot;).asc_nulls_last(),
+    F.col(&quot;order_id&quot;).asc_nulls_last(),
+    F.col(&quot;name&quot;).asc_nulls_last()).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+------+--------+------+
+|customer_id|  name|order_id|amount|
++-----------+------+--------+------+
+|          1|Ayesha|     101|   120|
+|          1|Ayesha|     102|    80|
+|          2| Bilal|     103|   200|
+|          3|  Chen|    NULL|  NULL|
+|          4|  Dana|    NULL|  NULL|
+|       NULL|   Eli|    NULL|  NULL|
++-----------+------+--------+------+
+
++-----------+------+--------+------+
+|customer_id|  name|order_id|amount|
++-----------+------+--------+------+
+|          1|Ayesha|     101|   120|
+|          1|Ayesha|     102|    80|
+|          2| Bilal|     103|   200|
+|          9|  NULL|     104|    50|
+|       NULL|  NULL|     105|    70|
++-----------+------+--------+------+
+
++-----------+------+--------+------+
+|customer_id|  name|order_id|amount|
++-----------+------+--------+------+
+|          1|Ayesha|     101|   120|
+|          1|Ayesha|     102|    80|
+|          2| Bilal|     103|   200|
+|          3|  Chen|    NULL|  NULL|
+|          4|  Dana|    NULL|  NULL|
+|          9|  NULL|     104|    50|
+|       NULL|  NULL|     105|    70|
+|       NULL|   Eli|    NULL|  NULL|
++-----------+------+--------+------+</pre>
+<p>Read the three listings against the counts. Left keeps all <strong>5</strong> customers: Chen, Dana and Eli appear with null <code>order_id</code> and null <code>amount</code>, and Eli's null key sorts last by explicit instruction. Right keeps all <strong>5</strong> orders: order 104 shows <code>customer_id</code> 9 with a null name, and order 105 shows a null key and null name. Full shows all <strong>8</strong> rows — matched pairs, unmatched customers, unmatched orders — and because the key columns merged, order 104's surviving key 9 is visible in the single <code>customer_id</code> column. The full join carries a third sort key, <code>name</code>, as a stated tie-breaker: padded rows share null order IDs, and naming every key that separates rows is the habit that keeps listings deterministic when data grows.</p></div><div class="page" hidden><h3>Semi and anti joins</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>customers.join(orders, on=&quot;customer_id&quot;, how=&quot;semi&quot;).orderBy(
+    &quot;customer_id&quot;).show()
+customers.join(orders, on=&quot;customer_id&quot;, how=&quot;anti&quot;).orderBy(
+    F.col(&quot;customer_id&quot;).asc_nulls_last()).show()
+orders.join(customers, on=&quot;customer_id&quot;, how=&quot;anti&quot;).orderBy(
+    &quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+------+
+|customer_id|  name|
++-----------+------+
+|          1|Ayesha|
+|          2| Bilal|
++-----------+------+
+
++-----------+----+
+|customer_id|name|
++-----------+----+
+|          3|Chen|
+|          4|Dana|
+|       NULL| Eli|
++-----------+----+
+
++-----------+--------+------+
+|customer_id|order_id|amount|
++-----------+--------+------+
+|          9|     104|    50|
+|       NULL|     105|    70|
++-----------+--------+------+</pre>
+<p>Semi returns Ayesha and Bilal once each, customer columns only <span class="src">[S48],</span> although Ayesha matched two orders. Anti returns Chen, Dana and Eli — <strong>2 + 3 = 5</strong>, every customer accounted for exactly once across the pair. Swapping the sides makes anti report on orders instead: orders 104 and 105, the orphans, with order columns only. Which table is on the left is the whole decision; semi and anti say nothing about the right table's rows beyond existence.</p></div><div class="page" hidden><h3>Cross join: every pair</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>crossed = customers.join(orders, how=&quot;cross&quot;)
+print(&quot;cross rows:&quot;, crossed.count())
+crossed.orderBy(F.col(&quot;name&quot;), &quot;order_id&quot;).show(6)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>cross rows: 25
++-----------+------+--------+-----------+------+
+|customer_id|  name|order_id|customer_id|amount|
++-----------+------+--------+-----------+------+
+|          1|Ayesha|     101|          1|   120|
+|          1|Ayesha|     102|          1|    80|
+|          1|Ayesha|     103|          2|   200|
+|          1|Ayesha|     104|          9|    50|
+|          1|Ayesha|     105|       NULL|    70|
+|          2| Bilal|     101|          1|   120|
++-----------+------+--------+-----------+------+
+only showing top 6 rows</pre>
+<p>No <code>on</code> argument, because there is no condition: <strong>5 × 5 = 25</strong> rows, and the first six in name-and-order order are Ayesha paired with all five orders, then Bilal with order 101. Notice both <code>customer_id</code> columns are present, since nothing merged them. On real tables this multiplication is the danger: check both row counts before any cross join, and be able to say why every pair is genuinely wanted.</p></div><div class="page" hidden><h3>Duplicate keys and fan-out, counted and summed</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>left_dup = spark.createDataFrame(
+    [(1, &quot;a1&quot;), (1, &quot;a2&quot;), (2, &quot;a3&quot;)], [&quot;k&quot;, &quot;left_value&quot;])
+right_dup = spark.createDataFrame(
+    [(1, &quot;b1&quot;), (1, &quot;b2&quot;), (1, &quot;b3&quot;), (3, &quot;b4&quot;)],
+    [&quot;k&quot;, &quot;right_value&quot;])
+fan = left_dup.join(right_dup, on=&quot;k&quot;, how=&quot;inner&quot;)
+print(&quot;fan-out rows:&quot;, fan.count())
+fan.orderBy(&quot;k&quot;, &quot;left_value&quot;, &quot;right_value&quot;).show()
+dup_customers = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;), (1, &quot;Ayesha&quot;), (2, &quot;Bilal&quot;)],
+    [&quot;customer_id&quot;, &quot;name&quot;])
+for label, dim in [(&quot;unique customers&quot;, customers),
+                   (&quot;duplicated Ayesha&quot;, dup_customers)]:
+    total = (dim.join(orders, on=&quot;customer_id&quot;, how=&quot;inner&quot;)
+             .groupBy().agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+    print(label, total.orderBy(&quot;total&quot;).collect()[0][&quot;total&quot;])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>fan-out rows: 6
++---+----------+-----------+
+|  k|left_value|right_value|
++---+----------+-----------+
+|  1|        a1|         b1|
+|  1|        a1|         b2|
+|  1|        a1|         b3|
+|  1|        a2|         b1|
+|  1|        a2|         b2|
+|  1|        a2|         b3|
++---+----------+-----------+
+
+unique customers 400
+duplicated Ayesha 600</pre>
+<p>Key 1 appears twice on the left and three times on the right, so the inner join returns <strong>2 × 3 = 6</strong> rows, every <code>a</code> paired with every <code>b</code>; keys 2 and 3, present on one side only, contribute nothing. The second half is the same arithmetic with money attached: joining orders to the real customer table and summing matched amounts gives <strong>400</strong>, but with Ayesha duplicated in the dimension her orders match twice and the total becomes <strong>600</strong>. The <code>collect()[0]["total"]</code> reads the single global-aggregation row (Module 3) after sorting it; on a one-row result the sort is ceremony, kept so the rule "sort before you collect" has no exceptions.</p></div><div class="page" hidden><h3>Condition versus column name: which key columns survive</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_name = customers.join(orders, on=&quot;customer_id&quot;, how=&quot;inner&quot;)
+by_condition = customers.join(
+    orders, on=customers[&quot;customer_id&quot;] == orders[&quot;customer_id&quot;],
+    how=&quot;inner&quot;)
+print(&quot;by name columns:&quot;, by_name.columns)
+print(&quot;by condition columns:&quot;, by_condition.columns)
+by_condition.orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>by name columns: [&#x27;customer_id&#x27;, &#x27;name&#x27;, &#x27;order_id&#x27;, &#x27;amount&#x27;]
+by condition columns: [&#x27;customer_id&#x27;, &#x27;name&#x27;, &#x27;order_id&#x27;, &#x27;customer_id&#x27;, &#x27;amount&#x27;]
++-----------+------+--------+-----------+------+
+|customer_id|  name|order_id|customer_id|amount|
++-----------+------+--------+-----------+------+
+|          1|Ayesha|     101|          1|   120|
+|          1|Ayesha|     102|          1|    80|
+|          2| Bilal|     103|          2|   200|
++-----------+------+--------+-----------+------+</pre>
+<p>Same <strong>3</strong> matched pairs, different schemas. Joining by name merges the key into one <code>customer_id</code> column <span class="src">[S48]</span>. Joining by condition keeps both, side by side, with identical values in every matched row — redundant here, but the condition spelling is the one that generalises to differently named keys, such as <code>manager_id</code> against <code>id</code>, and to non-equality conditions. Choose deliberately: name spelling for same-named equi-joins when you want a clean schema, condition spelling when the comparison is anything else.</p></div><div class="page" hidden><h3>Ambiguous columns, from a real run</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    by_condition.select(&quot;customer_id&quot;).orderBy(&quot;customer_id&quot;).show()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; + str(error).splitlines()[0])
+by_condition.select(
+    customers[&quot;customer_id&quot;].alias(&quot;customer_id&quot;), &quot;name&quot;,
+    &quot;order_id&quot;, &quot;amount&quot;).orderBy(&quot;order_id&quot;).show()</pre></div>
+<p>Output (error trimmed to its first line, then the fixed select):</p>
+<pre>AnalysisException: [AMBIGUOUS_REFERENCE] Reference `customer_id` is ambiguous, could be: [`customer_id`, `customer_id`]. SQLSTATE: 42704
++-----------+------+--------+------+
+|customer_id|  name|order_id|amount|
++-----------+------+--------+------+
+|          1|Ayesha|     101|   120|
+|          1|Ayesha|     102|    80|
+|          2| Bilal|     103|   200|
++-----------+------+--------+------+</pre>
+<p>Spark refuses to guess which <code>customer_id</code> you meant, and the error names the ambiguity. The fix qualifies the column with its original DataFrame, <code>customers["customer_id"]</code>, and aliases it so the result has one clean name; <code>name</code>, <code>order_id</code> and <code>amount</code> need no qualification because only one side has each. Renaming before the join prevents the collision instead of repairing it afterwards.</p></div><div class="page" hidden><h3>Self-join with aliases: employee and manager</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>employees = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;, None), (2, &quot;Bilal&quot;, 1),
+     (3, &quot;Chen&quot;, 1), (4, &quot;Dana&quot;, 2)],
+    [&quot;id&quot;, &quot;name&quot;, &quot;manager_id&quot;])
+try:
+    employees.join(employees,
+                   on=employees[&quot;manager_id&quot;] == employees[&quot;id&quot;],
+                   how=&quot;left&quot;).orderBy(&quot;id&quot;).show()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; + str(error).splitlines()[0])
+e = employees.alias(&quot;e&quot;)
+m = employees.alias(&quot;m&quot;)
+(e.join(m, on=F.col(&quot;e.manager_id&quot;) == F.col(&quot;m.id&quot;), how=&quot;left&quot;)
+ .select(F.col(&quot;e.name&quot;).alias(&quot;employee&quot;),
+         F.col(&quot;m.name&quot;).alias(&quot;manager&quot;))
+ .orderBy(&quot;employee&quot;).show())</pre></div>
+<p>Output (error trimmed to its first line, then the aliased join):</p>
+<pre>AnalysisException: Column manager_id#255L, id#253L are ambiguous. It&#x27;s probably because you joined several Datasets together, and some of these Datasets are the same. This column points to one of the Datasets but Spark is unable to figure out which one. Please alias the Datasets with different names via `Dataset.as` before joining them, and specify the column using qualified name, e.g. `df.as(&quot;a&quot;).join(df.as(&quot;b&quot;), $&quot;a.id&quot; &gt; $&quot;b.id&quot;)`. You can also set spark.sql.analyzer.failAmbiguousSelfJoin to false to disable this check.
++--------+-------+
+|employee|manager|
++--------+-------+
+|  Ayesha|   NULL|
+|   Bilal| Ayesha|
+|    Chen| Ayesha|
+|    Dana|  Bilal|
++--------+-------+</pre>
+<p>Joining <code>employees</code> to itself without aliases fails, because both copies claim every column name — the documented self-join ambiguity <span class="src">[S48]</span>. (The numeric column IDs inside that message differ from run to run; the wording is the part to recognise.) Giving the copies the aliases <code>e</code> and <code>m</code> separates them: <code>F.col("e.manager_id")</code> is the employee copy's manager key, <code>F.col("m.id")</code> is the manager copy's ID, and the left join keeps Ayesha, whose <code>manager_id</code> is null, with a null manager. Bilal and Chen report to Ayesha; Dana reports to Bilal. An inner join here would have deleted the head of the company from the directory.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;default:&quot;, customers.join(orders, on=&quot;customer_id&quot;).count())
+print(&quot;left_outer:&quot;,
+      customers.join(orders, on=&quot;customer_id&quot;, how=&quot;left_outer&quot;).count())
+print(&quot;full_outer:&quot;,
+      customers.join(orders, on=&quot;customer_id&quot;, how=&quot;full_outer&quot;).count())
+print(&quot;outer:&quot;,
+      customers.join(orders, on=&quot;customer_id&quot;, how=&quot;outer&quot;).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>default: 3
+left_outer: 6
+full_outer: 8
+outer: 8</pre>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>What changes when you change it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>left.join(right, on, how)</code></td>
+<td><code>other</code> (here <code>right</code>)</td>
+<td>The DataFrame being joined to the left one <span class="src">[S48]</span></td>
+<td>Swapping sides swaps which table left, semi and anti report on</td>
+</tr>
+<tr>
+<td><code>join(..., on="customer_id")</code></td>
+<td><code>on</code> as a string</td>
+<td>Equi-join on a column present under that name on both sides; key columns merge into one <span class="src">[S48]</span></td>
+<td>A name missing from either side is an error; use a condition for differently named keys</td>
+</tr>
+<tr>
+<td><code>join(..., on=["branch", "product"])</code></td>
+<td><code>on</code> as a list of strings</td>
+<td>Agreement required on every listed column; all key columns merge <span class="src">[S48]</span></td>
+<td>More key columns means stricter matching and fewer, more specific pairs</td>
+</tr>
+<tr>
+<td><code>join(..., on=left["a"] == right["b"])</code></td>
+<td><code>on</code> as a Column expression</td>
+<td>Your own comparison; both key columns survive <span class="src">[S48]</span></td>
+<td>Enables renamed keys and non-equality conditions; shared names become ambiguous</td>
+</tr>
+<tr>
+<td><code>join(..., how="inner")</code></td>
+<td><code>how</code>, default inner when omitted <span class="src">[S48]</span></td>
+<td>Which unmatched rows survive: none, left, right, both, existence only, or every pair</td>
+<td>Changes the row count and the question answered; see the counts run above</td>
+</tr>
+<tr>
+<td><code>how="left_outer"</code> / <code>"full_outer"</code> / <code>"outer"</code></td>
+<td>Synonym spellings <span class="src">[S48]</span></td>
+<td><code>left_outer</code> is <code>left</code>; <code>full_outer</code> and <code>outer</code> are <code>full</code></td>
+<td>Nothing but spelling; this course uses <code>left</code>, <code>right</code> and <code>full</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>The default to distrust is <code>how</code>: omitting it silently means inner <span class="src">[S48],</span> deleting every unmatched row. This course always writes <code>how</code> explicitly, so the fate of unmatched rows is a stated decision in the code, readable by the next person. The other default, <code>on=None</code>, is only safe with <code>how="cross"</code>; a keyed join with no condition is a cross join wearing a disguise.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: orphan orders, the anti join with orders on the left. Predict the rows before running — which orders have no customer, and why is order 105 among them?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders.join(customers, on=&quot;customer_id&quot;, how=&quot;anti&quot;).orderBy(
+    &quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+--------+------+
+|customer_id|order_id|amount|
++-----------+--------+------+
+|          9|     104|    50|
+|       NULL|     105|    70|
++-----------+--------+------+</pre>
+<p>Order 104 names customer 9, who does not exist, and order 105's null key matches nobody, not even Eli's null key. Anti reports both, with order columns only.</p>
+<p>Practice 2: orders and total per customer, keeping orderless customers. Predict Chen's two numbers — the difference between <code>count("order_id")</code> and <code>count("*")</code> from Module 3 is the point.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>(customers.join(orders, on=&quot;customer_id&quot;, how=&quot;left&quot;)
+ .groupBy(&quot;name&quot;)
+ .agg(F.count(&quot;order_id&quot;).alias(&quot;orders&quot;),
+      F.sum(&quot;amount&quot;).alias(&quot;total&quot;))
+ .orderBy(&quot;name&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+------+------+-----+
+|  name|orders|total|
++------+------+-----+
+|Ayesha|     2|  200|
+| Bilal|     1|  200|
+|  Chen|     0| NULL|
+|  Dana|     0| NULL|
+|   Eli|     0| NULL|
++------+------+-----+</pre>
+<p>Ayesha has <strong>2</strong> orders totalling <strong>200</strong>; Bilal <strong>1</strong> totalling <strong>200</strong>. Chen, Dana and Eli each show <strong>0</strong> orders and a null total: the left join padded them with a null <code>order_id</code>, which <code>count("order_id")</code> correctly skips, while <code>count("*")</code> would have claimed <strong>1</strong> order each. The null total, not zero, says "no orders recorded" honestly; wrapping it in <code>coalesce</code> to display 0 is a reporting choice to make explicitly.</p>
+<p>Practice 3: big matched orders with customer names. Inner join first, then filter — or filter first; predict whether the result differs.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>(customers.join(orders, on=&quot;customer_id&quot;, how=&quot;inner&quot;)
+ .filter(F.col(&quot;amount&quot;) &gt;= 100)
+ .select(&quot;name&quot;, &quot;order_id&quot;, &quot;amount&quot;)
+ .orderBy(&quot;order_id&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+------+--------+------+
+|  name|order_id|amount|
++------+--------+------+
+|Ayesha|     101|   120|
+| Bilal|     103|   200|
++------+--------+------+</pre>
+<p>Orders 101 and 103 survive. Filtering orders before the join would give the same rows here, because the filter touches only order columns; filtering on a customer column after a left join is the dangerous case, since it can delete the padded rows and quietly turn the left join back into an inner one.</p>
+<p>Practice 4: customers with at least one big order, by semi join. The right table is filtered first; predict who qualifies.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>big_orders = orders.filter(F.col(&quot;amount&quot;) &gt;= 150)
+customers.join(big_orders, on=&quot;customer_id&quot;, how=&quot;semi&quot;).orderBy(
+    &quot;customer_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+-----+
+|customer_id| name|
++-----------+-----+
+|          2|Bilal|
++-----------+-----+</pre>
+<p>Only Bilal, whose order 103 is 200. Ayesha's orders are 120 and 80, so she does not qualify, and she would still appear only once if both had qualified — semi never duplicates a left row.</p>
+<p>Practice 5: a two-column key. Imagined branch-product sales against targets; predict which combinations match.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sales = spark.createDataFrame(
+    [(&quot;Lahore&quot;, &quot;pen&quot;, 30), (&quot;Lahore&quot;, &quot;book&quot;, 12),
+     (&quot;Karachi&quot;, &quot;pen&quot;, 25)],
+    [&quot;branch&quot;, &quot;product&quot;, &quot;units&quot;])
+targets = spark.createDataFrame(
+    [(&quot;Lahore&quot;, &quot;pen&quot;, 40), (&quot;Karachi&quot;, &quot;pen&quot;, 20),
+     (&quot;Karachi&quot;, &quot;book&quot;, 10)],
+    [&quot;branch&quot;, &quot;product&quot;, &quot;target&quot;])
+sales.join(targets, on=[&quot;branch&quot;, &quot;product&quot;], how=&quot;inner&quot;).orderBy(
+    &quot;branch&quot;, &quot;product&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+-------+-----+------+
+| branch|product|units|target|
++-------+-------+-----+------+
+|Karachi|    pen|   25|    20|
+| Lahore|    pen|   30|    40|
++-------+-------+-----+------+</pre>
+<p>Lahore-pen and Karachi-pen match on both columns; Lahore-book has no target and Karachi-book has no sales, so the inner join drops both. Both key columns merge into single columns in the result. A left join would keep Lahore-book with a null target — usually the honest report.</p>
+<p>Practice 6: a non-equality condition. Imagined products paired with the price band containing their price; predict each product's band.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>products = spark.createDataFrame(
+    [(&quot;pen&quot;, 5), (&quot;book&quot;, 30), (&quot;desk&quot;, 120)],
+    [&quot;product&quot;, &quot;price&quot;])
+bands = spark.createDataFrame(
+    [(&quot;low&quot;, 0, 19), (&quot;mid&quot;, 20, 99), (&quot;high&quot;, 100, 999)],
+    [&quot;band&quot;, &quot;low&quot;, &quot;high&quot;])
+(products.join(
+    bands,
+    on=(F.col(&quot;price&quot;) &gt;= F.col(&quot;low&quot;))
+       &amp; (F.col(&quot;price&quot;) &lt;= F.col(&quot;high&quot;)),
+    how=&quot;inner&quot;)
+ .select(&quot;product&quot;, &quot;price&quot;, &quot;band&quot;)
+ .orderBy(&quot;price&quot;).show())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+-----+----+
+|product|price|band|
++-------+-----+----+
+|    pen|    5| low|
+|   book|   30| mid|
+|   desk|  120|high|
++-------+-----+----+</pre>
+<p>Each price falls in exactly one band, so each product appears once. If the bands overlapped, a product in the overlap would fan out into two rows — with condition joins, proving the bands partition the price range is part of proving the join correct.</p>
+<p>Practice 7: a warning about <code>how="cross"</code> with a condition. Predict both counts before running.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;cross with on:&quot;,
+      customers.join(
+          orders,
+          on=customers[&quot;customer_id&quot;] == orders[&quot;customer_id&quot;],
+          how=&quot;cross&quot;).count())
+print(&quot;cross without on:&quot;,
+      customers.join(orders, how=&quot;cross&quot;).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>cross with on: 3
+cross without on: 25</pre>
+<p>Passing <code>on=</code> together with <code>how="cross"</code> does <strong>not</strong> give a cartesian product: the condition is still applied, so only the <strong>3</strong> matched pairs survive (run-verified on PySpark 4.3.0). For every pair, omit <code>on</code> entirely, giving <strong>5 × 5 = 25</strong>. If you want matched pairs, write <code>how="inner"</code> so the code says what it means.</p>
+<p>Finally, stop the session, as in Module 2:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Omitting <code>how</code> and getting inner by default.</strong> The default join type is inner <span class="src">[S48]</span>; unmatched rows vanish without a word. Write <code>how</code> explicitly every time.</li>
+<li><strong>Expecting null keys to match.</strong> Under equality, null matches nothing, not even null. Eli and order 105 stay unmatched in every keyed join in this topic.</li>
+<li><strong>Joining to a dimension with duplicate keys.</strong> Every fact row matches every duplicate, rows fan out $m \times n$, and sums inflate — <strong>400</strong> became <strong>600</strong> in the run above. Count keys on the supposed one-row-per-key side before joining.</li>
+<li><strong>Summing after a join without a row-count check.</strong> Know both input counts, predict the output count for your <code>how</code>, count the result, and explain any difference before aggregating.</li>
+<li><strong>Using <code>count("*")</code> after a left join to count matches.</strong> Padded rows count too. Count a right-side column such as <code>order_id</code>, which is null exactly on padded rows.</li>
+<li><strong>Filtering after a left join on a right-side column.</strong> The filter deletes padded rows and silently converts the left join into an inner join. Filter the right table before joining, or state the conversion deliberately.</li>
+<li><strong>Selecting a shared column name after a condition join.</strong> Both copies survive, the reference is ambiguous, and Spark raises an error <span class="src">[S48]</span>. Qualify it, alias it, or rename before joining.</li>
+<li><strong>Self-joining without aliases.</strong> Both copies claim every column name <span class="src">[S48]</span>. Alias each copy and reference columns as <code>F.col("e.name")</code>.</li>
+<li><strong>Cross joining by accident.</strong> A forgotten condition, or <code>on=None</code> without intending cross, multiplies the tables: <strong>5 × 5 = 25</strong> here, a trillion rows on million-row tables. Conversely, <code>how="cross"</code> <strong>with</strong> an <code>on=</code> condition still applies that condition (Practice 7); omit <code>on</code> for a true cartesian product.</li>
+<li><strong>Joining on dirty keys.</strong> <code>" Lahore "</code> does not match <code>"lahore"</code>, and a text <code>"1"</code> is not the number <code>1</code>. Clean and cast keys first, as in Module 3, and treat a suspiciously small inner join as a key problem until proved otherwise.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>The dangerous join errors are the silent ones: inner joins deleting orphans, duplicate keys multiplying totals, null keys assumed to match, a filter quietly undoing a left join. The loud error, ambiguous columns, is the friendly one. Count rows before and after every join, and make the counts agree with the question you meant to ask.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: join types and row counts</b><ul>
+<li><code>left.join(right, on=None, how=None)</code> defaults to inner <span class="src">[S48]</span>; always write <code>how</code> explicitly.</li>
+<li>Inner keeps matched pairs (<strong>3</strong> here); left also keeps unmatched left rows padded with nulls (<strong>6</strong>); right mirrors it (<strong>5</strong>); full keeps unmatched rows from both sides (<strong>8</strong>).</li>
+<li>Semi keeps left rows with a match, once, left columns only (<strong>2</strong>); anti keeps left rows with no match (<strong>3</strong>); semi + anti = left row count. Cross pairs everything with everything (<strong>5 × 5 = 25</strong>).</li>
+<li>A key appearing $m$ times on the left and $n$ times on the right contributes $m \times n$ inner rows; duplicate dimension keys fan out facts and inflate sums.</li>
+<li>Null keys never match under equality, not even null against null.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: keys, columns and aliases</b><ul>
+<li>Joining by column name merges the key columns into one; joining by condition keeps both and can make shared names ambiguous <span class="src">[S48]</span>.</li>
+<li>A list of names requires agreement on every key column; a Column condition enables renamed keys and non-equality comparisons.</li>
+<li>Fix ambiguity by qualifying with the original DataFrame, aliasing in the select, or renaming before the join.</li>
+<li>Self-joins need an alias per copy (<code>e</code> and <code>m</code>), with references such as <code>F.col("e.manager_id")</code> <span class="src">[S48]</span>; use a left join to keep the row whose key is null.</li>
+<li>How Spark executes joins — strategies, shuffles, broadcast, skew — is Modules 5 and 6; this topic guarantees only which rows result.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Customers has 5 rows and orders has 5 rows, joined on <code>customer_id</code>. Ayesha (1) has two orders, Bilal (2) has one, Chen (3), Dana (4) and Eli (null key) have none; order 104 names customer 9 and order 105 has a null key. State the row count of inner, left, full, semi, anti and cross joins, with one reason each.
+</summary><p>Inner <strong>3</strong>: only matched pairs, Ayesha twice and Bilal once. Left <strong>6</strong>: the 3 matched pairs plus Chen, Dana and Eli padded with nulls. Full <strong>8</strong>: matched pairs plus 3 unmatched customers plus 2 unmatched orders (104 and 105). Semi <strong>2</strong>: Ayesha and Bilal, once each, left columns only <span class="src">[S48]</span>. Anti <strong>3</strong>: Chen, Dana and Eli, the customers with no match; 2 + 3 = 5 accounts for every customer. Cross <strong>25</strong>: every pair, 5 × 5, no condition. Eli and order 105 never match each other because null keys do not satisfy equality.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A join written as <code>customers.join(orders, on=customers["customer_id"] == orders["customer_id"])</code> is followed by <code>select("customer_id")</code>, which raises an error. Explain why, and give two fixes. How would joining <code>on="customer_id"</code> have differed?
+</summary><p>A Column-condition join keeps both key columns <span class="src">[S48],</span> so the result holds two columns named <code>customer_id</code> and the bare name is ambiguous; Spark refuses to guess. Fix one: qualify and alias, <code>select(customers["customer_id"].alias("customer_id"), ...)</code>. Fix two: rename one side's column before joining so no name is shared. Joining by name, <code>on="customer_id"</code>, merges the key columns into one <span class="src">[S48],</span> so <code>select("customer_id")</code> would have worked — but that spelling needs the key to carry the same name on both sides.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A report joins orders to a customer table and sums <code>amount</code>, obtaining 600. The matched orders total 400. The customer table is found to contain one customer twice. Explain the discrepancy with the fan-out arithmetic, and state the check that prevents it.
+</summary><p>The duplicated customer appears $m = 2$ times on the dimension side, so each of her orders matches both copies and contributes twice: her 200 of orders is counted as 400, lifting the total from 400 to 600. In general a key appearing $m$ times on one side and $n$ times on the other yields $m \times n$ joined rows. The preventive check is to verify one row per key before joining — group the customer table by <code>customer_id</code> and look for counts above 1 — and to compare joined row counts with input counts before aggregating.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague reports monthly revenue by joining orders to customers with <code>customers.join(orders, on="customer_id")</code>, grouping by name and summing amount. The customer table has 5 rows (Ayesha 1, Bilal 2, Chen 3, Dana 4, Eli null key); orders are 101 (customer 1, 120), 102 (customer 1, 80), 103 (customer 2, 200), 104 (customer 9, 50) and 105 (null key, 70). The colleague's report lists two customers and a grand total of 400, and concludes the business has two active customers and revenue of 400. Correct every part of that conclusion, name the join type that answers each better question — every customer with their orders, customers who never ordered, orders with no customer, and a reconciliation of the two tables — and describe the checks that would have caught the errors.
+</summary><p>Omitting <code>how</code> means inner <span class="src">[S48],</span> so the join kept only the 3 matched pairs; grouping then lists Ayesha (200) and Bilal (200), totalling 400. That total excludes order 104 (customer 9, who is missing from the customer table) and order 105 (null key, which matches nobody, not even Eli's null key), so recorded order revenue is 520, of which 400 is attributable to known customers and 120 is unattributed — a data-quality finding, not revenue that does not exist. "Two active customers" confuses matched customers with the customer base: there are 5 customer rows, of whom Chen and Dana have no orders and Eli's identity key is missing. Every customer with their orders is a left join (6 rows; group by name with <code>count("order_id")</code> so padded customers show 0 orders and a null total). Customers who never ordered is an anti join from customers (Chen, Dana, Eli). Orders with no customer is an anti join from orders (104, 105). Reconciliation is a full outer join (8 rows) filtered to unmatched rows on either side. Semi would list customers with at least one order, once each. The checks are this topic's habits: write <code>how</code> explicitly; count both inputs and the joined result and reconcile them against the chosen join type; verify one row per key on the customer side before summing joined amounts, since a duplicated customer would fan out her orders and inflate the total; and inspect unmatched rows from both sides before reporting any total as complete.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S31</b> Functions (pyspark.sql.functions index), PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/functions.html">Open the source</a></li><li><b>S48</b> pyspark.sql.DataFrame.join, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.join.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

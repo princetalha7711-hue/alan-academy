@@ -1,0 +1,2 @@
+const PY_SRC="", TESTS_PY="", STARTER="", SUBS=[], LMETA={"subs": [], "packages": [], "run": false, "tests": {}, "learn": "About 10 minutes. Every term the Apache Spark course defines, in alphabetical order, each with the module where it is taught.", "slug": "spark-glossary", "title": "Apache Spark glossary", "course": "spark", "deep": 1, "server": 1, "imgBase": "/preview/spark/img/"};
+const BANKS={};

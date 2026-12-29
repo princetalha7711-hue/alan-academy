@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Grouping and aggregation · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m3-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to collapse many rows into one summary row per group: choose a <strong>grouping key</strong> with <code>groupBy</code>, compute <strong>aggregate functions</strong> such as <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> with <code>agg</code>, name each result with an alias, count distinct values, count only the rows that meet a condition, and sort the result with <code>orderBy</code> so that nulls and ties land where you intend. You will also learn the null rules that decide most aggregation surprises: which functions ignore nulls, what an all-null group returns, and why a null grouping key forms a group of its own.</p>
+<p>You need Module 3 Topics 1 to 3 first: Column expressions, <code>col</code>, <code>lit</code>, <code>alias</code> and <code>when</code>/<code>otherwise</code> from Topic 1; what null means, <code>isNull</code>, three-valued logic, <code>fillna</code>, <code>coalesce</code>, <code>cast</code> and <code>try_cast</code> from Topic 2; and trimming, case-folding and extracting date parts from Topic 3, because grouping keys are often cleaned text or an extracted month or year. From Module 2 you need <code>select</code>, <code>filter</code>, <code>withColumn</code>/<code>withColumns</code>, laziness, and the safe-action habits around <code>show</code>, <code>count</code> and <code>collect</code>. This topic uses the DataFrame API only. Reshaping with pivot, rollup and cube, window functions, joins and Spark SQL come in Module 4, and the internals of how grouping moves data between machines come in Module 5.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a shop with a notebook of individual orders, one line per order, each line naming a branch and an amount. The manager does not want the notebook; she wants one line per branch: how many orders, what total, what average. Grouping is the step that sorts the notebook lines into piles by branch, and aggregation is the step that replaces each pile with a few summary numbers.</p>
+<p>That is exactly what Spark does. <code>groupBy("branch")</code> says "make one pile for each branch value", and <code>agg(...)</code> says "for each pile, work out these summaries". The result is a new, much smaller DataFrame with one row per pile. The original orders are unchanged, just as <code>filter</code> and <code>select</code> left their input unchanged in Module 2.</p>
+<p>The analogy stops in two places. First, nobody physically sorts a notebook: the rows of one branch may be spread across partitions and executors, so grouping can require data to move before piles can be summarised. This topic only names that movement in outline; stages, shuffles and their costs are Module 5. Second, a human summarising a pile would ask what a blank amount means. Spark does not ask: it applies fixed null rules, function by function, and those rules are the heart of this topic.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Grouping key and group</b><p>A <strong>grouping key</strong> is the column, or list of columns, whose values decide which pile a row belongs to. A <strong>group</strong> is the set of rows that share the same grouping-key values. <code>df.groupBy(*cols)</code> groups rows by the named, expression or ordinal columns so that aggregation can be performed, and it returns a <code>GroupedData</code> object, not a DataFrame <span class="src">[S33]</span>. An empty <code>groupBy()</code> is a <strong>global aggregation</strong>: every row belongs to one single group <span class="src">[S33]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Aggregate function</b><p>An <strong>aggregate function</strong> is a function that takes the values of one column across all rows of a group and returns one value for that group, for example <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code>, <code>max</code>, <code>countDistinct</code> or <code>count_if</code> from <code>pyspark.sql.functions</code> <span class="src">[S31]</span>. <code>agg(*exprs)</code> computes the aggregates you pass and returns a DataFrame with one row per group <span class="src">[S33]</span>. The null rules behind the formula below are defined in this topic and verified by running them.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Sum and average of a group</b><p>If a group $G$ holds the non-null values $x_1, \dots, x_k$ of a column, then</p>
+<p>$\mathrm{sum} = x_1 + \dots + x_k$ and $\mathrm{avg} = (x_1 + \dots + x_k) / k$.</p>
+<p>Here $G$ is one group (the rows sharing a grouping-key value), $x_1, \dots, x_k$ are that group's non-null values in the aggregated column, and $k$ is how many non-null values there are — not the number of rows in the group. If $k = 0$, because every value is null, both <code>sum</code> and <code>avg</code> are null, not zero.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Deterministic result</b><p>A result is <strong>deterministic</strong> when running the same plan on the same data always presents the same rows in the same order with the same values. Aggregation alone does not promise row order: without <code>orderBy</code>, the order of group rows is not guaranteed. <code>orderBy</code> returns a new DataFrame sorted by the specified column or columns <span class="src">[S27], and</span> the order is fully pinned down only when the sort keys, taken together, separate every pair of rows, using a secondary key to break ties.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the whole topic in one picture, using the imagined orders table that the Code section runs for real. Notice that <strong>8</strong> order rows collapse to <strong>4</strong> branch rows, that Quetta's single null amount gives a null total rather than zero, and that the row whose branch is null does not vanish: it forms its own group.</p>
+<figure class="figure"><img src="/preview/spark/m3/groupby-collapse.svg" alt="Diagram of eight imagined order rows grouped by branch: Karachi with three rows totalling 250, Lahore with three rows totalling 200, Quetta with one null amount giving a null total, and a null-branch row forming its own group totalling 70, collapsing through groupBy and agg into four summary rows" loading="lazy"><figcaption>Caption: Notice that grouping produces one output row per branch value, including the null branch, and that an all-null amount gives a null total, not zero. Original diagram made for this course.</figcaption></figure>
+<p>The running example is a small imagined orders table with three columns: <code>branch</code>, <code>customer</code> and <code>amount</code>. Lahore has amounts 120, 80 and null; Karachi has 200, null and 50; Quetta has one row whose amount is null; and one row has a null branch with amount 70. Every number in this topic can be checked against those eight rows by hand, and the Code section shows the real Spark output for each claim.</p></div><div class="page" hidden><h3>Grouping rows with groupBy</h3>
+<p><code>orders.groupBy("branch")</code> does not return a DataFrame. It returns a <code>GroupedData</code> object <span class="src">[S33],</span> which is best thought of as "piles waiting for instructions": you cannot <code>show</code> it, <code>select</code> from it or collect it, and the Code section runs the error you get if you try. Only when you call an aggregation on it — <code>agg(...)</code>, or a shortcut such as <code>count()</code>, <code>sum("amount")</code>, <code>avg(...)</code>, <code>min(...)</code> or <code>max(...)</code> <span class="src">[S33]</span> — do you get a DataFrame back, with one row per group.</p>
+<p>The grouping key can be one column name, several column names, or Column expressions <span class="src">[S33]</span>. Grouping by <code>"branch"</code> and <code>"customer"</code> together makes one pile per branch-and-customer pair, so Ayesha's two Lahore orders form one group of two rows. Grouping by an expression is how Topic 3 pays off: group by <code>F.month("order_date")</code> for monthly totals, or by <code>F.lower(F.trim(F.col("branch")))</code> when the raw branch text is messy. Clean first, then group, is the safe order, because <code>" Lahore "</code> and <code>"lahore"</code> are different key values until you clean them.</p>
+<p>An empty <code>groupBy()</code> puts every row in one group <span class="src">[S33],</span> which answers whole-table questions: how many orders in total, what is the overall average amount. The result has exactly one row. The DataFrame also has an <code>agg</code> shorthand for this global case <span class="src">[S27],</span> but this course writes <code>groupBy().agg(...)</code> so the grouping step stays visible.</p>
+<p>Two consequences follow from the definition. First, after grouping, the only original columns you may still name are the grouping keys; every other column in the result must come from an aggregate. Asking for <code>customer</code> after grouping by <code>branch</code> is meaningless — which customer, when a branch has three? — and Spark raises an <code>AnalysisException</code>, shown from a real run in the Code section. Second, grouping is a transformation like the ones in Module 2: it extends the plan, and rows are computed when an action such as <code>show</code> or <code>collect</code> runs.</p></div><div class="page" hidden><h3>Aggregate functions: count, sum, avg, min and max</h3>
+<p>The five basic aggregates are all in <code>pyspark.sql.functions</code> <span class="src">[S31],</span> imported in this course as <code>F</code>, so you write <code>F.count(...)</code>, <code>F.sum("amount")</code> and so on. Each takes a column name or Column expression and returns one value per group:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>Returns for a group</th>
+<th>Null behaviour (run-verified below)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>F.count("*")</code></td>
+<td>Number of rows in the group</td>
+<td>Counts every row, nulls included</td>
+</tr>
+<tr>
+<td><code>F.count("amount")</code></td>
+<td>Number of non-null amounts</td>
+<td>Skips rows where <code>amount</code> is null</td>
+</tr>
+<tr>
+<td><code>F.sum("amount")</code></td>
+<td>Total of the amounts</td>
+<td>Ignores nulls; null if every amount is null</td>
+</tr>
+<tr>
+<td><code>F.avg("amount")</code></td>
+<td>Mean of the amounts, as a double</td>
+<td>Ignores nulls; null if every amount is null</td>
+</tr>
+<tr>
+<td><code>F.min("amount")</code> / <code>F.max("amount")</code></td>
+<td>Smallest / largest amount</td>
+<td>Ignores nulls; null if every amount is null</td>
+</tr>
+</tbody>
+</table></div>
+<p>The <code>count("*")</code> against <code>count("amount")</code> difference is the most tested idea in this topic. For Lahore, <code>count("*")</code> is <strong>3</strong> because there are three order rows, while <code>count("amount")</code> is <strong>2</strong> because one amount is null. Neither is wrong; they answer different questions, "how many orders?" against "how many orders have a recorded amount?". Choosing the wrong one is a silent error: no exception, just a wrong number in a report.</p>
+<p><code>sum</code> and <code>avg</code> ignore null amounts rather than treating them as zero or failing. Lahore's total is 120 + 80 = <strong>200</strong>, and its average is 200 / 2 = <strong>100.0</strong>, divided by the two known amounts, not by three orders. If you want nulls treated as zero, that is a cleaning decision you make explicitly first, for example with <code>fillna</code> or <code>coalesce</code> from Topic 2, and you should be able to defend it. The average's type is <strong>double</strong> even when the input amounts are whole numbers, as the printed schema in the Code section shows; <code>sum</code> of whole-number amounts stays a whole-number type (long in the run), and <code>count</code> is long too.</p>
+<p>The all-null group is the edge case to memorise. Quetta has one order and no known amount, so <code>count("*")</code> is <strong>1</strong>, <code>count("amount")</code> is <strong>0</strong>, and <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> are all <strong>null</strong> — not zero. Spark is saying "there is nothing to add up", which is different from "the total is zero". A report that silently turns that null into zero claims Quetta sold nothing, when in fact Quetta's amount was never recorded.</p></div><div class="page" hidden><h3>Several aggregates at once with agg and aliases</h3>
+<p>Real questions ask for several summaries together, and <code>agg</code> takes them all in one call <span class="src">[S33]</span>: orders, known amounts, total, average, smallest and largest in a single grouped pass over the piles. Each aggregate is a Column expression, so each can carry an <strong>alias</strong>, the name you choose for the result column, exactly as in Topic 1.</p>
+<p>Aliases are not decoration. Without one, Spark names the column after the expression, such as <code>sum(amount)</code>, which is awkward to refer to later in <code>orderBy</code> or <code>select</code> and unclear in a report. The shortcut methods show this clearly: <code>groupBy("branch").count()</code> names its column <code>count</code>, and <code>.sum("amount")</code> names its column <code>sum(amount)</code>, both shown in the Code section. Shortcuts are fine for a quick look, but <code>agg</code> with aliases is the form to write in anything you keep, because the names become part of your result's schema and other people will read them.</p>
+<p>The result of <code>agg</code> is an ordinary DataFrame <span class="src">[S33],</span> so everything from earlier topics applies to it: you can <code>filter</code> it (for example, keep branches whose total is at least 200), <code>select</code> from it, add columns with <code>withColumn</code>, group it again, or sort it. Filtering after aggregation is how you ask "which groups satisfy a condition on their summary", which is different from filtering rows before grouping, which changes which rows enter the piles at all. Keep those two filters apart in your head: before grouping changes the groups; after grouping chooses among the finished summaries.</p></div><div class="page" hidden><h3>Counting distinct values and conditional aggregation</h3>
+<p><code>F.countDistinct("customer")</code> counts how many different customers appear in each group <span class="src">[S31]</span>. Lahore's three orders came from Ayesha twice and Bilal once, so the distinct count is <strong>2</strong>, not 3. Nulls are not counted as a distinct value: counting distinct branches over the whole table gives <strong>3</strong> (Karachi, Lahore, Quetta), even though a fourth group, the null branch, exists. That asymmetry — null forms a group when it is the key, but is not counted by <code>countDistinct</code> when it is the value — is verified in the Code section and is worth an exam mark.</p>
+<p><strong>Conditional aggregation</strong> counts or totals only the rows inside each group that meet a condition, using Topic 1's <code>when</code>. The pattern <code>F.sum(F.when(F.col("amount") &gt;= 100, 1).otherwise(0))</code> turns each row into 1 if it is a big order and 0 otherwise, then sums those ones and zeros per branch: Lahore and Karachi each have <strong>1</strong> big order. A null amount makes <code>amount &gt;= 100</code> null rather than true (three-valued logic, Topic 2), so the <code>otherwise(0)</code> branch is taken and the row contributes 0 — it is not counted as big, and it does not poison the sum.</p>
+<p>The same idea totals only big orders: <code>F.sum(F.when(F.col("amount") &gt;= 100, F.col("amount")).otherwise(0))</code> gives Karachi <strong>200</strong> and Lahore <strong>120</strong>. Notice Quetta's conditional total is <strong>0</strong>, not null, because the <code>otherwise(0)</code> supplies a real zero for its one row; contrast that with plain <code>sum("amount")</code>, which gave null for Quetta. Whether a group with no qualifying rows should report 0 or null is a reporting decision, and conditional aggregation is where you make it deliberately.</p>
+<p>Spark also provides <code>F.count_if(condition)</code>, which counts the rows where the condition is true <span class="src">[S31]</span>. The Code section runs it beside the <code>sum(when(...))</code> version and the two agree on every branch. Use <code>count_if</code> when you only need a count and it reads clearly; use the <code>sum(when(...))</code> pattern when you need a conditional total, or when you want the otherwise-value under your control.</p></div><div class="page" hidden><h3>Sorting results with orderBy and null ordering</h3>
+<p>Grouped results have no promised row order. The examples in the official <code>groupBy</code> documentation sort after grouping <span class="src">[S33], and</span> this course follows that rule strictly: every <code>show</code> and <code>collect</code> in the Code section is preceded by an <code>orderBy</code>, so the output you see is the output you will get. If you skip <code>orderBy</code>, Spark may return the branch rows in any order, and that order can change between runs, machines or data sizes. A test or report that depends on unsorted group order is broken even when it happens to pass today.</p>
+<p><code>orderBy</code> returns a new DataFrame sorted by the columns you name <span class="src">[S27]</span>. A plain column name sorts ascending; <code>F.col("total").desc()</code> sorts descending. The functions module also offers the same directions as functions of a column name, <code>F.desc("total")</code> and <code>F.asc("branch")</code> <span class="src">[S31], and</span> you will meet that spelling in other people's code and in this module's projects: <code>orderBy(F.desc("open_schools"), "phase")</code> means exactly <code>orderBy(F.col("open_schools").desc(), F.col("phase").asc())</code>. The Code section runs the <code>F.desc</code> / <code>F.asc</code> spelling and shows where null totals land under it in this run — last when descending, first when ascending (run-verified; do not rely on remembering it). That default is precisely why this course prefers the explicit nulls-first and nulls-last forms below whenever a sort key can be null: the placement is then stated in the code, not recalled from a default. Because totals and averages can be null, you must also decide where nulls go, using the explicit forms <code>asc_nulls_first</code>, <code>asc_nulls_last</code>, <code>desc_nulls_first</code> and <code>desc_nulls_last</code> from the functions and Column APIs <span class="src">[S31]</span>. Sorting branches by total descending with <code>desc_nulls_last</code> puts Karachi (250), Lahore (200), the null branch (70) and finally Quetta (null total). Sorting ascending with <code>asc_nulls_first</code> puts Quetta's null total at the top instead. Neither is "correct" in the abstract: a sales league table usually wants unknown totals last, while a data-quality report hunting for missing amounts wants them first. What is wrong is leaving the choice to a default you have not thought about.</p>
+<p>Ties need a secondary key. Lahore and Karachi both have <strong>3</strong> orders, so sorting by order count descending alone leaves their relative order unspecified. Adding the branch as a second key, <code>orderBy(F.col("orders").desc(), F.col("branch").asc_nulls_last())</code>, pins Karachi before Lahore every time. The general rule: keep adding keys until no two rows can tie on all of them, or accept and document that tied rows may swap. For a branch summary, the branch itself is the natural final tie-breaker because it is unique per row — with <code>asc_nulls_last</code> so the null branch has a defined place too.</p></div><div class="page" hidden><h3>Aggregation, nulls and deterministic results</h3>
+<p>Pull the null rules together, because they decide whether a summary is honest:</p>
+<ul>
+<li>A null grouping key forms its own group. The order with no branch appears as a branch-null row with total <strong>70</strong>; it is not dropped and not merged into another branch. If null-branch rows are data errors, filter or fill them before grouping (Topic 2) — do not expect <code>groupBy</code> to clean for you.</li>
+<li><code>count("*")</code> counts rows; <code>count(column)</code> and <code>countDistinct(column)</code> skip null values in that column.</li>
+<li><code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> ignore null values, and return null when a group has no non-null value at all.</li>
+<li>In conditional aggregation, a condition that is null behaves as "not true", so the <code>otherwise</code> branch decides the contribution.</li>
+</ul>
+<p>Deterministic results need two separate guarantees. Row order is guaranteed only by <code>orderBy</code> with enough keys to break every tie, as above. Values are guaranteed by the aggregate definitions, with one qualitative exception worth naming: sums and averages of floating-point amounts can depend slightly on the order in which values are added, because floating-point addition is not perfectly associative, and grouping may add a group's values in different orders on different runs or layouts. The difference, when it appears, is in the last digits; it is not a licence to ignore a changed total, but it is a reason to round money-like results for display (Topic 1's <code>round</code>) and to compare floating summaries with a tolerance rather than exact equality. Whole-number sums and counts do not have this wobble.</p>
+<p>Finally, the outline of cost. Rows sharing a key may start life in different partitions, so before a group can be summarised its rows may have to be brought together, which means data movement across the network — the cost Module 1 warned about. That is all this topic claims: grouping is not free, and grouping by a key with very few distinct values, or by one value that dominates the data, deserves care. How Spark plans that movement, in stages and shuffles, and how to tune it, is Module 5 and Module 6 territory.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Branch league table (imagined)</b><p>Imagine the manager of the eight-order table asks which branch sold most. Group by branch, sum the amounts, sort by total descending with nulls last and branch as tie-breaker. Worked by hand: Karachi 250, Lahore 200, null branch 70, Quetta null. The honest answer also mentions that Quetta's amount is unknown and one order has no branch, because the league table alone hides both facts.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Hospital ward stays (imagined)</b><p>Imagine a hospital with one row per patient stay: ward, patient and length of stay in days, with some stays still ongoing so the length is null. Grouping by ward with <code>count("*")</code> gives admissions per ward, <code>count("stay_days")</code> gives completed stays, and <code>avg("stay_days")</code> averages completed stays only, because nulls are ignored. A ward where every stay is ongoing would show a null average, correctly signalling "no completed stay yet" rather than a zero-day average.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Bank transactions per account (imagined)</b><p>Imagine a bank summarising transactions by account: <code>count("*")</code> for transaction count, <code>sum("amount")</code> for net movement, and conditional aggregation <code>sum(when(col("amount") &lt; 0, 1).otherwise(0))</code> for the number of withdrawals. Counting distinct counterparty values per account shows how many different parties each account dealt with. Sorting by withdrawal count descending, with account as the secondary key, gives a stable review list.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Monthly course sign-ups (imagined)</b><p>Imagine a learning website with one row per sign-up, holding a timestamp and a course name. Extract the month with the Topic 3 date functions, group by month and course, and count rows: one summary row per month-and-course pair. Sorting by month, then by sign-ups descending, then by course name keeps the report identical on every run, including months where two courses tie.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: conditional aggregation separates credits from debits inside one grouped pass, instead of filtering and grouping twice. Medical: distinct counts answer "how many different patients", which a plain row count overstates when patients return, and a ward average over completed stays only. Business and marketing: distinct customers per branch beside order counts shows whether growth comes from more customers or from the same customers ordering more often — the running example's Lahore and Karachi both have <strong>3</strong> orders from <strong>2</strong> customers, a fact the order count alone hides. Tech industry: sign-ups grouped by month and course, sorted with a tie-breaker, give a report that is identical on every run. Research and education: orders grouped by branch expose the null-branch group and Quetta's unknown total instead of hiding them inside a grand total. Illustrative uses, not claims about named organisations. The pattern is always the same — clean the key, group, aggregate with named aliases, sort deterministically — and the failures are also the same: null keys quietly forming a mystery group, <code>count(column)</code> mistaken for a row count, an all-null group reported as zero, and a league table whose tied rows swap places between runs.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run as one program on Spark 4.3.0 in local mode, and the outputs are the real outputs of that run. The blocks below are that program in order: run them top to bottom in one file or notebook session. Every <code>show</code> and <code>collect</code> is preceded by an <code>orderBy</code>, so the row order you see is guaranteed, not luck.</p></div><div class="page" hidden><h3>Setting up the example table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;grouping-and-aggregation&quot;)
+         .getOrCreate())
+
+orders = spark.createDataFrame(
+    [(&quot;Lahore&quot;, &quot;Ayesha&quot;, 120),
+     (&quot;Lahore&quot;, &quot;Bilal&quot;, 80),
+     (&quot;Lahore&quot;, &quot;Ayesha&quot;, None),
+     (&quot;Karachi&quot;, &quot;Chen&quot;, 200),
+     (&quot;Karachi&quot;, &quot;Dana&quot;, None),
+     (&quot;Karachi&quot;, &quot;Chen&quot;, 50),
+     (None, &quot;Eli&quot;, 70),
+     (&quot;Quetta&quot;, &quot;Fatima&quot;, None)],
+    [&quot;branch&quot;, &quot;customer&quot;, &quot;amount&quot;])
+orders.orderBy(F.col(&quot;branch&quot;).asc_nulls_last(),
+               F.col(&quot;customer&quot;),
+               F.col(&quot;amount&quot;).asc_nulls_last()).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+--------+------+
+| branch|customer|amount|
++-------+--------+------+
+|Karachi|    Chen|    50|
+|Karachi|    Chen|   200|
+|Karachi|    Dana|  NULL|
+| Lahore|  Ayesha|   120|
+| Lahore|  Ayesha|  NULL|
+| Lahore|   Bilal|    80|
+| Quetta|  Fatima|  NULL|
+|   NULL|     Eli|    70|
++-------+--------+------+</pre>
+<p>Line by line: the imports bring in <code>SparkSession</code> and the functions module as <code>F</code>, the spelling used throughout Module 3. The builder starts a local session with one thread. <code>createDataFrame</code> builds the eight imagined orders; <code>None</code> in Python becomes null in Spark, so three amounts and one branch are null. The <code>orderBy</code> sorts by branch with the null branch last, then customer, then amount with null amounts last, so even this raw listing is deterministic.</p></div><div class="page" hidden><h3>groupBy returns GroupedData, and empty groupBy is global</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>grouped = orders.groupBy(&quot;branch&quot;)
+print(type(grouped))
+print(grouped)
+global_result = orders.groupBy().agg(
+    F.count(&quot;*&quot;).alias(&quot;rows&quot;),
+    F.count(&quot;amount&quot;).alias(&quot;known_amounts&quot;),
+    F.sum(&quot;amount&quot;).alias(&quot;total&quot;),
+    F.avg(&quot;amount&quot;).alias(&quot;average&quot;))
+global_result.orderBy(&quot;rows&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>&lt;class &#x27;pyspark.sql.group.GroupedData&#x27;&gt;
+GroupedData[grouping expressions: [branch], value: [branch: string, customer: string ... 1 more field], type: GroupBy]
++----+-------------+-----+-------+
+|rows|known_amounts|total|average|
++----+-------------+-----+-------+
+|   8|            5|  520|  104.0|
++----+-------------+-----+-------+</pre>
+<p><code>groupBy("branch")</code> returns a <code>GroupedData</code>, exactly as the API documentation states <span class="src">[S33]</span> — not a DataFrame, so there is nothing to <code>show</code> yet. The empty <code>groupBy()</code> is a global aggregation <span class="src">[S33]</span>: all <strong>8</strong> rows in one group, <strong>5</strong> known amounts, total <strong>520</strong>, average <strong>104.0</strong> (520 divided by the 5 known amounts, not by 8). The <code>orderBy("rows")</code> is unnecessary for a one-row result, but this course keeps the rule absolute: sort before you show.</p></div><div class="page" hidden><h3>Several aggregates at once, with aliases</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_branch = orders.groupBy(&quot;branch&quot;).agg(
+    F.count(&quot;*&quot;).alias(&quot;orders&quot;),
+    F.count(&quot;amount&quot;).alias(&quot;known_amounts&quot;),
+    F.sum(&quot;amount&quot;).alias(&quot;total&quot;),
+    F.avg(&quot;amount&quot;).alias(&quot;average&quot;),
+    F.min(&quot;amount&quot;).alias(&quot;smallest&quot;),
+    F.max(&quot;amount&quot;).alias(&quot;largest&quot;))
+by_branch.orderBy(F.col(&quot;branch&quot;).asc_nulls_last()).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+-------------+-----+-------+--------+-------+
+| branch|orders|known_amounts|total|average|smallest|largest|
++-------+------+-------------+-----+-------+--------+-------+
+|Karachi|     3|            2|  250|  125.0|      50|    200|
+| Lahore|     3|            2|  200|  100.0|      80|    120|
+| Quetta|     1|            0| NULL|   NULL|    NULL|   NULL|
+|   NULL|     1|            1|   70|   70.0|      70|     70|
++-------+------+-------------+-----+-------+--------+-------+</pre>
+<p>Read this table slowly; it contains the whole topic. Karachi and Lahore each have <strong>3</strong> orders but only <strong>2</strong> known amounts, so <code>count("*")</code> and <code>count("amount")</code> differ. Their totals and averages ignore the null amount. Quetta's group has one row and no known amount: counts are 1 and 0, and <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> are all null, not zero. The null branch forms its own group with total 70. Each alias became a column name, so later code can say <code>F.col("total")</code> instead of wrestling with an expression name.</p></div><div class="page" hidden><h3>Shortcuts, default names and result types</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders.groupBy(&quot;branch&quot;).count().orderBy(
+    F.col(&quot;branch&quot;).asc_nulls_last()).show()
+orders.groupBy(&quot;branch&quot;).sum(&quot;amount&quot;).orderBy(
+    F.col(&quot;branch&quot;).asc_nulls_last()).show()
+by_branch.printSchema()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+-----+
+| branch|count|
++-------+-----+
+|Karachi|    3|
+| Lahore|    3|
+| Quetta|    1|
+|   NULL|    1|
++-------+-----+
+
++-------+-----------+
+| branch|sum(amount)|
++-------+-----------+
+|Karachi|        250|
+| Lahore|        200|
+| Quetta|       NULL|
+|   NULL|         70|
++-------+-----------+
+
+root
+ |-- branch: string (nullable = true)
+ |-- orders: long (nullable = false)
+ |-- known_amounts: long (nullable = false)
+ |-- total: long (nullable = true)
+ |-- average: double (nullable = true)
+ |-- smallest: long (nullable = true)
+ |-- largest: long (nullable = true)</pre>
+<p>The <code>GroupedData</code> shortcuts <code>count()</code> and <code>sum("amount")</code> <span class="src">[S33]</span> give the same values as the <code>agg</code> versions, but with machine-chosen column names, <code>count</code> and <code>sum(amount)</code>. The schema confirms the types: counts are long and never null, <code>total</code>, <code>smallest</code> and <code>largest</code> are long but nullable, and <code>average</code> is <strong>double</strong> even though every amount was a whole number. Nullable on the aggregates is the schema admitting what Quetta proved: a group can have no value to summarise.</p></div><div class="page" hidden><h3>Counting distinct values and conditional aggregation</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>rich = orders.groupBy(&quot;branch&quot;).agg(
+    F.countDistinct(&quot;customer&quot;).alias(&quot;customers&quot;),
+    F.sum(F.when(F.col(&quot;amount&quot;) &gt;= 100, 1).otherwise(0)).alias(&quot;big_orders&quot;),
+    F.count_if(F.col(&quot;amount&quot;) &gt;= 100).alias(&quot;big_orders_check&quot;),
+    F.sum(F.when(F.col(&quot;amount&quot;) &gt;= 100, F.col(&quot;amount&quot;))
+          .otherwise(0)).alias(&quot;big_order_total&quot;))
+rich.orderBy(F.col(&quot;branch&quot;).asc_nulls_last()).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+---------+----------+----------------+---------------+
+| branch|customers|big_orders|big_orders_check|big_order_total|
++-------+---------+----------+----------------+---------------+
+|Karachi|        2|         1|               1|            200|
+| Lahore|        2|         1|               1|            120|
+| Quetta|        1|         0|               0|              0|
+|   NULL|        1|         0|               0|              0|
++-------+---------+----------+----------------+---------------+</pre>
+<p><code>countDistinct("customer")</code> gives <strong>2</strong> customers for Karachi and Lahore, because Chen and Ayesha each ordered twice. The conditional count <code>sum(when(amount &gt;= 100, 1).otherwise(0))</code> and <code>count_if(amount &gt;= 100)</code> <span class="src">[S31]</span> agree on every branch: one big order each for Karachi and Lahore, none elsewhere, and null amounts count as not big. The conditional total is 0 for Quetta and the null branch, because <code>otherwise(0)</code> supplies a zero — compare plain <code>sum("amount")</code>, which gave Quetta null. Same data, different question, different answer; you choose by writing the expression deliberately.</p></div><div class="page" hidden><h3>Sorting: direction, null placement and tie-breakers</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_branch.orderBy(F.col(&quot;total&quot;).desc_nulls_last(),
+                  F.col(&quot;branch&quot;).asc_nulls_last()).show()
+by_branch.orderBy(F.col(&quot;total&quot;).asc_nulls_first(),
+                  F.col(&quot;branch&quot;).asc_nulls_last()).show()
+by_branch.orderBy(F.col(&quot;orders&quot;).desc(),
+                  F.col(&quot;branch&quot;).asc_nulls_last()).show()
+by_branch.select(&quot;branch&quot;, &quot;total&quot;).orderBy(
+    F.desc(&quot;total&quot;), F.asc(&quot;branch&quot;)).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+-------------+-----+-------+--------+-------+
+| branch|orders|known_amounts|total|average|smallest|largest|
++-------+------+-------------+-----+-------+--------+-------+
+|Karachi|     3|            2|  250|  125.0|      50|    200|
+| Lahore|     3|            2|  200|  100.0|      80|    120|
+|   NULL|     1|            1|   70|   70.0|      70|     70|
+| Quetta|     1|            0| NULL|   NULL|    NULL|   NULL|
++-------+------+-------------+-----+-------+--------+-------+
+
++-------+------+-------------+-----+-------+--------+-------+
+| branch|orders|known_amounts|total|average|smallest|largest|
++-------+------+-------------+-----+-------+--------+-------+
+| Quetta|     1|            0| NULL|   NULL|    NULL|   NULL|
+|   NULL|     1|            1|   70|   70.0|      70|     70|
+| Lahore|     3|            2|  200|  100.0|      80|    120|
+|Karachi|     3|            2|  250|  125.0|      50|    200|
++-------+------+-------------+-----+-------+--------+-------+
+
++-------+------+-------------+-----+-------+--------+-------+
+| branch|orders|known_amounts|total|average|smallest|largest|
++-------+------+-------------+-----+-------+--------+-------+
+|Karachi|     3|            2|  250|  125.0|      50|    200|
+| Lahore|     3|            2|  200|  100.0|      80|    120|
+| Quetta|     1|            0| NULL|   NULL|    NULL|   NULL|
+|   NULL|     1|            1|   70|   70.0|      70|     70|
++-------+------+-------------+-----+-------+--------+-------+
+
++-------+-----+
+| branch|total|
++-------+-----+
+|Karachi|  250|
+| Lahore|  200|
+|   NULL|   70|
+| Quetta| NULL|
++-------+-----+</pre>
+<p>The first three sorts, three lessons. Total descending with nulls last is the league table: Karachi, Lahore, null branch, then Quetta's unknown total. Total ascending with nulls first is the data-quality view: Quetta's missing total surfaces immediately. The third sort is the tie lesson: Karachi and Lahore both have 3 orders, and only the secondary branch key guarantees Karachi prints before Lahore on every run. <code>orderBy</code> returns a new sorted DataFrame each time <span class="src">[S27]</span>; <code>by_branch</code> itself is unchanged and still unordered. The fourth, shorter table is the <code>F.desc("total")</code> / <code>F.asc("branch")</code> spelling: Karachi, Lahore, the null branch, then Quetta's null total last in this run — the same league-table order, but only the explicit <code>desc_nulls_last</code> form states the null placement in the code.</p></div><div class="page" hidden><h3>The null group and the all-null group, collected</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_branch.filter(F.col(&quot;branch&quot;).isNull() |
+                 (F.col(&quot;branch&quot;) == &quot;Quetta&quot;)).orderBy(
+                     F.col(&quot;branch&quot;).asc_nulls_last()).show()
+print(by_branch.orderBy(F.col(&quot;branch&quot;).asc_nulls_last()).collect())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+------+------+-------------+-----+-------+--------+-------+
+|branch|orders|known_amounts|total|average|smallest|largest|
++------+------+-------------+-----+-------+--------+-------+
+|Quetta|     1|            0| NULL|   NULL|    NULL|   NULL|
+|  NULL|     1|            1|   70|   70.0|      70|     70|
++------+------+-------------+-----+-------+--------+-------+
+
+[Row(branch=&#x27;Karachi&#x27;, orders=3, known_amounts=2, total=250, average=125.0, smallest=50, largest=200), Row(branch=&#x27;Lahore&#x27;, orders=3, known_amounts=2, total=200, average=100.0, smallest=80, largest=120), Row(branch=&#x27;Quetta&#x27;, orders=1, known_amounts=0, total=None, average=None, smallest=None, largest=None), Row(branch=None, orders=1, known_amounts=1, total=70, average=70.0, smallest=70, largest=70)]</pre>
+<p>Filtering the finished summary isolates the two edge groups: Quetta, all-null amounts giving null summaries, and the null branch, a real group with total 70. The <code>collect</code> — safe here because the summary has four rows, and ordered first — shows the same values as Python data, with nulls as <code>None</code>. Note the filter condition uses <code>|</code> with parentheses, and <code>isNull()</code> rather than <code>== None</code>, exactly as Topic 2 taught: a comparison against null is null, not true.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>What changes when you change it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>groupBy(*cols)</code></td>
+<td>Zero or more column names or expressions <span class="src">[S33]</span></td>
+<td>The grouping key: one output row per distinct key combination</td>
+<td>No columns means one global group; more columns means finer groups and more output rows</td>
+</tr>
+<tr>
+<td><code>agg(*exprs)</code></td>
+<td>One or more aggregate expressions <span class="src">[S33]</span></td>
+<td>The summaries computed per group</td>
+<td>Each expression adds one result column; aliases name them</td>
+</tr>
+<tr>
+<td><code>F.count("*")</code></td>
+<td>The string <code>"*"</code></td>
+<td>Count rows in the group</td>
+<td>Counts rows even when every other column is null</td>
+</tr>
+<tr>
+<td><code>F.count("amount")</code></td>
+<td>A column name or expression</td>
+<td>Count non-null values of that column</td>
+<td>A column with more nulls gives a smaller count; compare with <code>count("*")</code> to expose missing data</td>
+</tr>
+<tr>
+<td><code>F.sum</code> / <code>F.avg</code> / <code>F.min</code> / <code>F.max</code></td>
+<td>A column name or expression <span class="src">[S31]</span></td>
+<td>Total, mean (double), smallest, largest over non-null values</td>
+<td>All-null input gives null, not zero; wrap in <code>coalesce</code> only as a deliberate reporting choice</td>
+</tr>
+<tr>
+<td><code>F.countDistinct(col)</code></td>
+<td>A column name or expression <span class="src">[S31]</span></td>
+<td>Number of different non-null values</td>
+<td>Repeated values count once; null never counts</td>
+</tr>
+<tr>
+<td><code>F.count_if(condition)</code></td>
+<td>A boolean Column expression <span class="src">[S31]</span></td>
+<td>Rows in the group where the condition is true</td>
+<td>A null condition is not true, so those rows are not counted</td>
+</tr>
+<tr>
+<td><code>orderBy(*cols)</code></td>
+<td>One or more columns or sort expressions <span class="src">[S27]</span></td>
+<td>Sort keys, applied left to right</td>
+<td>Later keys only break ties left by earlier keys; add keys until ties are impossible</td>
+</tr>
+<tr>
+<td><code>asc()</code> / <code>desc()</code></td>
+<td>No arguments; called on a Column</td>
+<td>Ascending or descending order for that key</td>
+<td>Reverses that key's order; null placement is left to the default</td>
+</tr>
+<tr>
+<td><code>F.asc(col)</code> / <code>F.desc(col)</code></td>
+<td>A column name or expression <span class="src">[S31]</span></td>
+<td>The same ascending / descending sort key, written as a function</td>
+<td><code>F.desc("total")</code> equals <code>F.col("total").desc()</code>; null placement is still left to the default (run-verified: descending puts nulls last, ascending first)</td>
+</tr>
+<tr>
+<td><code>asc_nulls_first</code> / <code>asc_nulls_last</code> / <code>desc_nulls_first</code> / <code>desc_nulls_last</code></td>
+<td>No arguments; called on a Column <span class="src">[S31]</span></td>
+<td>Direction plus explicit null placement</td>
+<td>Moves null-keyed rows to the top or bottom regardless of direction</td>
+</tr>
+</tbody>
+</table></div>
+<p>There is no default grouping key and no default aggregate: <code>groupBy()</code> with no columns is the deliberate global case, not a forgotten argument, and <code>agg</code> computes exactly the expressions you pass. The one default to distrust is null placement in a plain <code>asc()</code> or <code>desc()</code> sort: this course always writes the explicit nulls-first or nulls-last form for any key that can be null, so the output does not depend on remembering a default.</p></div><div class="page" hidden><h3>Common errors, from real runs</h3>
+<p>Two mistakes every beginner makes, run for real. First, treating the <code>GroupedData</code> as a DataFrame; second, asking for a non-grouped, non-aggregated column:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    orders.groupBy(&quot;branch&quot;).show()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; + str(error).splitlines()[0])
+try:
+    orders.groupBy(&quot;branch&quot;).agg(
+        F.sum(&quot;amount&quot;).alias(&quot;total&quot;),
+        F.col(&quot;customer&quot;)).orderBy(&quot;branch&quot;).show()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; + str(error).splitlines()[0])</pre></div>
+<p>Output (errors, trimmed to the first line of each):</p>
+<pre>AttributeError: &#x27;GroupedData&#x27; object has no attribute &#x27;show&#x27;
+AnalysisException: [MISSING_AGGREGATION] The non-aggregating expression &quot;customer&quot; is based on columns which are not participating in the GROUP BY clause.</pre>
+<p>The first error is the definition biting: <code>groupBy</code> returns <code>GroupedData</code> <span class="src">[S33], and</span> only <code>agg</code> or a shortcut turns it back into a DataFrame. The second is Spark refusing an ill-posed question: after grouping by branch, <code>customer</code> has several values per group, so it must either join the grouping key or be aggregated, for example with <code>countDistinct</code>. Read the error's own wording — it names the offending expression and the rule it broke.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: total per customer, not per branch. Predict Dana's and Fatima's totals before running.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders.groupBy(&quot;customer&quot;).agg(
+    F.count(&quot;*&quot;).alias(&quot;orders&quot;),
+    F.sum(&quot;amount&quot;).alias(&quot;total&quot;)).orderBy(
+        F.col(&quot;customer&quot;)).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+------+-----+
+|customer|orders|total|
++--------+------+-----+
+|  Ayesha|     2|  120|
+|   Bilal|     1|   80|
+|    Chen|     2|  250|
+|    Dana|     1| NULL|
+|     Eli|     1|   70|
+|  Fatima|     1| NULL|
++--------+------+-----+</pre>
+<p>Ayesha's total is 120, not 120 plus something: her null amount is ignored. Dana and Fatima each have one order and a null total — the all-null group again, now per customer.</p>
+<p>Practice 2: filter before grouping, so Quetta disappears entirely instead of showing a null average.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders.filter(F.col(&quot;amount&quot;).isNotNull()).groupBy(&quot;branch&quot;).agg(
+    F.avg(&quot;amount&quot;).alias(&quot;average&quot;)).orderBy(
+        F.col(&quot;branch&quot;).asc_nulls_last()).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+-------+
+| branch|average|
++-------+-------+
+|Karachi|  125.0|
+| Lahore|  100.0|
+|   NULL|   70.0|
++-------+-------+</pre>
+<p>Filtering first removes Quetta's only row, so no Quetta group exists. Compare filtering after grouping, which would keep the group and then choose whether to display it. Same averages, different meaning: one says "branches with known amounts", the other says "all branches, some unknown".</p>
+<p>Practice 3: a two-column grouping key, one row per branch-and-customer pair.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders.groupBy(&quot;branch&quot;, &quot;customer&quot;).agg(
+    F.count(&quot;*&quot;).alias(&quot;orders&quot;)).orderBy(
+        F.col(&quot;branch&quot;).asc_nulls_last(), F.col(&quot;customer&quot;)).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+--------+------+
+| branch|customer|orders|
++-------+--------+------+
+|Karachi|    Chen|     2|
+|Karachi|    Dana|     1|
+| Lahore|  Ayesha|     2|
+| Lahore|   Bilal|     1|
+| Quetta|  Fatima|     1|
+|   NULL|     Eli|     1|
++-------+--------+------+</pre>
+<p>Six pairs from eight rows, because Ayesha and Chen each repeat within their branch. Both key columns survive into the result, and the two-key <code>orderBy</code> matches the two-column key.</p>
+<p>Practice 4: distinct counts over the whole table. Predict both numbers first — especially the branch count, given the null branch.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders.groupBy().agg(
+    F.countDistinct(&quot;branch&quot;).alias(&quot;branches&quot;),
+    F.countDistinct(&quot;customer&quot;).alias(&quot;customers&quot;)).orderBy(
+        &quot;branches&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+---------+
+|branches|customers|
++--------+---------+
+|       3|        6|
++--------+---------+</pre>
+<p>Three branches, not four: <code>countDistinct</code> does not count the null branch, even though <code>groupBy("branch")</code> gave it a group. Six customers, because Ayesha and Chen repeat. This asymmetry is the practice question most worth getting wrong here rather than in an exam.</p>
+<p>Practice 5: sort the summary by average, then keep only the columns a report needs.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_branch.orderBy(F.col(&quot;average&quot;).desc_nulls_last(),
+                  F.col(&quot;branch&quot;).asc_nulls_last()).select(
+                      &quot;branch&quot;, &quot;average&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+-------+
+| branch|average|
++-------+-------+
+|Karachi|  125.0|
+| Lahore|  100.0|
+|   NULL|   70.0|
+| Quetta|   NULL|
++-------+-------+</pre>
+<p>The aggregated DataFrame is an ordinary DataFrame: sorting and selecting it works exactly as in Module 2. Quetta's null average goes last by explicit instruction, not by luck.</p>
+<p>Practice 6: conditional aggregation for one named customer per branch.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders.groupBy(&quot;branch&quot;).agg(
+    F.sum(F.when(F.col(&quot;customer&quot;) == &quot;Ayesha&quot;, 1)
+          .otherwise(0)).alias(&quot;ayesha_orders&quot;)).orderBy(
+              F.col(&quot;branch&quot;).asc_nulls_last()).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+-------------+
+| branch|ayesha_orders|
++-------+-------------+
+|Karachi|            0|
+| Lahore|            2|
+| Quetta|            0|
+|   NULL|            0|
++-------+-------------+</pre>
+<p>Every branch reports a number, including branches where Ayesha never ordered, because <code>otherwise(0)</code> fills the contribution. A filter-then-group version would drop those branches entirely; conditional aggregation keeps all groups and counts within them.</p></div><div class="page" hidden><h3>Small topic project: clean, group and sort a messy orders table</h3>
+<p>This topic can carry a complete small project, because cleaning (Topics 2 and 3), grouping and sorting together answer a real question end to end. Imagine a raw extract where branch names arrive with stray spaces and mixed case, amounts arrive as text with one unreadable value, and one order has no branch. The task: produce a trustworthy per-branch report — orders, known amounts, total and distinct customers — sorted by total with a tie-breaker, and be able to explain every row that was cleaned, converted or excluded.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>raw = spark.createDataFrame(
+    [(&quot; Lahore &quot;, &quot;Ayesha&quot;, &quot;120&quot;),
+     (&quot;lahore&quot;, &quot;Bilal&quot;, &quot;80&quot;),
+     (&quot;KARACHI&quot;, &quot;Chen&quot;, &quot;200&quot;),
+     (&quot;Karachi &quot;, &quot;Dana&quot;, &quot;not recorded&quot;),
+     (&quot;karachi&quot;, &quot;Chen&quot;, &quot;50&quot;),
+     (None, &quot;Eli&quot;, &quot;70&quot;)],
+    [&quot;branch&quot;, &quot;customer&quot;, &quot;amount_text&quot;])
+clean = raw.withColumns({
+    &quot;branch&quot;: F.lower(F.trim(F.col(&quot;branch&quot;))),
+    &quot;amount&quot;: F.col(&quot;amount_text&quot;).try_cast(&quot;int&quot;)})
+report = (clean.filter(F.col(&quot;branch&quot;).isNotNull())
+          .groupBy(&quot;branch&quot;).agg(
+              F.count(&quot;*&quot;).alias(&quot;orders&quot;),
+              F.count(&quot;amount&quot;).alias(&quot;known_amounts&quot;),
+              F.sum(&quot;amount&quot;).alias(&quot;total&quot;),
+              F.countDistinct(&quot;customer&quot;).alias(&quot;customers&quot;))
+          .orderBy(F.col(&quot;total&quot;).desc_nulls_last(),
+                   F.col(&quot;branch&quot;).asc()))
+report.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+-------------+-----+---------+
+| branch|orders|known_amounts|total|customers|
++-------+------+-------------+-----+---------+
+|karachi|     3|            2|  250|        2|
+| lahore|     2|            2|  200|        2|
++-------+------+-------------+-----+---------+</pre>
+<p>How to read your own project: <code>trim</code> and <code>lower</code> (Topic 3) merge <code>" Lahore "</code> with <code>"lahore"</code> and the three Karachi spellings into single keys, so the groups are real branches rather than spelling variants. <code>try_cast</code> (Topic 2) turns <code>"120"</code> into a number and <code>"not recorded"</code> into null instead of raising an error, which is why Karachi shows 3 orders but 2 known amounts. The null-branch order is excluded by an explicit filter — a decision stated in the code, not a side effect — and the sort pins total descending, nulls last, branch as tie-breaker. To extend it: add a conditional count of big orders, group by customer instead of branch, or keep the null branch and explain it in the report. Whichever you choose, write down what happened to the unreadable amount and the branchless order; that sentence is the difference between a report and a guess.</p>
+<p>Finally, stop the session, as in Module 2:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Treating <code>groupBy</code> as a DataFrame.</strong> It returns <code>GroupedData</code> <span class="src">[S33]</span>; nothing can be shown or collected until <code>agg</code> or a shortcut produces a DataFrame.</li>
+<li><strong>Using <code>count("amount")</code> when you mean rows.</strong> It skips null amounts. Use <code>count("*")</code> for rows, and compare the two counts to see how much data is missing.</li>
+<li><strong>Expecting an all-null group to total zero.</strong> <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> return null when a group has no non-null value. Zero must be a deliberate choice, via <code>coalesce</code> or conditional aggregation, and defended in words.</li>
+<li><strong>Selecting a non-grouped column.</strong> After grouping, only key columns and aggregates may appear; anything else raises <code>AnalysisException</code>, as run above.</li>
+<li><strong>Forgetting aliases.</strong> Default names such as <code>sum(amount)</code> make later <code>orderBy</code> and <code>select</code> calls clumsy and reports unclear. Name every aggregate.</li>
+<li><strong>Showing or collecting without <code>orderBy</code>.</strong> Group row order is not guaranteed. Sort, with a secondary key wherever the first key can tie.</li>
+<li><strong>Leaving null placement to a default.</strong> Write <code>asc_nulls_last</code>, <code>desc_nulls_last</code> or their first variants explicitly for any sort key that can be null.</li>
+<li><strong>Grouping by dirty keys.</strong> <code>" Lahore "</code>, <code>"lahore"</code> and <code>"LAHORE"</code> are three groups until cleaned. Trim and case-fold first (Topic 3), then group.</li>
+<li><strong>Confusing filter-before with filter-after.</strong> Filtering rows before grouping changes the groups; filtering the summary afterwards chooses among finished groups. Quetta vanishing in Practice 2 is the first kind.</li>
+<li><strong>Assuming the null key was dropped.</strong> It forms its own group. If it should not be in the report, filter or fill it explicitly and say so.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>The most dangerous aggregation errors raise no exception: the wrong count, a null total read as zero, a mystery null group, tied rows swapping between runs. Check every summary against <code>count("*")</code>, look for null keys and null totals, and sort with a tie-breaker before anyone else sees the numbers.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: grouping and aggregates</b><ul>
+<li><code>groupBy(*cols)</code> returns <code>GroupedData</code>, not a DataFrame; <code>agg(*exprs)</code> or a shortcut such as <code>count()</code> returns the summary DataFrame, one row per group <span class="src">[S33]</span>.</li>
+<li>Empty <code>groupBy()</code> is a global aggregation over all rows in one group <span class="src">[S33]</span>.</li>
+<li><code>count("*")</code> counts rows; <code>count(column)</code> counts non-null values; <code>countDistinct(column)</code> counts different non-null values <span class="src">[S31]</span>.</li>
+<li><code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> ignore nulls and return null for an all-null group; <code>avg</code> is double.</li>
+<li>Alias every aggregate in <code>agg</code>; shortcut names such as <code>sum(amount)</code> are for quick looks only.</li>
+<li>Conditional aggregation, <code>sum(when(condition, 1).otherwise(0))</code> or <code>count_if(condition)</code> <span class="src">[S31],</span> counts or totals matching rows inside each group while keeping every group.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: nulls, sorting and determinism</b><ul>
+<li>A null grouping key forms its own group; it is neither dropped nor merged.</li>
+<li>Without <code>orderBy</code>, group row order is not guaranteed; <code>orderBy</code> returns a sorted DataFrame <span class="src">[S27]</span>.</li>
+<li>State null placement explicitly with the nulls-first and nulls-last sort forms <span class="src">[S31], and</span> add a secondary key wherever ties are possible.</li>
+<li>Floating-point sums and averages can differ in the last digits with summation order; round for display and compare with tolerance.</li>
+<li>Grouping can require data movement between partitions and executors; the mechanism and its tuning are Module 5 and 6, not this topic.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A branch has 3 orders with amounts 120, 80 and null. State <code>count("*")</code>, <code>count("amount")</code>, <code>sum("amount")</code> and <code>avg("amount")</code> for this group, and explain the two counts.
+</summary><p><code>count("*")</code> is 3, because it counts rows. <code>count("amount")</code> is 2, because it counts non-null amounts and skips the null. <code>sum("amount")</code> is 200 and <code>avg("amount")</code> is 100.0, because both ignore the null and the average divides by the 2 known amounts, not by 3 orders. These are the Lahore values verified in the Code section.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> What does <code>orders.groupBy("branch")</code> return, and what must happen before its result can be shown? What does <code>orders.groupBy()</code> mean?
+</summary><p>It returns a <code>GroupedData</code> object, not a DataFrame <span class="src">[S33],</span> so calling <code>show</code> on it raises <code>AttributeError</code>. Calling <code>agg(...)</code> with aggregate expressions, or a shortcut such as <code>count()</code> or <code>sum("amount")</code>, computes the summaries and returns a DataFrame with one row per group, which can then be sorted and shown. An empty <code>groupBy()</code> is a global aggregation: all rows form one group and the result has one row <span class="src">[S33]</span>.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A grouped report sorted by total descending shows a branch with a null total at the top on one run and the bottom on another, and two branches with equal totals swap places. Diagnose both problems and give the fix.
+</summary><p>Row order after aggregation is not guaranteed without <code>orderBy</code>, and a single sort key leaves both null placement and ties unspecified. The fix is an explicit sort such as <code>orderBy(F.col("total").desc_nulls_last(), F.col("branch").asc_nulls_last())</code>: <code>orderBy</code> returns a DataFrame sorted by the specified columns <span class="src">[S27],</span> the nulls-last form pins the null total to the bottom, and the branch secondary key breaks the tie deterministically because branch is unique per summary row.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague groups orders by branch and reports that Quetta's total sales are zero, that the company has four branches because the summary has four rows, and that the average order value overall is the total divided by the number of orders. Using this topic's table — Karachi amounts 200, null, 50; Lahore 120, 80, null; Quetta one null amount; one order with null branch and amount 70 — correct each claim, give the right numbers, and describe the checks that would have caught the errors.
+</summary><p>Quetta's <code>sum("amount")</code> is null, not zero: <code>sum</code> ignores nulls and returns null when a group has no non-null value, as the run shows. Reporting zero claims Quetta sold nothing when its amount was never recorded; zero would need a deliberate <code>coalesce</code> or conditional-aggregation choice, stated in the report. The summary's four rows are three named branches plus the null-branch group, because a null grouping key forms its own group; <code>countDistinct("branch")</code> over the table is 3, since distinct counting does not count null. Whether the branchless order is excluded, filled or reported separately is a data decision to make explicitly before grouping. The overall average is 104.0, the total 520 divided by the 5 known amounts, because <code>avg</code> ignores nulls; dividing by all 8 orders would silently treat unknown amounts as zero. The checks are the topic's habits: compare <code>count("*")</code> with <code>count("amount")</code> per group to expose missing amounts, look for null keys and null totals in every summary, alias aggregates so their meaning is readable, and sort with explicit null placement and a tie-breaker so the report is identical on every run.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S27</b> pyspark.sql.DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.html">Open the source</a></li><li><b>S31</b> Functions (pyspark.sql.functions index), PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/functions.html">Open the source</a></li><li><b>S33</b> pyspark.sql.GroupedData and DataFrame.groupBy, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.GroupedData.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

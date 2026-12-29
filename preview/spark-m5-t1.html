@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Lazy execution: transformations and actions · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m5-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn why the DataFrame code you wrote in Modules 2 to 4 did not compute anything at the moment you typed it. You will be able to classify a call as a <strong>transformation</strong>, which only describes work, or an <strong>action</strong>, which asks for a result and makes Spark run the described work. You will explain why that delay lets Spark optimise a whole plan instead of one line at a time, why asking twice means computing twice unless you arrange otherwise, which calls only look eager, and why some errors appear on the line that builds a plan while others wait until an action needs the actual values.</p>
+<p>You need Modules 1 to 4: DataFrames, expressions, nulls, casts, aggregation, joins, windows, reshaping including <code>pivot</code>, and Spark SQL. This topic explains when that work happens, not how an action splits into jobs, stages and tasks or how data shuffles between machines (Topics 2 and 3), nor tuning (Module 6). Caching is named only as the exception to recomputation (Topic 4), and the optimiser, <strong>Catalyst</strong> <span class="src">[S66],</span> only for what its existence lets Spark do; its internals are Module 9.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine writing a recipe card for a kitchen you do not cook in yourself. The card says: take the sales notebook, keep the rows of at least 100, double each amount, keep three columns, sort by ID. Writing that card cooks nothing. You can write ten cards, cross one out, staple two together, and still nothing has been chopped, heated or served. Only when you hand a card over and say "serve this" does the kitchen start work, and it reads the whole card before it begins, so it can plan the cooking as one job rather than obeying each line the instant it was written.</p>
+<p>That is how Spark treats your DataFrame code. Each transformation adds a line to the card: the result is a new DataFrame object holding a <strong>plan</strong>, a description of rows that do not exist yet. An action is handing the card over. Spark then runs the whole plan and returns something concrete to your program: a number, a printed table, a list of rows. DataFrames are lazily evaluated <span class="src">[S8], and</span> the original RDD design already worked this way: transformations are lazy, and actions such as <code>count</code>, <code>collect</code> and <code>save</code> trigger computation <span class="src">[S30]</span>.</p>
+<p>The analogy stops in three places, and each stop matters. First, a recipe card is not checked when you write it, but Spark checks your plan as you build it: name a column that does not exist and Spark objects immediately, before any action, as the Code section runs for real. Checking the card is not cooking, though: a value that cannot be cast is only discovered when an action needs that value. Second, a kitchen that has cooked a dish keeps it warm; Spark keeps nothing by default, so handing over the same card a second time cooks the dish again from the ingredients. Third, a recipe card cannot rewrite itself, but Spark can rewrite your plan into a cheaper equivalent one before running it, because it sees the whole card at once. Laziness is what buys that rewrite, and it is also what makes the second serving cost as much as the first.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Transformation</b><p>A <strong>transformation</strong> is an operation that takes a DataFrame (or two, for a join) and returns a new DataFrame describing the result, without computing the rows of that result. <code>select</code> returns a new DataFrame <span class="src">[S27],</span> <code>withColumn</code> returns a new DataFrame by adding or replacing a column <span class="src">[S27], and</span> <code>orderBy</code> returns a new DataFrame sorted by the specified columns <span class="src">[S27]</span>. The original DataFrame is unchanged; each transformation extends the plan.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Action</b><p>An <strong>action</strong> is an operation that asks for a concrete result and therefore triggers computation of the plan it is called on. <code>count()</code> returns the number of rows <span class="src">[S27],</span> <code>take(num)</code> returns the first <code>num</code> rows as a list of <code>Row</code> <span class="src">[S27], and</span> <code>collect()</code> starts computation and brings all the data to the driver <span class="src">[S8]</span>. An action spawns a <strong>job</strong>, the unit of execution Topic 2 defines properly <span class="src">[S6]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Lazy execution</b><p><strong>Lazy execution</strong> means Spark records transformations as a plan and postpones computing rows until an action requires a result. The DataFrame API is a lazy, declarative API: a DataFrame holds a logical plan, and no execution happens until an output operation <span class="src">[S66]</span>. Plan checking, by contrast, is eager: Spark analyses the plan as it is built, then executes it lazily <span class="src">[S66]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The cost of asking</b><p>If a plan costs $W$ work to run once, and you call $A$ actions on it with no caching in between, the total work is $A \times W$. Here $W$ is the work of one full run of the plan from its source, and $A$ is the number of actions. With $A = 0$ the work is <strong>0</strong>: a plan nobody acts on computes nothing. This is an accounting identity for reasoning about your own code, not a promise about seconds; Spark does not guarantee that two runs take equal time.</p></div>
+<p>Two consequences follow, and the rest of the topic works them out. Because the plan is complete before anything runs, Spark can optimise it as a whole. Because nothing is kept after an action, the next action pays $W$ again.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below summarises the topic in three panels: transformations building a plan, an action running it, and a second action running it again. Notice that the middle panel is the only place rows are computed, and that the third panel is not a free repeat of the second.</p>
+<figure class="figure"><img src="/preview/spark/m5/lazy-plan-vs-action.svg" alt="Diagram in three panels: transformations filter, withColumn, select and orderBy build a plan and compute no rows; an action such as count, show or collect runs the whole plan and returns a result; a second action runs the plan again from the source unless the result was cached" loading="lazy"><figcaption>Caption: Notice that describing work and doing work are separate moments, and that asking twice pays twice. Original diagram made for this course.</figcaption></figure>
+<p>The running example is imagined and small enough to check by hand: <strong>6</strong> sales rows, IDs 1 to 6, in Lahore, Karachi and Islamabad, with amounts 120, 80, 200, 50, 90 and 150. The Code section builds a plan that keeps amounts of at least 100, doubles them, selects three columns and sorts by ID. That plan describes <strong>3</strong> rows — IDs 1, 3 and 6 — but until an action runs, those rows are a description, not data sitting anywhere.</p></div><div class="page" hidden><h3>Transformations: describing work without doing it</h3>
+<p>A transformation returns a new DataFrame whose plan is the old plan plus one more step. <code>filter</code> (also spelled <code>where</code>, an alias for <code>filter</code> <span class="src">[S27]</span>) adds a row condition; <code>select</code> adds a choice of columns; <code>withColumn</code> adds or replaces a column <span class="src">[S27]</span>; <code>orderBy</code> adds a sort <span class="src">[S27]</span>; a join adds a second input plan and a matching rule; <code>limit</code> adds a cap on row count. Aggregation fits the same pattern with one wrinkle: <code>groupBy</code> on its own returns a grouped object, not a DataFrame, and it is the following <code>agg</code> or <code>count</code> on that object that returns the DataFrame describing grouped rows. In every case the return value is a description. No rows are read, filtered, joined or sorted at that moment, however expensive the described work would be.</p>
+<p>Each transformation leaves its input unchanged, so one DataFrame can start many plans — Lahore-only, big-sales, per-city totals — none disturbing the others. A variable holds a plan, not rows: <code>df = df.filter(...)</code> replaces one description with a longer one and filters nothing.</p>
+<p>The practical test for "is this a transformation?" is the return type and the timing together. If the call hands back a DataFrame (or a grouped object on the way to one) and prints nothing, reads nothing and returns instantly however large the source is, it described work. The Code section builds a four-step chain and prints only the type, the column names and a message: the output contains no sales rows, because none were computed. Column names are known without computing rows because they come from the schema, which Spark tracks as part of the plan; knowing the shape of the answer is not the same as having the answer.</p>
+<p>A chain that is never acted on costs nothing, because it never runs: dead code in Spark is genuinely dead, as Practice example 1 runs. The flip side is that building a plan proves almost nothing about the data — every described row could fail a cast, because values are not examined until an action needs them.</p></div><div class="page" hidden><h3>Actions: asking for a result</h3>
+<p>An action is the moment of commitment. <code>count()</code> returns the number of rows as a Python integer <span class="src">[S27]</span>; to produce that number Spark must run the plan. <code>show()</code> prints rows for a human to read <span class="src">[S8]</span>. <code>collect()</code> brings every row of the result back to the driver program as a list <span class="src">[S8]</span>. <code>take(num)</code> returns the first <code>num</code> rows as a list of <code>Row</code> <span class="src">[S27], and</span> is preferred over <code>collect()</code> when you only need a few rows, because <code>collect()</code> can throw an out-of-memory error on the driver when the result is large <span class="src">[S8]</span>. Writing a result to files, which you met in Module 2, is also an action: saving was already an action in the original RDD design <span class="src">[S30]</span>.</p>
+<p>Notice what an action returns: never a DataFrame. It returns a number, a list of rows, printed text, or nothing but a written file. That is the mirror image of the transformation test. If the call hands back something concrete that your Python program can use in an <code>if</code> statement, a calculation or a print, Spark had to compute rows to produce it. The driver program is where your code runs and where results land; the computation itself is sent out to executor processes <span class="src">[S6],</span> which is why <code>collect()</code> is dangerous in a way <code>count()</code> is not: a count is one number travelling back, while a collect is every row travelling back to one machine's memory.</p>
+<p>An action runs the whole plan, not the last step: <code>count()</code> on a file read plus filter plus join plus aggregation executes that entire description from the source. There is no partial credit for having "already filtered" in an earlier line. That is why a notebook cell defining five DataFrames returns instantly and the <code>show()</code> cell after it carries the entire cost; laziness moved where you pay, not whether.</p>
+<p>Actions also decide how much result anyone needs: <code>show()</code> prints at most <strong>20</strong> rows by default (run-verified on PySpark 4.3.0), <code>take(2)</code> asks for <strong>2</strong>, <code>collect()</code> for all. Safe exploration follows: <code>take</code> or <code>show</code> to look, <code>count</code> to size, <code>collect</code> only known-small results. No action remembers its result for the next one, which is the recomputation story below.</p></div><div class="page" hidden><h3>Why laziness helps Spark optimise</h3>
+<p>If Spark executed each transformation the moment you wrote it, it would have to materialise every intermediate result and could never reconsider an earlier step in light of a later one. Because execution waits until the plan is complete, Spark sees the whole description and can rewrite it into a cheaper plan that returns the same rows. The optimiser that does this rewriting is Catalyst <span class="src">[S66], and</span> Module 9 opens it up; here you need the kinds of rewrite it performs, because they explain behaviour you can observe today.</p>
+<p>The Spark SQL paper lists the logical optimisations Catalyst applies: constant folding, predicate pushdown, projection pruning, null propagation and Boolean simplification <span class="src">[S66]</span>. In plain words, with examples from your own code: constant folding works out <code>2 * 3</code> once instead of per row. Predicate pushdown moves a filter as early as it can go, so rows that will be discarded are discarded before expensive steps rather than after them — filtering before a join instead of after it, when the filter only mentions one side, is the shape of saving involved. Projection pruning drops columns nobody downstream uses, so a <code>select("city")</code> at the end means earlier steps need not carry every column through. Null propagation and Boolean simplification simplify conditions whose outcome is already decided. None of these change the answer; all of them change the work, and none of them are possible if each line runs before the next is written.</p>
+<p>Laziness also lets Spark choose how to execute: Catalyst's physical planning selects between strategies, for example a broadcast join for small relations <span class="src">[S66]</span> (strategy choice is Module 6). The same wholeness explains a Code section observation: counting a DataFrame whose only column is a failing cast returns <strong>2</strong> without error, because a count needs row numbers, not cast values (run-verified on PySpark 4.3.0). Spark runs the plan your action requires, which may be less than the plan you wrote.</p>
+<p>The cost is honesty about timing: the line that looks expensive may be cheap after optimisation, and the line that looks free (<code>show()</code>) may carry the whole cost. Ask Spark what it intends to do — bare <code>explain()</code> prints only the physical plan (run-verified in Topic 2, which teaches reading plans and passing a <code>mode</code> explicitly for more, for example <code>explain(mode="extended")</code> for the logical and physical plans <span class="src">[S70]</span>). Laziness buys whole-plan optimisation and pays with deferred cost, deferred data errors and recomputation.</p></div><div class="page" hidden><h3>Recomputation: each action runs the plan again</h3>
+<p>Spark does not keep the result of an action. Call <code>count()</code> on a plan and Spark runs it; call <code>show()</code> on the same DataFrame and Spark runs the plan again; call <code>collect()</code> and it runs a third time. In the original RDD design this was explicit: a dataset is recomputed each time an action runs on it, unless it has been persisted <span class="src">[S5], and</span> the lineage of transformations is what makes recomputation possible, including rebuilding only a lost partition after a failure <span class="src">[S30]</span>. DataFrames inherit the same contract: the plan is the durable thing, the rows are produced on demand and then let go.</p>
+<p>The Code section proves recomputation with a file. A plan reads a small CSV file and keeps amounts of at least 100. The first <code>count()</code> returns <strong>1</strong>. A second qualifying row is then appended to the file, and the same DataFrame, untouched, now counts <strong>2</strong>, and a following <code>collect()</code> returns both rows. Nothing about the DataFrame changed between the calls; what changed is that each action re-ran the plan against the source as it then was. If Spark had materialised the rows at the first count, the second count could not have seen the new row. This is run-verified behaviour on PySpark 4.3.0, and it carries a warning for real work: two actions on one plan are two separate reads of the world, and if the source changes between them, the answers can disagree with each other. A count followed by a collect is not a snapshot; it is two questions asked at two moments.</p>
+<p>Recomputation is also where the formula $A \times W$ stops being algebra and becomes a bill. A long plan — a join of two large tables, an aggregation, a window — acted on five times in an exploratory notebook costs five runs. Sometimes that is fine, because each run is cheap or the source is small. Sometimes it is the whole performance problem, and the fix is to tell Spark to keep the result: that is caching, named here and taught in Topic 4, where <code>cache()</code> marks a DataFrame to be persisted after it is first computed <span class="src">[S69]</span>. Until then, the discipline is counting your actions. Every <code>count</code>, <code>show</code>, <code>collect</code> and <code>take</code> in your code is a full plan run, so write them deliberately: one action to check a result is good practice, four actions to check the same result four ways is four bills.</p>
+<p>Recomputation also enables failure recovery: because Spark keeps the plan, a lost piece of a result can be rebuilt by re-running the relevant part instead of restarting everything <span class="src">[S30]</span>. Keep the description, and rows can always be produced again — which is why they are produced again, every time you ask.</p></div><div class="page" hidden><h3>Calls that look eager but still wait</h3>
+<p>Several calls feel like they must have done the work, because they print something or return something concrete. Most of them only inspect the plan. Bare <code>explain()</code> prints only the physical plan for debugging <span class="src">[S70]</span> — pass a mode explicitly, as Topic 2 teaches, if you want the logical plans too; printing a plan is not running it, and the Code section shows its output containing no sales rows. <code>printSchema()</code> prints the schema and <code>columns</code> lists the column names <span class="src">[S8]</span>; both come from the plan's tracked shape, not from scanning rows. Building a query with <code>spark.sql(...)</code> likewise returns a DataFrame plan, as Practice example 6 runs: the SQL text is parsed and checked, and the rows wait for an action exactly as with the DataFrame API.</p>
+<p><code>cache()</code> is the subtlest case. It returns a DataFrame and flips <code>is_cached</code> to <code>True</code> immediately, which looks like the data has been stored. It has not: <code>persist</code> sets the level at which contents will be persisted after the first time they are computed <span class="src">[S69], and</span> the storage display shows a persisted relation once an action has materialised it <span class="src">[S68]</span>. Marking is eager; materialising waits for an action. The Code section prints <code>is_cached</code> before <code>cache()</code>, after <code>cache()</code> and after <code>count()</code>: <code>False</code>, <code>True</code>, <code>True</code> — the flag changed at marking time, while the rows were computed at the count. Topic 4 is devoted to this distinction; here, remember that a flag is not data.</p>
+<p>Against those, some calls genuinely do work at the moment you call them, and recognising them prevents a different confusion. When you create a DataFrame from local data without giving a schema, Spark infers the schema from a sample of the data <span class="src">[S8]</span>: the column names and types in the Code section output, <code>_1</code> and <code>_2</code> as <code>bigint</code> and <code>string</code>, were worked out at creation time, before any action. Giving an explicit schema, as the file-reading code does, removes that inference step. The second genuinely eager case is one you met in Module 4: <code>pivot</code> without a list of values. A pivoted DataFrame's columns are the distinct values of the pivot column, so Spark cannot even state the schema until it has looked at the data; the Code section prints the pivot columns — <code>branch</code>, <code>book</code>, <code>pen</code> — before any action, which is only possible because the distinct products were discovered eagerly (run-verified on PySpark 4.3.0). Supplying the value list yourself, the Module 4 habit, gives Spark the schema without that discovery step. The rule that unifies both cases: when Spark needs information from the data merely to describe the result's shape, it goes and gets that information immediately; computing the result's rows still waits.</p></div><div class="page" hidden><h3>Debugging lazy code: errors surface at actions</h3>
+<p>Laziness splits errors into two families with different timing, and confusing them wastes hours. The first family is plan errors: unknown columns, ambiguous columns, type mismatches in expressions. Spark analyses the plan eagerly as it is built <span class="src">[S66],</span> so these surface at the transformation call itself. The Code section runs <code>sales.select("nope")</code> and the <code>AnalysisException</code> arrives immediately, naming the unresolved column and suggesting the real ones, with no action involved (run-verified on PySpark 4.3.0). This corrects a common half-truth that "all Spark errors wait for an action": shape errors do not wait, because the shape is checked as you describe it.</p>
+<p>The second family is data errors: values that cannot be cast, division that fails on a particular row, malformed input. These wait, because values are not examined while the plan is being built. The Code section builds a cast of the text values <code>10</code> and <code>abc</code> to integer; the plan builds without complaint, a <code>count()</code> even succeeds because it does not need the cast values, and only <code>collect()</code>, which needs every value, raises the <code>NumberFormatException</code> naming the malformed value <code>abc</code> (run-verified on PySpark 4.3.0). The traceback therefore points at the action line, which may be many lines and several DataFrames away from the transformation that introduced the fault. Reading the traceback as "the error is on this line" is the trap; the action line is where the error was discovered, not where it was caused.</p>
+<p>Debugging follows the split. First, identify the family: analysis errors name columns, so fix the plan at that line; data errors name values, so the fault is in a feeding transformation or the source. Second, bisect with <code>show()</code> or <code>take()</code> on intermediates in order — carefully, since a <code>count()</code> can pass a failing cast and a <code>take(5)</code> can pass a later bad row, so a clean probe proves only the probed rows and columns clean. Third, inspect without running: <code>columns</code>, <code>printSchema()</code> and <code>explain(mode="simple")</code> (physical plan only; other modes in Topic 2) <span class="src">[S70]</span> show what Spark thinks you asked for. Keep probes deliberate; each is a plan run.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The notebook cell that does nothing (imagined)</b><p>Imagine a notebook where one cell defines a filtered, joined, aggregated DataFrame and the next cell shows it. The first cell returns instantly and the second takes a minute. Nothing is wrong: the first cell wrote a plan and the second cell's <code>show()</code> ran it. Moving the <code>show()</code> into the first cell would move the minute, not remove it.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Four questions, four runs (imagined)</b><p>Imagine checking one result with <code>count()</code>, then <code>show()</code>, then <code>collect()</code>, then <code>take(2)</code>. That is <strong>4</strong> actions, so by the formula the plan runs <strong>4</strong> times, $4 \times W$ in total. If the plan is a join of two large tables, three of those runs were probably avoidable: collect once into Python if the result is small, and answer the count and the preview from the collected list.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The count that changed (imagined)</b><p>Imagine a plan reading a file that another process is still appending to. A <code>count()</code> returns <strong>1</strong> qualifying row; a minute later the same DataFrame counts <strong>2</strong>, because the second action re-ran the plan against the file as it then was. The DataFrame did not change and was never stale; it was never a snapshot in the first place. The Code section runs this exact situation.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: The error far from its cause (imagined)</b><p>Imagine a cast written on line 10, three more transformations on lines 11 to 13, and a <code>collect()</code> on line 40 that raises a cast error naming a malformed value. The fault is on line 10 or in the source data; line 40 is merely where values were first needed. An unknown column on line 10, by contrast, would have raised immediately on line 10, because plan shape is checked eagerly.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a risk team joining transactions to accounts, filtering to flagged rows and aggregating exposure per account. Building that plan costs nothing until an action runs it, so the team can inspect its columns and <code>explain()</code> output first, then pay for one <code>collect()</code> of the small aggregated result instead of raw transactions, which can exhaust driver memory <span class="src">[S8]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital analyst defining several patient cohorts under different inclusion rules, only one to be reported. Unused cohort plans compute nothing. The reported cohort is counted once and shown once — two plan runs, so a record arriving between them could make count and listing disagree.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a marketing report that filters orders, joins customer details and groups by campaign. Predicate pushdown and projection pruning <span class="src">[S66]</span> mean Spark can discard non-qualifying orders early and carry only the columns the report uses, without the analyst rewriting the code by hand. The saving exists because Spark saw the whole plan before running any of it.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a researcher exploring a large survey dataset interactively, defining a dozen candidate groupings and acting on two of them. Laziness makes the exploration cheap to describe and explicit to run: each <code>show()</code> is a conscious purchase of one plan run. When a cast error surfaces at a <code>collect()</code>, the researcher bisects by showing intermediates, knowing the error's line is its discovery point, not its cause.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: tech industry (imagined)</b><p>Imagine a pipeline that counts a cleaned DataFrame for a log line, shows a sample, writes it out, and counts it again for a summary: four plan runs where fewer actions might do. The fix starts with counting actions, before any tuning; caching between actions, marking for persistence after first computation <span class="src">[S69],</span> is the Topic 4 version.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on PySpark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order: run them top to bottom in one file or notebook session. Every <code>show</code> and <code>collect</code> is preceded by an <code>orderBy</code> or is on an already ordered DataFrame, so the row order you see is guaranteed, not luck. The tables are the imagined sales and stock tables from How it works. Where an error message is shown, it is trimmed to its first line and labelled as trimmed; plan node numbers in <code>explain()</code> output may differ on your machine, because they are internal labels, not results.</p></div><div class="page" hidden><h3>Setting up the example table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;lazy-execution&quot;)
+         .getOrCreate())
+
+sales = spark.createDataFrame(
+    [(1, &quot;Lahore&quot;, 120), (2, &quot;Karachi&quot;, 80),
+     (3, &quot;Lahore&quot;, 200), (4, &quot;Karachi&quot;, 50),
+     (5, &quot;Lahore&quot;, 90), (6, &quot;Islamabad&quot;, 150)],
+    [&quot;id&quot;, &quot;city&quot;, &quot;amount&quot;])
+sales.orderBy(&quot;id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+---------+------+
+| id|     city|amount|
++---+---------+------+
+|  1|   Lahore|   120|
+|  2|  Karachi|    80|
+|  3|   Lahore|   200|
+|  4|  Karachi|    50|
+|  5|   Lahore|    90|
+|  6|Islamabad|   150|
++---+---------+------+</pre>
+<p>Line by line: the imports and builder are the pattern from earlier modules, a local session with one thread. <code>createDataFrame</code> builds the imagined <strong>6</strong>-row sales table with named columns. The last line already contains the topic in miniature: <code>orderBy("id")</code> is a transformation that only describes a sorted table, and <code>show()</code> is the action that runs that description and prints <strong>6</strong> rows. Fix the inputs in your head before going further: amounts of at least 100 are IDs 1, 3 and 6; Lahore appears <strong>3</strong> times; the total amount is <strong>690</strong>.</p></div><div class="page" hidden><h3>A transformation chain with no action</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>big = sales.filter(F.col(&quot;amount&quot;) &gt;= 100)
+doubled = big.withColumn(&quot;double_amount&quot;, F.col(&quot;amount&quot;) * 2)
+chosen = doubled.select(&quot;id&quot;, &quot;city&quot;, &quot;double_amount&quot;)
+ordered = chosen.orderBy(&quot;id&quot;)
+print(type(ordered).__name__)
+print(ordered.columns)
+print(&quot;plan built; no result requested yet&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>DataFrame
+[&#x27;id&#x27;, &#x27;city&#x27;, &#x27;double_amount&#x27;]
+plan built; no result requested yet</pre>
+<p>Line by line: <code>filter</code> describes keeping amounts of at least 100. <code>withColumn</code> describes a new column, <code>double_amount</code>, and returns a new DataFrame <span class="src">[S27]</span>. <code>select</code> describes keeping three columns <span class="src">[S27],</span> dropping the original <code>amount</code>. <code>orderBy</code> describes sorting by <code>id</code> <span class="src">[S27]</span>. The three prints then inspect the description: its type is <code>DataFrame</code>, its columns are known from the schema, and no sales row appears anywhere in the output, because no action has run. If <code>sales</code> held a billion rows instead of <strong>6</strong>, this block would still return immediately; the billion-row filter exists only as a line in the plan.</p></div><div class="page" hidden><h3>Actions: count, show, collect and take</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;count:&quot;, ordered.count())
+ordered.show()
+print(&quot;collect:&quot;, ordered.collect())
+print(&quot;take(2):&quot;, ordered.take(2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>count: 3
++---+---------+-------------+
+| id|     city|double_amount|
++---+---------+-------------+
+|  1|   Lahore|          240|
+|  3|   Lahore|          400|
+|  6|Islamabad|          300|
++---+---------+-------------+
+
+collect: [Row(id=1, city=&#x27;Lahore&#x27;, double_amount=240), Row(id=3, city=&#x27;Lahore&#x27;, double_amount=400), Row(id=6, city=&#x27;Islamabad&#x27;, double_amount=300)]
+take(2): [Row(id=1, city=&#x27;Lahore&#x27;, double_amount=240), Row(id=3, city=&#x27;Lahore&#x27;, double_amount=400)]</pre>
+<p>Line by line: <code>count()</code> runs the whole four-step plan and returns the number of rows, <strong>3</strong> <span class="src">[S27]</span>. <code>show()</code> runs the plan again and prints the rows. <code>collect()</code> runs it a third time and brings all <strong>3</strong> rows to the driver as a list of <code>Row</code> objects <span class="src">[S8]</span>; on a large result this is the call that can exhaust driver memory <span class="src">[S8]</span>. <code>take(2)</code> runs it a fourth time and returns the first <strong>2</strong> rows <span class="src">[S27],</span> which are IDs 1 and 3 because the plan ends in <code>orderBy("id")</code>; without that sort, "first" would mean whatever order Spark happened to produce. Four actions, four runs of the same plan, one identical answer each time because the source did not change. The next block removes that last comfort.</p></div><div class="page" hidden><h3>Recomputation proved by a changing file</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import os
+from pyspark.sql.types import (IntegerType, StringType,
+                               StructField, StructType)
+
+path = &quot;sales_lazy.csv&quot;
+with open(path, &quot;w&quot;) as f:
+    f.write(&quot;id,city,amount\n1,Lahore,120\n2,Karachi,80\n&quot;)
+schema = StructType([
+    StructField(&quot;id&quot;, IntegerType()),
+    StructField(&quot;city&quot;, StringType()),
+    StructField(&quot;amount&quot;, IntegerType())])
+from_file = (spark.read.option(&quot;header&quot;, &quot;true&quot;)
+             .schema(schema).csv(path))
+big_from_file = from_file.filter(F.col(&quot;amount&quot;) &gt;= 100)
+print(&quot;first count:&quot;, big_from_file.count())
+with open(path, &quot;a&quot;) as f:
+    f.write(&quot;3,Lahore,200\n&quot;)
+print(&quot;second count:&quot;, big_from_file.count())
+print(&quot;rows:&quot;, big_from_file.orderBy(&quot;id&quot;).collect())
+os.remove(path)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>first count: 1
+second count: 2
+rows: [Row(id=1, city=&#x27;Lahore&#x27;, amount=120), Row(id=3, city=&#x27;Lahore&#x27;, amount=200)]</pre>
+<p>Line by line: plain Python writes a two-row CSV file. The explicit schema states names and types, so no inference is needed. <code>spark.read...csv(path)</code> and <code>filter</code> only describe reading and keeping amounts of at least 100. The first <code>count()</code> runs the plan and finds <strong>1</strong> qualifying row. Python appends ID 3, amount 200. The second <code>count()</code> on the untouched DataFrame returns <strong>2</strong>, and <code>collect()</code> returns both rows — the proof that each action re-ran the plan against the file as it then was. Separate actions are separate reads, and a changing source can make them disagree.</p></div><div class="page" hidden><h3>Calls that look eager: explain, printSchema, columns and cache marking</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>chosen.explain(mode=&quot;simple&quot;)
+sales.printSchema()
+print(&quot;columns:&quot;, sales.columns)
+small = sales.filter(F.col(&quot;amount&quot;) &lt; 100)
+print(&quot;is_cached before cache():&quot;, small.is_cached)
+cached_small = small.cache()
+print(&quot;is_cached after cache():&quot;, cached_small.is_cached)
+print(&quot;cached count:&quot;, cached_small.count())
+print(&quot;is_cached after count():&quot;, cached_small.is_cached)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(1) Project [id#0L, city#1, (amount#2L * 2) AS double_amount#13L]
++- *(1) Filter (isnotnull(amount#2L) AND (amount#2L &gt;= 100))
+   +- *(1) Scan ExistingRDD[id#0L,city#1,amount#2L]
+
+
+root
+ |-- id: long (nullable = true)
+ |-- city: string (nullable = true)
+ |-- amount: long (nullable = true)
+
+columns: [&#x27;id&#x27;, &#x27;city&#x27;, &#x27;amount&#x27;]
+is_cached before cache(): False
+is_cached after cache(): True
+cached count: 3
+is_cached after count(): True</pre>
+<p>Line by line: <code>explain(mode="simple")</code> prints the physical plan only <span class="src">[S70]</span> — the mode is passed explicitly, as Topic 2 recommends, rather than relying on what bare <code>explain()</code> happens to print — <code>Project</code> over <code>Filter</code> over a scan — and no sales rows: describing execution is not executing. The filter already carries an added <code>isnotnull(amount)</code> condition, the optimiser's rewrite in miniature <span class="src">[S66]</span>; reading plans is Topic 2. <code>printSchema()</code> and <code>columns</code> report the tracked shape <span class="src">[S8]</span>. In the cache sequence, <code>is_cached</code> flips to <code>True</code> at <code>cache()</code> and the <code>count()</code> then returns <strong>3</strong>: the flag changed at marking time, the rows were computed at the count, since <code>cache()</code> persists contents after first computation <span class="src">[S69] and</span> materialising waits for an action <span class="src">[S68]</span>.</p></div><div class="page" hidden><h3>Genuinely eager: schema inference and pivot values</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>inferred = spark.createDataFrame([(1, &quot;pen&quot;), (2, &quot;book&quot;)])
+print(&quot;inferred columns:&quot;, inferred.columns)
+print(&quot;inferred schema:&quot;, inferred.schema.simpleString())
+stock = spark.createDataFrame(
+    [(&quot;north&quot;, &quot;pen&quot;, 5), (&quot;north&quot;, &quot;book&quot;, 3),
+     (&quot;south&quot;, &quot;pen&quot;, 7), (&quot;south&quot;, &quot;book&quot;, 2)],
+    [&quot;branch&quot;, &quot;product&quot;, &quot;qty&quot;])
+pivoted = stock.groupBy(&quot;branch&quot;).pivot(&quot;product&quot;).sum(&quot;qty&quot;)
+print(&quot;pivot columns before any action:&quot;, pivoted.columns)
+pivoted.orderBy(&quot;branch&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>inferred columns: [&#x27;_1&#x27;, &#x27;_2&#x27;]
+inferred schema: struct&lt;_1:bigint,_2:string&gt;
+pivot columns before any action: [&#x27;branch&#x27;, &#x27;book&#x27;, &#x27;pen&#x27;]
++------+----+---+
+|branch|book|pen|
++------+----+---+
+| north|   3|  5|
+| south|   2|  7|
++------+----+---+</pre>
+<p>Line by line: <code>createDataFrame</code> without column names infers the schema from a sample <span class="src">[S8],</span> so <code>_1</code> and <code>_2</code> and their types exist before any action; inference examined real values at creation. The pivot columns <code>branch</code>, <code>book</code>, <code>pen</code> are likewise known before <code>show()</code>, only possible because Spark discovered the distinct products eagerly, since the schema depends on them (run-verified on PySpark 4.3.0). <code>show()</code> then prints north book 3 pen 5, south book 2 pen 7. Supplying pivot values as a list, as Module 4 taught, skips the discovery. The rule: shape information is fetched immediately; rows still wait.</p></div><div class="page" hidden><h3>Error timing: unknown column now, bad cast at the action</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    sales.select(&quot;nope&quot;)
+except Exception as e:
+    print(&quot;unknown column:&quot;, type(e).__name__)
+    print(str(e).splitlines()[0])
+texts = spark.createDataFrame([(&quot;10&quot;,), (&quot;abc&quot;,)], [&quot;txt&quot;])
+casted = texts.select(F.col(&quot;txt&quot;).cast(&quot;int&quot;).alias(&quot;n&quot;))
+print(&quot;cast plan built; count:&quot;, casted.count())
+try:
+    print(casted.orderBy(&quot;n&quot;).collect())
+except Exception as e:
+    print(&quot;bad cast at collect:&quot;, type(e).__name__)
+    print(str(e).splitlines()[0])</pre></div>
+<p>Output (each error trimmed to its first line):</p>
+<pre>unknown column: AnalysisException
+[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`id`, `city`, `amount`]. SQLSTATE: 42703;
+cast plan built; count: 2
+bad cast at collect: NumberFormatException
+[CAST_INVALID_INPUT] The value &#x27;abc&#x27; of the type &quot;STRING&quot; cannot be cast to &quot;INT&quot; because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018</pre>
+<p>Line by line: the <code>try</code> block calls <code>sales.select("nope")</code> and the <code>AnalysisException</code> is raised by that very call, with no action anywhere; the message names the unresolved column and suggests the real columns. Plan shape is checked eagerly <span class="src">[S66],</span> so this error's line is its cause. The cast half behaves oppositely: <code>texts</code> holds the strings <code>10</code> and <code>abc</code>, <code>casted</code> describes casting them to integer, and the plan builds without complaint. Even the <code>count()</code> action succeeds, returning <strong>2</strong>, because counting rows does not need the cast values, so that step is not required for this action (run-verified on PySpark 4.3.0). Only <code>collect()</code>, which needs every value, raises <code>NumberFormatException</code> naming <code>abc</code>. Two lessons: a successful count does not prove the values are sound, and the action in the traceback is where a data error was discovered, not where it was written. The error message itself suggests <code>try_cast</code> for tolerating malformed input as null, the Module 3 tool for exactly this situation.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<p>The calls in this topic have few parameters, and the defaults are the ones that matter. Defaults below are from the PySpark 4.3.0 documentation where it states them, and otherwise run-verified on PySpark 4.3.0.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Default</th>
+<th>What changing it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>show(n, truncate, vertical)</code></td>
+<td><code>n</code></td>
+<td><strong>20</strong></td>
+<td>Prints at most <code>n</code> rows; a smaller <code>n</code> asks for a shorter preview.</td>
+</tr>
+<tr>
+<td><code>show(n, truncate, vertical)</code></td>
+<td><code>truncate</code></td>
+<td><code>True</code></td>
+<td>Long values are shortened for display; <code>False</code> prints them in full.</td>
+</tr>
+<tr>
+<td><code>show(n, truncate, vertical)</code></td>
+<td><code>vertical</code></td>
+<td><code>False</code></td>
+<td><code>True</code> prints one column per line, for wide tables.</td>
+</tr>
+<tr>
+<td><code>take(num)</code></td>
+<td><code>num</code></td>
+<td>none, required</td>
+<td>Returns the first <code>num</code> rows as a list of <code>Row</code> <span class="src">[S27]</span>; order needs an <code>orderBy</code> in the plan.</td>
+</tr>
+<tr>
+<td><code>count()</code></td>
+<td>none</td>
+<td>—</td>
+<td>Returns the number of rows <span class="src">[S27]</span>; runs the plan but returns one number.</td>
+</tr>
+<tr>
+<td><code>collect()</code></td>
+<td>none</td>
+<td>—</td>
+<td>Returns every row to the driver <span class="src">[S8]</span>; the dangerous one on large results.</td>
+</tr>
+<tr>
+<td><code>explain(extended, mode)</code></td>
+<td><code>extended</code></td>
+<td><code>None</code></td>
+<td><code>False</code> prints only the physical plan <span class="src">[S70]</span>.</td>
+</tr>
+<tr>
+<td><code>explain(extended, mode)</code></td>
+<td><code>mode</code></td>
+<td><code>None</code></td>
+<td><code>simple</code> physical only; <code>extended</code> logical and physical; <code>codegen</code>, <code>cost</code> and <code>formatted</code> add generated code, statistics or node details <span class="src">[S70]</span>.</td>
+</tr>
+<tr>
+<td><code>cache()</code></td>
+<td>none</td>
+<td>storage level <code>MEMORY_AND_DISK_DESER</code></td>
+<td>Marks the DataFrame to be persisted after first computation <span class="src">[S69]</span>; choosing levels is Topic 4.</td>
+</tr>
+</tbody>
+</table></div>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>ordered.show(2)
+print(&quot;take(1):&quot;, ordered.take(1))
+chosen.explain(mode=&quot;simple&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-------------+
+| id|  city|double_amount|
++---+------+-------------+
+|  1|Lahore|          240|
+|  3|Lahore|          400|
++---+------+-------------+
+only showing top 2 rows
+take(1): [Row(id=1, city=&#x27;Lahore&#x27;, double_amount=240)]
+== Physical Plan ==
+*(1) Project [id#0L, city#1, (amount#2L * 2) AS double_amount#13L]
++- *(1) Filter (isnotnull(amount#2L) AND (amount#2L &gt;= 100))
+   +- *(1) Scan ExistingRDD[id#0L,city#1,amount#2L]</pre>
+<p>Line by line: <code>show(2)</code> overrides the default of <strong>20</strong> and prints <strong>2</strong> of the <strong>3</strong> rows, adding the note that only the top 2 are showing; it is still an action and still runs the plan. <code>take(1)</code> returns a one-element list. <code>explain(mode="simple")</code> prints the physical plan only <span class="src">[S70],</span> the same plan as before, again with no rows computed. The parameter habit to keep: the size of what an action brings back is under your control through <code>n</code> and <code>num</code>, and the safe defaults are the small ones — preview with <code>show</code> or <code>take</code>, size with <code>count</code>, and reserve <code>collect</code> for results you have already sized.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: an unused plan beside a real count. Predict which of the two DataFrames causes any row computation, and what the count returns.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>unused = (sales.filter(F.col(&quot;amount&quot;) &gt; 1000)
+          .withColumn(&quot;triple&quot;, F.col(&quot;amount&quot;) * 3)
+          .select(&quot;id&quot;, &quot;triple&quot;))
+print(&quot;unused plan columns:&quot;, unused.columns)
+print(&quot;lahore count:&quot;,
+      sales.filter(F.col(&quot;city&quot;) == &quot;Lahore&quot;).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>unused plan columns: [&#x27;id&#x27;, &#x27;triple&#x27;]
+lahore count: 3</pre>
+<p>The <code>unused</code> chain — filter, <code>withColumn</code>, <code>select</code> — is only described; printing its columns inspects the schema, and no action ever touches it, so its rows are never computed. The Lahore filter is acted on by <code>count()</code> and returns <strong>3</strong>. Dead plans are free; that is why defining exploratory branches costs nothing until you ask one of them a question.</p>
+<p>Practice 2: grouping is a transformation until acted on. Predict the grouped columns before the <code>show()</code>, and each city's total.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>city_totals = (sales.groupBy(&quot;city&quot;)
+               .agg(F.count(&quot;*&quot;).alias(&quot;orders&quot;),
+                    F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+print(&quot;grouped columns:&quot;, city_totals.columns)
+city_totals.orderBy(&quot;city&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>grouped columns: [&#x27;city&#x27;, &#x27;orders&#x27;, &#x27;total&#x27;]
++---------+------+-----+
+|     city|orders|total|
++---------+------+-----+
+|Islamabad|     1|  150|
+|  Karachi|     2|  130|
+|   Lahore|     3|  410|
++---------+------+-----+</pre>
+<p><code>groupBy(...).agg(...)</code> describes per-city counts and sums; the columns are known immediately, and the totals — Islamabad <strong>150</strong>, Karachi <strong>130</strong>, Lahore <strong>410</strong>, summing to the <strong>690</strong> from setup — exist only after <code>show()</code> runs the plan. Note that <code>city_totals</code> is kept in a variable, because Practice 3 acts on it again.</p>
+<p>Practice 3: a join, then two actions on the joined plan. Predict the joined count and whether the <code>show()</code> reuses the count's work.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>targets = spark.createDataFrame(
+    [(&quot;Lahore&quot;, 300), (&quot;Karachi&quot;, 200),
+     (&quot;Islamabad&quot;, 200)],
+    [&quot;city&quot;, &quot;target&quot;])
+joined = city_totals.join(targets, on=&quot;city&quot;, how=&quot;inner&quot;)
+print(&quot;joined count:&quot;, joined.count())
+joined.orderBy(&quot;city&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>joined count: 3
++---------+------+-----+------+
+|     city|orders|total|target|
++---------+------+-----+------+
+|Islamabad|     1|  150|   200|
+|  Karachi|     2|  130|   200|
+|   Lahore|     3|  410|   300|
++---------+------+-----+------+</pre>
+<p>The join is a transformation describing city totals beside imagined targets. <code>count()</code> runs the whole description — sales scan, grouping, join — and returns <strong>3</strong>. <code>show()</code> then runs the same description again; it does not reuse the count's rows, because nothing was kept. Two actions on <code>joined</code>, two runs, plus the earlier <code>show()</code> on <code>city_totals</code> makes three runs of the grouping in total across Practices 2 and 3. That arithmetic, not any single line, is where notebook time goes.</p>
+<p>Practice 4: a window function plan. Predict each city's top sale before running.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql.window import Window
+
+ranked = sales.withColumn(
+    &quot;rn&quot;, F.row_number().over(
+        Window.partitionBy(&quot;city&quot;)
+        .orderBy(F.col(&quot;amount&quot;).desc())))
+top_per_city = ranked.filter(F.col(&quot;rn&quot;) == 1)
+top_per_city.select(&quot;city&quot;, &quot;id&quot;, &quot;amount&quot;) \
+    .orderBy(&quot;city&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---------+---+------+
+|     city| id|amount|
++---------+---+------+
+|Islamabad|  6|   150|
+|  Karachi|  2|    80|
+|   Lahore|  3|   200|
++---------+---+------+</pre>
+<p>The window <code>row_number</code> inside <code>withColumn</code>, the filter to rank 1, the <code>select</code> and the <code>orderBy</code> are all description; the single <code>show()</code> runs the assembled plan once and prints Islamabad ID 6 amount 150, Karachi ID 2 amount 80, Lahore ID 3 amount 200. Complex plans are not more eager than simple ones: however many Module 3 and 4 operations you stack, rows wait for the action.</p>
+<p>Practice 5: <code>take</code> against <code>limit</code> plus <code>collect</code>. Predict both lists, and which call in each line is the action.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_amount = sales.orderBy(F.col(&quot;amount&quot;).desc(), &quot;id&quot;)
+print(&quot;top 3 by take:&quot;, by_amount.take(3))
+print(&quot;top 2 by limit+collect:&quot;, by_amount.limit(2).collect())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>top 3 by take: [Row(id=3, city=&#x27;Lahore&#x27;, amount=200), Row(id=6, city=&#x27;Islamabad&#x27;, amount=150), Row(id=1, city=&#x27;Lahore&#x27;, amount=120)]
+top 2 by limit+collect: [Row(id=3, city=&#x27;Lahore&#x27;, amount=200), Row(id=6, city=&#x27;Islamabad&#x27;, amount=150)]</pre>
+<p><code>by_amount</code> describes sales sorted by amount descending, ID as tie-breaker. <code>take(3)</code> is an action returning the top <strong>3</strong> rows <span class="src">[S27]</span>. <code>limit(2)</code> is a transformation describing at most <strong>2</strong> rows, and <code>collect()</code> is the action that runs that description. Both routes return the same leading rows; the difference is where the cap lives, in the action's request or in the plan itself. Either way, the sort in the plan is what makes "top" mean anything.</p>
+<p>Practice 6: Spark SQL returns a plan too. Predict the type and columns of <code>from_sql</code> before the <code>show()</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sales.createOrReplaceTempView(&quot;sales_view&quot;)
+from_sql = spark.sql(
+    &quot;SELECT city, amount FROM sales_view &quot;
+    &quot;WHERE amount &gt;= 100&quot;)
+print(&quot;sql type:&quot;, type(from_sql).__name__)
+print(&quot;sql columns:&quot;, from_sql.columns)
+from_sql.orderBy(&quot;amount&quot;, &quot;city&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>sql type: DataFrame
+sql columns: [&#x27;city&#x27;, &#x27;amount&#x27;]
++---------+------+
+|     city|amount|
++---------+------+
+|   Lahore|   120|
+|Islamabad|   150|
+|   Lahore|   200|
++---------+------+</pre>
+<p>Registering the view and running <code>spark.sql(...)</code> produce a DataFrame plan with columns <code>city</code> and <code>amount</code>, exactly as <code>filter</code> and <code>select</code> would; no rows compute until <code>show()</code> acts, printing amounts 120, 150 and 200. SQL is another spelling of a plan, not a more eager one.</p>
+<p>Finally, stop the session, as in earlier modules:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Reading a transformation line as work done.</strong> <code>df = df.filter(...)</code> filters nothing; it lengthens a plan. The cost arrives at the next action, however far below it sits.</li>
+<li><strong>Acting repeatedly on one expensive plan.</strong> <code>count()</code>, <code>show()</code>, <code>collect()</code> and <code>take()</code> on the same DataFrame are four plan runs, $4 \times W$. Count your actions before blaming Spark for slowness.</li>
+<li><strong>Treating two actions as one snapshot.</strong> Each action re-reads the source; if the source changes between a <code>count()</code> and a <code>collect()</code>, the answers can disagree, as the file example showed with counts <strong>1</strong> then <strong>2</strong>.</li>
+<li><strong>Collecting to look.</strong> <code>collect()</code> brings every row to the driver and can exhaust its memory <span class="src">[S8]</span>. Preview with <code>show()</code> or <code>take(num)</code> <span class="src">[S27],</span> size with <code>count()</code>, collect only known-small results.</li>
+<li><strong>Assuming <code>cache()</code> stored something.</strong> It marks the DataFrame to be persisted after first computation <span class="src">[S69]</span>; until an action runs, <code>is_cached</code> is <code>True</code> and no rows are stored <span class="src">[S68]</span>.</li>
+<li><strong>Assuming <code>explain()</code>, <code>printSchema()</code> or <code>columns</code> ran the query.</strong> They report the plan and its shape <span class="src">[S70] [S8]</span> — and bare <code>explain()</code> shows the physical plan only, so pass a <code>mode</code> explicitly when you want more (Topic 2); no rows are computed, so they prove nothing about the data values.</li>
+<li><strong>Forgetting the genuinely eager cases.</strong> Schema inference examines a sample at creation <span class="src">[S8], and</span> <code>pivot</code> without values discovers distinct values to state its columns. Supplying a schema and pivot values removes both surprises.</li>
+<li><strong>Hunting a data error on the traceback's line.</strong> A bad cast surfaces at the action that needs the values; the fault is in an earlier transformation or the source. Bisect by acting on intermediates.</li>
+<li><strong>Trusting a clean <code>count()</code> as proof of clean data.</strong> Counting needs row numbers, not values, so it can succeed past a failing cast. Probe with an action that needs the values you care about.</li>
+<li><strong>Trusting a clean <code>take(5)</code> as proof about all rows.</strong> A bad value beyond the first rows is untouched by the probe. Small probes prove small claims.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Laziness moves cost and errors; it does not remove them. The expensive line is the action, the repeated bill is recomputation, and the traceback line for a data error is its discovery point. Count actions, size results before collecting, and bisect plans with deliberate probes.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: transformations, actions and laziness</b><ul>
+<li>A transformation returns a new DataFrame describing work — <code>select</code>, <code>withColumn</code> and <code>orderBy</code> each return a new DataFrame <span class="src">[S27]</span> — and computes no rows; the input DataFrame is unchanged.</li>
+<li>An action asks for a concrete result and runs the whole plan: <code>count()</code> returns the number of rows <span class="src">[S27],</span> <code>take(num)</code> returns the first <code>num</code> rows <span class="src">[S27],</span> <code>collect()</code> brings all rows to the driver <span class="src">[S8], and</span> an action spawns a job <span class="src">[S6]</span>.</li>
+<li>DataFrames are lazily evaluated <span class="src">[S8]</span>; the plan is analysed eagerly as it is built and executed lazily <span class="src">[S66]</span>.</li>
+<li>A plan with no action computes nothing: total work is $A \times W$ for $A$ actions on a plan costing $W$ per run.</li>
+<li>Whole-plan visibility lets the optimiser rewrite the plan: constant folding, predicate pushdown, projection pruning, null propagation and Boolean simplification <span class="src">[S66]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: recomputation, eager-looking calls and error timing</b><ul>
+<li>Each action re-runs the plan from the source; a dataset is recomputed per action unless persisted <span class="src">[S5], and</span> lineage is what makes that recomputation possible <span class="src">[S30]</span>.</li>
+<li>Two actions are two reads: a changing source can give different answers, shown by counts <strong>1</strong> then <strong>2</strong> on one untouched DataFrame.</li>
+<li><code>explain()</code> prints plans <span class="src">[S70],</span> <code>printSchema()</code> and <code>columns</code> report shape <span class="src">[S8], and</span> <code>cache()</code> only marks for persistence after first computation <span class="src">[S69]</span>; none of them compute rows.</li>
+<li>Schema inference from a sample <span class="src">[S8] and</span> <code>pivot</code> distinct-value discovery are genuinely eager, because the result's shape depends on the data.</li>
+<li>Plan errors such as unknown columns surface at the transformation call; data errors such as a bad cast surface at the action that needs the values, and a <code>count()</code> may not need them.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Classify each call as transformation or action, with one reason each: <code>filter</code>, <code>count</code>, <code>withColumn</code>, <code>show</code>, <code>join</code>, <code>take(5)</code>, <code>orderBy</code>, <code>collect</code>.
+</summary><p>Transformations: <code>filter</code>, <code>withColumn</code>, <code>join</code> and <code>orderBy</code>, because each returns a new DataFrame describing work and computes no rows; <code>withColumn</code> and <code>orderBy</code> return new DataFrames <span class="src">[S27]</span>. Actions: <code>count</code>, which returns the number of rows <span class="src">[S27]</span>; <code>show</code>, which prints rows; <code>take(5)</code>, which returns the first <strong>5</strong> rows as a list <span class="src">[S27]</span>; and <code>collect</code>, which brings all rows to the driver <span class="src">[S8]</span>. The test is the return value and timing: a DataFrame description means transformation, a concrete result means the plan ran.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A plan costing $W$ per run is acted on by <code>count()</code>, <code>show()</code> and <code>collect()</code> in sequence, with no caching. How much work is done, and what else can differ between the three answers besides cost?
+</summary><p>Three actions run the plan three times, $3 \times W$ in total, because Spark keeps no result between actions; a dataset is recomputed each time an action runs on it unless persisted <span class="src">[S5]</span>. The answers can also disagree with each other if the source changes between actions, since each action re-reads the source: in this topic's file example the same DataFrame counted <strong>1</strong> and then <strong>2</strong> after a row was appended. The three calls are three separate questions, not one snapshot viewed three ways.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> <code>df.select("nope")</code> raises immediately, while a cast of <code>abc</code> to integer raises only at <code>collect()</code>, and <code>count()</code> on the cast DataFrame succeeds. Explain all three timings.
+</summary><p>Spark analyses the plan eagerly as it is built and executes it lazily <span class="src">[S66]</span>. An unknown column is a plan-shape error, so analysis rejects <code>select("nope")</code> at that call, naming the unresolved column. A bad cast is a data error: values are not examined while the plan is built, so it surfaces only when an action needs the values, at <code>collect()</code>. <code>count()</code> succeeds because counting rows does not need the cast values, so that step is not required for that action. Error timing therefore identifies the error family: shape errors at the transformation, value errors at the action that needs the values.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague's notebook defines a cleaned DataFrame from a large file — filter, cast a text amount column to integer, join a customer table, group by city — then calls <code>count()</code> for a log line, <code>show()</code> to inspect, <code>collect()</code> to build a chart, and <code>count()</code> again for a summary. The first count succeeds, the show succeeds, the collect raises a cast error, and after fixing the cast the two counts disagree. Explain every observation using lazy execution, state what the notebook actually paid for in plan runs, and rewrite the workflow so it is correct and does no avoidable work, naming what Topic 4 will add.
+</summary><p>Defining the cleaned DataFrame only built a plan: filter, cast, join and grouping are transformations returning descriptions <span class="src">[S27], and</span> DataFrames are lazily evaluated <span class="src">[S8],</span> so nothing was read or cast at definition time. The first <code>count()</code> ran the whole plan but needed only the number of grouped rows, so it could succeed without needing every cast value, exactly as this topic's cast count returned <strong>2</strong> past a malformed value. The <code>show()</code> ran the plan again and printed at most <strong>20</strong> rows by default; it succeeded because the rows it needed either avoided the malformed value or the cast step was not required for the displayed columns — a small probe proving only a small claim. The <code>collect()</code> ran the plan a third time, needed every value to bring all rows to the driver <span class="src">[S8],</span> met the malformed amount, and raised there; the traceback line is the discovery point, while the fault sits in the cast transformation or the source data. After the fix, the two counts disagreeing is recomputation against a changing source: each action re-runs the plan from the file <span class="src">[S5],</span> so a file appended to between counts legitimately gives different answers, as in the counts <strong>1</strong> then <strong>2</strong> example; the DataFrame was never a snapshot. In plan runs, the notebook paid for four full executions of the filter-cast-join-group plan, $4 \times W$, three of them before any usable result existed. The corrected workflow: build the plan, inspect <code>columns</code> and <code>explain()</code> <span class="src">[S70]</span> without computing rows; probe values deliberately with a <code>show()</code> on the cast step itself, or make the cast tolerant and filter the failures, so data errors are found at the stage that causes them; then act once on the final result — <code>collect()</code> the grouped output if it is known small, having sized it with one <code>count()</code>, and derive the log line, inspection and summary from that single collected list in Python instead of three further actions. If the result must be acted on repeatedly inside Spark rather than collected, Topic 4 adds caching: <code>cache()</code> marks the DataFrame to be persisted after its first computation <span class="src">[S69],</span> so later actions reuse stored rows instead of re-running the plan, at the price of memory and of freezing the snapshot at first computation.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S5</b> RDD Programming Guide, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html">Open the source</a></li><li><b>S6</b> Cluster Mode Overview, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/cluster-overview.html">Open the source</a></li><li><b>S8</b> Quickstart: DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/getting_started/quickstart_df.html">Open the source</a></li><li><b>S27</b> pyspark.sql.DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.html">Open the source</a></li><li><b>S30</b> Matei Zaharia, Mosharaf Chowdhury, Tathagata Das, Ankur Dave, Justin Ma, Murphy McCauley, Michael J. Franklin, Scott Shenker and Ion Stoica (University of California, Berkeley), "Resilient Distributed Datasets: A Fault-Tolerant Abstraction for In-Memory Cluster Computing", 9th USENIX Symposium on Networked Systems Design and Implementation (NSDI '12), 2012. Venue page. <a target="_blank" rel="noopener" href="https://www.usenix.org/conference/nsdi12/technical-sessions/presentation/zaharia">Open the source</a></li><li><b>S66</b> Michael Armbrust, Reynold S. Xin, Cheng Lian, Yin Huai, Davies Liu, Joseph K. Bradley, Xiangrui Meng, Tomer Kaftan, Michael J. Franklin, Ali Ghodsi and Matei Zaharia (Databricks Inc.; Kaftan and Franklin also AMPLab, UC Berkeley; Zaharia also MIT CSAIL), "Spark SQL: Relational Data Processing in Spark", SIGMOD 2015 (31 May-4 June 2015, Melbourne, Victoria, Australia). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf">Open the source</a></li><li><b>S68</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li><li><b>S69</b> pyspark.sql.DataFrame.persist (and cache/unpersist on the DataFrame index [S27]), PySpark 4.3.0 documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.persist.html">Open the source</a></li><li><b>S70</b> pyspark.sql.DataFrame.explain, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.explain.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

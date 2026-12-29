@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Reshaping data: pivot, stack, explode and union · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m4-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to change the <strong>shape</strong> of a DataFrame without changing what the data means: turn values in a column into new columns with <strong>pivot</strong>, turn columns back into rows with <strong>melt</strong> and <strong>stack</strong>, turn the elements of an array column into rows with <strong>explode</strong> and <strong>explode_outer</strong>, and stack two tables on top of each other with <strong>union</strong> and <strong>unionByName</strong>. For every operation you will learn how the row count should change, how to check that it did, and which silent mistakes — a missing combination becoming null, an empty array making a row vanish, columns matched by position instead of by name — to watch for.</p>
+<p>You need Module 3 Topic 4 first, because pivot is grouping and aggregation in disguise: <code>groupBy</code>, <code>agg</code>, <code>sum</code>, <code>count</code>, aliases, the null rules for aggregates, and sorting with <code>orderBy</code> and explicit null placement. From Module 3 Topics 1 to 3 you need Column expressions, <code>col</code>, <code>lit</code> and <code>alias</code>, what null means and <code>fillna</code>, and <code>split</code> for turning text into an array. From Module 2 you need <code>select</code>, <code>filter</code>, <code>withColumn</code>, laziness, and the safe-action habits around <code>show</code> and <code>count</code>. Joins and window functions from earlier in this module are not needed here. This topic stays with one level of nesting — a simple array column. Deeper nested data, such as structs inside arrays and maps with structure of their own, is deferred to a later module, and the internals of how reshaping moves data between machines come in Module 5.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a shop notebook with one line per sale summary: branch, quarter, amount. Lahore sold 120 in Q1 and 80 in Q2; Karachi appears three times, twice in Q1; Quetta appears once, in Q1 only. That notebook is <strong>long</strong> data: one row per fact, and the quarter is a value written in a column.</p>
+<p>Now imagine the manager's wall chart: one row per branch, one column per quarter, amounts in the grid. That is <strong>wide</strong> data: the quarter values have become column names. Neither shape holds more information than the other — mostly. The wall chart is easier for a human to read across a row; the notebook is easier for a computer to filter, group and extend, because a new quarter is just new rows, not a new column.</p>
+<p>Reshaping is moving between these layouts, and each direction has a tool. <strong>Pivot</strong> goes long to wide, and because several notebook lines can land in the same grid cell, pivot must aggregate: Karachi's two Q1 lines, 200 and 30, become one cell, 230. <strong>Melt</strong> and <strong>stack</strong> go wide to long, turning column names back into values in a column. <strong>Explode</strong> handles a different kind of hiding: a cell that contains a whole list, such as a customer's tags, becomes one row per list element. <strong>Union</strong> is the simplest reshape of all: two tables with the same columns, one placed under the other, like January's notebook page followed by February's.</p>
+<p>The analogy stops in two places. First, a wall chart quietly hides absence: Quetta's empty Q2 cell might mean "sold nothing" or "never reported", and the chart does not say which. Spark makes that absence explicit as <strong>null</strong>, and deciding whether null should become zero is your job, not Spark's. Second, reshaping is not always reversible. Once 200 and 30 have been added into 230, no operation can split 230 back into the original two lines. The shape can be restored; the detail cannot.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Long data and wide data</b><p>Data is in <strong>long</strong> form when each row holds one observation and the categories that distinguish observations are values in a column, for example one row per branch and quarter with the quarter stored in a <code>quarter</code> column. Data is in <strong>wide</strong> form when each category has its own column, for example one row per branch with separate <code>Q1</code> and <code>Q2</code> amount columns. The same facts can usually be written in either form; the choice is about which operations come next.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Pivot</b><p><strong>Pivot</strong> turns the distinct values of one column into new columns. In PySpark, <code>df.groupBy(*keys).pivot(pivot_col, values).agg(...)</code> groups by the key columns, creates one output column for each value in <code>values</code>, in the order given, and fills each cell by aggregating the rows that fall into that group-and-value combination <span class="src">[S51]</span>. A combination with no input rows gets <strong>null</strong> in its cell, as the run in the Code section shows. If <code>values</code> is omitted, Spark must eagerly compute the distinct pivot values first in order to know the output schema <span class="src">[S51]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Unpivot: melt and stack</b><p>To <strong>unpivot</strong> is to turn columns back into rows: the chosen value columns become two new columns, one holding the old column name (the <strong>variable</strong>) and one holding the cell value. <code>df.melt(ids, values, variableColumnName, valueColumnName)</code> unpivots wide data to long form and is the reverse of pivot, except that aggregation cannot be reversed <span class="src">[S52]</span>. The <code>stack</code> function does the same job inside a <code>select</code>: <code>F.stack(F.lit(n), ...)</code> separates the columns you list into <code>n</code> rows <span class="src">[S53]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Explode</b><p><strong>Explode</strong> turns each element of an array column into its own row, repeating the other columns: <code>F.explode(col)</code> creates a new row for each element of the array <span class="src">[S53]</span>. A row whose array is empty or null produces no output rows at all, so it disappears. <code>F.explode_outer(col)</code> behaves the same except that an empty or null array produces one row with a null element, so the original row survives, as verified in the Code section.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Union and unionByName</b><p><strong>Union</strong> combines the rows of two DataFrames into one, with no automatic deduplication: duplicate rows are kept, and removing them is a separate <code>distinct</code> step <span class="src">[S54]</span>. Plain <code>union</code> resolves columns <strong>by position, not by name</strong>, and keeps the left DataFrame's column names, so values can silently land under the wrong names if the column order differs <span class="src">[S54]</span>. <code>unionByName</code> resolves columns by name instead, and with <code>allowMissingColumns=True</code> a column present on only one side is filled with null for the other side's rows, as run in the Code section.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Row counts for the four reshapes</b><p>Let $R$ be the input row count. Then:</p>
+<ul>
+<li>Pivot rows $=$ number of distinct group-key combinations. The pivot column's values become columns, not rows.</li>
+<li>Melt or stack rows $= R \times V$, where $V$ is the number of value columns unpivoted. Every wide row produces one long row per value column, null cells included.</li>
+<li>Explode rows $= \sum_i L_i$, where $L_i$ is the length of row $i$'s array; empty and null arrays contribute $0$. For <code>explode_outer</code>, empty and null arrays contribute $1$ each instead.</li>
+<li>Union rows $= R_1 + R_2$, the two input counts added, duplicates included.</li>
+</ul>
+<p>Here $R$, $R_1$ and $R_2$ are row counts you can measure with <code>count()</code> before reshaping, $V$ is a number you chose when writing the call, and $L_i$ is the array length in input row $i$.</p></div>
+<p>These four formulas are the predictions you check after every reshape in this topic.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the running example in both shapes. Notice that <strong>6</strong> long rows become <strong>3</strong> wide rows, that Karachi's Q1 cell is <strong>230</strong> because two rows were aggregated into it, and that Quetta's missing Q2 combination appears as an explicit <strong>NULL</strong>, not as zero and not as a missing row.</p>
+<figure class="figure"><img src="/preview/spark/m4/long-wide-reshape.svg" alt="Diagram of a long sales table with six rows for Lahore, Karachi and Quetta by quarter, pivoted into a wide table with three branch rows and Q1 and Q2 columns where Karachi Q1 is 230 and Quetta Q2 is NULL, with a melt and stack arrow back to long form noting that 230 cannot split back into 200 and 30" loading="lazy"><figcaption>Caption: Notice that pivot aggregates, so the trip back with melt or stack restores the shape but not the original detail, and that a missing combination becomes NULL. Original diagram made for this course.</figcaption></figure>
+<p>The running example is the imagined sales table from the diagram: <code>branch</code>, <code>quarter</code> and <code>amount</code>, with Lahore Q1 120 and Q2 80, Karachi Q1 200, Karachi Q1 30 and Karachi Q2 50, and Quetta Q1 60 with no Q2 row at all. Every number in this topic can be checked against those six rows by hand, and the Code section shows the real Spark output for each claim. A second small table, customers with an array of tags, carries the explode examples, and two monthly tables carry union.</p></div><div class="page" hidden><h3>Long and wide data</h3>
+<p>Long and wide are not good and bad; they are suited to different next steps. Long data suits computation. Filtering to one quarter is a <code>filter</code>; adding Q3 is appending rows; grouping by quarter is the <code>groupBy</code> you already know; and the schema stays fixed no matter how many quarters arrive, because quarters are values, not columns. Most data arrives long, and most analysis is easiest long, which is why this course has used long tables until now.</p>
+<p>Wide data suits reading and comparing. A branch manager comparing Q1 with Q2 wants them side by side in one row, not on two rows she must match up by eye. Some tools and report formats also expect one column per category. The price is that the schema now depends on the data: a new quarter means a new column, a category that never occurs for a branch becomes a null cell, and a column per category stops being readable when there are hundreds of categories.</p>
+<p>The practical rule is to <strong>store and compute long, present wide</strong>. Keep the notebook as the source of truth, pivot only at the point where a human or a wide-shaped tool needs the grid, and melt back to long before further computation. Every reshape in this topic should be a deliberate step with a reason, because each one changes row counts, nulls or detail in ways the next sections make precise.</p>
+<p>One more distinction matters before the mechanics. Reshaping changes layout; it should not change meaning. If a pivot total differs from the long total, something was dropped or double-counted. If a melt produces a null amount where the wide table had a filled zero, the meaning changed during the fill, not during the melt. Keeping "same facts, different shape" as the standard is what makes the row-count checks at the end of the topic possible.</p></div><div class="page" hidden><h3>Pivot: values become columns</h3>
+<p>Pivot is grouped aggregation with one extra idea. <code>sales.groupBy("branch")</code> makes one pile per branch, exactly as in Module 3. Adding <code>.pivot("quarter", ["Q1", "Q2"])</code> splits each pile by quarter and lays the pieces out as columns: the values list becomes output columns in the order given <span class="src">[S51]</span>. Then <code>.agg(F.sum("amount"))</code> says how to fill each cell from the rows that land in it. Karachi's Q1 cell receives two rows, 200 and 30, so the aggregate decides the cell: <code>sum</code> gives <strong>230</strong>, <code>count</code> would give <strong>2</strong>, <code>avg</code> would give <strong>115.0</strong>. Pivot without an aggregate makes no sense, which is why the call chain always ends in <code>agg</code>.</p>
+<p>Three consequences follow. First, the output has one row per group key — <strong>3</strong> branches from <strong>6</strong> rows — regardless of how many quarters there are. Second, a group-and-value combination with no rows, Quetta in Q2, gets <strong>null</strong>. That null means "no input row", which is not the same claim as zero sales. If your report needs zero, fill it deliberately with <code>fillna(0, subset=["Q1", "Q2"])</code> from Module 3, and be ready to defend the claim that absence means zero. Third, rows whose pivot value is not in your explicit list contribute to no cell: if the data contained a Q3 row and your list is <code>["Q1", "Q2"]</code>, that row's amount vanishes from the wide table while its branch row remains. An explicit list is a contract about which values you expect, so check the distinct values before trusting it.</p>
+<p>That explicit list is worth giving even when you know Spark could work it out. The <code>values</code> parameter defaults to <code>None</code>, and omitting it makes Spark <strong>eagerly</strong> compute the distinct pivot values to determine the schema before the main aggregation <span class="src">[S51]</span>. Eager means work happens immediately, breaking the lazy pattern from Module 2: a scan of the data runs when you build the plan, not when you call an action. On a large table that is a real extra pass, and the resulting column set is whatever the data happens to contain today, so tomorrow's new quarter silently changes your schema. Giving the list avoids the eager computation <span class="src">[S51],</span> pins the columns and their order, and documents the categories you expect. The Code section runs both forms and they agree on this small table; the difference is cost and schema stability, not the answer.</p>
+<p>Choosing the aggregate is choosing the meaning of a cell. <code>sum</code> suits amounts that add up; <code>count</code> suits "how many records"; <code>avg</code>, <code>min</code> and <code>max</code> suit measurements. The null rules from Module 3 carry over: <code>sum</code> over a cell whose rows all have null amounts is null, just as an all-null group was. And because pivot is aggregation, the detail inside a cell is gone afterwards — a point the next subtopic makes unavoidable.</p></div><div class="page" hidden><h3>Unpivot with melt and stack</h3>
+<p>Melt is pivot read backwards. <code>wide.melt(ids=["branch"], values=["Q1", "Q2"], variableColumnName="quarter", valueColumnName="amount")</code> keeps <code>branch</code> as the identifier column on every output row, and turns the <code>Q1</code> and <code>Q2</code> columns into rows: each wide row produces one long row per value column, with the old column name in <code>quarter</code> and the cell in <code>amount</code> <span class="src">[S52]</span>. Three wide rows times two value columns gives <strong>6</strong> melted rows. If <code>values=None</code> is passed explicitly, all non-id columns are unpivoted <span class="src">[S52],</span> which is convenient and also a way to accidentally melt a total column you added for display.</p>
+<p>Look closely at the melted result and the round trip's limits appear. Karachi Q1 comes back as a single row of <strong>230</strong>, not as 200 and 30: melt is the reverse of pivot except that aggregation cannot be reversed <span class="src">[S52]</span>. And Quetta gains a Q2 row with a null amount that never existed in the original long table, because melt emits a row for every cell, null cells included. So the round trip is 6 rows to 3 rows to 6 rows, the same count by coincidence of arithmetic — $3 \times 2$ — but not the same table. Filtering the melted result to non-null amounts gives <strong>5</strong> rows, which is the honest count of branch-quarter combinations that actually had data. Anyone who melts a filled wide table, where Quetta Q2 was filled with 0, gets a genuine-looking zero row instead, which is why the fill decision must be made with the melt in mind.</p>
+<p><code>stack</code> reaches the same long shape from inside a <code>select</code>, which makes it the tool when you are building columns anyway. <code>F.stack(F.lit(2), F.lit("Q1"), F.col("Q1"), F.lit("Q2"), F.col("Q2"))</code> separates the listed columns into <strong>2</strong> rows <span class="src">[S53]</span>: the first argument is how many rows each input row becomes, and after it come pairs of label and value — a <code>lit</code> label naming the measure, then the column holding it. Without aliases the output columns get default names <code>col0</code> and <code>col1</code>; <code>.alias("quarter", "amount")</code> renames them <span class="src">[S53]</span>. The labels are yours to choose, so stack can unpivot columns whose names are not the labels you want, or mix a computed column, such as a total, in with stored ones. Entries missing from a shorter list are padded with null <span class="src">[S53],</span> another quiet null to know about.</p>
+<p>Choose between them by context. <code>melt</code> reads clearly when the whole job is unpivoting a wide table and the column names are the labels you want. <code>stack</code> fits when unpivoting is one step inside a larger <code>select</code>, when labels differ from column names, or when the values are expressions rather than plain columns. Both produce $R \times V$ rows, both keep null cells as rows, and neither can undo an aggregation.</p></div><div class="page" hidden><h3>Explode: array elements become rows</h3>
+<p>Some columns hide a list inside a cell. A customer row with <code>tags = ["vip", "online"]</code> is really two facts wearing one row, and most operations — filtering to vip customers, counting tags — want those facts separated. <code>F.explode("tags")</code> creates a new row for each element of the array <span class="src">[S53],</span> repeating the customer on each row: Ayesha becomes two rows, one per tag. The default name for the exploded column is <code>col</code> <span class="src">[S53],</span> so alias it to something meaningful, as the Code section does with <code>.alias("tag")</code>. Where do array columns come from? Reading nested JSON can produce them, and Module 3's <code>split</code> builds one from text, which a practice example uses: splitting <code>"vip,online"</code> on the comma and exploding gives one row per tag.</p>
+<p>The trap is the rows that produce nothing. Bilal's tag list is empty and Chen's is null, and under plain <code>explode</code> both customers <strong>disappear</strong> from the result: an empty array has no elements to make rows from, and a null array likewise, as the documentation's examples show <span class="src">[S53]</span>. Four customers in, three tag rows out, and two customers gone without any error. Sometimes that is exactly right — a tag report only cares about customers who have tags. Sometimes it silently deletes people from a customer list, which is a serious bug wearing a small disguise.</p>
+<p><code>explode_outer</code> is the keeping version: empty and null arrays each produce one row with a null element, so Bilal and Chen survive with a null tag and the count becomes <strong>5</strong> — Ayesha's two, Dana's one, and one each for Bilal and Chen. The choice between them is a meaning choice, like inner against left join in Topic 1 of this module: <code>explode</code> keeps only rows that have elements, <code>explode_outer</code> keeps every original row at least once. State the choice in a comment or a column name when the table matters, and check the count against the formula: sum of array lengths for <code>explode</code>, plus one per empty or null array for <code>explode_outer</code>.</p>
+<p>Two boundaries to respect. This topic explodes one simple array column; nested structures — arrays of structs, maps, arrays inside arrays — are deferred, because each level multiplies rows and needs its own care. And exploding multiplies rows, so exploding before an aggregation changes what the aggregates mean: counting rows after explode counts tags, not customers. Explode when the element is the unit you want to analyse, and count distinct customers if customers are still the unit.</p></div><div class="page" hidden><h3>Union and unionByName</h3>
+<p>Union answers "same columns, more rows": January's sales table and February's, one under the other. <code>jan.union(feb)</code> combines the rows with <strong>no automatic deduplication</strong> <span class="src">[S54]</span>: if Lahore 120 appears in both months, it appears twice in the result, and the row count is exactly the two counts added, <strong>2 + 2 = 4</strong>. That is usually correct — two identical-looking sales in different months are two sales — and when it is not, <code>distinct</code> afterwards is the deliberate deduplication step <span class="src">[S54],</span> taught in Module 3. Union also chains: <code>jan.union(feb).union(mar)</code> stacks three tables, with the count adding each time.</p>
+<p>The dangerous part is how columns are matched. Plain <code>union</code> resolves columns <strong>by position, not by name</strong>, following the SQL standard, and keeps the left table's column names <span class="src">[S54]</span>. If the right table lists its columns in a different order, values land under the wrong names with no error at all, as long as the types are compatible. The Code section runs the trap: a left table of <code>city, product</code> unioned with a right table of <code>product, city</code> produces a row claiming the city is "coffee" and the product is "Karachi". Nothing failed; the data is simply wrong, which is the worst kind of wrong. The documentation's own example shows the same silent misplacement <span class="src">[S54]</span>.</p>
+<p><code>unionByName</code> matches columns by name, so column order stops mattering and the same two tables combine correctly. Prefer it whenever the tables come from different sources, files or teams — which is most of the time union is useful. Its extra parameter, <code>allowMissingColumns</code>, handles tables whose column sets differ slightly: with <code>allowMissingColumns=True</code>, a column present on only one side, such as a <code>discount</code> column that February gained, is filled with null for the other side's rows, as the run shows. Without it, mismatched column counts raise an <code>AnalysisException</code>, also run in the Code section. The null fill is honest — January rows genuinely have no recorded discount — but it is still a meaning decision: downstream, a null discount and a zero discount must not be confused.</p>
+<p>What union does not do is align meanings. If January's <code>amount</code> is in rupees and February's is in dollars, or one table's branch names are cleaned and the other's are not, union stacks the inconsistency faithfully. Clean and standardise each side first, then union, then check the total count and spot-check a few rows from each side.</p></div><div class="page" hidden><h3>Choosing a shape and checking row counts</h3>
+<p>The four operations, side by side:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Direction</th>
+<th>Row count becomes</th>
+<th>Null behaviour to remember</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>groupBy(...).pivot(col, values).agg(...)</code> <span class="src">[S51]</span></td>
+<td>Long to wide</td>
+<td>One row per group key</td>
+<td>Missing combination is null; fill only deliberately</td>
+</tr>
+<tr>
+<td><code>melt(ids, values, ...)</code> <span class="src">[S52]</span></td>
+<td>Wide to long</td>
+<td>Rows × value columns</td>
+<td>Null cells become null-valued rows</td>
+</tr>
+<tr>
+<td><code>F.stack(F.lit(n), label, col, ...)</code> <span class="src">[S53]</span></td>
+<td>Wide to long, inside <code>select</code></td>
+<td>Rows × <code>n</code></td>
+<td>Missing entries padded with null</td>
+</tr>
+<tr>
+<td><code>F.explode(col)</code> <span class="src">[S53]</span></td>
+<td>Array cell to rows</td>
+<td>Sum of array lengths</td>
+<td>Empty and null arrays vanish</td>
+</tr>
+<tr>
+<td><code>F.explode_outer(col)</code></td>
+<td>Array cell to rows, keeping</td>
+<td>Sum of lengths + empty/null rows</td>
+<td>Empty and null arrays give one null row</td>
+</tr>
+<tr>
+<td><code>union</code> <span class="src">[S54]</span></td>
+<td>Two tables to one, by position</td>
+<td>Counts added, duplicates kept</td>
+<td>Wrong column order silently misplaces values</td>
+</tr>
+<tr>
+<td><code>unionByName(..., allowMissingColumns=True)</code></td>
+<td>Two tables to one, by name</td>
+<td>Counts added, duplicates kept</td>
+<td>One-sided columns filled with null</td>
+</tr>
+</tbody>
+</table></div>
+<p>Choosing is mostly asking what the next step needs. Compute, filter, group and join in long form; pivot for a human-facing grid or a wide-expecting tool; melt or stack to get back to long before computing again; explode when the array element is the unit of analysis, with <code>explode_outer</code> when losing the parent row would lose an entity; union to append periods or sources, by name unless you control both schemas exactly.</p>
+<p>Whatever you choose, <strong>predict the row count before, and check it after</strong>. The formulas in the definition box make the prediction mechanical: distinct keys for pivot, rows times value columns for melt and stack, sum of array lengths for explode, counts added for union. The Code section prints the count before and after every reshape and ends with an assertion block comparing actual against expected, so a mismatch fails loudly instead of flowing into a report. Counts are not the whole check — also verify a total survives the reshape where it should, look at the nulls the reshape created, and sort before you show, because reshaped output has no promised row order either. A reshape you cannot predict the size of is a reshape you do not yet understand.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Branch league table (imagined)</b><p>Imagine the manager wants quarters side by side. Pivot the six-row sales table by branch with explicit values <code>["Q1", "Q2"]</code> and <code>sum</code> as the aggregate: Karachi 230 and 50, Lahore 120 and 80, Quetta 60 and null. The honest presentation keeps Quetta's null visible or fills it with zero only after confirming Quetta truly sold nothing in Q2, and the row count check is 6 long rows to 3 branch rows.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Hospital ward measurements (imagined)</b><p>Imagine a hospital extract with one row per patient and separate columns for blood pressure on day 1, day 2 and day 3 — wide data, because each day became a column. Melting the three day columns into <code>day</code> and <code>reading</code> gives one row per patient per day, so average reading by day is an ordinary <code>groupBy</code>. A patient discharged after day 1 produces null readings for days 2 and 3 in the melted table, and those nulls must be excluded from the average, not read as zero blood pressure.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Bank account alerts (imagined)</b><p>Imagine a bank where each account row holds an array of alert codes raised this month, some accounts with several codes, some with an empty array, some with null where the alert system never ran. Exploding the array gives one row per alert for counting by code. Using plain <code>explode</code> would drop the quiet accounts entirely, so a report that must list every account uses <code>explode_outer</code> and treats the null code as "no alert recorded", keeping empty and never-checked distinguishable only if the source data distinguishes them.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Monthly sign-ups appended (imagined)</b><p>Imagine a learning website exporting sign-ups one file per month, and March's export lists its columns in a different order and adds a <code>campaign</code> column. Stacking the months with plain <code>union</code> would misplace March's values by position; <code>unionByName</code> with <code>allowMissingColumns=True</code> aligns by name and fills <code>campaign</code> with null for the earlier months. The check is arithmetic: the combined count equals the three monthly counts added, duplicates included, before any deduplication decision.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: monthly extracts are appended with <code>unionByName</code>, and branch-by-quarter pivots feed board reports with missing combinations shown as null until confirmed as zero. Medical: wide ward measurements are melted to long form, with discharged patients' null readings excluded rather than averaged as zero. Business and marketing: customer tag arrays are exploded to count campaign reach per tag, using <code>explode_outer</code> when the customer list must survive. Tech industry: event logs arriving as arrays per session are exploded so each action becomes a row, checked against the sum of array lengths. Research and education: survey results stored one column per question are stacked into long form with explicit labels. Illustrative uses, not claims about named organisations.</p></div>
+<p>The pattern is always the same — predict the new row count, reshape deliberately, check the count and the nulls — and the failures are also the same: absence read as zero, empty arrays deleting entities, columns matched by position, and an aggregated cell treated as if the original detail were still inside it.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run as one program on Spark 4.3.0 in local mode, and the outputs are the real outputs of that run. The blocks below are that program in order: run them top to bottom in one file or notebook session. Every <code>show</code> is preceded by an <code>orderBy</code>, so the row order you see is guaranteed, not luck, and every reshape prints its row count before and after.</p></div><div class="page" hidden><h3>Setting up the long sales table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;reshaping-data&quot;)
+         .getOrCreate())
+
+sales = spark.createDataFrame(
+    [(&quot;Lahore&quot;, &quot;Q1&quot;, 120),
+     (&quot;Lahore&quot;, &quot;Q2&quot;, 80),
+     (&quot;Karachi&quot;, &quot;Q1&quot;, 200),
+     (&quot;Karachi&quot;, &quot;Q1&quot;, 30),
+     (&quot;Karachi&quot;, &quot;Q2&quot;, 50),
+     (&quot;Quetta&quot;, &quot;Q1&quot;, 60)],
+    [&quot;branch&quot;, &quot;quarter&quot;, &quot;amount&quot;])
+print(&quot;long rows:&quot;, sales.count())
+sales.orderBy(&quot;branch&quot;, &quot;quarter&quot;, &quot;amount&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>long rows: 6
++-------+-------+------+
+| branch|quarter|amount|
++-------+-------+------+
+|Karachi|     Q1|    30|
+|Karachi|     Q1|   200|
+|Karachi|     Q2|    50|
+| Lahore|     Q1|   120|
+| Lahore|     Q2|    80|
+| Quetta|     Q1|    60|
++-------+-------+------+</pre>
+<p>Line by line: the imports bring in <code>SparkSession</code> and the functions module as <code>F</code>, the spelling used throughout Modules 3 and 4. The builder starts a local session with one thread. <code>createDataFrame</code> builds the six imagined sales rows in long form: notice Karachi appears twice in Q1, which is what will force pivot to aggregate, and Quetta has no Q2 row, which is what will produce a null cell. The count is printed before any reshaping — <strong>6</strong> — because every later count is checked against a prediction made from it. The three-key <code>orderBy</code> makes even this raw listing deterministic.</p></div><div class="page" hidden><h3>Pivot with explicit values, and filling the missing combination</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>wide = (sales.groupBy(&quot;branch&quot;)
+        .pivot(&quot;quarter&quot;, [&quot;Q1&quot;, &quot;Q2&quot;])
+        .agg(F.sum(&quot;amount&quot;)))
+print(&quot;wide rows:&quot;, wide.count())
+wide.orderBy(&quot;branch&quot;).show()
+wide_filled = wide.fillna(0, subset=[&quot;Q1&quot;, &quot;Q2&quot;])
+wide_filled.orderBy(&quot;branch&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>wide rows: 3
++-------+---+----+
+| branch| Q1|  Q2|
++-------+---+----+
+|Karachi|230|  50|
+| Lahore|120|  80|
+| Quetta| 60|NULL|
++-------+---+----+
+
++-------+---+---+
+| branch| Q1| Q2|
++-------+---+---+
+|Karachi|230| 50|
+| Lahore|120| 80|
+| Quetta| 60|  0|
++-------+---+---+</pre>
+<p><code>groupBy("branch")</code> makes the piles, <code>.pivot("quarter", ["Q1", "Q2"])</code> lays the two quarter values out as columns in that order <span class="src">[S51], and</span> <code>.agg(F.sum("amount"))</code> fills each cell by adding the amounts that land in it. Karachi Q1 is <strong>230</strong>, the sum of 200 and 30 — proof that pivot aggregated rather than merely rearranged. Quetta Q2 is <strong>NULL</strong> because no Quetta Q2 row exists; Spark reports absence, it does not invent zero. The row count is <strong>3</strong>, one per branch, exactly as the formula predicts. <code>fillna(0, subset=["Q1", "Q2"])</code> then replaces that null with 0 in the two quarter columns only. Filling is a claim — "Quetta sold nothing in Q2" — so it is written as a separate, visible step you can defend or remove, never as a side effect of the pivot.</p></div><div class="page" hidden><h3>Pivot without values: the eager computation</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>wide_auto = (sales.groupBy(&quot;branch&quot;)
+             .pivot(&quot;quarter&quot;)
+             .agg(F.sum(&quot;amount&quot;)))
+print(&quot;wide_auto rows:&quot;, wide_auto.count())
+print(&quot;wide_auto columns:&quot;, wide_auto.columns)
+wide_auto.orderBy(&quot;branch&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>wide_auto rows: 3
+wide_auto columns: [&#x27;branch&#x27;, &#x27;Q1&#x27;, &#x27;Q2&#x27;]
++-------+---+----+
+| branch| Q1|  Q2|
++-------+---+----+
+|Karachi|230|  50|
+| Lahore|120|  80|
+| Quetta| 60|NULL|
++-------+---+----+</pre>
+<p>Omitting the values list gives the same table here, because the distinct quarters in the data are exactly Q1 and Q2. The cost is hidden: without a list, Spark eagerly computes the distinct pivot values to determine the schema <span class="src">[S51],</span> running a scan of the data at plan-building time instead of staying lazy until an action. The schema also becomes data-dependent — a Q3 row next quarter would add a column without any code change, breaking anything downstream that expects two quarter columns. Give the explicit list: it avoids the eager pass, pins the columns and their order, and states which categories you expect. If a value outside the list appears, its rows contribute to no cell, so check the distinct pivot values when the source is not fully trusted.</p></div><div class="page" hidden><h3>Melt: back to long, and what the round trip loses</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>melted = wide.melt(ids=[&quot;branch&quot;], values=[&quot;Q1&quot;, &quot;Q2&quot;],
+                   variableColumnName=&quot;quarter&quot;,
+                   valueColumnName=&quot;amount&quot;)
+print(&quot;original long rows:&quot;, sales.count())
+print(&quot;wide rows:&quot;, wide.count())
+print(&quot;melted rows:&quot;, melted.count())
+melted.orderBy(&quot;branch&quot;, &quot;quarter&quot;).show()
+print(&quot;melted non-null rows:&quot;,
+      melted.filter(F.col(&quot;amount&quot;).isNotNull()).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>original long rows: 6
+wide rows: 3
+melted rows: 6
++-------+-------+------+
+| branch|quarter|amount|
++-------+-------+------+
+|Karachi|     Q1|   230|
+|Karachi|     Q2|    50|
+| Lahore|     Q1|   120|
+| Lahore|     Q2|    80|
+| Quetta|     Q1|    60|
+| Quetta|     Q2|  NULL|
++-------+-------+------+
+
+melted non-null rows: 5</pre>
+<p><code>melt</code> keeps <code>branch</code> as the id column and unpivots <code>Q1</code> and <code>Q2</code> into <code>quarter</code> and <code>amount</code> <span class="src">[S52]</span>: <strong>3</strong> wide rows times <strong>2</strong> value columns is <strong>6</strong> melted rows, as predicted. Compare with the original long table and two differences stand out. Karachi Q1 is one row of <strong>230</strong>; the original 200 and 30 are gone, because aggregation cannot be reversed <span class="src">[S52]</span>. And Quetta now has a Q2 row with a null amount that the original never had, because melt emits a row for every cell including null ones. The non-null count, <strong>5</strong>, is the number of branch-quarter combinations that truly had data. Same row count as the original, different table: that is why the check after a round trip compares values and nulls, not just counts.</p></div><div class="page" hidden><h3>Stack: unpivoting inside a select, with labels</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>stacked = wide.select(
+    &quot;branch&quot;,
+    F.stack(F.lit(2),
+            F.lit(&quot;Q1&quot;), F.col(&quot;Q1&quot;),
+            F.lit(&quot;Q2&quot;), F.col(&quot;Q2&quot;)).alias(&quot;quarter&quot;, &quot;amount&quot;))
+print(&quot;wide rows:&quot;, wide.count())
+print(&quot;stacked rows:&quot;, stacked.count())
+stacked.orderBy(&quot;branch&quot;, &quot;quarter&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>wide rows: 3
+stacked rows: 6
++-------+-------+------+
+| branch|quarter|amount|
++-------+-------+------+
+|Karachi|     Q1|   230|
+|Karachi|     Q2|    50|
+| Lahore|     Q1|   120|
+| Lahore|     Q2|    80|
+| Quetta|     Q1|    60|
+| Quetta|     Q2|  NULL|
++-------+-------+------+</pre>
+<p><code>F.stack</code> separates the listed columns into <code>n</code> rows <span class="src">[S53],</span> here <code>F.lit(2)</code> rows per branch. After the count come label-value pairs: <code>F.lit("Q1")</code> is the label written into the first output column, <code>F.col("Q1")</code> supplies the value for the second, and the Q2 pair does the same for the second row. The labels are literals you choose, so they need not match column names. <code>.alias("quarter", "amount")</code> names the two output columns; without it they would be <code>col0</code> and <code>col1</code> <span class="src">[S53]</span>. The result matches melt row for row, including Quetta's null Q2 row, and the count check is the same: <strong>3 × 2 = 6</strong>. Reach for <code>stack</code> when unpivoting is one step inside a larger <code>select</code> or when a value is an expression rather than a stored column.</p></div><div class="page" hidden><h3>Explode and explode_outer: empty and null arrays</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>tagged = spark.createDataFrame(
+    [(&quot;Ayesha&quot;, [&quot;vip&quot;, &quot;online&quot;]),
+     (&quot;Bilal&quot;, []),
+     (&quot;Chen&quot;, None),
+     (&quot;Dana&quot;, [&quot;online&quot;])],
+    [&quot;customer&quot;, &quot;tags&quot;])
+print(&quot;tagged rows:&quot;, tagged.count())
+tagged.orderBy(&quot;customer&quot;).show()
+exploded = tagged.select(&quot;customer&quot;, F.explode(&quot;tags&quot;).alias(&quot;tag&quot;))
+print(&quot;explode rows:&quot;, exploded.count())
+exploded.orderBy(&quot;customer&quot;, &quot;tag&quot;).show()
+exploded_outer = tagged.select(
+    &quot;customer&quot;, F.explode_outer(&quot;tags&quot;).alias(&quot;tag&quot;))
+print(&quot;explode_outer rows:&quot;, exploded_outer.count())
+exploded_outer.orderBy(
+    &quot;customer&quot;, F.col(&quot;tag&quot;).asc_nulls_last()).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tagged rows: 4
++--------+-------------+
+|customer|         tags|
++--------+-------------+
+|  Ayesha|[vip, online]|
+|   Bilal|           []|
+|    Chen|         NULL|
+|    Dana|     [online]|
++--------+-------------+
+
+explode rows: 3
++--------+------+
+|customer|   tag|
++--------+------+
+|  Ayesha|online|
+|  Ayesha|   vip|
+|    Dana|online|
++--------+------+
+
+explode_outer rows: 5
++--------+------+
+|customer|   tag|
++--------+------+
+|  Ayesha|online|
+|  Ayesha|   vip|
+|   Bilal|  NULL|
+|    Chen|  NULL|
+|    Dana|online|
++--------+------+</pre>
+<p>The <code>tagged</code> table holds the four cases that matter: a two-element array, an empty array, a null array, and a one-element array. <code>F.explode("tags")</code> creates one row per element <span class="src">[S53],</span> aliased from its default name <code>col</code> to <code>tag</code>, so Ayesha appears twice and Dana once — <strong>3</strong> rows, the sum of the array lengths $2 + 0 + 0 + 1$. Bilal and Chen are simply absent: empty and null arrays produce no rows, exactly as the documentation's examples show <span class="src">[S53]</span>. <code>explode_outer</code> keeps them, each with a null tag, giving <strong>5</strong> rows in the listing. The habit that matters is predicting $2 + 0 + 0 + 1 = 3$ for <code>explode</code> and $3 + 2 = 5$ for <code>explode_outer</code> before running, then investigating any mismatch. Note also the sort: <code>orderBy("customer", "tag")</code> pins Ayesha's two tags alphabetically, because explode does not promise element order in the output rows.</p>
+<p>One construction deserves its own run, because real text data needs it: turning a comma-separated column into an array, with empty or missing text becoming a <strong>typed null array</strong> so <code>explode_outer</code> can keep the row. <code>F.lit(None).cast("array&lt;string&gt;")</code> is a null whose type is "array of strings", which is what lets the two branches of <code>when</code>/<code>otherwise</code> agree on one array type:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>notes = spark.createDataFrame(
+    [(&quot;Ayesha&quot;, &quot;vip,online&quot;), (&quot;Bilal&quot;, &quot;&quot;), (&quot;Chen&quot;, None)],
+    [&quot;customer&quot;, &quot;tag_text&quot;])
+with_tags = notes.withColumn(
+    &quot;tags&quot;,
+    F.when(F.col(&quot;tag_text&quot;).isNull()
+           | (F.trim(F.col(&quot;tag_text&quot;)) == &quot;&quot;),
+           F.lit(None).cast(&quot;array&lt;string&gt;&quot;))
+     .otherwise(F.split(F.col(&quot;tag_text&quot;), &quot;,&quot;)))
+print(&quot;explode rows:&quot;,
+      with_tags.select(F.explode(&quot;tags&quot;).alias(&quot;tag&quot;)).count())
+print(&quot;explode_outer rows:&quot;,
+      with_tags.select(F.explode_outer(&quot;tags&quot;).alias(&quot;tag&quot;)).count())
+with_tags.select(
+    &quot;customer&quot;, F.explode_outer(&quot;tags&quot;).alias(&quot;tag&quot;)
+).orderBy(&quot;customer&quot;, F.col(&quot;tag&quot;).asc_nulls_last()).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>explode rows: 2
+explode_outer rows: 4
++--------+------+
+|customer|   tag|
++--------+------+
+|  Ayesha|online|
+|  Ayesha|   vip|
+|   Bilal|  NULL|
+|    Chen|  NULL|
++--------+------+</pre>
+<p>Ayesha's text splits into two tags; Bilal's empty text and Chen's missing text both become a null array, so plain <code>explode</code> keeps only Ayesha's <strong>2</strong> rows while <code>explode_outer</code> keeps all three customers in <strong>4</strong> rows, Bilal and Chen with a null tag. Without the cast, the <code>when</code> branch would be an untyped null and Spark could not agree the column's type with the <code>split</code> branch. This is the pattern to use whenever "no list recorded" must survive as a row rather than vanish.</p></div><div class="page" hidden><h3>Union: duplicates are kept</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>jan = spark.createDataFrame(
+    [(&quot;Lahore&quot;, 120), (&quot;Karachi&quot;, 200)], [&quot;branch&quot;, &quot;amount&quot;])
+feb = spark.createDataFrame(
+    [(&quot;Lahore&quot;, 120), (&quot;Quetta&quot;, 60)], [&quot;branch&quot;, &quot;amount&quot;])
+combined = jan.union(feb)
+print(&quot;jan rows:&quot;, jan.count(), &quot;feb rows:&quot;, feb.count())
+print(&quot;union rows:&quot;, combined.count())
+combined.orderBy(&quot;branch&quot;, &quot;amount&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>jan rows: 2 feb rows: 2
+union rows: 4
++-------+------+
+| branch|amount|
++-------+------+
+|Karachi|   200|
+| Lahore|   120|
+| Lahore|   120|
+| Quetta|    60|
++-------+------+</pre>
+<p><code>jan.union(feb)</code> stacks February's rows under January's with no automatic deduplication <span class="src">[S54],</span> so Lahore 120, present in both months, appears twice and the count is <strong>2 + 2 = 4</strong>. Two identical rows from different months are normally two real sales; if your source can contain true duplicates, <code>distinct</code> afterwards is the explicit decision to remove them, and a practice example runs exactly that. Union says nothing about which month a row came from — if provenance matters, add a month column to each side with <code>withColumn</code> and <code>lit</code> before unioning.</p></div><div class="page" hidden><h3>The position trap, and unionByName</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>left = spark.createDataFrame(
+    [(&quot;Lahore&quot;, &quot;tea&quot;)], [&quot;city&quot;, &quot;product&quot;])
+right_reordered = spark.createDataFrame(
+    [(&quot;coffee&quot;, &quot;Karachi&quot;)], [&quot;product&quot;, &quot;city&quot;])
+print(&quot;union by position:&quot;)
+left.union(right_reordered).orderBy(&quot;city&quot;).show()
+print(&quot;unionByName:&quot;)
+left.unionByName(right_reordered).orderBy(&quot;city&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>union by position:
++------+-------+
+|  city|product|
++------+-------+
+|Lahore|    tea|
+|coffee|Karachi|
++------+-------+
+
+unionByName:
++-------+-------+
+|   city|product|
++-------+-------+
+|Karachi| coffee|
+| Lahore|    tea|
++-------+-------+</pre>
+<p>Both tables hold a city and a product, but the right table lists them in the opposite order. Plain <code>union</code> resolves columns by position, not by name, and keeps the left table's names <span class="src">[S54],</span> so "coffee" lands in <code>city</code> and "Karachi" in <code>product</code> — no error, because both columns are strings, and completely wrong data. This is the single most dangerous line in the topic. <code>unionByName</code> matches by name, so Karachi is the city and coffee the product, as intended. The rule: use <code>unionByName</code> whenever the two schemas were not produced by the very same code, and treat plain <code>union</code> as safe only when you control both column orders exactly.</p></div><div class="page" hidden><h3>unionByName with allowMissingColumns</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>feb_discount = spark.createDataFrame(
+    [(&quot;Lahore&quot;, 120, 10), (&quot;Quetta&quot;, 60, 5)],
+    [&quot;branch&quot;, &quot;amount&quot;, &quot;discount&quot;])
+combined_missing = jan.unionByName(
+    feb_discount, allowMissingColumns=True)
+print(&quot;jan rows:&quot;, jan.count(),
+      &quot;feb_discount rows:&quot;, feb_discount.count())
+print(&quot;unionByName allowMissingColumns rows:&quot;,
+      combined_missing.count())
+combined_missing.orderBy(&quot;branch&quot;, &quot;amount&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>jan rows: 2 feb_discount rows: 2
+unionByName allowMissingColumns rows: 4
++-------+------+--------+
+| branch|amount|discount|
++-------+------+--------+
+|Karachi|   200|    NULL|
+| Lahore|   120|    NULL|
+| Lahore|   120|      10|
+| Quetta|    60|       5|
++-------+------+--------+</pre>
+<p>February's extract gained a <code>discount</code> column that January never had. With <code>allowMissingColumns=True</code>, <code>unionByName</code> aligns the shared columns by name and fills <code>discount</code> with <strong>null</strong> for January's rows, giving <strong>4</strong> rows as predicted. The null is honest — January recorded no discount — and must not be read as a zero discount downstream. Without <code>allowMissingColumns</code>, this same call raises an error, shown in the errors section below, which is often what you want: a schema change should be noticed and decided about, not absorbed silently. Turn the flag on deliberately, per call, when you have checked that the missing column really is new rather than renamed.</p></div><div class="page" hidden><h3>Checking every row count, with assertions</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>checks = [
+    (&quot;long sales&quot;, sales.count(), 6),
+    (&quot;wide pivot&quot;, wide.count(), 3),
+    (&quot;melted&quot;, melted.count(), 6),
+    (&quot;stacked&quot;, stacked.count(), 6),
+    (&quot;tagged&quot;, tagged.count(), 4),
+    (&quot;explode&quot;, exploded.count(), 3),
+    (&quot;explode_outer&quot;, exploded_outer.count(), 5),
+    (&quot;union jan+feb&quot;, combined.count(), 4),
+    (&quot;union allowMissingColumns&quot;, combined_missing.count(), 4),
+]
+for name, actual, expected in checks:
+    status = &quot;OK&quot; if actual == expected else &quot;MISMATCH&quot;
+    print(f&quot;{name}: actual={actual} expected={expected} {status}&quot;)
+    assert actual == expected</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>long sales: actual=6 expected=6 OK
+wide pivot: actual=3 expected=3 OK
+melted: actual=6 expected=6 OK
+stacked: actual=6 expected=6 OK
+tagged: actual=4 expected=4 OK
+explode: actual=3 expected=3 OK
+explode_outer: actual=5 expected=5 OK
+union jan+feb: actual=4 expected=4 OK
+union allowMissingColumns: actual=4 expected=4 OK</pre>
+<p>Every expected number here was predicted from the formulas before running: 3 branches for pivot, $3 \times 2$ for melt and stack, $2 + 0 + 0 + 1$ for explode, one extra row each for Bilal and Chen under <code>explode_outer</code>, and counts added for both unions. The <code>assert</code> turns a mismatch into a failure you cannot miss, which is the difference between a check and a hope. In real work the expected values come from the input counts and the formula, computed in code where possible, not typed from memory. Counts alone do not prove correctness — the position trap above had the right count and wrong data — so pair them with a total that should survive, a look at new nulls, and a sorted sample of rows from each side of a union.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>What changes when you change it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>groupBy(*keys).pivot(pivot_col, values)</code></td>
+<td><code>pivot_col</code>: column whose values become columns <span class="src">[S51]</span></td>
+<td>Chooses the category laid out as columns</td>
+<td>A different column pivots a different category; its distinct values become the new columns</td>
+</tr>
+<tr>
+<td><code>pivot(pivot_col, values)</code></td>
+<td><code>values</code>: explicit list, default <code>None</code> <span class="src">[S51]</span></td>
+<td>The output columns, in the order given</td>
+<td>Omitting it makes Spark eagerly compute distinct values <span class="src">[S51]</span>; values outside the list contribute to no cell</td>
+</tr>
+<tr>
+<td><code>.agg(F.sum("amount"))</code> after pivot</td>
+<td>Aggregate expression</td>
+<td>How rows landing in one cell combine</td>
+<td><code>count</code> counts records per cell, <code>avg</code> averages them; all-null cells stay null under <code>sum</code></td>
+</tr>
+<tr>
+<td><code>fillna(0, subset=[...])</code></td>
+<td>Fill value and columns</td>
+<td>Replaces nulls in the named columns only</td>
+<td>Filling claims absence means zero; a wider subset fills nulls you may have meant to keep</td>
+</tr>
+<tr>
+<td><code>melt(ids, values, variableColumnName, valueColumnName)</code></td>
+<td><code>ids</code>: columns kept on every row <span class="src">[S52]</span></td>
+<td>Identifier columns carried into long form</td>
+<td>More ids means finer identity per row; ids are never unpivoted</td>
+</tr>
+<tr>
+<td><code>melt(...)</code></td>
+<td><code>values</code>: columns to unpivot; a required argument with no default (run-verified on 4.3.0), passable by keyword; <code>values=None</code> means all non-id columns <span class="src">[S52]</span></td>
+<td>Which columns become rows</td>
+<td>Passing <code>values=None</code> explicitly melts every non-id column, including totals you added for display; omitting <code>values</code> raises <code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>F.stack(F.lit(n), label, col, ...)</code></td>
+<td><code>n</code>: rows per input row <span class="src">[S53]</span></td>
+<td>How many label-value pairs follow</td>
+<td>A larger <code>n</code> unpivots more measures; missing entries are padded with null <span class="src">[S53]</span></td>
+</tr>
+<tr>
+<td><code>F.stack(...).alias("quarter", "amount")</code></td>
+<td>Two output names</td>
+<td>Names for the label and value columns</td>
+<td>Without the alias the names are <code>col0</code> and <code>col1</code> <span class="src">[S53]</span></td>
+</tr>
+<tr>
+<td><code>F.explode(col)</code></td>
+<td>Array or map column <span class="src">[S53]</span></td>
+<td>One output row per element</td>
+<td>Empty and null arrays produce no rows; the parent row disappears</td>
+</tr>
+<tr>
+<td><code>F.explode_outer(col)</code></td>
+<td>Array or map column</td>
+<td>One row per element, keeping parents</td>
+<td>Empty and null arrays produce one row with a null element</td>
+</tr>
+<tr>
+<td><code>union(other)</code></td>
+<td>The other DataFrame <span class="src">[S54]</span></td>
+<td>Rows appended, matched by position</td>
+<td>Duplicates kept; different column order silently misplaces values</td>
+</tr>
+<tr>
+<td><code>unionByName(other, allowMissingColumns=False)</code></td>
+<td><code>allowMissingColumns</code>: default <code>False</code></td>
+<td>Match by name; optionally fill one-sided columns with null</td>
+<td><code>True</code> absorbs a new column as nulls; <code>False</code> raises an error on mismatched columns</td>
+</tr>
+</tbody>
+</table></div>
+<p>There is no default aggregate for pivot and no default deduplication for union: both choices are yours to state. The defaults to distrust are the quiet ones — <code>values=None</code> triggering an eager scan and a data-dependent schema <span class="src">[S51],</span> <code>melt</code> with <code>values=None</code> passed explicitly unpivoting every non-id column — note the documentation describes <code>values</code> as optional <span class="src">[S52],</span> but running PySpark 4.3.0 shows the argument is required: omitting it raises <code>TypeError: missing a required positional argument</code>, while <code>values=[...]</code> by keyword and <code>values=None</code> both work (observational, run-verified), and plain <code>union</code> matching by position <span class="src">[S54]</span>. Writing the explicit form in each case costs a few characters and removes a class of silent failure.</p></div><div class="page" hidden><h3>Common errors, from real runs</h3>
+<p>Three mistakes, run for real. First, unioning tables with different column counts. Second, <code>unionByName</code> on mismatched columns without <code>allowMissingColumns</code>. Third, asking pivot for <code>count("*")</code>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    jan.union(feb_discount).orderBy(&quot;branch&quot;).show()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; +
+          str(error).splitlines()[0])
+try:
+    jan.unionByName(feb_discount).orderBy(&quot;branch&quot;).show()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; +
+          str(error).splitlines()[0])
+try:
+    (sales.groupBy(&quot;branch&quot;)
+     .pivot(&quot;quarter&quot;, [&quot;Q1&quot;, &quot;Q2&quot;])
+     .agg(F.count(&quot;*&quot;)).orderBy(&quot;branch&quot;).show())
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; +
+          str(error).splitlines()[0])</pre></div>
+<p>Output (errors, trimmed to the first line of each):</p>
+<pre>AnalysisException: [NUM_COLUMNS_MISMATCH] UNION can only be performed on inputs with the same number of columns, but the first input has 2 columns and the second input has 3 columns. SQLSTATE: 42826;
+AnalysisException: [NUM_COLUMNS_MISMATCH] UNION can only be performed on inputs with the same number of columns, but the first input has 2 columns and the second input has 3 columns. SQLSTATE: 42826;
+AnalysisException: [INVALID_USAGE_OF_STAR_OR_REGEX] Invalid usage of &#x27;*&#x27; in Pivot. SQLSTATE: 42000;</pre>
+<p>The first two errors are the same guard from two directions: union requires the same number of columns on both sides, and <code>unionByName</code> without <code>allowMissingColumns=True</code> does not quietly invent the missing column. That refusal is protective — a new or renamed column in one extract should stop the pipeline until a human decides whether it is genuinely new. The third error is pivot-specific: <code>count("*")</code> is not accepted inside a pivot aggregation in this run, so count a real column instead, as Practice 1 does with <code>count("amount")</code>, remembering from Module 3 that counting a column skips its nulls. Read each error's own wording: it names the operation and the rule that was broken.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: pivot with <code>count</code> instead of <code>sum</code>, so each cell says how many records landed in it. Predict Quetta's Q2 cell before running.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>counts_wide = (sales.groupBy(&quot;branch&quot;)
+               .pivot(&quot;quarter&quot;, [&quot;Q1&quot;, &quot;Q2&quot;])
+               .agg(F.count(&quot;amount&quot;)))
+print(&quot;counts_wide rows:&quot;, counts_wide.count())
+counts_wide.orderBy(&quot;branch&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>counts_wide rows: 3
++-------+---+----+
+| branch| Q1|  Q2|
++-------+---+----+
+|Karachi|  2|   1|
+| Lahore|  1|   1|
+| Quetta|  1|NULL|
++-------+---+----+</pre>
+<p>Karachi Q1 is <strong>2</strong>, the two records that <code>sum</code> combined into 230, which is exactly the detail aggregation hides. Quetta Q2 is null, not zero: no record landed in that cell, and <code>count</code> inside pivot reports absence as null just as <code>sum</code> does. If a report needs 0 there, fill it deliberately, as with the sums.</p>
+<p>Practice 2: melt the filled wide table with <code>values=None</code>, so every non-id column is unpivoted <span class="src">[S52]</span>. Predict Quetta's Q2 amount this time.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>melted_all = wide_filled.melt(
+    ids=[&quot;branch&quot;], values=None,
+    variableColumnName=&quot;quarter&quot;,
+    valueColumnName=&quot;amount&quot;)
+print(&quot;melted_all rows:&quot;, melted_all.count())
+melted_all.orderBy(&quot;branch&quot;, &quot;quarter&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>melted_all rows: 6
++-------+-------+------+
+| branch|quarter|amount|
++-------+-------+------+
+|Karachi|     Q1|   230|
+|Karachi|     Q2|    50|
+| Lahore|     Q1|   120|
+| Lahore|     Q2|    80|
+| Quetta|     Q1|    60|
+| Quetta|     Q2|     0|
++-------+-------+------+</pre>
+<p>Because the wide table was filled first, Quetta Q2 melts back as a genuine-looking <strong>0</strong> row. The melt did nothing wrong; the fill changed the meaning upstream, and the long table now claims a zero sale that never happened. Melt before filling, or keep the null, unless zero is the defended claim.</p>
+<p>Practice 3: build an array with Module 3's <code>split</code>, then explode it — one row per tag from comma-separated text.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>notes = spark.createDataFrame(
+    [(&quot;Ayesha&quot;, &quot;vip,online&quot;), (&quot;Bilal&quot;, &quot;walk-in&quot;)],
+    [&quot;customer&quot;, &quot;tag_text&quot;])
+split_tags = notes.select(
+    &quot;customer&quot;,
+    F.explode(F.split(F.col(&quot;tag_text&quot;), &quot;,&quot;)).alias(&quot;tag&quot;))
+print(&quot;notes rows:&quot;, notes.count(),
+      &quot;split_tags rows:&quot;, split_tags.count())
+split_tags.orderBy(&quot;customer&quot;, &quot;tag&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>notes rows: 2 split_tags rows: 3
++--------+-------+
+|customer|    tag|
++--------+-------+
+|  Ayesha| online|
+|  Ayesha|    vip|
+|   Bilal|walk-in|
++--------+-------+</pre>
+<p><code>split</code> turns <code>"vip,online"</code> into the array <code>["vip", "online"]</code> and <code>explode</code> separates it into rows, so <strong>2</strong> input rows become <strong>3</strong> tag rows, the sum of the array lengths. This split-then-explode pattern is how messy text columns become analysable long data; watch for empty strings, which split into a one-element array holding <code>""</code> rather than an empty array.</p>
+<p>Practice 4: union three months, then deduplicate deliberately with <code>distinct</code>. Predict both counts first.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>mar = spark.createDataFrame(
+    [(&quot;Lahore&quot;, 120), (&quot;Multan&quot;, 40)], [&quot;branch&quot;, &quot;amount&quot;])
+three_months = jan.union(feb).union(mar)
+print(&quot;three_months rows:&quot;, three_months.count())
+print(&quot;distinct rows:&quot;, three_months.distinct().count())
+three_months.distinct().orderBy(&quot;branch&quot;, &quot;amount&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>three_months rows: 6
+distinct rows: 4
++-------+------+
+| branch|amount|
++-------+------+
+|Karachi|   200|
+| Lahore|   120|
+| Multan|    40|
+| Quetta|    60|
++-------+------+</pre>
+<p>Chained union adds counts each time: <strong>2 + 2 + 2 = 6</strong> rows, with Lahore 120 present three times. <code>distinct</code> collapses the three identical Lahore rows to one, leaving <strong>4</strong> rows. Whether that collapse is cleaning or data loss depends on meaning: three monthly sales of 120 are three sales, and deduplicating them understates the quarter. Union keeps duplicates by default <span class="src">[S54]</span> precisely so this decision stays yours.</p>
+<p>Practice 5: stack three measures, including a computed total column, with labels of your choosing.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>with_total = wide_filled.withColumn(
+    &quot;total&quot;, F.col(&quot;Q1&quot;) + F.col(&quot;Q2&quot;))
+stacked_total = with_total.select(
+    &quot;branch&quot;,
+    F.stack(F.lit(3),
+            F.lit(&quot;Q1&quot;), F.col(&quot;Q1&quot;),
+            F.lit(&quot;Q2&quot;), F.col(&quot;Q2&quot;),
+            F.lit(&quot;total&quot;), F.col(&quot;total&quot;)).alias(&quot;measure&quot;, &quot;amount&quot;))
+print(&quot;stacked_total rows:&quot;, stacked_total.count())
+stacked_total.orderBy(&quot;branch&quot;, &quot;measure&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stacked_total rows: 9
++-------+-------+------+
+| branch|measure|amount|
++-------+-------+------+
+|Karachi|     Q1|   230|
+|Karachi|     Q2|    50|
+|Karachi|  total|   280|
+| Lahore|     Q1|   120|
+| Lahore|     Q2|    80|
+| Lahore|  total|   200|
+| Quetta|     Q1|    60|
+| Quetta|     Q2|     0|
+| Quetta|  total|    60|
++-------+-------+------+</pre>
+<p>Stack unpivots a computed column as happily as a stored one, because each value in a pair is just a Column expression: <strong>3</strong> branches times <strong>3</strong> measures is <strong>9</strong> rows. Notice the hazard this creates for later aggregation — summing this long table would double-count, because each branch's total sits beside its quarters. Label measures clearly, as the <code>measure</code> column does here, and filter to one kind before aggregating.</p>
+<p>Practice 6: pivot the other way — quarters as rows, branches as columns. Predict the shape before running.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_quarter = (sales.groupBy(&quot;quarter&quot;)
+              .pivot(&quot;branch&quot;, [&quot;Karachi&quot;, &quot;Lahore&quot;, &quot;Quetta&quot;])
+              .agg(F.sum(&quot;amount&quot;)))
+print(&quot;by_quarter rows:&quot;, by_quarter.count())
+by_quarter.orderBy(&quot;quarter&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>by_quarter rows: 2
++-------+-------+------+------+
+|quarter|Karachi|Lahore|Quetta|
++-------+-------+------+------+
+|     Q1|    230|   120|    60|
+|     Q2|     50|    80|  NULL|
++-------+-------+------+------+</pre>
+<p>Swapping the group key and the pivot column transposes the grid: <strong>2</strong> quarter rows and <strong>3</strong> branch columns, with Quetta's missing Q2 again null. The explicit values list is doing quiet work here — it fixes the branch columns and their order, so a future branch appearing in the data will not silently widen the table; it will be absent from every cell until someone adds it to the list, which is a decision to make consciously.</p>
+<p>Finally, stop the session, as in Module 2:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Reading a pivot null as zero.</strong> A missing group-and-value combination is null <span class="src">[S51]</span>; zero is a claim you add with <code>fillna</code> and defend.</li>
+<li><strong>Omitting the pivot values list.</strong> Spark then eagerly computes distinct values to build the schema <span class="src">[S51],</span> costing a scan and making columns data-dependent.</li>
+<li><strong>Forgetting pivot aggregates.</strong> Several rows landing in one cell combine through <code>agg</code>; the detail inside the cell is gone afterwards.</li>
+<li><strong>Expecting melt to undo pivot.</strong> Melt reverses the shape, but aggregation cannot be reversed <span class="src">[S52], and</span> null cells become null-valued rows that never existed in the original.</li>
+<li><strong>Melting every non-id column by accident.</strong> Passing <code>values=None</code> unpivots all non-id columns <span class="src">[S52],</span> including totals added for display, which then double-count in later sums.</li>
+<li><strong>Losing rows to explode.</strong> Empty and null arrays produce no rows under <code>explode</code> <span class="src">[S53]</span>; use <code>explode_outer</code> when the parent row must survive.</li>
+<li><strong>Counting rows after explode as if they were parents.</strong> After exploding tags, a row count counts tags; count distinct customers if customers are the unit.</li>
+<li><strong>Unioning by position across sources.</strong> Plain <code>union</code> matches by position and keeps the left names <span class="src">[S54]</span>; reordered columns silently misplace values. Use <code>unionByName</code>.</li>
+<li><strong>Expecting union to deduplicate.</strong> Duplicates are kept <span class="src">[S54]</span>; <code>distinct</code> afterwards is a separate, deliberate decision.</li>
+<li><strong>Reshaping without a count check.</strong> Predict the row count from the formula, print before and after, and assert. A reshape whose size surprises you is not understood yet.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>The dangerous reshape errors raise no exception: a null cell read as zero, an empty array deleting a customer, values landing under the wrong column names, an aggregated 230 treated as one original sale. Predict the row count, check it, and inspect the nulls every reshape creates before anyone else sees the numbers.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: pivot, melt and stack</b><ul>
+<li>Long data stores categories as values in a column; wide data gives each category its own column. Compute long, present wide.</li>
+<li><code>groupBy(keys).pivot(col, values).agg(...)</code> turns values into columns in the order given, aggregating rows that land in each cell <span class="src">[S51]</span>; a missing combination is null.</li>
+<li>Give pivot an explicit values list: omitting it makes Spark eagerly compute distinct values for the schema <span class="src">[S51] and</span> lets the data change your columns.</li>
+<li><code>melt(ids, values, variableColumnName, valueColumnName)</code> unpivots wide to long <span class="src">[S52]</span>; <code>values</code> is a required argument in PySpark 4.3.0 as run here (the documentation calls it optional <span class="src">[S52]</span> — observational discrepancy), and passing <code>values=None</code> explicitly unpivots all non-id columns. Melt cannot reverse aggregation <span class="src">[S52]</span>.</li>
+<li><code>F.stack(F.lit(n), label, col, ...)</code> unpivots inside a <code>select</code> into <code>n</code> rows, with your labels; alias the output columns or they are <code>col0</code> and <code>col1</code> <span class="src">[S53]</span>.</li>
+</ul></div>
+<p>Melt and stack both produce rows × value columns, null cells included as null-valued rows.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: explode, union and checking</b><ul>
+<li><code>F.explode(col)</code> makes one row per array element <span class="src">[S53]</span>; empty and null arrays make the parent row disappear.</li>
+<li><code>F.explode_outer(col)</code> keeps empty and null arrays as one row with a null element.</li>
+<li><code>union</code> appends rows matched by position, duplicates kept, left names kept <span class="src">[S54]</span>; <code>unionByName</code> matches by name, and <code>allowMissingColumns=True</code> fills one-sided columns with null.</li>
+<li>Predict every reshape's row count — distinct keys, rows × value columns, sum of array lengths, counts added — then print before and after and assert.</li>
+<li>Sort before showing reshaped output; no reshape promises row order.</li>
+<li>Nested depth beyond one simple array column is deferred to a later module; explode one level at a time and re-check counts at each level.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A long sales table has Lahore Q1 120, Lahore Q2 80, Karachi Q1 200, Karachi Q1 30, Karachi Q2 50 and Quetta Q1 60. It is pivoted with <code>groupBy("branch").pivot("quarter", ["Q1", "Q2"]).agg(F.sum("amount"))</code>. State the output shape and every cell value, and explain Karachi Q1 and Quetta Q2.
+</summary><p>The output has 3 rows, one per branch, and columns <code>branch</code>, <code>Q1</code>, <code>Q2</code>, the values list becoming columns in the order given <span class="src">[S51]</span>. Karachi is 230 and 50, Lahore is 120 and 80, Quetta is 60 and null. Karachi Q1 is 230 because pivot aggregates: two rows, 200 and 30, land in that cell and <code>sum</code> combines them. Quetta Q2 is null because no Quetta Q2 row exists; absence is reported as null, not zero, and turning it into zero requires a deliberate <code>fillna</code> claim.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Why should the pivot values list be given explicitly, even when Spark can work out the distinct values itself? What happens to a row whose pivot value is not in your list?
+</summary><p>Without the list, Spark eagerly computes the distinct pivot values to determine the schema <span class="src">[S51],</span> which runs a scan at plan-building time instead of staying lazy, and makes the output columns depend on whatever values the data contains today, so a new category silently changes the schema. The explicit list avoids the eager computation, pins the columns and their order, and documents the expected categories. A row whose pivot value is outside the list contributes to no cell, so its amount disappears from the wide table while its group row remains — which is why the distinct values should be checked when the source is not fully trusted.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A customers table has tags <code>["vip", "online"]</code> for Ayesha, <code>[]</code> for Bilal, null for Chen and <code>["online"]</code> for Dana. State the row counts and rows for <code>explode</code> and for <code>explode_outer</code>, and say when each is correct.
+</summary><p><code>explode</code> creates one row per array element <span class="src">[S53],</span> giving 3 rows: Ayesha-vip, Ayesha-online and Dana-online. Bilal's empty array and Chen's null array produce no rows, so both customers disappear. <code>explode_outer</code> gives 5 rows, the same three plus Bilal with a null tag and Chen with a null tag. Plain <code>explode</code> is correct when only tagged customers matter, such as counting tags; <code>explode_outer</code> is correct when every customer must survive, such as a customer list annotated with tags. The counts follow the formula: sum of array lengths, plus one per empty or null array for the outer form.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague receives January sales with columns <code>branch, month, amount</code> and February sales with columns <code>amount, branch, month, discount</code> (month is the month number, 1 for January and 2 for February), stacks them with plain <code>union</code>, pivots the result by branch and quarter, melts it back, and reports that the melt restored the original data and that a branch with a null quarter cell sold nothing that quarter. Using this topic's examples, identify every error, give the correct operations, and describe the checks that would have caught each problem.
+</summary><p>Plain <code>union</code> resolves columns by position, not name, and keeps the left table's names <span class="src">[S54],</span> so February's amounts land under <code>branch</code> and its branches under <code>amount</code> — silently, if types allow — and the extra <code>discount</code> column makes the column counts differ, which raises an <code>AnalysisException</code> as run in this topic. The correct operation is <code>unionByName</code>, matching by name, with <code>allowMissingColumns=True</code> only after confirming <code>discount</code> is genuinely new, filling it with null for January rows; the combined count must equal the two input counts added, duplicates kept <span class="src">[S54]</span>. Neither table has a quarter column, so quarter must be derived from <code>month</code> before pivoting — for example <code>when(month &lt;= 3, "Q1").when(month &lt;= 6, "Q2")...</code> with Module 3's <code>when</code> — and both January and February fall in Q1, so this pivot can only produce a Q1 column; without a month or date column, quarter could not be derived at all and the pivot as described would be impossible. The melt claim is false: melt is the reverse of pivot except that aggregation cannot be reversed <span class="src">[S52],</span> so a cell that summed 200 and 30 into 230 melts back as one 230 row, and null cells melt into null-valued rows that never existed in the original long table. Row counts can match by arithmetic, 3 wide rows times 2 value columns giving 6, while the table differs. The null quarter cell means no input row for that branch and quarter, not zero sales; zero requires a deliberate <code>fillna</code> decision, defended in words. The checks are this topic's habits: predict each row count from the formulas and assert it, verify totals survive reshapes where they should, inspect nulls created by pivot, melt and <code>allowMissingColumns</code>, sort before showing, and spot-check rows from each side of a union under their correct column names.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S51</b> pyspark.sql.GroupedData.pivot, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.GroupedData.pivot.html">Open the source</a></li><li><b>S52</b> pyspark.sql.DataFrame.melt, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.melt.html">Open the source</a></li><li><b>S53</b> pyspark.sql.functions.explode and stack, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.functions.explode.html">Open the source</a></li><li><b>S54</b> pyspark.sql.DataFrame.union, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.union.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

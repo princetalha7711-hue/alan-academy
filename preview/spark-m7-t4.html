@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>ML training, evaluation and tuning · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m7-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to train a classifier honestly in Spark MLlib: split labelled data into a <strong>training set</strong> and a <strong>test set</strong> with an explicit <strong>random seed</strong>, fit a pipeline whose last stage is <strong>logistic regression</strong>, read the three output columns a classifier produces — <code>prediction</code>, <code>probability</code> and <code>rawPrediction</code> — and score the result with <strong>evaluators</strong> instead of eyeballing a few rows. You will learn why every score needs an honest <strong>baseline</strong> beside it, how a <strong>parameter grid</strong> and <strong>cross-validation</strong> search settings without touching the test set, what that search costs in models trained, and how <strong>leakage</strong> — letting information from evaluation data influence training or selection — quietly makes scores lie.</p>
+<p>You need Topic 3 of this module: DataFrames as the ML dataset, <strong>Transformer</strong> and <strong>Estimator</strong>, <code>Pipeline</code> and <code>PipelineModel</code>, <code>VectorAssembler</code> building one feature vector column, and parameters set on an instance or through a <code>ParamMap</code> <span class="src">[S108][S109]</span>. This topic builds on those ideas and does not re-teach them. Named only, taught in Module 8: serving a trained model, deployment and production monitoring. Nothing here puts a model in front of users; it ends with a trained, evaluated, tuned model and an honest account of its limits.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine teaching a student with a set of practice exam questions, then judging them on the same questions. A good mark would prove only that they remembered the practice set. Machine learning has exactly this structure. A model is fitted — trained — on training rows. If you then score it on those same rows, the score flatters it, because fitting already bent the model towards those rows. Scoring on held-out test rows, which played no part in fitting, is the exam the student did not revise from.</p>
+<p>Tuning adds a second exam problem. Suppose you try several settings for the model — in this topic, several strengths of <strong>regularisation</strong>, a penalty that discourages over-complicated fits — and keep whichever setting scores best. If you choose the setting by its test score, the test set has now influenced the model you picked, so it is no longer unseen: you have revised from the exam paper by selecting on it. <strong>Cross-validation</strong> solves this by rotating the exam inside the training data: split the training rows into <strong>folds</strong>, train on all but one fold, score on the held-out fold, rotate until every fold has been the exam once, and average the scores for each setting <span class="src">[S110]</span>.</p>
+<p>The analogy stops in three places. First, a student either remembers or understands; a model only fits numbers, and a high held-out score on a tiny or unrepresentative test set still proves little — this topic's imagined data has <strong>24</strong> rows, so every metric is a property of that run and that data only, never a general accuracy claim. Second, exam questions do not usually leak into revision by accident, but data leaks easily: fitting a scaler or an indexer on all rows before splitting, choosing a random seed because it gave a prettier score, or tuning against the test set are all leakage, and none of them raises an error. Third, cross-validation is not free: every setting in the grid is trained once per fold, so the cost is grid size multiplied by folds <span class="src">[S110], and</span> choosing a bigger grid is choosing to pay for more models.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Training set, test set and held-out data</b><p>Given a labelled dataset, a <strong>train/test split</strong> divides its rows into a <strong>training set</strong>, used to fit estimators, and a <strong>test set</strong>, withheld from all fitting and selection and used only to evaluate the final model. Data withheld from a particular fit is <strong>held-out data</strong> for that fit. A score computed on data that influenced fitting or selection is not an estimate of performance on unseen data.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Estimator, model and pipeline (recap)</b><p>An <strong>Estimator</strong> is fitted on a DataFrame with <code>fit()</code> to produce a <strong>Model</strong>, which is a <strong>Transformer</strong> that appends columns — for a classifier, prediction columns — to new DataFrames with <code>transform()</code> <span class="src">[S108]</span>. A <strong>Pipeline</strong> chains Transformers and Estimators in order, is itself an Estimator, and its fitted <strong>PipelineModel</strong> applies identical feature processing to training and test data <span class="src">[S108]</span>. Logistic regression is an Estimator: fitting it produces a logistic regression model <span class="src">[S108]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Evaluator and metric</b><p>An <strong>Evaluator</strong> measures how well a fitted model's predictions match the true labels on held-out data, returning a single number, the <strong>metric</strong> <span class="src">[S110]</span>. Spark MLlib provides evaluators including <code>BinaryClassificationEvaluator</code>, whose default metric is <code>areaUnderROC</code>, and <code>MulticlassClassificationEvaluator</code>; the metric can be changed with <code>setMetricName</code> <span class="src">[S110]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Cross-validation</b><p><strong>Cross-validation</strong> with $k$ folds splits the data given to it into $k$ parts. For each candidate <strong>ParamMap</strong> — one combination of parameter values from a <strong>parameter grid</strong> — it trains on $k-1$ folds, evaluates on the held-out fold, rotates so each fold is held out once, and averages the metric over the folds. The Estimator is then re-fitted with the best ParamMap on the entire dataset given to the validator <span class="src">[S110]</span>. With $k = 3$, each training part is <strong>2/3</strong> of the data and each test fold is <strong>1/3</strong> <span class="src">[S110]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Cost of a grid search under cross-validation</b><p>If a parameter grid contains $G$ ParamMaps and cross-validation uses $k$ folds, the number of models trained during selection is $G \times k$, plus <strong>1</strong> final refit of the best ParamMap on the entire dataset <span class="src">[S110]</span>. Here $G$ is the grid size and $k$ is <code>numFolds</code>. The documentation's example is a $3 \times 2$ grid with <strong>2</strong> folds training <strong>12</strong> models <span class="src">[S110]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Accuracy and the majority-class baseline</b><p><strong>Accuracy</strong> is the number of correct predictions divided by the number of evaluated rows: $\text{accuracy} = \text{correct} / \text{total}$. The <strong>majority-class baseline</strong> always predicts the most frequent label in the training set; its test accuracy is the fraction of test rows carrying that label. A model that does not beat this baseline on held-out data has not demonstrated useful learning on that data, whatever its other metrics say.</p></div>
+<p>Two warnings belong with the definitions. A metric is a property of one model, one dataset and one split — change any of them and the number changes — so this topic reports metrics only as observed in its runs.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows cross-validation with <strong>3</strong> folds. Read each row as one training run for one parameter setting: the amber block is that run's held-out test fold, the blue blocks are its training data, and the amber block moves one step right each row, so every block is the exam exactly once. Below the folds, notice the two consequences: the cost multiplies — grid size times folds models trained <span class="src">[S110]</span> — and the winner is not any single fold's model but a fresh refit of the best setting on all the data given to the validator <span class="src">[S110]</span>.</p>
+<figure class="figure"><img src="/preview/spark/m7/cross-validation-folds.svg" alt="Diagram of cross-validation with three folds. Fold 1 tests on block A and trains on blocks B and C; fold 2 tests on B and trains on A and C; fold 3 tests on C and trains on A and B. A cost box states grid size times folds equals models trained, for example 2 settings times 2 folds equals 4 fits plus 1 final refit. A second box states that fold scores are averaged per setting, the best setting is picked, and it is refit on the entire dataset, giving a final model to judge on data it never saw if any was kept." loading="lazy"><figcaption>Notice that no fold's model is ever scored on rows it trained on, and that the final model is a refit on all the validator's data rather than the best fold model kept aside. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The running example is imagined and tiny: <strong>24</strong> invented students, each with <code>study_hours</code>, a <code>prior_score</code> and a <code>label</code> of <strong>1.0</strong> for pass or <strong>0.0</strong> for not pass. It is labelled imagined because it is: no real students, no download, no licence, and no conclusion about real studying follows from it. Topic 3's pipeline ideas carry the feature work: <code>VectorAssembler</code> combines the two numeric columns into one <code>features</code> vector in the order given <span class="src">[S109], and</span> logistic regression consumes that vector. What is new here is everything about honest measurement around that fit.</p></div><div class="page" hidden><h3>Train/test splits and random seeds</h3>
+<p>A split is a decision, and it should be a recorded one. <code>df.randomSplit([0.75, 0.25], seed=42)</code> asks for roughly <strong>75%</strong> of rows in the first DataFrame and <strong>25%</strong> in the second, with the <strong>seed</strong> fixing the pseudo-random assignment so the same code on the same data produces the same split. Two properties deserve emphasis. First, the weights are proportions, not exact counts: each row is assigned randomly, so the observed sizes are close to the requested fractions but need not equal them exactly, and on <strong>24</strong> rows the difference between requesting <strong>18</strong> and <strong>6</strong> and observing something else is normal, not a bug. The Code section prints the observed sizes and the exact row ids in each part, because "about three quarters" is not a reproducible specification.</p>
+<p>Why split at all, rather than training on everything and reporting the training score? Because fitting optimises agreement with the training rows, so a training score measures memory of the fit, not performance on new rows. The held-out test rows are the only rows in the experiment that can contradict the model. Putting preprocessing inside the <code>Pipeline</code> prevents this structurally: the pipeline is fitted on training data only, and its <code>PipelineModel</code> then applies the identical, already-fitted processing to the test data <span class="src">[S108]</span>. The rule to remember is simple: nothing is fitted on data it will later be judged by, and the pipeline is how Spark enforces that rule for feature processing.</p>
+<p>When rows are ordered in time, a random split can flatter the model: training rows from after the test rows leak the future's conditions into fitting, and near-duplicate neighbouring periods land on both sides. The honest alternative is a <strong>chronological split</strong> — train on an earlier period, test on a later one, cut at a stated date — which mimics predicting the future from the past. It has no seed; instead you record the cut, the observed sizes and the label share on each side, because drift between periods is part of what the score then measures. Practice 7 runs a small chronological split beside the random one. Use <code>randomSplit</code> with an explicit seed when rows are exchangeable, and a chronological cut when time order is part of the problem; either way, state which you chose and why.</p>
+<p>Small data makes splits fragile in a way worth naming. With <strong>24</strong> rows, the test set holds only a handful of students, so one row changing sides can swing accuracy by a large fraction, and a split can by chance put almost all passes on one side. The Code section prints label counts for both parts so you can see the balance you actually got.</p></div><div class="page" hidden><h3>Logistic regression as an estimator</h3>
+<p><strong>Logistic regression</strong> is the classifier this topic trains. As an MLlib Estimator it follows the uniform pattern: configure it, call <code>fit()</code> on a DataFrame containing a feature vector column and a label column, and receive a model that is a Transformer appending prediction columns <span class="src">[S108]</span>. It learns a weighted combination of the features and maps that combination to a probability for the positive class; the fitted weights are chosen to make the observed training labels probable, with <strong>regularisation</strong> — controlled by <code>regParam</code> — penalising large weights to discourage fits that chase noise in the training rows.</p>
+<p>Configuration is where invented defaults do damage, so this topic prints them. In the Code section, a fresh <code>LogisticRegression()</code> is interrogated with <code>getOrDefault</code> and every default used later is reported as observed in that PySpark 4.3.0 run: column names, <code>maxIter</code>, <code>regParam</code>, <code>elasticNetParam</code>, <code>fitIntercept</code>, <code>standardization</code>, <code>threshold</code> and <code>family</code>. Where the tuning documentation states a default — it states that <code>BinaryClassificationEvaluator</code> defaults to <code>areaUnderROC</code> <span class="src">[S110]</span> — the topic says so and cites it; everywhere else, "observed in this run" is the honest label, because a default you have not printed is a default you are guessing.</p>
+<p>Fitting happens exactly once per training run, on training data only. <code>pipeline.fit(train)</code> fits each Estimator stage in order — here <code>VectorAssembler</code> is a Transformer needing no fit <span class="src">[S109], and</span> logistic regression is the Estimator that learns — and returns a <code>PipelineModel</code> whose stages are all Transformers <span class="src">[S108]</span>. That model, not the unfitted pipeline, is what transforms test data.</p></div><div class="page" hidden><h3>Prediction, probability and raw prediction</h3>
+<p>A fitted classifier appends three columns, and confusing them is a reliable source of wrong evaluations. <code>prediction</code> is the chosen class label — for this binary problem, <strong>0.0</strong> or <strong>1.0</strong> — decided by comparing the positive-class probability with a <strong>threshold</strong>, observed as <strong>0.5</strong> by default in this topic's run. <code>probability</code> is a vector of class probabilities, one entry per class, summing to <strong>1</strong>; entry <strong>1</strong> is the model's estimated probability of pass. <code>rawPrediction</code> is a vector of unnormalised scores, one per class, from which the probabilities are derived; its ordering agrees with the probability ordering, but its values are not probabilities and need not lie between <strong>0</strong> and <strong>1</strong>.</p>
+<p>Which column an evaluator reads matters as much as which metric it computes. <code>BinaryClassificationEvaluator</code> reads <code>rawPrediction</code> by default — observed in the run, and consistent with its default metric <code>areaUnderROC</code> <span class="src">[S110],</span> which needs a ranking score rather than a hard class. <code>MulticlassClassificationEvaluator</code> reads <code>prediction</code> for metrics such as accuracy and <code>f1</code>, because those metrics judge the chosen class. The threshold connects the two worlds: move it and <code>prediction</code> changes for borderline rows while <code>probability</code> and <code>rawPrediction</code> stay fixed, so threshold-free metrics such as area under the ROC curve are unchanged while accuracy moves. Practice examples verify that separation in code rather than asserting it.</p>
+<p>Read probabilities with restraint on tiny data. A probability of <strong>0.9</strong> from a model fitted on fewer than <strong>20</strong> imagined rows is a statement about the fitted curve, not a calibrated promise that nine of ten such students pass.</p></div><div class="page" hidden><h3>Evaluation metrics and honest baselines</h3>
+<p>An evaluator turns predictions and true labels into one number <span class="src">[S110], and</span> the number is only as meaningful as the question it answers. <strong>Accuracy</strong>, from <code>MulticlassClassificationEvaluator</code>, asks: for what fraction of test rows was the chosen class correct? It is easy to explain and easy to fool: if most test rows share one label, always predicting that label scores highly while learning nothing. Two plainer questions come before any combined metric. <strong>Precision</strong> asks: of the rows predicted positive, what fraction truly are positive — high precision means few false alarms. <strong>Recall</strong> asks: of the rows that truly are positive, what fraction did the model find — high recall means few misses. The two pull against each other: predicting positive more often usually finds more of the real positives (recall up) while admitting more false alarms (precision down). <strong>F1</strong> is the balance of the two for one class, their harmonic mean, high only when both are high. The <strong>f1</strong> metric of <code>MulticlassClassificationEvaluator</code> is a <strong>weighted F1 across all classes</strong>: each class's F1 (the balance of that class's precision and recall) is weighted by how many evaluated rows truly belong to that class, so it is not the binary positive-class F1 — on an imbalanced test set the majority class dominates it, and a model can score a high <code>f1</code> while missing most positives (observed in this topic's runs; read it beside the confusion counts, not instead of them). <code>areaUnderROC</code>, the binary evaluator's documented default <span class="src">[S110],</span> asks a ranking question: how well does the raw score order positive rows above negative rows across all thresholds, with <strong>0.5</strong> corresponding to uninformative ranking and <strong>1.0</strong> to perfect separation on the evaluated rows. <code>areaUnderPR</code> asks the analogous question for precision and recall.</p>
+<p>Every metric needs its baseline beside it. The <strong>majority-class baseline</strong> predicts the most frequent training label for every test row; it uses no features, fits nothing, and is computed in the Code section from the training label counts and applied to the test set. If the trained model's accuracy does not beat that baseline on the held-out rows, the honest report is that the model demonstrated no useful learning on this data, even if some other metric looks impressive. For time-ordered problems the baseline to beat is usually <strong>persistence</strong>: predict that the next period equals the current one — the next label, level or direction is whatever the latest observed one was. It needs no fitting, it is often embarrassingly strong on slowly changing series, and a model that cannot beat it on held-out later periods has not earned its complexity. Practice 7 computes a persistence baseline on held-out rows. Reporting a metric without its baseline, its test-set size and its split seed is reporting a number with its context removed.</p>
+<p>Two further habits keep evaluation honest. First, look at the errors, not only the aggregate: the Code section prints the confusion counts — how many passes were predicted as not pass and vice versa — because two models with equal accuracy can fail in opposite directions, and which direction matters depends on the cost of each error in the domain. Second, decide the metric before seeing results.</p></div><div class="page" hidden><h3>Param grids and cross-validation</h3>
+<p>Some choices are not learned by fitting; they are set by you. These <strong>hyperparameters</strong> — here, logistic regression's <code>regParam</code> — are selected by <strong>model selection</strong>: try candidate values, measure each on held-out data, keep the best <span class="src">[S110]</span>. In MLlib the candidates are expressed as a set of <strong>ParamMaps</strong>, one per combination of parameter values, built with <code>ParamGridBuilder</code> <span class="src">[S110]</span>. Parameters belong to specific instances <span class="src">[S108],</span> so the grid is built against the exact logistic regression instance inside the pipeline, not against the class in the abstract.</p>
+<p><code>CrossValidator</code> is the tool that runs the search honestly. It requires an Estimator or Pipeline, a set of ParamMaps and an Evaluator <span class="src">[S110]</span>. It splits the data given to it into $k$ folds, and for each ParamMap trains on $k-1$ folds and evaluates on the held-out fold, rotating until each fold has been held out, then averages the metric over folds for that ParamMap <span class="src">[S110]</span>. The best ParamMap's Estimator is re-fitted on the entire dataset given to the validator, and that refit is the model you receive <span class="src">[S110]</span>.</p>
+<p>Cost and parallelism need the same precision. Selection trains grid-size times folds models <span class="src">[S110]</span>: this topic's <strong>2</strong>-value grid with <code>numFolds=2</code> trains <strong>4</strong> models during selection, plus the final refit. Parameter evaluation is serial by default, and <code>parallelism</code> of <strong>2</strong> or more evaluates ParamMaps in parallel, to be chosen carefully against cluster resources, with up to <strong>10</strong> generally sufficient <span class="src">[S110]</span>. This topic sets <code>parallelism=1</code> explicitly — serial, matching the documented default behaviour <span class="src">[S110]</span> — and sets <code>seed</code> explicitly so the fold assignment is reproducible. The validator's own defaults for <code>numFolds</code>, <code>parallelism</code> and <code>seed</code> are printed from the run and labelled observed, because the tuning page read for this topic does not state all of them.</p>
+<p>The cheaper sibling is <code>TrainValidationSplit</code>: instead of rotating folds, it makes a single training/validation split of the data given to it — <code>trainRatio</code> of the rows for training, the rest for validation — evaluates each ParamMap once on that one validation part, and re-fits the best ParamMap on the entire dataset given to it, exactly as <code>CrossValidator</code> does <span class="src">[S110]</span>. It trains grid-size models during selection rather than grid size times folds, so it costs less, but the single validation part makes the choice less reliable when data is not large <span class="src">[S110]</span>. The discipline is unchanged: give it training data only, with explicit <code>trainRatio</code>, <code>seed</code> and <code>parallelism</code>, and keep the test set untouched. Practice 7 runs it on this topic's training rows.</p>
+<p>The output to read is <code>avgMetrics</code>: the average fold metric for each ParamMap, in grid order. The best model's <code>regParam</code> is then read back from the refitted pipeline's logistic regression stage, as observed. Both numbers describe this training set, this grid, this seed and this metric.</p></div><div class="page" hidden><h3>Reproducibility, leakage and model limits</h3>
+<p><strong>Reproducibility</strong> in this topic means: same code, same data, same seeds, same printed metrics. The split seed and the cross-validation seed are explicit, predictions are ordered before printing, and the full code was run twice with identical printed metrics before being pasted here — a check you should perform on your own work whenever a number will be quoted. Record the seed, the split sizes, the grid, the metric and the baseline with every reported score, or the score cannot be checked later.</p>
+<p><strong>Leakage</strong> is the failure mode that survives good intentions, so name its forms plainly. Tuning on the test set — choosing parameters, thresholds, metrics or seeds by test score — leaks. Fitting preprocessing on all data before splitting leaks, because the fitted statistics already summarise the test rows. Selecting the random seed by score leaks. The defences are structural, not moral: split first, put preprocessing inside the pipeline <span class="src">[S108],</span> tune by cross-validation inside the training data <span class="src">[S110],</span> decide the metric in advance, and touch the test set once at the end.</p>
+<p>Finally, state the model's limits as part of the result. This topic's model is fitted on a handful of imagined rows with two features; it says nothing about real students, nothing about features it never saw, and nothing about whether its probabilities are calibrated. A metric from such a run demonstrates that the machinery works and that the measurement was honest — no more. Serving, deployment and production monitoring of a model like this are Module 8's subject; the limit that belongs here is simpler: a tuned, evaluated model is still only as trustworthy as the data and measurement behind it.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Why the training score flatters (imagined)</b><p>Imagine fitting the pipeline on the training students and scoring it on those same students, then scoring it on the held-out test students. The first number measures agreement with rows the fit already bent towards; only the second can contradict the model. In the Code section's run the held-out accuracy is <strong>0.8571</strong> (<strong>6</strong> of <strong>7</strong> rows) on the held-out test rows, against a majority baseline of <strong>0.5714</strong> (<strong>4</strong> of <strong>7</strong>), while the training accuracy in Practice 5 is <strong>1.0000</strong> on <strong>17</strong> rows — both properties of this imagined data and split only. Reporting the training score instead would be marking the practice exam and calling it the final.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Reading one prediction row (imagined)</b><p>Imagine one held-out student whose true label is <strong>1.0</strong>, whose <code>prediction</code> is <strong>1.0</strong>, whose <code>probability</code> vector puts most weight on class <strong>1</strong>, and whose <code>rawPrediction</code> for class <strong>1</strong> is positive. The prediction is the thresholded decision, the probability is the model's estimated confidence, and the raw score is the unnormalised value behind both. If the threshold were raised above that probability, the same row's <code>prediction</code> would flip to <strong>0.0</strong> while <code>probability</code> and <code>rawPrediction</code> stayed exactly as printed — which is why accuracy can move under a threshold change while <code>areaUnderROC</code> does not.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The baseline that exposes a lazy model (imagined)</b><p>Imagine a test set in which most students passed. A model that predicts pass for everyone earns a high accuracy and has learned nothing. The majority-class baseline — always predict the training set's most frequent label — earns the same kind of score for free, computed in the Code section as <strong>0.5714</strong> (<strong>4</strong> of <strong>7</strong> test rows) on this split. Only the gap between model and baseline, on held-out rows, is evidence of learning, and on <strong>24</strong> imagined rows even that gap is a property of this run only.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university team predicting which students may need support, using only features available before the term starts. They split by cohort, fit preprocessing inside the pipeline so no statistic is learned from the evaluation cohort <span class="src">[S108],</span> tune by cross-validation within the training cohorts <span class="src">[S110], and</span> report the held-out metric beside a majority baseline with the split seed recorded. The score is presented as a property of those cohorts, not as a promise about next year's students.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank screening loan applications with a classifier. Because most applications in its training data were approved, accuracy alone would reward a model that approves everyone, so the team reports the majority baseline, inspects confusion counts in both directions, and chooses its primary metric before looking at test results. Tuning happens by cross-validation on training data only <span class="src">[S110]</span>; the test set is touched once, at the end.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital flagging patients for a follow-up test. A missed case and a false alarm carry very different costs, so the team reads <code>probability</code> and the threshold as a decision policy, not just <code>prediction</code>, and states plainly that probabilities from a small training set are not calibrated promises. Any use with real patients would need far more held-out data and governance beyond this topic's scope.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer predicting which customers will respond to a campaign. Most customers do not respond, so the majority baseline is already accurate and useless; the team therefore judges ranking quality with the binary evaluator's default <code>areaUnderROC</code> <span class="src">[S110]</span> alongside accuracy, and refuses to pick whichever metric looks best after the run. Seed-shopping for a prettier split is treated as leakage and banned in their review checklist.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer predicting machine failures from sensor summaries. Each grid point under cross-validation trains another pipeline on large data, so the team counts models before launching: grid size times folds, plus the refit <span class="src">[S110]</span>. They keep <code>parallelism</code> modest and deliberate, since parallel parameter evaluation competes for the same cluster resources as the fits themselves <span class="src">[S110]</span>.</p></div>
+<p>Illustrative uses, not claims about named organisations: split first, fit inside the pipeline, tune inside the training data, beat the baseline on held-out rows, and report every score with its data, seed and limits. Deployment and monitoring of any such model are Module 8 topics.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order: run them top to bottom in one file or notebook session.</p></div><div class="page" hidden><h3>Setting up and printing the defaults you will rely on</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+from pyspark.ml import Pipeline
+from pyspark.ml.feature import VectorAssembler
+from pyspark.ml.classification import LogisticRegression
+from pyspark.ml.evaluation import (BinaryClassificationEvaluator,
+                                   MulticlassClassificationEvaluator)
+from pyspark.ml.tuning import CrossValidator, ParamGridBuilder
+
+spark = (SparkSession.builder.master(&quot;local[1]&quot;)
+         .appName(&quot;ml-training-evaluation-tuning&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+print(&quot;Spark version:&quot;, spark.version)
+
+lr0 = LogisticRegression()
+for name in [&quot;featuresCol&quot;, &quot;labelCol&quot;, &quot;predictionCol&quot;,
+             &quot;probabilityCol&quot;, &quot;rawPredictionCol&quot;, &quot;maxIter&quot;,
+             &quot;regParam&quot;, &quot;elasticNetParam&quot;, &quot;fitIntercept&quot;,
+             &quot;standardization&quot;, &quot;threshold&quot;, &quot;family&quot;]:
+    print(f&quot;LR default {name}:&quot;, lr0.getOrDefault(name))
+b0 = BinaryClassificationEvaluator()
+print(&quot;Binary default metricName:&quot;, b0.getOrDefault(&quot;metricName&quot;),
+      &quot;labelCol:&quot;, b0.getOrDefault(&quot;labelCol&quot;),
+      &quot;rawPredictionCol:&quot;, b0.getOrDefault(&quot;rawPredictionCol&quot;))
+m0 = MulticlassClassificationEvaluator()
+print(&quot;Multiclass default metricName:&quot;,
+      m0.getOrDefault(&quot;metricName&quot;),
+      &quot;labelCol:&quot;, m0.getOrDefault(&quot;labelCol&quot;),
+      &quot;predictionCol:&quot;, m0.getOrDefault(&quot;predictionCol&quot;),
+      &quot;probabilityCol:&quot;, m0.getOrDefault(&quot;probabilityCol&quot;))
+cv0 = CrossValidator()
+for name in [&quot;numFolds&quot;, &quot;parallelism&quot;, &quot;collectSubModels&quot;]:
+    print(f&quot;CV default {name}:&quot;, cv0.getOrDefault(name))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Spark version: 4.3.0
+LR default featuresCol: features
+LR default labelCol: label
+LR default predictionCol: prediction
+LR default probabilityCol: probability
+LR default rawPredictionCol: rawPrediction
+LR default maxIter: 100
+LR default regParam: 0.0
+LR default elasticNetParam: 0.0
+LR default fitIntercept: True
+LR default standardization: True
+LR default threshold: 0.5
+LR default family: auto
+Binary default metricName: areaUnderROC labelCol: label rawPredictionCol: rawPrediction
+Multiclass default metricName: f1 labelCol: label predictionCol: prediction probabilityCol: probability
+CV default numFolds: 3
+CV default parallelism: 1
+CV default collectSubModels: False</pre>
+<p>Line by line: the imports bring in <code>SparkSession</code>, functions as <code>F</code>, <code>Pipeline</code> <span class="src">[S108],</span> <code>VectorAssembler</code> <span class="src">[S109],</span> <code>LogisticRegression</code>, the two evaluators and the tuning tools <span class="src">[S110]</span>. The builder creates the session, and the version print confirms <strong>4.3.0</strong>. Then, instead of trusting memory, the code interrogates fresh instances with <code>getOrDefault</code>. Observed in this run: logistic regression's column defaults are <code>features</code>, <code>label</code>, <code>prediction</code>, <code>probability</code> and <code>rawPrediction</code>; <code>maxIter</code> defaults to <strong>100</strong>, <code>regParam</code> and <code>elasticNetParam</code> to <strong>0.0</strong>, <code>fitIntercept</code> and <code>standardization</code> to <code>True</code>, <code>threshold</code> to <strong>0.5</strong> and <code>family</code> to <code>auto</code>. The binary evaluator's default metric is <code>areaUnderROC</code>, which the tuning documentation also states <span class="src">[S110],</span> reading <code>rawPrediction</code>; the multiclass evaluator's default metric is <code>f1</code> (observed; the tuning page does not state it), reading <code>prediction</code>. The cross-validator defaults observed are <code>numFolds</code> <strong>3</strong>, <code>parallelism</code> <strong>1</strong> — serial evaluation by default is documented <span class="src">[S110]</span> — and <code>collectSubModels</code> <code>False</code>. Its <code>seed</code> default was observed to differ between runs, so this topic never relies on it and sets <code>seed</code> explicitly wherever folds are assigned.</p></div><div class="page" hidden><h3>Train/test splits and random seeds</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>rows = [
+ (1,1.0,30.0,0.0),(2,2.0,35.0,0.0),(3,2.5,40.0,0.0),(4,3.0,38.0,0.0),
+ (5,3.5,45.0,0.0),(6,4.0,42.0,0.0),(7,4.5,50.0,0.0),(8,5.0,48.0,1.0),
+ (9,5.5,55.0,1.0),(10,6.0,52.0,1.0),(11,6.5,60.0,1.0),(12,7.0,58.0,1.0),
+ (13,1.5,55.0,0.0),(14,8.0,40.0,1.0),(15,2.0,60.0,0.0),(16,7.5,65.0,1.0),
+ (17,3.0,55.0,0.0),(18,6.0,45.0,1.0),(19,4.0,60.0,1.0),(20,5.0,35.0,0.0),
+ (21,8.5,70.0,1.0),(22,1.0,45.0,0.0),(23,9.0,75.0,1.0),(24,2.5,30.0,0.0),
+]
+df = spark.createDataFrame(
+    rows, [&quot;id&quot;, &quot;study_hours&quot;, &quot;prior_score&quot;, &quot;label&quot;])
+df.orderBy(&quot;id&quot;).show(24)
+print(&quot;rows:&quot;, df.count())
+print(&quot;label counts:&quot;)
+df.groupBy(&quot;label&quot;).count().orderBy(&quot;label&quot;).show()
+
+train, test = df.randomSplit([0.75, 0.25], seed=42)
+print(&quot;train rows:&quot;, train.count(), &quot;test rows:&quot;, test.count())
+print(&quot;train ids:&quot;, sorted(r[&quot;id&quot;] for r in train.collect()))
+print(&quot;test ids:&quot;, sorted(r[&quot;id&quot;] for r in test.collect()))
+print(&quot;train label counts:&quot;, sorted(
+    (r[&quot;label&quot;], r[&quot;count&quot;])
+    for r in train.groupBy(&quot;label&quot;).count().collect()))
+print(&quot;test label counts:&quot;, sorted(
+    (r[&quot;label&quot;], r[&quot;count&quot;])
+    for r in test.groupBy(&quot;label&quot;).count().collect()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+-----------+-----------+-----+
+| id|study_hours|prior_score|label|
++---+-----------+-----------+-----+
+|  1|        1.0|       30.0|  0.0|
+|  2|        2.0|       35.0|  0.0|
+|  3|        2.5|       40.0|  0.0|
+|  4|        3.0|       38.0|  0.0|
+|  5|        3.5|       45.0|  0.0|
+|  6|        4.0|       42.0|  0.0|
+|  7|        4.5|       50.0|  0.0|
+|  8|        5.0|       48.0|  1.0|
+|  9|        5.5|       55.0|  1.0|
+| 10|        6.0|       52.0|  1.0|
+| 11|        6.5|       60.0|  1.0|
+| 12|        7.0|       58.0|  1.0|
+| 13|        1.5|       55.0|  0.0|
+| 14|        8.0|       40.0|  1.0|
+| 15|        2.0|       60.0|  0.0|
+| 16|        7.5|       65.0|  1.0|
+| 17|        3.0|       55.0|  0.0|
+| 18|        6.0|       45.0|  1.0|
+| 19|        4.0|       60.0|  1.0|
+| 20|        5.0|       35.0|  0.0|
+| 21|        8.5|       70.0|  1.0|
+| 22|        1.0|       45.0|  0.0|
+| 23|        9.0|       75.0|  1.0|
+| 24|        2.5|       30.0|  0.0|
++---+-----------+-----------+-----+
+
+rows: 24
+label counts:
++-----+-----+
+|label|count|
++-----+-----+
+|  0.0|   13|
+|  1.0|   11|
++-----+-----+
+
+train rows: 17 test rows: 7
+train ids: [1, 2, 4, 5, 6, 8, 11, 12, 13, 15, 16, 17, 18, 19, 21, 22, 23]
+test ids: [3, 7, 9, 10, 14, 20, 24]
+train label counts: [(0.0, 9), (1.0, 8)]
+test label counts: [(0.0, 4), (1.0, 3)]</pre>
+<p>The table is imagined: <strong>24</strong> invented students, <strong>13</strong> labelled <strong>0.0</strong> and <strong>11</strong> labelled <strong>1.0</strong>, displayed in id order with <code>show(24)</code> so all rows appear. <code>randomSplit([0.75, 0.25], seed=42)</code> then assigns each row pseudo-randomly with those weights. Predict the sizes before reading on: the weights request proportions, not exact counts, so <strong>18</strong> and <strong>6</strong> would be luck, not a guarantee. Observed: <strong>17</strong> training rows and <strong>7</strong> test rows, with the exact ids printed — test ids <strong>3, 7, 9, 10, 14, 20, 24</strong> — and label counts of <strong>9</strong> zeros and <strong>8</strong> ones in training, <strong>4</strong> zeros and <strong>3</strong> ones in test. The seed <strong>42</strong> is recorded as part of the method; choosing a different seed because it scored better would be selection on the test set, that is, leakage.</p></div><div class="page" hidden><h3>Logistic regression as an estimator</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>assembler = VectorAssembler(
+    inputCols=[&quot;study_hours&quot;, &quot;prior_score&quot;],
+    outputCol=&quot;features&quot;)
+lr = LogisticRegression(featuresCol=&quot;features&quot;,
+                        labelCol=&quot;label&quot;, maxIter=20)
+pipe = Pipeline(stages=[assembler, lr])
+model = pipe.fit(train)
+print(&quot;pipeline stages:&quot;, [type(s).__name__ for s in model.stages])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>pipeline stages: [&#x27;VectorAssembler&#x27;, &#x27;LogisticRegressionModel&#x27;]</pre>
+<p><code>VectorAssembler</code> combines <code>study_hours</code> and <code>prior_score</code>, in that order, into one <code>features</code> vector <span class="src">[S109]</span>. <code>LogisticRegression</code> is configured with explicit column names and <code>maxIter=20</code>, set deliberately rather than inherited from the observed default of <strong>100</strong>, so the optimisation budget is visible in the code. <code>Pipeline</code> chains the two stages <span class="src">[S108], and</span> <code>pipe.fit(train)</code> fits on the <strong>17</strong> training rows only — the test rows play no part. The printed stages of the resulting <code>PipelineModel</code> show the transformation the definitions promised: <code>VectorAssembler</code> unchanged, and the estimator replaced by <code>LogisticRegressionModel</code>, a Transformer <span class="src">[S108]</span>. Nothing has been scored yet; fitting and judging are separate acts, on separate data.</p></div><div class="page" hidden><h3>Prediction, probability and raw prediction</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>pred = model.transform(test)
+(pred.orderBy(&quot;id&quot;)
+     .select(&quot;id&quot;, &quot;label&quot;, &quot;prediction&quot;,
+             &quot;probability&quot;, &quot;rawPrediction&quot;)
+     .show(truncate=False))
+for r in pred.orderBy(&quot;id&quot;).collect():
+    print(f&quot;id={r[&#x27;id&#x27;]} label={r[&#x27;label&#x27;]} &quot;
+          f&quot;prediction={r[&#x27;prediction&#x27;]} &quot;
+          f&quot;prob1={r[&#x27;probability&#x27;][1]:.4f} &quot;
+          f&quot;raw1={r[&#x27;rawPrediction&#x27;][1]:.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+-----+----------+-------------------------------------------+----------------------------------------+
+|id |label|prediction|probability                                |rawPrediction                           |
++---+-----+----------+-------------------------------------------+----------------------------------------+
+|3  |0.0  |0.0       |[1.0,0.0]                                  |[40.51241541583218,-40.51241541583218]  |
+|7  |0.0  |1.0       |[0.004390096645975801,0.9956099033540242]  |[-5.424004275691914,5.424004275691914]  |
+|9  |1.0  |1.0       |[4.671088310519013E-13,0.9999999999995329] |[-28.392214121453918,28.392214121453918]|
+|10 |1.0  |1.0       |[1.1909092832322136E-14,0.9999999999999881]|[-32.06147418301521,32.06147418301521]  |
+|14 |1.0  |1.0       |[5.031773586311654E-21,1.0]                |[-46.73851442926025,46.73851442926025]  |
+|20 |0.0  |0.0       |[0.9996500276137085,3.499723862915305E-4]  |[7.957306269262659,-7.957306269262659]  |
+|24 |0.0  |0.0       |[1.0,0.0]                                  |[54.721224254595356,-54.721224254595356]|
++---+-----+----------+-------------------------------------------+----------------------------------------+
+
+id=3 label=0.0 prediction=0.0 prob1=0.0000 raw1=-40.5124
+id=7 label=0.0 prediction=1.0 prob1=0.9956 raw1=5.4240
+id=9 label=1.0 prediction=1.0 prob1=1.0000 raw1=28.3922
+id=10 label=1.0 prediction=1.0 prob1=1.0000 raw1=32.0615
+id=14 label=1.0 prediction=1.0 prob1=1.0000 raw1=46.7385
+id=20 label=0.0 prediction=0.0 prob1=0.0003 raw1=-7.9573
+id=24 label=0.0 prediction=0.0 prob1=0.0000 raw1=-54.7212</pre>
+<p><code>model.transform(test)</code> appends the three classifier columns, shown ordered by id, followed by rounded lines for readability: <code>prob1</code> is entry <strong>1</strong> of the <code>probability</code> vector and <code>raw1</code> is entry <strong>1</strong> of <code>rawPrediction</code>. Read the errors first: student <strong>7</strong> truly did not pass (<strong>0.0</strong>) but is predicted <strong>1.0</strong> with <code>prob1</code> <strong>0.9956</strong> — a confident mistake. The three true passes are predicted <strong>1.0</strong> with probabilities that round to <strong>1.0000</strong>, and the remaining non-passes are predicted <strong>0.0</strong> with <code>prob1</code> at or near <strong>0</strong>. The raw scores are large in magnitude, far outside the <strong>0</strong> to <strong>1</strong> probability range, confirming that <code>rawPrediction</code> is an unnormalised score, not a probability. Treat the saturation as a warning, not a triumph: an unregularised fit (<code>regParam</code> at its observed default <strong>0.0</strong>) on <strong>17</strong> imagined, almost separable rows produces extreme confidence that this tiny test set cannot calibrate.</p></div><div class="page" hidden><h3>Evaluation metrics and honest baselines</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for metric in [&quot;areaUnderROC&quot;, &quot;areaUnderPR&quot;]:
+    ev = BinaryClassificationEvaluator(
+        labelCol=&quot;label&quot;,
+        rawPredictionCol=&quot;rawPrediction&quot;,
+        metricName=metric)
+    print(f&quot;Binary {metric}: {ev.evaluate(pred):.4f}&quot;)
+for metric in [&quot;accuracy&quot;, &quot;f1&quot;, &quot;weightedPrecision&quot;,
+               &quot;weightedRecall&quot;]:
+    ev = MulticlassClassificationEvaluator(
+        labelCol=&quot;label&quot;, predictionCol=&quot;prediction&quot;,
+        metricName=metric)
+    print(f&quot;Multiclass {metric}: {ev.evaluate(pred):.4f}&quot;)
+
+train_counts = {r[&quot;label&quot;]: r[&quot;count&quot;] for r in
+                train.groupBy(&quot;label&quot;).count().collect()}
+majority = max(train_counts, key=train_counts.get)
+print(&quot;majority label in train:&quot;, majority, &quot;train counts:&quot;, train_counts)
+base_correct = test.filter(F.col(&quot;label&quot;) == majority).count()
+print(f&quot;majority baseline test accuracy: &quot;
+      f&quot;{base_correct}/{test.count()} = &quot;
+      f&quot;{base_correct / test.count():.4f}&quot;)
+model_correct = pred.filter(F.col(&quot;label&quot;) == F.col(&quot;prediction&quot;)).count()
+print(f&quot;model test correct: {model_correct}/&quot;
+      f&quot;{pred.count()} = &quot;
+      f&quot;{model_correct / pred.count():.4f}&quot;)
+
+print(&quot;confusion (label,prediction,count):&quot;, sorted(
+    (r[&quot;label&quot;], r[&quot;prediction&quot;], r[&quot;count&quot;])
+    for r in pred.groupBy(&quot;label&quot;, &quot;prediction&quot;)
+                 .count().collect()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Binary areaUnderROC: 1.0000
+Binary areaUnderPR: 1.0000
+Multiclass accuracy: 0.8571
+Multiclass f1: 0.8571
+Multiclass weightedPrecision: 0.8929
+Multiclass weightedRecall: 0.8571
+majority label in train: 0.0 train counts: {0.0: 9, 1.0: 8}
+majority baseline test accuracy: 4/7 = 0.5714
+model test correct: 6/7 = 0.8571
+confusion (label,prediction,count): [(0.0, 0.0, 3), (0.0, 1.0, 1), (1.0, 1.0, 3)]</pre>
+<p>Two evaluators answer different questions about the same <strong>7</strong> predictions <span class="src">[S110]</span>. The binary evaluator, reading <code>rawPrediction</code>, reports <code>areaUnderROC</code> <strong>1.0000</strong> and <code>areaUnderPR</code> <strong>1.0000</strong> on these rows: despite the one wrong prediction, every true pass ranked above every non-pass, because the false positive's score (<strong>5.4240</strong>) sits below all three true passes' scores. Perfect ranking and imperfect decisions coexist whenever the threshold, not the ordering, causes the error. The multiclass evaluator, reading <code>prediction</code>, reports accuracy <strong>0.8571</strong>, <code>f1</code> <strong>0.8571</strong>, <code>weightedPrecision</code> <strong>0.8929</strong> and <code>weightedRecall</code> <strong>0.8571</strong> — the chosen class was right for <strong>6</strong> of <strong>7</strong> rows. Every one of these numbers is a property of this run, this split and this imagined data only.</p>
+<p>The baseline keeps the accuracy honest. The majority training label is <strong>0.0</strong> (<strong>9</strong> of <strong>17</strong>), so always predicting <strong>0.0</strong> scores <strong>4/7 = 0.5714</strong> on the test rows for free. The model's <strong>6/7 = 0.8571</strong> beats that baseline on this split, which is the minimum evidence of learning — on <strong>7</strong> rows, where one row is worth about <strong>0.14</strong> of accuracy, it is weak evidence, and the write-up must say so. The confusion counts complete the picture: <strong>3</strong> true negatives, <strong>1</strong> false positive, <strong>3</strong> true positives, and no false negatives (an absent combination means a count of zero). Which error direction matters more is a domain decision; the aggregate metrics alone cannot make it.</p></div><div class="page" hidden><h3>Param grids and cross-validation</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>grid = ParamGridBuilder().addGrid(lr.regParam, [0.0, 0.1]).build()
+print(&quot;grid size:&quot;, len(grid))
+cv = CrossValidator(
+    estimator=pipe, estimatorParamMaps=grid,
+    evaluator=BinaryClassificationEvaluator(
+        labelCol=&quot;label&quot;,
+        rawPredictionCol=&quot;rawPrediction&quot;,
+        metricName=&quot;areaUnderROC&quot;),
+    numFolds=2, seed=42, parallelism=1)
+cv_model = cv.fit(train)
+print(&quot;avgMetrics:&quot;, [round(float(x), 4) for x in cv_model.avgMetrics])
+best_lr = cv_model.bestModel.stages[-1]
+print(&quot;best regParam:&quot;, best_lr.getRegParam())
+best_pred = cv_model.transform(test)
+ev = BinaryClassificationEvaluator(
+    labelCol=&quot;label&quot;, rawPredictionCol=&quot;rawPrediction&quot;,
+    metricName=&quot;areaUnderROC&quot;)
+print(&quot;best model test areaUnderROC (this run only):&quot;,
+      f&quot;{ev.evaluate(best_pred):.4f}&quot;)
+ev2 = MulticlassClassificationEvaluator(
+    labelCol=&quot;label&quot;, predictionCol=&quot;prediction&quot;,
+    metricName=&quot;accuracy&quot;)
+print(&quot;best model test accuracy (this run only):&quot;,
+      f&quot;{ev2.evaluate(best_pred):.4f}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>grid size: 2
+avgMetrics: [0.9688, 1.0]
+best regParam: 0.1
+best model test areaUnderROC (this run only): 1.0000
+best model test accuracy (this run only): 1.0000</pre>
+<p>The grid varies one parameter of the exact <code>lr</code> instance inside the pipeline <span class="src">[S108]</span>: <code>regParam</code> in <strong>[0.0, 0.1]</strong>, giving <strong>2</strong> ParamMaps <span class="src">[S110]</span>. <code>CrossValidator</code> receives the whole pipeline as its estimator, so feature assembly is refitted inside every fold exactly as it will be at prediction time, the binary evaluator with metric <code>areaUnderROC</code> <span class="src">[S110],</span> <code>numFolds=2</code>, <code>seed=42</code> and <code>parallelism=1</code> for serial evaluation, matching the documented serial default <span class="src">[S110]</span>. It is fitted on <code>train</code> only. Selection therefore trains $2 \times 2 = 4$ models — grid size times folds <span class="src">[S110]</span> — averages each setting's fold metric, and re-fits the best setting on the entire dataset given to it, here all <strong>17</strong> training rows <span class="src">[S110]</span>. Observed: <code>avgMetrics</code> is <strong>[0.9688, 1.0]</strong> in grid order, so <code>regParam</code> <strong>0.1</strong> won on this training set, seed and metric, and the refitted model's <code>regParam</code> read back from its last stage is <strong>0.1</strong>.</p>
+<p>Only now is the test set touched: the tuned model scores <code>areaUnderROC</code> <strong>1.0000</strong> and accuracy <strong>1.0000</strong> on the <strong>7</strong> held-out rows, in this run only. On <strong>7</strong> imagined rows a perfect score demonstrates that the machinery and the measurement order are correct; it demonstrates nothing about real students, and a different split seed could easily tell a less flattering story, as Practice 3 shows for split sizes.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<p>Defaults below are labelled by their evidence. "Documented" means stated in the Spark 4.3.0 tuning page read for this topic <span class="src">[S110]</span>. "Observed" means printed by <code>getOrDefault</code> in this topic's PySpark 4.3.0 run above; treat observed values as verified for that version and run, and re-print them on any other version rather than trusting memory.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Class</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>LogisticRegression</code></td>
+<td><code>featuresCol</code> / <code>labelCol</code></td>
+<td>Input feature vector and true label columns</td>
+<td><code>features</code> / <code>label</code> (observed)</td>
+</tr>
+<tr>
+<td><code>LogisticRegression</code></td>
+<td><code>predictionCol</code> / <code>probabilityCol</code> / <code>rawPredictionCol</code></td>
+<td>Output columns appended by the fitted model</td>
+<td><code>prediction</code> / <code>probability</code> / <code>rawPrediction</code> (observed)</td>
+</tr>
+<tr>
+<td><code>LogisticRegression</code></td>
+<td><code>maxIter</code></td>
+<td>Maximum optimisation iterations; set explicitly to <strong>20</strong> in this topic</td>
+<td><strong>100</strong> (observed)</td>
+</tr>
+<tr>
+<td><code>LogisticRegression</code></td>
+<td><code>regParam</code></td>
+<td>Regularisation strength; larger penalises large weights more</td>
+<td><strong>0.0</strong> (observed)</td>
+</tr>
+<tr>
+<td><code>LogisticRegression</code></td>
+<td><code>elasticNetParam</code></td>
+<td>Mix of regularisation types, from <strong>0</strong> to <strong>1</strong></td>
+<td><strong>0.0</strong> (observed)</td>
+</tr>
+<tr>
+<td><code>LogisticRegression</code></td>
+<td><code>fitIntercept</code> / <code>standardization</code></td>
+<td>Fit an intercept term; standardise features during fitting</td>
+<td><code>True</code> / <code>True</code> (observed)</td>
+</tr>
+<tr>
+<td><code>LogisticRegression</code></td>
+<td><code>threshold</code></td>
+<td>Probability at or above which the positive class is predicted</td>
+<td><strong>0.5</strong> (observed)</td>
+</tr>
+<tr>
+<td><code>LogisticRegression</code></td>
+<td><code>family</code></td>
+<td>Binomial or multinomial logistic regression</td>
+<td><code>auto</code> (observed)</td>
+</tr>
+<tr>
+<td><code>BinaryClassificationEvaluator</code></td>
+<td><code>metricName</code></td>
+<td>Ranking metric computed from <code>rawPredictionCol</code></td>
+<td><code>areaUnderROC</code> (documented <span class="src">[S110] and</span> observed)</td>
+</tr>
+<tr>
+<td><code>MulticlassClassificationEvaluator</code></td>
+<td><code>metricName</code></td>
+<td>Metric computed from <code>predictionCol</code></td>
+<td><code>f1</code> (observed; not stated in <span class="src">[S110]</span>)</td>
+</tr>
+<tr>
+<td><code>CrossValidator</code></td>
+<td><code>numFolds</code></td>
+<td>Number of rotating held-out folds, $k$</td>
+<td><strong>3</strong> (observed; set to <strong>2</strong> in this topic)</td>
+</tr>
+<tr>
+<td><code>CrossValidator</code></td>
+<td><code>parallelism</code></td>
+<td>ParamMaps evaluated at once; <strong>1</strong> is serial</td>
+<td><strong>1</strong> (observed; serial by default is documented <span class="src">[S110]</span>)</td>
+</tr>
+<tr>
+<td><code>CrossValidator</code></td>
+<td><code>seed</code></td>
+<td>Fixes fold assignment</td>
+<td>No fixed value relied on: observed to differ between runs, so set explicitly (<strong>42</strong> here)</td>
+</tr>
+<tr>
+<td><code>CrossValidator</code></td>
+<td><code>collectSubModels</code></td>
+<td>Keep every fold model, at memory cost</td>
+<td><code>False</code> (observed)</td>
+</tr>
+<tr>
+<td><code>randomSplit</code></td>
+<td>weights / <code>seed</code></td>
+<td>Row proportions per part; seed fixing assignment</td>
+<td>No default seed used here: weights <strong>[0.75, 0.25]</strong>, seed <strong>42</strong>, both explicit</td>
+</tr>
+</tbody>
+</table></div>
+<p>The pattern to copy is not the values but the discipline: print defaults you depend on, set the ones that affect reproducibility explicitly, and cite documentation where it actually states a default <span class="src">[S110]</span> instead of dressing an observation up as a documented guarantee.</p></div><div class="page" hidden><h3>Common errors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def trial(label, fn):
+    try:
+        fn(); print(label, &quot;-&gt; no error&quot;)
+    except Exception as e:
+        import re
+        msg = re.sub(r&quot;_[0-9a-f]{12}&quot;, &quot;_&lt;id&gt;&quot;,
+                     str(e).strip().splitlines()[0])
+        print(label, &quot;-&gt;&quot;, type(e).__name__ + &quot;:&quot;, msg[:130])
+
+trial(&quot;binary evaluator, metricName=&#x27;accuracy&#x27;&quot;,
+      lambda: BinaryClassificationEvaluator(
+          metricName=&quot;accuracy&quot;).evaluate(pred))
+trial(&quot;multiclass evaluator, metricName=&#x27;areaUnderROC&#x27;&quot;,
+      lambda: MulticlassClassificationEvaluator(
+          metricName=&quot;areaUnderROC&quot;).evaluate(pred))
+trial(&quot;fit with labelCol=&#x27;nope&#x27;&quot;,
+      lambda: LogisticRegression(
+          featuresCol=&quot;features&quot;, labelCol=&quot;nope&quot;,
+          maxIter=5).fit(assembler.transform(train)))
+trial(&quot;transform with unfitted Pipeline&quot;,
+      lambda: pipe.transform(test).count())
+trial(&quot;VectorAssembler with missing input column&quot;,
+      lambda: VectorAssembler(
+          inputCols=[&quot;study_hours&quot;, &quot;nope&quot;],
+          outputCol=&quot;features&quot;).transform(train).count())</pre></div>
+<p>Output (error messages trimmed to their first line by the code itself, with the random instance id replaced by <code>&lt;id&gt;</code>, and labelled as trimmed):</p>
+<pre>binary evaluator, metricName=&#x27;accuracy&#x27; -&gt; IllegalArgumentException: BinaryClassificationEvaluator_&lt;id&gt; parameter metricName given invalid value accuracy.
+multiclass evaluator, metricName=&#x27;areaUnderROC&#x27; -&gt; IllegalArgumentException: MulticlassClassificationEvaluator_&lt;id&gt; parameter metricName given invalid value areaUnderROC.
+fit with labelCol=&#x27;nope&#x27; -&gt; IllegalArgumentException: [FIELD_NOT_FOUND] No such struct field `nope` in `id`, `study_hours`, `prior_score`, `label`, `features`. SQLSTATE: 42704
+transform with unfitted Pipeline -&gt; AttributeError: &#x27;Pipeline&#x27; object has no attribute &#x27;transform&#x27;
+VectorAssembler with missing input column -&gt; IllegalArgumentException: [FIELD_NOT_FOUND] No such struct field `nope` in `id`, `study_hours`, `prior_score`, `label`. SQLSTATE: 42704</pre>
+<p>Each bad call is wrapped so the program survives and prints one trimmed line. Metric names belong to evaluator classes: <code>accuracy</code> is not a binary-evaluator metric and <code>areaUnderROC</code> is not a multiclass-evaluator metric, and both are rejected with <code>IllegalArgumentException</code> naming the invalid value — check which column and which question your evaluator serves <span class="src">[S110]</span> before changing the name. A misspelled <code>labelCol</code> fails at fit time with a field-not-found error listing the available columns; compare against <code>df.columns</code>. An unfitted <code>Pipeline</code> has no <code>transform</code> at all — only the fitted <code>PipelineModel</code> transforms <span class="src">[S108]</span> — so this error means <code>fit</code> was skipped or its result discarded.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: move the threshold, keep the ranking. Refit with <code>threshold=0.999</code> — an extreme value chosen to expose the mechanism on these saturated probabilities, not a value tuned on the test set; choosing a threshold by test score in real work would be leakage.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>lr_t = LogisticRegression(featuresCol=&quot;features&quot;,
+                          labelCol=&quot;label&quot;, maxIter=20,
+                          threshold=0.999)
+pred_t = (Pipeline(stages=[assembler, lr_t])
+          .fit(train).transform(test))
+for name, pr in [(&quot;threshold 0.5 (main model)&quot;, pred),
+                 (&quot;threshold 0.999&quot;, pred_t)]:
+    acc = MulticlassClassificationEvaluator(
+        labelCol=&quot;label&quot;, predictionCol=&quot;prediction&quot;,
+        metricName=&quot;accuracy&quot;).evaluate(pr)
+    auc = BinaryClassificationEvaluator(
+        labelCol=&quot;label&quot;,
+        rawPredictionCol=&quot;rawPrediction&quot;,
+        metricName=&quot;areaUnderROC&quot;).evaluate(pr)
+    positives = pr.filter(
+        F.col(&quot;prediction&quot;) == 1.0).count()
+    print(f&quot;{name}: accuracy={acc:.4f} &quot;
+          f&quot;areaUnderROC={auc:.4f} &quot;
+          f&quot;predicted positives={positives}&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>threshold 0.5 (main model): accuracy=0.8571 areaUnderROC=1.0000 predicted positives=4
+threshold 0.999: accuracy=1.0000 areaUnderROC=1.0000 predicted positives=3</pre>
+<p>Predicted positives fall from <strong>4</strong> to <strong>3</strong> and accuracy rises to <strong>1.0000</strong> on these <strong>7</strong> rows, because the false positive's probability <strong>0.9956</strong> no longer clears the threshold, while <code>areaUnderROC</code> is unchanged at <strong>1.0000</strong>: the raw scores and their ordering never moved. Thresholds trade error directions; ranking metrics do not see them. Report which threshold a quoted accuracy used.</p>
+<p>Practice 2: stronger regularisation, fitted directly. Compare <code>regParam</code> <strong>0.0</strong> with <strong>1.0</strong>, both fitted on training rows and judged on the same held-out rows.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for reg in [0.0, 1.0]:
+    lr_r = LogisticRegression(featuresCol=&quot;features&quot;,
+                              labelCol=&quot;label&quot;,
+                              maxIter=20, regParam=reg)
+    pr = (Pipeline(stages=[assembler, lr_r])
+          .fit(train).transform(test))
+    acc = MulticlassClassificationEvaluator(
+        labelCol=&quot;label&quot;, predictionCol=&quot;prediction&quot;,
+        metricName=&quot;accuracy&quot;).evaluate(pr)
+    auc = BinaryClassificationEvaluator(
+        labelCol=&quot;label&quot;,
+        rawPredictionCol=&quot;rawPrediction&quot;,
+        metricName=&quot;areaUnderROC&quot;).evaluate(pr)
+    print(f&quot;regParam={reg}: test accuracy={acc:.4f} &quot;
+          f&quot;areaUnderROC={auc:.4f} (this run only)&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>regParam=0.0: test accuracy=0.8571 areaUnderROC=1.0000 (this run only)
+regParam=1.0: test accuracy=1.0000 areaUnderROC=1.0000 (this run only)</pre>
+<p>On this run, <code>regParam=1.0</code> reaches test accuracy <strong>1.0000</strong> where <strong>0.0</strong> reaches <strong>0.8571</strong>, with <code>areaUnderROC</code> <strong>1.0000</strong> for both — properties of these <strong>7</strong> rows only, not a general claim that stronger regularisation is better. The honest way to choose between such values is cross-validation inside the training data <span class="src">[S110],</span> as in the main code, not this direct test comparison, which is shown only to display the parameter's effect.</p>
+<p>Practice 3: a different seed, a different split. Repeat the split with <code>seed=7</code> and compare sizes — then put the seed back and leave it there.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>train7, test7 = df.randomSplit([0.75, 0.25], seed=7)
+print(&quot;seed=7 split sizes:&quot;, train7.count(), test7.count(),
+      &quot;test ids:&quot;,
+      sorted(r[&quot;id&quot;] for r in test7.collect()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>seed=7 split sizes: 13 11 test ids: [3, 6, 8, 10, 11, 15, 17, 19, 22, 23, 24]</pre>
+<p>The same weights <strong>[0.75, 0.25]</strong> now give <strong>13</strong> training and <strong>11</strong> test rows: weights are proportions applied row by row, not exact counts, and on <strong>24</strong> rows the variation is large. This is why observed sizes and ids are printed and the seed is recorded. It is also why seed-shopping is banned: with variation this big, a seed chosen for its score is a fitted parameter wearing a disguise.</p>
+<p>Practice 4: count a bigger grid before running it. Build a <strong>2</strong> by <strong>2</strong> grid over <code>regParam</code> and <code>elasticNetParam</code> and price it at <strong>5</strong> folds, without fitting anything.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>grid4 = (ParamGridBuilder()
+         .addGrid(lr.regParam, [0.0, 0.1])
+         .addGrid(lr.elasticNetParam, [0.0, 0.5])
+         .build())
+print(&quot;2x2 grid ParamMaps:&quot;, len(grid4),
+      &quot;models at 5 folds:&quot;, len(grid4) * 5, &quot;+ 1 refit&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>2x2 grid ParamMaps: 4 models at 5 folds: 20 + 1 refit</pre>
+<p>The grid holds <strong>4</strong> ParamMaps, so selection at <strong>5</strong> folds would train $4 \times 5 = 20$ models plus the final refit <span class="src">[S110]</span>. Counting first is the habit: grid dimensions multiply, folds multiply again, and parallelism is a resource decision, not a free speed-up <span class="src">[S110]</span>.</p>
+<p>Practice 5: the flattering training score. Score the main model on its own training rows and beside its test score.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>train_pred = model.transform(train)
+for name, pr in [(&quot;train&quot;, train_pred), (&quot;test&quot;, pred)]:
+    acc = MulticlassClassificationEvaluator(
+        labelCol=&quot;label&quot;, predictionCol=&quot;prediction&quot;,
+        metricName=&quot;accuracy&quot;).evaluate(pr)
+    print(f&quot;{name} accuracy: {acc:.4f} &quot;
+          f&quot;on {pr.count()} rows (this run only)&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>train accuracy: 1.0000 on 17 rows (this run only)
+test accuracy: 0.8571 on 7 rows (this run only)</pre>
+<p>Training accuracy is <strong>1.0000</strong> on <strong>17</strong> rows; test accuracy is <strong>0.8571</strong> on <strong>7</strong>. The gap is the whole reason held-out evaluation exists: the fit already bent towards the training rows, so only rows that played no part in fitting can contradict it. Any report quoting the training number as expected performance is marking the practice exam.</p>
+<p>Practice 6: three folds instead of two. Repeat the cross-validation with <code>numFolds=3</code>, the observed default, keeping the same grid, seed and serial evaluation.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>cv3 = CrossValidator(
+    estimator=pipe, estimatorParamMaps=grid,
+    evaluator=BinaryClassificationEvaluator(
+        labelCol=&quot;label&quot;,
+        rawPredictionCol=&quot;rawPrediction&quot;,
+        metricName=&quot;areaUnderROC&quot;),
+    numFolds=3, seed=42, parallelism=1)
+cv3_model = cv3.fit(train)
+print(&quot;numFolds=3 avgMetrics:&quot;,
+      [round(float(x), 4) for x in cv3_model.avgMetrics],
+      &quot;best regParam:&quot;,
+      cv3_model.bestModel.stages[-1].getRegParam())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>numFolds=3 avgMetrics: [1.0, 1.0] best regParam: 0.0</pre>
+<p>With <strong>3</strong> folds, <code>avgMetrics</code> is <strong>[1.0, 1.0]</strong> and the best <code>regParam</code> read back is <strong>0.0</strong>, the first grid value, where <strong>2</strong> folds chose <strong>0.1</strong>. On <strong>17</strong> training rows the winner is this fragile, and a tie is resolved without any statistical ceremony. That instability is information about data size, not an invitation to shop for the fold count or seed that crowns a preferred setting. Selection cost also rose from $2 \times 2 = 4$ to $2 \times 3 = 6$ models <span class="src">[S110]</span>.</p>
+<p>Practice 7: a chronological split, a persistence baseline, and a train-validation split. The dated rows are imagined, like the rest of this topic.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;Practice 7: chronological split and persistence&quot;)
+dated = spark.createDataFrame(
+    [(1, &quot;2026-01-01&quot;, 0.0), (2, &quot;2026-01-02&quot;, 0.0),
+     (3, &quot;2026-01-03&quot;, 1.0), (4, &quot;2026-01-04&quot;, 1.0),
+     (5, &quot;2026-01-05&quot;, 1.0), (6, &quot;2026-01-06&quot;, 0.0),
+     (7, &quot;2026-01-07&quot;, 0.0), (8, &quot;2026-01-08&quot;, 1.0)],
+    [&quot;id&quot;, &quot;day&quot;, &quot;label&quot;])
+past = dated.where(&quot;day &lt; &#x27;2026-01-06&#x27;&quot;)
+future = dated.where(&quot;day &gt;= &#x27;2026-01-06&#x27;&quot;)
+print(&quot;chronological train rows:&quot;, past.count(),
+      &quot;test rows:&quot;, future.count())
+labels = [r.label for r in dated.orderBy(&quot;day&quot;).collect()]
+persistence = [labels[i - 1] for i in range(5, 8)]
+correct = sum(1 for got, want in zip(persistence, labels[5:])
+              if got == want)
+print(&quot;persistence predictions:&quot;, persistence,
+      &quot;accuracy:&quot;, round(correct / 3, 4))
+
+from pyspark.ml.tuning import TrainValidationSplit
+tvs = TrainValidationSplit(
+    estimator=pipe, estimatorParamMaps=grid,
+    evaluator=BinaryClassificationEvaluator(
+        labelCol=&quot;label&quot;,
+        rawPredictionCol=&quot;rawPrediction&quot;,
+        metricName=&quot;areaUnderROC&quot;),
+    trainRatio=0.75, seed=42, parallelism=1)
+tvs_model = tvs.fit(train)
+print(&quot;train-validation validationMetrics:&quot;,
+      [round(x, 4) for x in tvs_model.validationMetrics],
+      &quot;best regParam:&quot;,
+      tvs_model.bestModel.stages[-1].getRegParam())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Practice 7: chronological split and persistence
+chronological train rows: 5 test rows: 3
+persistence predictions: [1.0, 0.0, 0.0] accuracy: 0.3333
+train-validation validationMetrics: [1.0, 1.0] best regParam: 0.0</pre>
+<p>The chronological cut trains on the first <strong>5</strong> days and tests on the last <strong>3</strong>, with no seed to record — the cut date is the specification. Persistence predicts each future label as the previous day's label and is right on <strong>1</strong> of <strong>3</strong> here; on real slowly changing series it is usually far stronger, which is why it is the baseline a time-ordered model must beat. The train-validation split evaluated each of the <strong>2</strong> ParamMaps once on a single validation part of the training rows and re-fitted the winner on all training rows <span class="src">[S110]</span>; compare its fragility with cross-validation's averaged folds on the same tiny data.</p>
+<p>Finally, stop the session you started:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;session stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>session stopped</pre></div><div class="page" hidden><h3>Small topic project: Honest pass/fail classifier on your own table</h3>
+<p>Build this alone, end to end, reusing the blocks above as your template. Invent your own small table — at least <strong>24</strong> rows, two or three numeric feature columns and a binary <code>label</code> column of <strong>0.0</strong> and <strong>1.0</strong> — and label it imagined in your write-up. Do not download a dataset; the point is the measurement discipline, not the data, and no licence question arises from rows you invent yourself.</p>
+<p>Your submission is one runnable program plus a short write-up, and it must contain all of the following, in this order. First, a train/test split with an explicit seed, with observed split sizes and label counts printed. Second, a <code>Pipeline</code> of <code>VectorAssembler</code> <span class="src">[S109] and</span> <code>LogisticRegression</code> with <code>maxIter</code> set explicitly, fitted on the training set only <span class="src">[S108]</span>. Third, ordered test predictions showing <code>label</code>, <code>prediction</code>, <code>probability</code> and <code>rawPrediction</code>. Fourth, one primary metric chosen in advance — state it before the results — computed with the appropriate evaluator <span class="src">[S110],</span> beside a majority-class baseline computed from the training labels and applied to the test set. Fifth, a limits write-up of five to ten sentences: what the metric does and does not show, how the baseline comparison went, why the score is a property of your imagined data and split only, and one leakage risk you deliberately avoided.</p>
+<p>Stretch goal, only if the core is correct: add a <code>CrossValidator</code> over a two-value <code>regParam</code> grid with <code>numFolds=2</code>, an explicit seed and <code>parallelism=1</code>, fitted on the training set only, and report <code>avgMetrics</code> and the best model's <code>regParam</code> as observed <span class="src">[S110]</span>.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: tuning on the test set</b><p>Choosing <code>regParam</code>, a threshold, a metric or a random seed because it scored best on the test set makes the test set part of selection. The resulting score no longer estimates performance on unseen data. Tune by cross-validation inside the training data <span class="src">[S110] and</span> touch the test set once, at the end.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: fitting preprocessing on all data before splitting</b><p>A scaler or indexer fitted on every row has already learned from the test rows <span class="src">[S109]</span>. Split first and put preprocessing stages inside the <code>Pipeline</code>, so the fitted <code>PipelineModel</code> applies training-only processing to test data <span class="src">[S108]</span>.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: reporting a metric with no baseline, size or seed</b><p>An accuracy with no majority-class baseline, no test-set size and no split seed cannot be judged or reproduced. On a small or imbalanced test set, a model that learned nothing can look strong. Always report metric, baseline, held-out row count and seed together, and describe the number as a property of that run and that data only.</p></div>
+<p>Also: scoring on training rows and calling it evaluation; reading <code>rawPrediction</code> as if it were a probability; pointing <code>BinaryClassificationEvaluator</code> at a metric name it does not support; handing <code>CrossValidator</code> the full dataset including test rows, so its final refit trains on your exam <span class="src">[S110]</span>; building a grid without counting grid size times folds <span class="src">[S110]</span>; raising <code>parallelism</code> without regard to cluster resources <span class="src">[S110]</span>; and treating a printed probability from a tiny training set as a calibrated promise.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: honest measurement</b><p>Split labelled data into training and test sets with an explicit seed before fitting anything, and print the observed sizes. Fit the pipeline on training data only <span class="src">[S108]</span>; judge the fitted model on held-out rows; compare every metric with a majority-class baseline computed from the training labels. A metric is a property of that model, that data and that split only — never a general accuracy claim.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: tuning without leakage</b><p>Express candidate settings as ParamMaps from <code>ParamGridBuilder</code> and select among them with <code>CrossValidator</code>, which averages each setting's metric over rotating held-out folds and re-fits the best setting on the entire dataset given to it <span class="src">[S110]</span>. Selection trains grid size times folds models <span class="src">[S110]</span>; evaluation is serial by default and parallelism is chosen against cluster resources <span class="src">[S110]</span>. Tuning on the test set, fitting preprocessing on all data, and picking seeds by score are leakage.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. A student fits a pipeline on all <strong>24</strong> rows, then reports accuracy on the same <strong>24</strong> rows as the model's expected performance. Name two distinct problems with this, and state the correct procedure.</p>
+<details class="written"><summary></summary><p>First, the score is computed on training rows the fit already bent towards, so it measures agreement with the fit rather than performance on unseen data. Second, any preprocessing stage was fitted on the evaluation rows too, leaking their distribution into the model <span class="src">[S109]</span>. Correct procedure: split first with an explicit seed, fit the pipeline — preprocessing inside it <span class="src">[S108]</span> — on training rows only, and evaluate once on the held-out test rows beside a majority-class baseline.</p></details>
+<p>Short question 2. A grid contains <strong>3</strong> values of <code>regParam</code> and <strong>2</strong> values of <code>elasticNetParam</code>. With <code>numFolds=5</code>, how many models does cross-validation train during selection, and what happens after the best ParamMap is chosen?</p>
+<details class="written"><summary></summary><p>The grid holds $3 \times 2 = 6$ ParamMaps, and selection trains grid size times folds models: $6 \times 5 = 30$ <span class="src">[S110]</span>. Each ParamMap's metric is averaged over the <strong>5</strong> held-out folds, and the Estimator is then re-fitted with the best ParamMap on the entire dataset given to the validator <span class="src">[S110]</span> — one further fit, whose model is the one returned.</p></details>
+<p>Short question 3. A model's test accuracy equals its majority-class baseline accuracy, but its <code>areaUnderROC</code> is above <strong>0.5</strong>. What may and may not be concluded?</p>
+<details class="written"><summary></summary><p>It may be concluded that, on those held-out rows, the raw scores ranked positives above negatives better than uninformative ranking, while the thresholded predictions were no more often correct than always predicting the majority label. It may not be concluded that the model is generally accurate or useful: both numbers are properties of that run, that split and that data only, and the baseline comparison shows no demonstrated improvement in chosen-class correctness. Threshold choice, more data and error costs would need examination before any stronger claim.</p></details>
+<p><strong>Long question.</strong> A team must tune logistic regression for a binary problem in Spark MLlib and report a defensible held-out score. Describe the full procedure: the split and its seed, where preprocessing lives, the pipeline, the three prediction columns and which evaluator reads which, the baseline, the grid and cross-validation settings including cost and parallelism, the final evaluation, and the limits statement. Explain where leakage could enter at each step and how the procedure blocks it.</p>
+<details class="written"><summary></summary><p>Split the labelled data first, with <code>randomSplit</code> and an explicit seed, printing observed train/test sizes and label counts; the seed is recorded as part of the method and never chosen by score, since seed-shopping is selection on the test set. Preprocessing stages such as <code>VectorAssembler</code> <span class="src">[S109]</span> — and any fitted scaler or indexer — live inside a <code>Pipeline</code> with the <code>LogisticRegression</code> estimator, fitted on training data only, so the <code>PipelineModel</code> applies identical, training-fitted processing to test data <span class="src">[S108]</span>; fitting preprocessing on all rows before splitting would leak test distribution into training. The fitted model appends <code>prediction</code> (thresholded class), <code>probability</code> (class probability vector) and <code>rawPrediction</code> (unnormalised scores). <code>BinaryClassificationEvaluator</code>, default metric <code>areaUnderROC</code> <span class="src">[S110],</span> reads <code>rawPrediction</code> and judges ranking; <code>MulticlassClassificationEvaluator</code> reads <code>prediction</code> for accuracy or <code>f1</code> and judges the chosen class; the primary metric is decided before results are seen, because choosing the prettiest metric afterwards is selection on the test set. Beside the metric, compute the majority-class baseline from training label counts and apply it to the test rows; a model that does not beat it has not demonstrated useful learning on that data. For tuning, build ParamMaps with <code>ParamGridBuilder</code> over the chosen hyperparameters of the exact estimator instance in the pipeline <span class="src">[S108][S110], and</span> run <code>CrossValidator</code> on the training set only, with explicit <code>numFolds</code> and <code>seed</code> and deliberate <code>parallelism</code> — serial by default, higher only as cluster resources allow <span class="src">[S110]</span>. Selection trains grid size times folds models <span class="src">[S110],</span> averages each ParamMap's metric over rotating held-out folds, and re-fits the best ParamMap on the entire dataset given to the validator <span class="src">[S110],</span> which here is the training set, so the test set remains untouched; handing the validator all rows would train the final model on the exam. Evaluate the returned model once on the test set, report metric, baseline, test size, seed, grid and <code>avgMetrics</code> together, and inspect confusion counts in both directions. Close with limits: the score is a property of that run, split and data only, probabilities are not thereby calibrated, representativeness and drift are unexamined, and serving or monitoring the model is a later topic. Re-running the identical code should reproduce the identical printed metrics; if it does not, an unrecorded source of randomness exists and the report is not yet reproducible.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S108</b> ML Pipelines, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/ml-pipeline.html">Open the source</a></li><li><b>S109</b> Extracting, transforming and selecting features, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/ml-features.html">Open the source</a></li><li><b>S110</b> ML Tuning: model selection and hyperparameter tuning, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/ml-tuning.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

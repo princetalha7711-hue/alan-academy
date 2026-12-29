@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Selecting, filtering and adding columns · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m2-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn the four moves you will use on almost every DataFrame: choose columns with <code>select</code>, keep rows with <code>filter</code>, add or replace a column with <code>withColumn</code>, and only then ask Spark to run the work with an <strong>action</strong> such as <code>show</code>, <code>count</code>, <code>take</code> or <code>collect</code>. You will also learn why the first three moves do no row work when you write them, and how to bring results back to your own program without overwhelming it.</p>
+<p>These are DataFrame operations, the recommended starting point for structured data work in Spark <span class="src">[S1]</span>. You need Module 2 Topics 1 and 2 first: starting a <code>SparkSession</code>, creating a DataFrame with <code>createDataFrame</code>, looking at it with <code>show</code> and <code>printSchema</code>, stopping the session, and reading a schema (column names, types and nullable). This topic uses small DataFrames made with <code>createDataFrame</code> so you can check every result by eye. It does not teach grouping, joining tables, window functions, missing-value handling or date functions; those come in Modules 3 and 4.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Think of a DataFrame as a table you are giving instructions about, not a table sitting in front of you. Each instruction says how the table should change: "keep only the name and marks columns", "keep only rows where marks are at least 80", "add a new column that says whether each student passed". Spark writes these instructions down as a <strong>plan</strong>. Nothing is calculated while you are still writing instructions.</p>
+<p>Only when you ask a question that needs an answer — print some rows, count the rows, hand me the rows — does Spark carry the plan out, on the executors from Module 1. DataFrames are <strong>lazily evaluated</strong>: transformations describe the work, and actions such as <code>collect()</code> start the computation <span class="src">[S8]</span>.</p>
+<p>The analogy stops here: a written recipe sits still until a cook picks it up, but Spark also checks your instructions as you write them. A misspelled column name can raise an error immediately, before any action, as you will see in the Code section. What waits for the action is the row-by-row work, not every kind of checking.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Column expression</b><p>A <strong>Column expression</strong> is a description of a value to be worked out for each row of a DataFrame, built from a column name such as <code>df["marks"]</code> or <code>col("marks")</code>, optionally combined with arithmetic or comparisons, for example <code>df["marks"] + 5</code> or <code>df["marks"] &gt;= 80</code>. It is an instruction, not a list of values: selecting a column returns a <code>Column</code> without triggering computation <span class="src">[S8]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Transformation</b><p>A <strong>transformation</strong> is an operation such as <code>select</code>, <code>filter</code> or <code>withColumn</code> that returns a new DataFrame describing changed data. Transformations are <strong>lazy</strong>: they extend the plan and do not compute rows until an action runs <span class="src">[S8]</span>. The original DataFrame is left unchanged.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Action</b><p>An <strong>action</strong> is an operation such as <code>show</code>, <code>count</code>, <code>take</code> or <code>collect</code> that makes Spark execute the plan built by earlier transformations and produce a result: printed rows, a number, or rows returned to the driver program <span class="src">[S8]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the shape of almost every program in this topic. Notice that three transformations in a row still produce nothing you can see; one action at the end runs the whole chain.</p>
+<figure class="figure"><img src="/preview/spark/m2/transformation-chain-vs-action.svg" alt="Diagram of a DataFrame passing through select, filter and withColumn as lazy transformations that only extend a plan, producing a new DataFrame, until an action such as show, count, take or collect makes Spark run the plan and produce a result" loading="lazy"><figcaption>Caption: Notice that select, filter and withColumn only build a plan and leave the original DataFrame unchanged, while show, count, take and collect are the steps that run the work. Original diagram made for this course.</figcaption></figure>
+<p>The running example for this topic is a small class table with four students: Ayesha (82 marks, Lahore), Bilal (91, Karachi), Chen (64, Lahore) and Dana (77, Islamabad). Every result below can be checked against those four rows by hand.</p></div><div class="page" hidden><h3>Columns and Column expressions</h3>
+<p>To talk about one column of a DataFrame <code>df</code>, write <code>df["marks"]</code>. The other spelling is <code>col("marks")</code>, imported from <code>pyspark.sql.functions</code>. Both produce a <code>Column</code> object; in the run in the Code section, printing either one shows <code>Column&lt;'marks'&gt;</code>.</p>
+<p>A Column is not the values in that column. It is a recipe for getting a value from each row, so you can build bigger recipes from it:</p>
+<ul>
+<li><strong>Arithmetic</strong> combines a column with numbers or other columns: <code>df["marks"] + 5</code>, <code>df["marks"] * 2</code>, <code>df["marks"] / 10</code>. The result is still a Column expression.</li>
+<li><strong>Comparison</strong> asks a yes-or-no question about each row: <code>df["marks"] &gt;= 80</code>, <code>df["city"] == "Lahore"</code>. The result is a Column expression whose value per row is true or false. Note the double equals sign <code>==</code> for "is equal to", as in Python; a single <code>=</code> is assignment, not comparison.</li>
+<li><strong>Naming</strong> an expression: <code>(df["marks"] * 2).alias("double_marks")</code> gives the expression the name <code>double_marks</code>, which becomes the column heading when the expression is selected. An <strong>alias</strong> is simply the name you choose for a computed column <span class="src">[S28]</span>.</li>
+</ul>
+<p>Because these are recipes, writing <code>df["marks"] + 5</code> adds nothing to anything yet. The addition happens later, row by row, when an action runs a plan that uses the expression. This is the single most important idea in the topic: in Spark you describe columns, and Spark works out the values when needed <span class="src">[S8]</span>.</p></div><div class="page" hidden><h3>Selecting columns with select</h3>
+<p><code>select</code> chooses which columns the new DataFrame has, and in which order. You can pass column names as strings, Column expressions, or a mix:</p>
+<ul>
+<li><code>df.select("name", "marks")</code> keeps two existing columns and drops <code>id</code> and <code>city</code>.</li>
+<li><code>df.select("name", (df["marks"] + 5).alias("marks_plus_5"))</code> keeps <code>name</code> and adds a computed column under the alias you chose.</li>
+</ul>
+<p><code>select</code> is a transformation: it returns a new DataFrame and leaves <code>df</code> untouched. The official quickstart uses <code>select()</code> in exactly this way to pick columns and computed expressions <span class="src">[S8]</span>. Selecting fewer columns than you started with is also good practice before bringing data back to the driver, as the last subtopic explains.</p></div><div class="page" hidden><h3>Filtering rows with filter</h3>
+<p><code>filter</code> keeps the rows where a condition is true and drops the rest. The condition is a Column expression that answers true or false per row, usually a comparison: <code>df.filter(df["marks"] &gt;= 80)</code> keeps Ayesha and Bilal, the two students with at least 80 marks.</p>
+<p>To combine conditions, use the symbols <code>&amp;</code> (and), <code>|</code> (or) and <code>~</code> (not), with parentheses around each comparison:</p>
+<ul>
+<li><code>df.filter((df["city"] == "Lahore") &amp; (df["marks"] &gt;= 70))</code> keeps rows that satisfy both: only Ayesha.</li>
+<li><code>df.filter((df["city"] == "Karachi") | (df["marks"] &lt; 70))</code> keeps rows that satisfy either: Bilal and Chen.</li>
+<li><code>df.filter(~(df["city"] == "Lahore"))</code> keeps rows where the condition is false: Bilal and Dana.</li>
+</ul>
+<p>The parentheses are not decoration. Without them, Python applies <code>&amp;</code> before <code>==</code>, the expression is grouped in a way you did not mean, and Spark raises an error, as shown in the Code section. The Python words <code>and</code>, <code>or</code> and <code>not</code> do not work on Column expressions at all: Python tries to turn a Column into a single true-or-false value, which is meaningless for a recipe that gives one answer per row, and Spark raises an error telling you to use <code>&amp;</code>, <code>|</code> and <code>~</code> instead. That error is also shown, from a real run, in the Code section.</p>
+<p><code>where</code> is another name for the same operation: <code>df.where(df["marks"] &gt;= 80)</code> does exactly what <code>filter</code> does with the same condition; the DataFrame API page lists <code>where()</code> as an alias for <code>filter()</code> <span class="src">[S27], and</span> the Code section runs it. Use whichever reads better; this course uses <code>filter</code>.</p></div><div class="page" hidden><h3>Adding and replacing columns with withColumn</h3>
+<p><code>withColumn</code> returns a new DataFrame with one column added or replaced. It takes the column's name and a Column expression:</p>
+<ul>
+<li><code>df.withColumn("passed", df["marks"] &gt;= 70)</code> adds a new column <code>passed</code> holding true or false per row.</li>
+<li><code>df.withColumn("marks", df["marks"] + 5)</code> replaces the existing <code>marks</code> column with marks plus five, because the name already exists.</li>
+</ul>
+<p>The word "new" matters. DataFrames are <strong>immutable</strong> in the sense used here: <code>withColumn</code> returns a new DataFrame by adding or replacing a column <span class="src">[S27], and</span> <code>select</code> and <code>filter</code> likewise hand back a new DataFrame <span class="src">[S27],</span> never changing the one you called them on. After <code>with_passed = df.withColumn(...)</code>, <code>df</code> still has its original four columns and original values; only <code>with_passed</code> has the extra column. The Code section proves this by printing <code>df.columns</code> and showing <code>df</code> again after the <code>withColumn</code> call. If you want to keep a change, assign the result to a variable; if you throw the result away, the change is gone.</p>
+<p>The expression you pass must be built from columns of the same DataFrame. <code>df.withColumn("passed", df["marks"] &gt;= 70)</code> is the normal shape: name first, expression second. The quickstart's <code>withColumn()</code> example follows the same pattern <span class="src">[S8]</span>.</p></div><div class="page" hidden><h3>Transformations are lazy, actions run the work</h3>
+<p><code>select</code>, <code>filter</code> and <code>withColumn</code> are transformations. Chaining them builds a longer plan:</p>
+<p><code>df.filter(...).select(...).withColumn(...)</code> reads left to right — first keep some rows, then choose columns, then add a column — and each step hands a new DataFrame to the next. No rows are filtered, selected or computed while the chain is being written. DataFrames are lazily evaluated, and it is actions such as <code>collect()</code> that start computation <span class="src">[S8]</span>.</p>
+<p><code>show</code>, <code>count</code>, <code>take</code> and <code>collect</code> are actions. The moment you call one, Spark runs the whole plan built so far and produces the answer. This is why a program can build a long chain quickly and then pause at the first <code>show</code>: the pause is the work happening.</p>
+<p>Laziness has two practical consequences. First, building a transformation you never use costs almost nothing, because the work never runs. Second, an error in your data or your logic may only appear when the action runs, far from the line that described the step. One exception was verified by running it on Spark 4.3.0 for this topic (an observational result, shown in the Code section): an unknown column name, as in <code>df.select("nope")</code>, raises an <code>AnalysisException</code> as soon as the transformation is built, because Spark checks names against the schema while building the plan. Row computation still waits for an action; name checking does not always wait.</p></div><div class="page" hidden><h3>Counting and collecting safely: count, take and collect</h3>
+<p>Three actions bring answers back to your driver program, in increasing order of risk:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Returns</th>
+<th>Use it for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>count()</code></td>
+<td>One Python integer (verified by running it): the number of rows <span class="src">[S27]</span></td>
+<td>Checking how many rows a filter kept, before looking at them</td>
+</tr>
+<tr>
+<td><code>take(n)</code></td>
+<td>A list of at most <code>n</code> rows <span class="src">[S27]</span></td>
+<td>Peeking at a few rows to check the shape of a result</td>
+</tr>
+<tr>
+<td><code>collect()</code></td>
+<td>A list of <strong>all</strong> rows</td>
+<td>Small results you need as ordinary Python data</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>collect()</code> is the dangerous one. It collects all the data to the driver, and on a large DataFrame it can throw an out-of-memory error; <code>take()</code> is preferred when you only need some rows <span class="src">[S8]</span>. The driver is one program with limited memory, while the DataFrame may be spread over many executors — collecting asks one machine to hold what many machines were holding. Spark also guards this: the configuration <code>spark.driver.maxResultSize</code>, default <strong>1g</strong>, limits the size of results an action such as <code>collect</code> may return, and jobs abort above the limit <span class="src">[S15]</span>. That guard is a safety net, not permission: a result just under the limit can still make your driver slow or unusable.</p>
+<p>Safe habits, in order: <code>count()</code> first to learn how big the result is; <code>show()</code> or <code>take(n)</code> to look at a few rows; <code>filter</code> and <code>select</code> to shrink the result before collecting; and <code>collect()</code> only when you know the result is small, as with the four-row table in this topic. Each row that comes back is a <code>Row</code> object, and you read its fields by name, for example <code>rows[0]["name"]</code>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Never <code>collect()</code> a DataFrame whose size you have not checked. Count first, peek with <code>take</code>, and shrink with <code>filter</code> and <code>select</code>. Collecting everything to the driver can run it out of memory <span class="src">[S8], and</span> Spark aborts actions whose results exceed <code>spark.driver.maxResultSize</code> (default <strong>1g</strong>) <span class="src">[S15]</span>.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: A class list (imagined)</b><p>Imagine a teacher with the four-student table from this topic who wants a list of students who passed with at least 70 marks, showing only names and marks. Filtering keeps Ayesha (82), Bilal (91) and Dana (77), and drops Chen (64). Selecting <code>name</code> and <code>marks</code> then drops <code>id</code> and <code>city</code>. Worked by hand: three rows, two columns. The order of the two steps does not change this answer, but writing filter first and select second reads like the question: first which rows, then which columns.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Hospital appointments (imagined)</b><p>Imagine a hospital table of appointments with columns for patient, clinic and waiting days. A manager wants appointments at the cardiology clinic where the wait is over 30 days, with a new column flagging waits over 60 days as urgent. In this topic's language: filter with two conditions joined by <code>&amp;</code> (clinic equals cardiology, and waiting days greater than 30), then <code>withColumn</code> adds the urgent flag as a comparison expression. The original appointments table is unchanged, so another team can build a different view from it. Counting the filtered result before collecting it tells the manager how many appointments need attention without pulling patient rows onto one machine.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Bank transactions (imagined)</b><p>Imagine a bank table of transactions with account, amount and channel. An analyst investigating large cash withdrawals filters for channel equal to cash <strong>or</strong> amount above a threshold, using <code>|</code> — either condition alone is enough to keep the row — and selects only the account and amount columns. Because <code>collect()</code> on a full transactions table could overwhelm the driver <span class="src">[S8],</span> the analyst counts the filtered rows first and takes a small sample to inspect, rather than collecting everything.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: A small shop's orders (imagined)</b><p>Imagine a shop with orders holding item, quantity and price. The owner wants orders worth at least 500 in total. The condition itself is arithmetic inside a comparison: quantity multiplied by price, compared with 500. A <code>withColumn</code> adds that same product as a <code>total</code> column so the value can be seen, not just tested, and <code>select</code> keeps item and total. This example is run for real as a practice example in the Code section, with three imagined orders.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: an analyst filters transactions to one channel and a value threshold, then counts before collecting, so a huge table never lands on one machine <span class="src">[S8]</span>. Medical: a hospital team selects only the columns a report needs and adds a flag column for long waits, leaving the source table untouched for other teams. Business and marketing: a retailer filters orders to one region, adds a computed order-total column, and peeks with <code>take</code> before building a report. Tech industry: an engineer chains select, filter and withColumn into one lazy plan and lets a single action run it, instead of forcing Spark to compute after every step <span class="src">[S8]</span>. Research and education: a university group filters a survey table to one cohort and adds a passed/failed column, keeping the original data intact for the next question. Illustrative uses, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run as one program on Spark 4.3.0 in local mode, and the outputs are the real outputs of that run. The blocks below are that program in order: run them top to bottom in one file or notebook session.</p></div><div class="page" hidden><h3>Setting up the example table</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql.functions import col
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;select-filter-withcolumn&quot;)
+         .getOrCreate())
+
+df = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;, 82, &quot;Lahore&quot;),
+     (2, &quot;Bilal&quot;, 91, &quot;Karachi&quot;),
+     (3, &quot;Chen&quot;, 64, &quot;Lahore&quot;),
+     (4, &quot;Dana&quot;, 77, &quot;Islamabad&quot;)],
+    [&quot;id&quot;, &quot;name&quot;, &quot;marks&quot;, &quot;city&quot;])
+df.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+---------+
+| id|  name|marks|     city|
++---+------+-----+---------+
+|  1|Ayesha|   82|   Lahore|
+|  2| Bilal|   91|  Karachi|
+|  3|  Chen|   64|   Lahore|
+|  4|  Dana|   77|Islamabad|
++---+------+-----+---------+</pre>
+<p>Line by line: the imports bring in <code>SparkSession</code> (Topic 1) and the <code>col</code> function. The builder starts a local session with one thread, as in Topic 1. <code>createDataFrame</code> builds the four-row table from Python tuples and column names. <code>show()</code> is an action, so Spark runs and prints the rows. Nothing here is new; it is the starting table for everything below.</p></div><div class="page" hidden><h3>Column expressions</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(df[&quot;marks&quot;])
+print(col(&quot;marks&quot;))
+print(df[&quot;marks&quot;] + 5)
+print((df[&quot;marks&quot;] * 2).alias(&quot;double_marks&quot;))
+print(df[&quot;marks&quot;] &gt;= 80)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Column&lt;&#x27;marks&#x27;&gt;
+Column&lt;&#x27;marks&#x27;&gt;
+Column&lt;&#x27;+(marks, 5)&#x27;&gt;
+Column&lt;&#x27;*(marks, 2) AS double_marks&#x27;&gt;
+Column&lt;&#x27;&gt;=(marks, 80)&#x27;&gt;</pre>
+<p>Each line prints a description, not values. <code>df["marks"]</code> and <code>col("marks")</code> describe the same column. Adding 5, multiplying by 2 and comparing with 80 each build a bigger description, and <code>alias</code> attaches the name <code>double_marks</code>. No row has been touched: there is no action in this block.</p></div><div class="page" hidden><h3>Selecting columns</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;name&quot;, &quot;marks&quot;).show()
+df.select(&quot;name&quot;, (df[&quot;marks&quot;] + 5).alias(&quot;marks_plus_5&quot;)).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+------+-----+
+|  name|marks|
++------+-----+
+|Ayesha|   82|
+| Bilal|   91|
+|  Chen|   64|
+|  Dana|   77|
++------+-----+
+
++------+------------+
+|  name|marks_plus_5|
++------+------------+
+|Ayesha|          87|
+| Bilal|          96|
+|  Chen|          69|
+|  Dana|          82|
++------+------------+</pre>
+<p>The first <code>select</code> keeps two named columns. The second mixes a name with a computed expression, and the alias becomes the heading <code>marks_plus_5</code>. In both lines, <code>select</code> builds the plan and <code>show</code> runs it.</p></div><div class="page" hidden><h3>Filtering rows</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.filter(df[&quot;marks&quot;] &gt;= 80).show()
+df.filter((df[&quot;city&quot;] == &quot;Lahore&quot;) &amp; (df[&quot;marks&quot;] &gt;= 70)).show()
+df.filter((df[&quot;city&quot;] == &quot;Karachi&quot;) | (df[&quot;marks&quot;] &lt; 70)).show()
+df.filter(~(df[&quot;city&quot;] == &quot;Lahore&quot;)).show()
+print(df.where(df[&quot;marks&quot;] &gt;= 80).count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+-------+
+| id|  name|marks|   city|
++---+------+-----+-------+
+|  1|Ayesha|   82| Lahore|
+|  2| Bilal|   91|Karachi|
++---+------+-----+-------+
+
++---+------+-----+------+
+| id|  name|marks|  city|
++---+------+-----+------+
+|  1|Ayesha|   82|Lahore|
++---+------+-----+------+
+
++---+-----+-----+-------+
+| id| name|marks|   city|
++---+------+-----+-------+
+|  2|Bilal|   91|Karachi|
+|  3| Chen|   64| Lahore|
++---+------+-----+-------+
+
++---+------+-----+---------+
+| id|  name|marks|     city|
++---+------+-----+---------+
+|  2| Bilal|   91|  Karachi|
+|  4|  Dana|   77|Islamabad|
++---+------+-----+---------+
+
+2</pre>
+<p>Check each result against the four starting rows. At least 80 marks: Ayesha and Bilal. Lahore <strong>and</strong> at least 70: Ayesha only, because Chen is in Lahore but has 64. Karachi <strong>or</strong> under 70: Bilal and Chen. Not Lahore: Bilal and Dana. The last line uses <code>where</code>, the alias for <code>filter</code>, with <code>count</code> as the action, and prints <strong>2</strong>, matching the first filter.</p></div><div class="page" hidden><h3>Adding and replacing columns</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>with_passed = df.withColumn(&quot;passed&quot;, df[&quot;marks&quot;] &gt;= 70)
+with_passed.show()
+print(df.columns)
+df.show()
+df.withColumn(&quot;marks&quot;, df[&quot;marks&quot;] + 5).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+---------+------+
+| id|  name|marks|     city|passed|
++---+------+-----+---------+------+
+|  1|Ayesha|   82|   Lahore|  true|
+|  2| Bilal|   91|  Karachi|  true|
+|  3|  Chen|   64|   Lahore| false|
+|  4|  Dana|   77|Islamabad|  true|
++---+------+-----+---------+------+
+
+[&#x27;id&#x27;, &#x27;name&#x27;, &#x27;marks&#x27;, &#x27;city&#x27;]
++---+------+-----+---------+
+| id|  name|marks|     city|
++---+------+-----+---------+
+|  1|Ayesha|   82|   Lahore|
+|  2| Bilal|   91|  Karachi|
+|  3|  Chen|   64|   Lahore|
+|  4|  Dana|   77|Islamabad|
++---+------+-----+---------+
+
++---+------+-----+---------+
+| id|  name|marks|     city|
++---+------+-----+---------+
+|  1|Ayesha|   87|   Lahore|
+|  2| Bilal|   96|  Karachi|
+|  3|  Chen|   69|   Lahore|
+|  4|  Dana|   82|Islamabad|
++---+------+-----+---------+</pre>
+<p>The first <code>withColumn</code> adds <code>passed</code>. Then the proof of immutability: <code>df.columns</code> still lists the original four columns, and showing <code>df</code> prints the original table with no <code>passed</code> column and unchanged marks. The last line replaces <code>marks</code> with marks plus five — in the new DataFrame it returns; <code>df</code> itself is still unchanged, because the result was not assigned anywhere.</p></div><div class="page" hidden><h3>A lazy chain, then one action</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>result = (df.filter(df[&quot;marks&quot;] &gt;= 70)
+            .select(&quot;name&quot;, &quot;marks&quot;)
+            .withColumn(&quot;grade_points&quot;, df[&quot;marks&quot;] / 10))
+print(&quot;Plan built; no rows printed yet.&quot;)
+result.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Plan built; no rows printed yet.
++------+-----+------------+
+|  name|marks|grade_points|
++------+-----+------------+
+|Ayesha|   82|         8.2|
+| Bilal|   91|         9.1|
+|  Dana|   77|         7.7|
++------+-----+------------+</pre>
+<p>The chain filters, selects and adds a column, and the only output before <code>show</code> is the printed sentence: the transformations computed no rows. <code>result.show()</code> is the action that runs the whole plan at once <span class="src">[S8]</span>. Note that <code>grade_points</code> holds decimal values such as 8.2, because dividing by 10 produces a decimal result.</p></div><div class="page" hidden><h3>Counting, taking and collecting</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(df.count())
+print(df.take(2))
+rows = df.collect()
+print(rows)
+print(rows[0][&quot;name&quot;])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>4
+[Row(id=1, name=&#x27;Ayesha&#x27;, marks=82, city=&#x27;Lahore&#x27;), Row(id=2, name=&#x27;Bilal&#x27;, marks=91, city=&#x27;Karachi&#x27;)]
+[Row(id=1, name=&#x27;Ayesha&#x27;, marks=82, city=&#x27;Lahore&#x27;), Row(id=2, name=&#x27;Bilal&#x27;, marks=91, city=&#x27;Karachi&#x27;), Row(id=3, name=&#x27;Chen&#x27;, marks=64, city=&#x27;Lahore&#x27;), Row(id=4, name=&#x27;Dana&#x27;, marks=77, city=&#x27;Islamabad&#x27;)]
+Ayesha</pre>
+<p><code>count()</code> returns the Python integer <strong>4</strong>. <code>take(2)</code> returns a list of the first two rows as <code>Row</code> objects. <code>collect()</code> returns all four rows as a list, safe here only because the table is tiny; on a large table this is the call that can run the driver out of memory <span class="src">[S8]</span>. <code>rows[0]["name"]</code> reads one field from the first collected row with ordinary Python indexing.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<p>These signatures were verified against the installed Spark 4.3.0 API. "No default" means you must supply the argument.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Default</th>
+<th>What changing it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>select(*cols)</code></td>
+<td>One or more column names or Column expressions</td>
+<td>No default</td>
+<td>More arguments mean more columns in the result, in the order given</td>
+</tr>
+<tr>
+<td><code>filter(condition)</code> / <code>where(condition)</code></td>
+<td>A Column expression that is true or false per row</td>
+<td>No default</td>
+<td>A stricter condition keeps fewer rows; combine conditions with <code>&amp;</code>, <code>|</code> and <code>~</code></td>
+</tr>
+<tr>
+<td><code>withColumn(colName, col)</code></td>
+<td>The new column's name, then its Column expression</td>
+<td>No default</td>
+<td>A name that already exists replaces that column; a new name adds a column</td>
+</tr>
+<tr>
+<td><code>col(name)</code></td>
+<td>A column name as a string</td>
+<td>No default</td>
+<td>Names a different column</td>
+</tr>
+<tr>
+<td><code>alias(name)</code></td>
+<td>The name for a computed expression</td>
+<td>No default</td>
+<td>Changes the heading the expression gets when selected</td>
+</tr>
+<tr>
+<td><code>count()</code></td>
+<td>None</td>
+<td>—</td>
+<td>Always counts every row in the DataFrame it is called on</td>
+</tr>
+<tr>
+<td><code>take(num)</code></td>
+<td>How many rows to return</td>
+<td>No default</td>
+<td><code>take(2)</code> returned two rows above; a smaller <code>num</code> returns fewer rows, and <code>take(0)</code> returns an empty list</td>
+</tr>
+<tr>
+<td><code>collect()</code></td>
+<td>None</td>
+<td>—</td>
+<td>Always returns every row; there is no size limit parameter, which is why you check with <code>count()</code> first</td>
+</tr>
+<tr>
+<td><code>show(n, truncate, vertical)</code></td>
+<td>Rows to print, whether to shorten long values, whether to print one column per line</td>
+<td><code>n</code> is <strong>20</strong>, <code>truncate</code> is true, <code>vertical</code> is false</td>
+<td><code>show(2)</code> prints two rows and adds a line saying only the top 2 rows are showing</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors, from real runs</h3>
+<p>Each error below was produced by running the code shown. Error messages are trimmed to their first line and labelled as trimmed; your full message will include more detail after that line.</p>
+<p>An unknown column name:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.select(&quot;nope&quot;)</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`id`, `name`, `city`, `marks`]. SQLSTATE: 42703;</pre>
+<p>Spark even suggests the real column names. Note that this error appeared when the <code>select</code> was built, before any action: names are checked against the schema early, even though row work is lazy. Fix: check the spelling against <code>df.columns</code> or <code>printSchema()</code> from Topic 1.</p>
+<p>Using Python's <code>and</code> between conditions:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>(df[&quot;marks&quot;] &gt;= 70) and (df[&quot;city&quot;] == &quot;Lahore&quot;)</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>PySparkValueError: [CANNOT_CONVERT_COLUMN_INTO_BOOL] Cannot convert column into bool (offending column: &gt;=(marks, 70)): please use &#x27;&amp;&#x27; for &#x27;and&#x27;, &#x27;|&#x27; for &#x27;or&#x27;, &#x27;~&#x27; for &#x27;not&#x27; when building DataFrame boolean expressions.</pre>
+<p>The message itself gives the fix: use <code>&amp;</code> for and, <code>|</code> for or, <code>~</code> for not. The same error appears with <code>or</code>.</p>
+<p>Forgetting the parentheses:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.filter(df[&quot;city&quot;] == &quot;Lahore&quot; &amp; df[&quot;marks&quot;] &gt;= 70)</pre></div>
+<p>Output (error, trimmed to the first line):</p>
+<pre>PySparkValueError: [CANNOT_CONVERT_COLUMN_INTO_BOOL] Cannot convert column into bool (offending column: =(city, and(marks, &#x27;Lahore&#x27;))): please use &#x27;&amp;&#x27; for &#x27;and&#x27;, &#x27;|&#x27; for &#x27;or&#x27;, &#x27;~&#x27; for &#x27;not&#x27; when building DataFrame boolean expressions.</pre>
+<p>Without parentheses, Python groups <code>"Lahore" &amp; df["marks"]</code> first, and the condition falls apart. Fix: put parentheses around every comparison, every time: <code>(df["city"] == "Lahore") &amp; (df["marks"] &gt;= 70)</code>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: the shop orders from Example 4, run for real.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders = spark.createDataFrame(
+    [(101, &quot;pen&quot;, 3, 50), (102, &quot;book&quot;, 2, 400), (103, &quot;bag&quot;, 1, 900)],
+    [&quot;order_id&quot;, &quot;item&quot;, &quot;quantity&quot;, &quot;price&quot;])
+big_orders = (orders.filter(orders[&quot;quantity&quot;] * orders[&quot;price&quot;] &gt;= 500)
+              .withColumn(&quot;total&quot;, orders[&quot;quantity&quot;] * orders[&quot;price&quot;])
+              .select(&quot;item&quot;, &quot;total&quot;))
+big_orders.show()
+print(big_orders.count())
+print(orders.take(1))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+----+-----+
+|item|total|
++----+-----+
+|book|  800|
+| bag|  900|
++----+-----+
+
+2
+[Row(order_id=101, item=&#x27;pen&#x27;, quantity=3, price=50)]</pre>
+<p>The pen order totals 150, below 500, so the filter drops it; book (800) and bag (900) remain, and <code>count</code> confirms <strong>2</strong> rows. <code>take(1)</code> peeks at the first row of the original orders table, which is unchanged by everything built from it.</p>
+<p>Practice 2: peek at fewer rows with <code>show</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>df.show(2)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+---+------+-----+-------+
+| id|  name|marks|   city|
++---+------+-----+-------+
+|  1|Ayesha|   82| Lahore|
+|  2| Bilal|   91|Karachi|
++---+------+-----+-------+
+only showing top 2 rows</pre>
+<p>Practice 3, for you to run: starting from <code>df</code>, build a DataFrame of students not in Karachi with at least 70 marks, showing only <code>name</code> and a new column <code>marks_plus_10</code>. Check your answer by hand first: the rows should be Ayesha (92) and Dana (87). Then count the result before showing it, and confirm <code>df</code> still has its original four columns afterwards.</p>
+<p>Finally, stop the session, as in Topic 1:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()</pre></div></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Expecting <code>df["marks"] + 5</code> to change the data.</strong> It builds a Column expression, a recipe. Nothing changes until the expression is used in a transformation and an action runs the plan <span class="src">[S8]</span>.</li>
+<li><strong>Forgetting to assign the result.</strong> <code>df.filter(...)</code> on its own line builds a new DataFrame and throws it away; <code>df</code> is unchanged. Assign it, chain it into an action, or both.</li>
+<li><strong>Using <code>and</code>, <code>or</code> or <code>not</code> between conditions.</strong> Python cannot turn a Column into one true-or-false value, and Spark raises an error. Use <code>&amp;</code>, <code>|</code> and <code>~</code>, with parentheses around each comparison.</li>
+<li><strong>Leaving out the parentheses.</strong> <code>df["city"] == "Lahore" &amp; df["marks"] &gt;= 70</code> groups the <code>&amp;</code> first and fails. Parenthesise every comparison, even when you think you remember the precedence rules.</li>
+<li><strong>Using <code>=</code> instead of <code>==</code> in a condition.</strong> One equals sign is assignment in Python; comparison needs two.</li>
+<li><strong>Collecting first and checking later.</strong> <code>collect()</code> brings every row to the driver and can run it out of memory <span class="src">[S8]</span>. Count, peek with <code>take</code>, shrink with <code>filter</code> and <code>select</code>, then collect only a result you know is small.</li>
+<li><strong>Assuming an error means the action failed.</strong> An unknown column name raises <code>AnalysisException</code> while the transformation is being built. Read the message: it usually suggests the column names that do exist.</li>
+<li><strong>Replacing a column by accident.</strong> <code>withColumn</code> with an existing name replaces that column in the new DataFrame. That is sometimes what you want; when it is not, choose a fresh name such as <code>marks_plus_5</code>.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: columns and transformations</b><ul>
+<li><code>df["marks"]</code> and <code>col("marks")</code> are Column expressions: recipes for a value per row, not the values themselves <span class="src">[S8]</span>.</li>
+<li>Arithmetic and comparisons on Columns produce new Column expressions; <code>alias</code> names a computed expression.</li>
+<li><code>select</code> chooses columns, <code>filter</code> (alias <code>where</code>) keeps rows where a condition is true, and <code>withColumn</code> adds or replaces one column.</li>
+<li>Transformations return new DataFrames and never change the original; assign the result to keep it.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: laziness and safe actions</b><ul>
+<li>Transformations are lazy: they build a plan and compute no rows. Actions — <code>show</code>, <code>count</code>, <code>take</code>, <code>collect</code> — run the plan <span class="src">[S8]</span>.</li>
+<li>Combine conditions with <code>&amp;</code>, <code>|</code> and <code>~</code>, never <code>and</code>, <code>or</code> or <code>not</code>, and parenthesise every comparison.</li>
+<li><code>count()</code> returns one integer, <code>take(n)</code> returns at most <code>n</code> rows, and <code>collect()</code> returns all rows to the driver, where a large result can run out of memory <span class="src">[S8]</span>.</li>
+<li>Spark aborts actions whose results exceed <code>spark.driver.maxResultSize</code>, default <strong>1g</strong> <span class="src">[S15]</span>; count and shrink before you collect.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> What is the difference between a transformation and an action? Give two examples of each.
+</summary><p>A transformation, such as <code>select</code>, <code>filter</code> or <code>withColumn</code>, returns a new DataFrame describing changed data and is lazy: it extends the plan without computing rows. An action, such as <code>show</code>, <code>count</code>, <code>take</code> or <code>collect</code>, makes Spark execute the plan and produce a result. DataFrames are lazily evaluated, and actions such as <code>collect()</code> start the computation <span class="src">[S8]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A student writes a filter combining two conditions with the word <code>and</code>, and Spark raises an error. Explain why, and write the correct form in words.
+</summary><p>A condition such as <code>df["marks"] &gt;= 70</code> is a Column expression, a recipe giving one true-or-false answer per row, not a single Python boolean. Python's <code>and</code> tries to convert it to one boolean and fails; Spark's error says to use <code>&amp;</code> for and, <code>|</code> for or and <code>~</code> for not. The correct form parenthesises each comparison and joins them with <code>&amp;</code>.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> After <code>with_passed = df.withColumn("passed", df["marks"] &gt;= 70)</code>, what columns does <code>df</code> have, and why?
+</summary><p><code>df</code> still has exactly its original columns. <code>withColumn</code> is a transformation that returns a new DataFrame; it does not modify the DataFrame it was called on. Only <code>with_passed</code> has the extra <code>passed</code> column, which the Code section verified by printing <code>df.columns</code> and showing <code>df</code> after the call.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague has a DataFrame of ten million orders and wants the orders from one city with a total above 500, as a Python list. Describe a safe sequence of operations, naming which steps are transformations and which are actions, and explain the risks you are avoiding.
+</summary><p>Build the plan with transformations first: <code>filter</code> with the city and total conditions joined by <code>&amp;</code>, each comparison parenthesised, then <code>select</code> only the columns needed. These steps are lazy and compute no rows <span class="src">[S8]</span>. Then use actions in a safe order: <code>count()</code> to learn how many rows match, returning one integer; <code>take(n)</code> or <code>show()</code> to inspect a few rows. Only if the count is small should <code>collect()</code> bring the rows back as a Python list, because <code>collect()</code> loads all the data into the driver's memory and can throw an out-of-memory error on a large result <span class="src">[S8]</span>; Spark also aborts actions whose results exceed <code>spark.driver.maxResultSize</code>, default <strong>1g</strong> <span class="src">[S15]</span>. Collecting the unfiltered ten-million-row table, or collecting before counting, risks crashing the driver to fetch data that a filter would have discarded on the executors.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S1</b> PySpark Overview, Apache Spark project, PySpark 4.3.0 documentation,. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/index.html">Open the source</a></li><li><b>S8</b> Quickstart: DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/getting_started/quickstart_df.html">Open the source</a></li><li><b>S15</b> Configuration, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/configuration.html">Open the source</a></li><li><b>S27</b> pyspark.sql.DataFrame, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.html">Open the source</a></li><li><b>S28</b> pyspark.sql.Column, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.Column.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

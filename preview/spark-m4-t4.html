@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Spark SQL and temporary views · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m4-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to give a DataFrame a name that SQL can use, with a <strong>temporary view</strong>, and then ask questions in SQL instead of, or alongside, the DataFrame API: <code>SELECT</code>, <code>WHERE</code>, <code>GROUP BY</code>, <code>HAVING</code>, <code>ORDER BY</code> and <code>LIMIT</code>; inner, left, semi and anti joins; window functions with <code>OVER</code>; and expressions with <code>CASE</code>, <code>CAST</code> and <code>try_cast</code>. You will also learn the safe way to put values into a query — <strong>parameterized</strong> <code>spark.sql</code> arguments such as <code>:branch</code> — and how to continue in Python from the DataFrame that SQL returns, because <code>spark.sql(...)</code> returns a DataFrame <span class="src">[S55]</span>.</p>
+<p>You need Module 4 Topics 1 to 3 first: join types, keys, fan-out and ambiguity from Topic 1; window partitions, ordering, ranking and frames from Topic 2; and the habit of checking row counts after reshaping from Topic 3. From Module 3 you need expressions, <code>when</code>/<code>otherwise</code>, nulls and three-valued logic, <code>cast</code>/<code>try_cast</code> and ANSI mode, and grouping with <code>groupBy</code>/<code>agg</code>. SQL in this topic is <strong>another spelling of operations you already know</strong>, not a new engine and not new semantics: a SQL join fans out exactly as Topic 1's join did, and a SQL window ranks exactly as Topic 2's window did. Persistent catalog tables, creating or altering tables with DDL, inserting or deleting rows with DML, and user-defined functions are deferred to later modules; this topic registers temporary views only and reads from them.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine the orders notebook from Module 3 again, but now a colleague who thinks in SQL wants to ask questions of it: "total per branch, biggest first". You do not copy the notebook into a database. You stick a label on it — "this notebook is called <code>orders</code> for the rest of our session" — and your colleague writes SQL against that label. The answer comes back as a new notebook, a DataFrame, which you can keep working on in Python.</p>
+<p>That label is a temporary view, and <code>createOrReplaceTempView(name)</code> creates or replaces a local temporary view whose lifetime is tied to the SparkSession <span class="src">[S55]</span>. The word <strong>temporary</strong> is the whole point: the name exists while the session lives, registering the same name again replaces what it points to, and <code>spark.catalog.dropTempView(...)</code> removes it <span class="src">[S55]</span>. Nothing is saved to disk as a table you could reopen next week.</p>
+<p>The analogy stops in two places. First, the label is not a copy of the data and not a promise that rows were materialised when you registered it; it is a name for a DataFrame plan, so the usual lazy evaluation from Module 2 still applies and work happens at an action such as <code>show</code> or <code>collect</code>. Second, SQL text is a string, and strings invite a dangerous habit — gluing user values into the text with Python formatting. This topic teaches the parameterized form instead, because binding literals as parameters is the documented mechanism <span class="src">[S55], and</span> this course's rule — run-verified below — is never to build SQL by string formatting with user values.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Temporary view</b><p>A <strong>temporary view</strong> is a name registered in the current SparkSession for a DataFrame, so that SQL text can refer to that DataFrame as if it were a table. <code>df.createOrReplaceTempView(name)</code> creates or replaces a local temporary view, and its lifetime is tied to the SparkSession <span class="src">[S55]</span>. Registering the same name again replaces the previous view; <code>spark.catalog.dropTempView(name)</code> drops it <span class="src">[S55]</span>. It is not a persistent catalog table.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Spark SQL query</b><p>A <strong>Spark SQL query</strong> is SQL text passed to <code>spark.sql(sqlQuery, args, kwargs)</code>, which executes the query over registered tables and views and returns a DataFrame <span class="src">[S55]</span>. Values from Python are bound as <strong>parameters</strong> with placeholders such as <code>:name</code> (named) or <code>?</code> (positional), rather than pasted into the SQL string <span class="src">[S55]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Clause order of a SELECT query</b><p>A query in this topic is written in the order</p>
+<p><code>SELECT ... FROM ... JOIN ... ON ... WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT ...</code></p>
+<p>and it is <strong>understood</strong> in roughly this order: <code>FROM</code>/<code>JOIN</code> choose the rows, <code>WHERE</code> filters rows, <code>GROUP BY</code> forms groups, <code>HAVING</code> filters groups, <code>SELECT</code> chooses and computes output columns, <code>ORDER BY</code> sorts, and <code>LIMIT</code> keeps the first rows. Here each keyword names one step: <code>WHERE</code> sees individual rows before grouping, while <code>HAVING</code> sees finished groups and may test an aggregate such as <code>SUM(amount) &gt;= 200</code>. Only the written order is legal SQL; the understood order explains why <code>WHERE</code> cannot test <code>SUM(amount)</code> and why an alias defined in <code>SELECT</code> cannot be used in <code>WHERE</code>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Deterministic SQL result</b><p>A SQL result is <strong>deterministic</strong> for display when its <code>ORDER BY</code> keys separate every pair of rows, with a secondary key wherever the first key can tie, exactly as with <code>orderBy</code> in Module 3. <code>LIMIT</code> without such an <code>ORDER BY</code> keeps an arbitrary subset of rows, so every <code>LIMIT</code> in this topic is paired with a tie-breaking <code>ORDER BY</code>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the whole topic in one picture. Notice the round trip: a DataFrame gains a SQL name, <code>spark.sql</code> queries that name and returns a new DataFrame, and Python code continues from there — while the view itself lives only inside the session and can be replaced or dropped.</p>
+<figure class="figure"><img src="/preview/spark/m4/temp-view-sql-flow.svg" alt="Diagram of the temporary view flow: an orders DataFrame is registered with createOrReplaceTempView under the name orders, spark.sql runs a SELECT with WHERE and GROUP BY against that name and returns a result DataFrame that can be shown, filtered or extended with withColumn; below, a lifetime band states the view is tied to the SparkSession, registering the same name replaces it, dropTempView removes it, stopping the session ends it, and it is not a saved table" loading="lazy"><figcaption>Caption: Notice that SQL is a round trip, not an exit: DataFrame in, name registered, query by name, DataFrame back out. Original diagram made for this course.</figcaption></figure>
+<p>The running example extends Module 3's imagined orders with an <code>order_id</code> and a text copy of the amount, and adds a small branches table. Orders: Lahore has amounts 120, 80 and null; Karachi has 200, null and 50; Quetta has one null amount; and one order has a null branch with amount 70 — <strong>8</strong> orders in all. Branches: Lahore in Punjab, Karachi in Sindh, Quetta in Balochistan, and Peshawar in Khyber Pakhtunkhwa, which has no orders. Every number in this topic can be checked against those rows by hand, and the Code section shows the real Spark output for each claim. The <code>amount_text</code> column holds values such as <code>"120"</code>, <code>"not recorded"</code> and <code>""</code>, so that <code>CAST</code> and <code>try_cast</code> have something honest to succeed and fail on.</p></div><div class="page" hidden><h3>Temporary views and their lifetime</h3>
+<p><code>orders.createOrReplaceTempView("orders")</code> registers the DataFrame under the name <code>orders</code> <span class="src">[S55]</span>. From then on, SQL text can say <code>FROM orders</code>, and Spark resolves that name to this DataFrame. The Python variable and the SQL name are independent: the variable <code>orders</code> could later be rebound to a different DataFrame while the view still points at the one you registered, which is a classic source of "I changed the DataFrame but the query did not change" confusion. Register again after changing the DataFrame, or choose names that make the snapshot obvious.</p>
+<p>The <strong>replace</strong> in the name is deliberate. Calling <code>createOrReplaceTempView("orders")</code> a second time with a filtered DataFrame makes the name point at the filtered rows; the Code section runs this, shows the view shrink to the big orders, then restores the full table the same way. Replacement is convenient in notebooks and dangerous in shared code, because a later cell or function can silently change what an earlier-written query reads. In anything you keep, register each name once, near the query that uses it, and treat re-registration as a visible decision.</p>
+<p>Lifetime is tied to the SparkSession <span class="src">[S55]</span>: stop the session and every temporary view is gone; start a new session and the name is unknown until you register it again. Within the session, <code>spark.catalog.dropTempView("branches")</code> drops a view <span class="src">[S55]</span> and, as the run below shows, returns <code>True</code> when it dropped one and <code>False</code> when the name was already absent. After a drop, querying the name raises an analysis error, also run below. Dropping is good hygiene at the end of a notebook section, and it is how you prove to yourself that a query really depends on the view you think it does.</p>
+<p>What a temporary view is <strong>not</strong>: it is not a persistent table in a catalog, not a file, and not visible to other SparkSessions or other users. Creating real tables, <code>CREATE TABLE</code> and other DDL, inserting into tables, and the catalog as a whole are deferred to later modules. If a colleague needs the data tomorrow, write it out with the Module 2 writer or hand over the code that rebuilds the DataFrame; do not expect the view name to survive.</p></div><div class="page" hidden><h3>SELECT, WHERE, GROUP BY and ORDER BY in SQL</h3>
+<p><code>SELECT</code> chooses output columns and expressions, <code>FROM</code> names the view, <code>WHERE</code> filters rows, <code>GROUP BY</code> forms groups, <code>HAVING</code> filters groups, <code>ORDER BY</code> sorts, and <code>LIMIT</code> caps the rows returned. Each clause is the SQL spelling of a DataFrame step you know: <code>WHERE</code> is <code>filter</code>, <code>GROUP BY ...</code> with aggregates in <code>SELECT</code> is <code>groupBy(...).agg(...)</code>, <code>ORDER BY</code> is <code>orderBy</code>, and <code>LIMIT n</code> is the row cap you must never confuse with a sort.</p>
+<p>Two distinctions carry most of the marks. First, <code>WHERE</code> against <code>HAVING</code>: <code>WHERE branch IS NOT NULL</code> removes the branchless order <strong>before</strong> grouping, so no null group forms; <code>HAVING SUM(amount) &gt;= 200</code> keeps only finished branch groups whose total reaches 200, namely Karachi (<strong>250</strong>) and Lahore (<strong>200</strong>). Putting an aggregate in <code>WHERE</code> is an error, because at <code>WHERE</code> time there are no groups yet. Filtering rows before grouping and filtering groups after grouping answer different questions, exactly as filter-before against filter-after did in Module 3.</p>
+<p>Second, aliases and ordering. <code>SUM(amount) AS total</code> names the output column, and <code>ORDER BY total DESC NULLS LAST, branch ASC</code> can then sort by that alias with an explicit null placement and a tie-breaker. The run below groups the non-null branches, orders by total descending with nulls last, and limits to <strong>3</strong> rows: Karachi 250, Lahore 200, Quetta null — Quetta is included because <code>HAVING COUNT(*) &gt;= 1</code> passes it, and its null total sorts last only because <code>NULLS LAST</code> says so. Without the secondary <code>branch</code> key, tied totals could swap between runs; without <code>ORDER BY</code> at all, <code>LIMIT 3</code> would keep an arbitrary three groups. Aggregate null rules are unchanged from Module 3: <code>COUNT(*)</code> counts rows, <code>COUNT(amount)</code> skips null amounts, and <code>SUM</code>/<code>AVG</code> ignore nulls and return null for Quetta's all-null group.</p>
+<p>SQL keywords are conventionally written in capitals in this course, but Spark does not require it; column and view names are what must match what you registered. String literals use single quotes, <code>'Karachi'</code>, while double quotes are for identifiers in standard SQL — a habit worth forming now even where Spark is lenient. End each query cleanly; a trailing semicolon is optional in <code>spark.sql</code> and this course omits it.</p></div><div class="page" hidden><h3>Joins and windows in SQL</h3>
+<p>A SQL join names both views and states the matching rule in <code>ON</code>: <code>FROM orders o LEFT JOIN branches b ON o.branch = b.branch</code>. The short names <code>o</code> and <code>b</code> are <strong>table aliases</strong>, the SQL answer to Module 4 Topic 1's ambiguity problem: <code>o.branch</code> and <code>b.branch</code> say which side each column comes from, and you should alias both sides in every join you write. The join types map directly onto Topic 1: plain <code>JOIN</code> is inner, <code>LEFT JOIN</code> keeps every left row, and <code>LEFT SEMI JOIN</code> / <code>LEFT ANTI JOIN</code> keep left rows that have, or do not have, a match, returning left columns only — matching the DataFrame API, where semi and anti joins return left columns only <span class="src">[S48]</span>.</p>
+<p>The runs below make the row counts concrete. Left-joining orders to branches keeps all <strong>8</strong> orders, with Eli's null branch getting a null region, because a null key never satisfies <code>o.branch = b.branch</code>. Left-joining branches to orders keeps Peshawar with a null <code>order_id</code>, and produces <strong>8</strong> rows — seven matched orders plus Peshawar's null-extended row — because Lahore and Karachi each match three orders: fan-out, exactly as in Topic 1. The semi join answers "which branches have any orders" with Lahore, Karachi and Quetta, one row each and no duplication however many orders match. The anti join answers "which branches have no orders" with Peshawar alone. An inner join count confirms <strong>7</strong> matched order rows: every order except the branchless one. Before trusting any SQL join, predict its row count the same way.</p>
+<p>Windows in SQL put the window definition inside <code>OVER (...)</code>: <code>ROW_NUMBER() OVER (PARTITION BY branch ORDER BY amount DESC NULLS LAST, order_id ASC)</code>. <code>PARTITION BY</code> is Topic 2's window partition, the <code>ORDER BY</code> inside <code>OVER</code> orders rows within each partition, and a frame such as <code>ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW</code> limits which partition rows an aggregate sees. The ranking functions are the same family as the DataFrame API — <code>row_number</code> numbers rows sequentially from 1 within a partition, and <code>rank</code>/<code>dense_rank</code> handle ties with and without gaps <span class="src">[S49]</span> — and the default-frame peer behaviour from Topic 2 applies unchanged, which is why the running total below states its <code>ROWS</code> frame explicitly instead of relying on a default.</p>
+<p>Read the window run by branch. Karachi's orders 4, 5 and 6 get row numbers by amount descending with nulls last, so the 200 order is first and Dana's null amount is last; <code>SUM(amount) OVER (PARTITION BY branch)</code> repeats the branch total 250 on every Karachi row, because a window aggregate annotates rows instead of collapsing them; and the running total by <code>order_id</code> goes 200, then stays 200 across the null amount, then 250. That middle step is the null rule again: <code>SUM</code> ignores the null, so the running total neither resets nor becomes null. A window query returns as many rows as it read, unlike <code>GROUP BY</code>, and confusing the two is the most common SQL window mistake.</p></div><div class="page" hidden><h3>SQL expressions, CASE and CAST</h3>
+<p>Inside <code>SELECT</code>, and inside <code>WHERE</code> or <code>HAVING</code>, you write expressions: arithmetic such as <code>amount * 2</code>, comparisons such as <code>amount &gt;= 100</code>, function calls such as <code>upper(customer)</code>, and the conditional form <code>CASE WHEN condition THEN value WHEN ... ELSE value END</code>. <code>CASE</code> is the SQL spelling of Module 3's <code>when</code>/<code>otherwise</code> chain: conditions are tested in order, the first true one wins, a null condition is not true, and without <code>ELSE</code> an unmatched row yields null. The run labels each order <code>big</code> (amount at least 100), <code>small</code>, or <code>unknown</code> (null amount), testing <code>amount IS NULL</code> first so the null case is explicit rather than falling through by accident. Order your <code>WHEN</code> clauses from most specific to most general, because a later clause never sees a row an earlier clause claimed.</p>
+<p><code>CAST(amount AS DOUBLE)</code> converts a value to a named type, and <code>try_cast(amount_text AS INT)</code> is its forgiving sibling: under ANSI mode, which is on by default, an explicit <code>CAST</code> of an unparseable string raises an error while <code>try_cast</code> returns null instead <span class="src">[S32],</span> the same pair you met as <code>cast</code> and <code>try_cast</code> in Module 3. The run shows both sides: <code>try_cast</code> parses <code>"120"</code> to 120 and turns <code>"not recorded"</code>, <code>""</code> and <code>"pending"</code> into null, while <code>CAST(amount_text AS INT)</code> over all rows raises <code>CAST_INVALID_INPUT</code>, shown trimmed from the real run. A <code>CAST</code> restricted to the clean rows succeeds, which is the point: <code>CAST</code> asserts "this data is clean, fail loudly if not", and <code>try_cast</code> says "parse what you can and mark the rest null" — after which you must count the nulls you created, or you have silently lost rows' values.</p>
+<p>Two smaller expression habits complete the picture. <code>IS NULL</code> and <code>IS NOT NULL</code> test nulls; <code>= NULL</code> never matches, in SQL just as in the DataFrame API, because comparison with null yields null under three-valued logic. And <code>COUNT(DISTINCT customer)</code>, <code>COALESCE</code>, <code>ROUND</code> and friends are available as SQL functions mirroring <code>pyspark.sql.functions</code> <span class="src">[S49]</span>; when you are unsure of a spelling, the DataFrame function you know is usually the SQL function too, but verify by running rather than guessing.</p></div><div class="page" hidden><h3>Mixing SQL and DataFrame code safely</h3>
+<p><code>spark.sql(...)</code> returns a DataFrame <span class="src">[S55],</span> so mixing is ordinary composition: run the grouped SQL, then <code>.filter(...)</code>, <code>.withColumn(...)</code>, <code>.orderBy(...)</code> and <code>.show()</code> in Python, as the run below does when it keeps totals of at least 200 and adds a fee column. The reverse direction is registration: any DataFrame, however it was built, becomes SQL-visible through <code>createOrReplaceTempView</code>. A readable program often reads and cleans with the DataFrame API, registers the cleaned result, answers the reporting question in SQL where it reads like the business question, and finishes formatting in Python. Choose per step, and keep the boundary visible.</p>
+<p>The bridge in the other direction, inside a DataFrame expression, is <code>F.expr("...")</code>, which parses a SQL expression string into a Column, and <code>selectExpr(...)</code>, which takes SQL expression strings as select arguments. Both are shown below as a <strong>preview</strong>: <code>F.expr</code> with a <code>CASE</code> labels order sizes inside <code>select</code>, and <code>selectExpr</code> computes <code>amount * 2 AS double_amount</code> and <code>upper(customer)</code>. They are useful for short expressions, but they hide column references inside strings, so a typo is found at analysis time rather than by reading Python, and refactoring tools cannot see inside them. Prefer Column expressions for logic you maintain, and reach for <code>expr</code> when the SQL spelling is genuinely clearer.</p>
+<p>Safety is mostly about values. Never build SQL by formatting user values into the string — not with f-strings, not with <code>%</code>, not with <code>+</code> — because a value containing a quote can break out of its literal and change the query's meaning; that is <strong>SQL injection</strong>. The documented binding mechanism is parameterized SQL: write <code>:branch</code> in the text and pass <code>args={"branch": ...}</code>, so Spark binds the value as a literal <span class="src">[S55]</span>. The run below binds <code>branch="Lahore"</code> and <code>min_amount=100</code> and returns Ayesha's 120 order; it then binds the hostile-looking value <code>Lahore' OR '1'='1</code> and matches <strong>0</strong> rows, because the whole string is treated as one branch name that does not exist. Positional <code>?</code> placeholders also exist <span class="src">[S55],</span> but named parameters read better and survive reordering. Table and column names cannot be bound as parameters — parameters are for values — so if a name must vary, choose it from a fixed allow-list in your code, never from raw input. The <code>kwargs</code> formatter form is documented as experimental and unstable <span class="src">[S55],</span> so this course does not use it.</p>
+<p>Errors complete the safety picture. Querying a dropped or never-registered view, and selecting a column that does not exist, both raise analysis errors when the query is analysed; the runs below show the real first lines, naming the missing table and the unresolvable column. Read those messages literally: Spark tells you which name it could not resolve, and the fix is almost always a registration that did not happen, a view replaced or dropped earlier than you thought, or a misspelled column. Because analysis happens before execution, these errors appear even before any data is scanned — which also means a query that analyses cleanly has only passed the spelling test, not the row-count test.</p></div><div class="page" hidden><h3>Choosing SQL or the DataFrame API</h3>
+<p>SQL and the DataFrame API run on the same engine and, for the operations in this module, are demonstrated below to produce the same answers; their physical plans are not compared in this topic, and the small project below checks both spellings of one question return identical rows. The choice is therefore about readers and maintenance, not power. SQL reads like the question when the question is a report — joins, grouping, having, ordering, limits in one declarative block that an analyst colleague can review. The DataFrame API reads like a program when the logic is built step by step, reused in functions, generated from parameters, or tested piece by piece, because each step is a Python value you can name, inspect and unit-test.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>Prefer</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A fixed reporting question with joins and grouping</td>
+<td>SQL</td>
+<td>One block mirrors the business question; analysts can review it</td>
+</tr>
+<tr>
+<td>Logic assembled conditionally, e.g. optional filters</td>
+<td>DataFrame API</td>
+<td>Python control flow builds expressions; string surgery on SQL is error-prone</td>
+</tr>
+<tr>
+<td>Reusable, tested transformation functions</td>
+<td>DataFrame API</td>
+<td>Inputs and outputs are DataFrames; each step can be checked</td>
+</tr>
+<tr>
+<td>Values supplied by a user or another system</td>
+<td>Either, with parameters</td>
+<td>SQL needs <code>:name</code> binding <span class="src">[S55]</span>; DataFrame expressions bind values naturally</td>
+</tr>
+<tr>
+<td>A short expression inside a larger Python pipeline</td>
+<td>DataFrame API, or <code>expr</code> preview</td>
+<td>Column expressions keep references visible; <code>expr</code> hides them in a string</td>
+</tr>
+<tr>
+<td>Handing a query to a colleague who works in SQL</td>
+<td>SQL over a temp view</td>
+<td>The view name is the contract; document its columns and lifetime</td>
+</tr>
+</tbody>
+</table></div>
+<p>Whichever spelling you choose, the discipline is identical: alias your outputs, state null placement, break ties before <code>LIMIT</code>, predict join row counts, count the nulls a <code>try_cast</code> created, and never format user values into SQL text. A team that mixes both spellings with those rules is in better shape than a team that standardises on one spelling and skips the checks. When you inherit the other spelling, translate clause by clause using the mapping in this topic rather than rewriting from memory, and verify equality on a small table before trusting the translation.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Branch league table in SQL (imagined)</b><p>Imagine the manager asks, in SQL, for branches whose total is at least 200, biggest first. Register the orders as a temporary view, then <code>SELECT branch, SUM(amount) AS total FROM orders WHERE branch IS NOT NULL GROUP BY branch HAVING SUM(amount) &gt;= 200 ORDER BY total DESC, branch ASC</code>. Worked by hand and verified below: Karachi 250, then Lahore 200. Quetta is absent not because its total is zero but because its total is null, and <code>null &gt;= 200</code> is not true.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Hospital wards with no admissions (imagined)</b><p>Imagine a hospital with a wards view and an admissions view. A <code>LEFT ANTI JOIN</code> of wards to admissions lists wards with no admissions this week — the SQL spelling of Topic 1's anti join, returning ward columns only <span class="src">[S48]</span>. A <code>LEFT JOIN</code> the other way keeps every admission and shows a null ward name for any admission whose ward code failed to match, which is the data-quality list. Same two views, opposite questions; the join type and direction carry the meaning.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Bank running balance per account (imagined)</b><p>Imagine a bank with transactions per account, ordered by transaction id. <code>SUM(amount) OVER (PARTITION BY account ORDER BY txn_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)</code> gives the running balance after each transaction, keeping every transaction row. Stating the <code>ROWS</code> frame explicitly matters: it says "rows up to and including this one", rather than leaving peer handling to a default frame, as Topic 2 warned.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Course sign-ups with a supplied course name (imagined)</b><p>Imagine a learning website where a staff member types a course name into a form and the program counts that course's sign-ups per month. The typed value is bound with <code>args={"course": typed_value}</code> against <code>:course</code> in the SQL text <span class="src">[S55],</span> never formatted into the string, so a value containing quotes is treated as one literal course name and simply matches nothing. The grouped result returns as a DataFrame for the Python code that draws the chart.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Finance: a running-balance window per account and a <code>HAVING</code> filter are single declarative SQL blocks an auditor can read. Medical: an anti join finds wards or patients with no matching record, while a left join surfaces unmatched codes as nulls. Business and marketing: branch totals with <code>GROUP BY</code>, <code>HAVING</code> and a tie-broken <code>ORDER BY ... LIMIT</code> give a stable top-N report. Tech industry: parameterized <code>spark.sql</code> with <code>:name</code> binding <span class="src">[S55]</span> lets a service answer user-supplied filters without string formatting, and the result DataFrame feeds the Python pipeline. Research and education: a temporary view lets SQL-fluent collaborators query a cleaned DataFrame during the session. Illustrative uses, not claims about named organisations.</p></div>
+<p>The failures repeat across all five: a view silently replaced, <code>LIMIT</code> without a tie-breaker, a fan-out join doubling totals, <code>try_cast</code> nulls never counted, and user values formatted into SQL text. The lifetime rule — gone when the session stops <span class="src">[S55]</span> — forces the team to save anything that must persist.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run as one program on Spark 4.3.0 in local mode, and the outputs are the real outputs of that run. The blocks below are that program in order: run them top to bottom in one file or notebook session. Every query that displays rows ends in an <code>ORDER BY</code> with enough keys to pin the order down, so the output you see is the output you will get.</p></div><div class="page" hidden><h3>Setting up the tables and registering the views</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;spark-sql-temp-views&quot;)
+         .getOrCreate())
+
+orders = spark.createDataFrame(
+    [(1, &quot;Lahore&quot;, &quot;Ayesha&quot;, 120, &quot;120&quot;),
+     (2, &quot;Lahore&quot;, &quot;Bilal&quot;, 80, &quot;80&quot;),
+     (3, &quot;Lahore&quot;, &quot;Ayesha&quot;, None, &quot;not recorded&quot;),
+     (4, &quot;Karachi&quot;, &quot;Chen&quot;, 200, &quot;200&quot;),
+     (5, &quot;Karachi&quot;, &quot;Dana&quot;, None, &quot;&quot;),
+     (6, &quot;Karachi&quot;, &quot;Chen&quot;, 50, &quot;50&quot;),
+     (7, &quot;Quetta&quot;, &quot;Fatima&quot;, None, &quot;pending&quot;),
+     (8, None, &quot;Eli&quot;, 70, &quot;70&quot;)],
+    [&quot;order_id&quot;, &quot;branch&quot;, &quot;customer&quot;, &quot;amount&quot;, &quot;amount_text&quot;])
+branches = spark.createDataFrame(
+    [(&quot;Lahore&quot;, &quot;Punjab&quot;),
+     (&quot;Karachi&quot;, &quot;Sindh&quot;),
+     (&quot;Quetta&quot;, &quot;Balochistan&quot;),
+     (&quot;Peshawar&quot;, &quot;Khyber Pakhtunkhwa&quot;)],
+    [&quot;branch&quot;, &quot;region&quot;])
+orders.createOrReplaceTempView(&quot;orders&quot;)
+branches.createOrReplaceTempView(&quot;branches&quot;)
+spark.sql(&quot;&quot;&quot;
+    SELECT order_id, branch, customer, amount
+    FROM orders
+    ORDER BY order_id
+&quot;&quot;&quot;).show()
+print(type(spark.sql(&quot;SELECT order_id FROM orders&quot;)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+-------+--------+------+
+|order_id| branch|customer|amount|
++--------+-------+--------+------+
+|       1| Lahore|  Ayesha|   120|
+|       2| Lahore|   Bilal|    80|
+|       3| Lahore|  Ayesha|  NULL|
+|       4|Karachi|    Chen|   200|
+|       5|Karachi|    Dana|  NULL|
+|       6|Karachi|    Chen|    50|
+|       7| Quetta|  Fatima|  NULL|
+|       8|   NULL|     Eli|    70|
++--------+-------+--------+------+
+
+&lt;class &#x27;pyspark.sql.classic.dataframe.DataFrame&#x27;&gt;</pre>
+<p>Line by line: the session and DataFrames are Module 2 and 3 material. The two <code>createOrReplaceTempView</code> calls register the names <code>orders</code> and <code>branches</code> for this session <span class="src">[S55]</span>; nothing is written to disk. The triple-quoted SQL string is an ordinary Python string passed to <code>spark.sql</code>, which returns a DataFrame <span class="src">[S55]</span> — the printed type proves it — and <code>show()</code> is the action that runs the query. Note that the SQL name and the Python variable happen to match here by choice, not by requirement.</p></div><div class="page" hidden><h3>SELECT, WHERE, GROUP BY, HAVING, ORDER BY and LIMIT</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT branch,
+           COUNT(*) AS orders,
+           COUNT(amount) AS known_amounts,
+           SUM(amount) AS total,
+           AVG(amount) AS average
+    FROM orders
+    WHERE branch IS NOT NULL
+    GROUP BY branch
+    HAVING COUNT(*) &gt;= 1
+    ORDER BY total DESC NULLS LAST, branch ASC
+    LIMIT 3
+&quot;&quot;&quot;).show()
+spark.sql(&quot;&quot;&quot;
+    SELECT branch, SUM(amount) AS total
+    FROM orders
+    WHERE branch IS NOT NULL
+    GROUP BY branch
+    HAVING SUM(amount) &gt;= 200
+    ORDER BY total DESC, branch ASC
+&quot;&quot;&quot;).show()
+spark.sql(&quot;&quot;&quot;
+    SELECT order_id, branch, amount
+    FROM orders
+    WHERE amount &gt;= 100
+    ORDER BY amount DESC, order_id ASC
+&quot;&quot;&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+-------------+-----+-------+
+| branch|orders|known_amounts|total|average|
++-------+------+-------------+-----+-------+
+|Karachi|     3|            2|  250|  125.0|
+| Lahore|     3|            2|  200|  100.0|
+| Quetta|     1|            0| NULL|   NULL|
++-------+------+-------------+-----+-------+
+
++-------+-----+
+| branch|total|
++-------+-----+
+|Karachi|  250|
+| Lahore|  200|
++-------+-----+
+
++--------+-------+------+
+|order_id| branch|amount|
++--------+-------+------+
+|       4|Karachi|   200|
+|       1| Lahore|   120|
++--------+-------+------+</pre>
+<p>Notice the third table: only orders 4 and 1 appear, because <code>WHERE amount &gt;= 100</code> is not true for a null amount, so Quetta's row is filtered out rather than sorted last. Predicting "nulls last" where the clause is <code>WHERE</code>, not <code>ORDER BY</code>, is exactly the slip to avoid.</p>
+<p>The first query is the full clause chain. <code>WHERE branch IS NOT NULL</code> removes Eli's order before grouping, so there is no null group. <code>GROUP BY branch</code> forms three groups; <code>HAVING COUNT(*) &gt;= 1</code> passes all three; the aliases name the outputs; <code>ORDER BY total DESC NULLS LAST, branch ASC</code> puts Karachi, Lahore, then Quetta's null total; <code>LIMIT 3</code> keeps all three. The counts repeat Module 3's lesson in SQL spelling: <code>COUNT(*)</code> is <strong>3</strong> orders for Karachi and Lahore while <code>COUNT(amount)</code> is <strong>2</strong> known amounts, and Quetta's <code>SUM</code> and <code>AVG</code> are null, not zero. The second query changes only the <code>HAVING</code> test to <code>SUM(amount) &gt;= 200</code>, and Quetta drops out because its null total does not satisfy the comparison. <code>WHERE</code> chose rows, <code>HAVING</code> chose groups.</p></div><div class="page" hidden><h3>Joins in SQL: left, semi and anti</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT o.order_id, o.branch, b.region, o.amount
+    FROM orders o
+    LEFT JOIN branches b ON o.branch = b.branch
+    ORDER BY o.order_id
+&quot;&quot;&quot;).show()
+spark.sql(&quot;&quot;&quot;
+    SELECT b.branch, b.region, o.order_id, o.amount
+    FROM branches b
+    LEFT JOIN orders o ON b.branch = o.branch
+    ORDER BY b.branch, o.order_id ASC NULLS LAST
+&quot;&quot;&quot;).show()
+spark.sql(&quot;&quot;&quot;
+    SELECT b.branch, b.region
+    FROM branches b
+    LEFT SEMI JOIN orders o ON b.branch = o.branch
+    ORDER BY b.branch
+&quot;&quot;&quot;).show()
+spark.sql(&quot;&quot;&quot;
+    SELECT b.branch, b.region
+    FROM branches b
+    LEFT ANTI JOIN orders o ON b.branch = o.branch
+    ORDER BY b.branch
+&quot;&quot;&quot;).show()
+spark.sql(&quot;&quot;&quot;
+    SELECT COUNT(*) AS joined_rows
+    FROM orders o
+    JOIN branches b ON o.branch = b.branch
+&quot;&quot;&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+-------+-----------+------+
+|order_id| branch|     region|amount|
++--------+-------+-----------+------+
+|       1| Lahore|     Punjab|   120|
+|       2| Lahore|     Punjab|    80|
+|       3| Lahore|     Punjab|  NULL|
+|       4|Karachi|      Sindh|   200|
+|       5|Karachi|      Sindh|  NULL|
+|       6|Karachi|      Sindh|    50|
+|       7| Quetta|Balochistan|  NULL|
+|       8|   NULL|       NULL|    70|
++--------+-------+-----------+------+
+
++--------+------------------+--------+------+
+|  branch|            region|order_id|amount|
++--------+------------------+--------+------+
+| Karachi|             Sindh|       4|   200|
+| Karachi|             Sindh|       5|  NULL|
+| Karachi|             Sindh|       6|    50|
+|  Lahore|            Punjab|       1|   120|
+|  Lahore|            Punjab|       2|    80|
+|  Lahore|            Punjab|       3|  NULL|
+|Peshawar|Khyber Pakhtunkhwa|    NULL|  NULL|
+|  Quetta|       Balochistan|       7|  NULL|
++--------+------------------+--------+------+
+
++-------+-----------+
+| branch|     region|
++-------+-----------+
+|Karachi|      Sindh|
+| Lahore|     Punjab|
+| Quetta|Balochistan|
++-------+-----------+
+
++--------+------------------+
+|  branch|            region|
++--------+------------------+
+|Peshawar|Khyber Pakhtunkhwa|
++--------+------------------+
+
++-----------+
+|joined_rows|
++-----------+
+|          7|
++-----------+</pre>
+<p>Read the row counts first, as Topic 1 taught. Orders left-join branches: <strong>8</strong> rows out, every order kept, Eli's null branch matched to nothing and given a null region. Branches left-join orders: <strong>8</strong> rows out — three Karachi orders, three Lahore orders, Quetta's one, and Peshawar null-extended — the fan-out is visible as repeated branch rows. Semi join: <strong>3</strong> branches that have orders, each once, left columns only <span class="src">[S48]</span>. Anti join: <strong>1</strong> branch, Peshawar, with no orders. Inner join count: <strong>7</strong>, every order except the branchless one. If your predicted counts disagree with these, the join type or direction is wrong, and no amount of <code>WHERE</code> clause will fix it honestly.</p></div><div class="page" hidden><h3>Windows in SQL: OVER, PARTITION BY and a ROWS frame</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT order_id, branch, amount,
+           ROW_NUMBER() OVER (
+               PARTITION BY branch
+               ORDER BY amount DESC NULLS LAST, order_id ASC) AS rn,
+           RANK() OVER (
+               PARTITION BY branch
+               ORDER BY amount DESC NULLS LAST) AS rnk,
+           SUM(amount) OVER (PARTITION BY branch) AS branch_total,
+           SUM(amount) OVER (
+               PARTITION BY branch
+               ORDER BY order_id
+               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+           ) AS running_total
+    FROM orders
+    WHERE branch IS NOT NULL
+    ORDER BY branch ASC, order_id ASC
+&quot;&quot;&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+-------+------+---+---+------------+-------------+
+|order_id| branch|amount| rn|rnk|branch_total|running_total|
++--------+-------+------+---+---+------------+-------------+
+|       4|Karachi|   200|  1|  1|         250|          200|
+|       5|Karachi|  NULL|  3|  3|         250|          200|
+|       6|Karachi|    50|  2|  2|         250|          250|
+|       1| Lahore|   120|  1|  1|         200|          120|
+|       2| Lahore|    80|  2|  2|         200|          200|
+|       3| Lahore|  NULL|  3|  3|         200|          200|
+|       7| Quetta|  NULL|  1|  1|        NULL|         NULL|
++--------+-------+------+---+---+------------+-------------+</pre>
+<p>Seven rows in, seven rows out: windows annotate, they do not collapse. <code>ROW_NUMBER</code> ranks within each branch by amount descending with nulls last and <code>order_id</code> breaking any tie, numbering from 1 in each partition <span class="src">[S49]</span>. <code>RANK</code> agrees here because no amounts tie within a branch. <code>branch_total</code> repeats the partition sum on every row — 250 for Karachi, 200 for Lahore, null for Quetta, whose only amount is null. <code>running_total</code> accumulates by <code>order_id</code> inside each branch under the explicit <code>ROWS</code> frame: Karachi goes 200, 200, 250, the middle step unchanged because <code>SUM</code> ignores Dana's null amount. The outer <code>ORDER BY branch, order_id</code> only controls display; the ordering that defines the window is the one inside <code>OVER</code>, and confusing those two <code>ORDER BY</code> clauses is a favourite exam trap.</p></div><div class="page" hidden><h3>CASE, CAST and try_cast, with the ANSI error</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT order_id, amount,
+           CASE WHEN amount IS NULL THEN &#x27;unknown&#x27;
+                WHEN amount &gt;= 100 THEN &#x27;big&#x27;
+                ELSE &#x27;small&#x27; END AS size_label,
+           CAST(amount AS DOUBLE) AS amount_double,
+           try_cast(amount_text AS INT) AS amount_parsed
+    FROM orders
+    ORDER BY order_id
+&quot;&quot;&quot;).show()
+spark.sql(&quot;&quot;&quot;
+    SELECT order_id, CAST(amount_text AS INT) AS parsed
+    FROM orders
+    WHERE order_id IN (1, 2, 4, 6, 8)
+    ORDER BY order_id
+&quot;&quot;&quot;).show()
+try:
+    spark.sql(&quot;&quot;&quot;
+        SELECT CAST(amount_text AS INT) AS parsed
+        FROM orders
+        ORDER BY order_id
+    &quot;&quot;&quot;).collect()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; + str(error).splitlines()[0])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+------+----------+-------------+-------------+
+|order_id|amount|size_label|amount_double|amount_parsed|
++--------+------+----------+-------------+-------------+
+|       1|   120|       big|        120.0|          120|
+|       2|    80|     small|         80.0|           80|
+|       3|  NULL|   unknown|         NULL|         NULL|
+|       4|   200|       big|        200.0|          200|
+|       5|  NULL|   unknown|         NULL|         NULL|
+|       6|    50|     small|         50.0|           50|
+|       7|  NULL|   unknown|         NULL|         NULL|
+|       8|    70|     small|         70.0|           70|
++--------+------+----------+-------------+-------------+
+
++--------+------+
+|order_id|parsed|
++--------+------+
+|       1|   120|
+|       2|    80|
+|       4|   200|
+|       6|    50|
+|       8|    70|
++--------+------+
+
+NumberFormatException: [CAST_INVALID_INPUT] The value &#x27;not recorded&#x27; of the type &quot;STRING&quot; cannot be cast to &quot;INT&quot; because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018</pre>
+<p>The <code>CASE</code> labels follow the first true condition: null amounts are <code>unknown</code> because that test comes first, then amounts of at least 100 are <code>big</code>, and the rest are <code>small</code>. <code>CAST(amount AS DOUBLE)</code> turns 120 into 120.0 and keeps null as null. <code>try_cast(amount_text AS INT)</code> parses the clean strings and returns null for <code>"not recorded"</code>, <code>""</code> and <code>"pending"</code> — three nulls you must count and explain, not silently accept. The strict <code>CAST</code> over the clean subset succeeds; over all rows it raises <code>CAST_INVALID_INPUT</code> under ANSI mode, and the error message itself suggests <code>try_cast</code> <span class="src">[S32]</span>. Choose <code>CAST</code> when bad data must stop the pipeline, <code>try_cast</code> when it must be quarantined as null and counted.</p></div><div class="page" hidden><h3>expr and selectExpr: a preview</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders.select(
+    &quot;order_id&quot;,
+    F.expr(&quot;CASE WHEN amount &gt;= 100 THEN &#x27;big&#x27; &quot;
+           &quot;WHEN amount IS NULL THEN &#x27;unknown&#x27; &quot;
+           &quot;ELSE &#x27;small&#x27; END&quot;).alias(&quot;size_label&quot;)
+).orderBy(&quot;order_id&quot;).show()
+orders.selectExpr(
+    &quot;order_id&quot;,
+    &quot;amount * 2 AS double_amount&quot;,
+    &quot;upper(customer) AS customer_upper&quot;
+).orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+----------+
+|order_id|size_label|
++--------+----------+
+|       1|       big|
+|       2|     small|
+|       3|   unknown|
+|       4|       big|
+|       5|   unknown|
+|       6|     small|
+|       7|   unknown|
+|       8|     small|
++--------+----------+
+
++--------+-------------+--------------+
+|order_id|double_amount|customer_upper|
++--------+-------------+--------------+
+|       1|          240|        AYESHA|
+|       2|          160|         BILAL|
+|       3|         NULL|        AYESHA|
+|       4|          400|          CHEN|
+|       5|         NULL|          DANA|
+|       6|          100|          CHEN|
+|       7|         NULL|        FATIMA|
+|       8|          140|           ELI|
++--------+-------------+--------------+</pre>
+<p>Dana's double amount is null because her amount is null, and Chen's second order doubles 50 to 100. <code>F.expr</code> parses the <code>CASE</code> string into a Column that <code>select</code> and <code>alias</code> treat like any other expression, giving the same labels as the SQL version. <code>selectExpr</code> takes whole SQL expression strings, alias included. Both are previews: handy for a short expression, but the column references hide inside strings, so prefer Column expressions in code you maintain. Neither form is a place to paste user values either; the injection warning applies to every SQL string, not only to <code>spark.sql</code>.</p></div><div class="page" hidden><h3>Parameterized SQL: binding values with :name</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT order_id, branch, customer, amount
+    FROM orders
+    WHERE branch = :branch AND amount &gt;= :min_amount
+    ORDER BY order_id
+&quot;&quot;&quot;, args={&quot;branch&quot;: &quot;Lahore&quot;, &quot;min_amount&quot;: 100}).show()
+spark.sql(&quot;&quot;&quot;
+    SELECT COUNT(*) AS matched
+    FROM orders
+    WHERE branch = :branch
+&quot;&quot;&quot;, args={&quot;branch&quot;: &quot;Lahore&#x27; OR &#x27;1&#x27;=&#x27;1&quot;}).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+------+--------+------+
+|order_id|branch|customer|amount|
++--------+------+--------+------+
+|       1|Lahore|  Ayesha|   120|
++--------+------+--------+------+
+
++-------+
+|matched|
++-------+
+|      0|
++-------+</pre>
+<p>The placeholders <code>:branch</code> and <code>:min_amount</code> in the SQL text are filled from the <code>args</code> dictionary by name, and Spark binds each value as a literal <span class="src">[S55]</span>. Lahore orders of at least 100: only Ayesha's 120. The second query binds a value crafted to look like SQL — <code>Lahore' OR '1'='1</code> — and matches <strong>0</strong> rows, because the entire string is one branch name and no branch has that name. Had that value been formatted into the SQL text, the quotes would have ended the string literal and the <code>OR '1'='1'</code> would have become part of the query logic: that is SQL injection, and parameterization is the defence. Never use f-strings, <code>%</code> formatting or concatenation to put values into SQL, however trustworthy the value looks today.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Formatting a user value into SQL text lets that value change the query's meaning. Bind values with <code>:name</code> parameters and <code>args={...}</code> instead <span class="src">[S55]</span>. Parameters carry values only: a table or column name cannot be bound, so varying names must come from a fixed allow-list in your code.</p></div></div><div class="page" hidden><h3>Mixing SQL and DataFrame code</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>result = spark.sql(&quot;&quot;&quot;
+    SELECT branch, SUM(amount) AS total
+    FROM orders
+    WHERE branch IS NOT NULL
+    GROUP BY branch
+&quot;&quot;&quot;)
+result.filter(F.col(&quot;total&quot;) &gt;= 200).withColumn(
+    &quot;total_with_fee&quot;, F.col(&quot;total&quot;) + 10
+).orderBy(F.col(&quot;total&quot;).desc(), F.col(&quot;branch&quot;)).show()
+print(result.columns)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+-----+--------------+
+| branch|total|total_with_fee|
++-------+-----+--------------+
+|Karachi|  250|           260|
+| Lahore|  200|           210|
++-------+-----+--------------+
+
+[&#x27;branch&#x27;, &#x27;total&#x27;]</pre>
+<p>The SQL result is an ordinary DataFrame <span class="src">[S55]</span> with columns <code>branch</code> and <code>total</code>, so <code>filter</code>, <code>withColumn</code> and <code>orderBy</code> apply exactly as in Module 2. Notice the division of labour: SQL grouped, Python filtered and added the fee column. Notice also that the <code>filter</code> here plays the <code>HAVING</code> role from the earlier query — choosing among finished groups — because it runs on the grouped result. Either spelling is fine; what matters is that the boundary is visible and each step's row count is predictable.</p></div><div class="page" hidden><h3>Replacing and dropping a view, and the errors that follow</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>small = orders.filter(F.col(&quot;amount&quot;) &gt;= 100)
+small.createOrReplaceTempView(&quot;orders&quot;)
+spark.sql(&quot;&quot;&quot;
+    SELECT order_id, branch, amount
+    FROM orders
+    ORDER BY order_id
+&quot;&quot;&quot;).show()
+orders.createOrReplaceTempView(&quot;orders&quot;)
+print(&quot;dropped:&quot;, spark.catalog.dropTempView(&quot;branches&quot;))
+try:
+    spark.sql(&quot;SELECT * FROM branches ORDER BY branch&quot;).collect()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; + str(error).splitlines()[0])
+try:
+    spark.sql(&quot;SELECT nosuchcol FROM orders ORDER BY order_id&quot;).collect()
+except Exception as error:
+    print(type(error).__name__ + &quot;: &quot; + str(error).splitlines()[0])
+print(&quot;dropped again:&quot;, spark.catalog.dropTempView(&quot;branches&quot;))</pre></div>
+<p>Output (errors trimmed to the first line of each):</p>
+<pre>+--------+-------+------+
+|order_id| branch|amount|
++--------+-------+------+
+|       1| Lahore|   120|
+|       4|Karachi|   200|
++--------+-------+------+
+
+dropped: True
+AnalysisException: [TABLE_OR_VIEW_NOT_FOUND] The table or view `branches` cannot be found. Verify the spelling and correctness of the schema and catalog.
+AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nosuchcol` cannot be resolved. Did you mean one of the following? [`branch`, `amount`, `customer`, `order_id`, `amount_text`]. SQLSTATE: 42703; line 1 pos 7;
+dropped again: False</pre>
+<p>Registering the filtered DataFrame under the existing name <code>orders</code> replaced the view <span class="src">[S55],</span> so the same query text now returns only the <strong>2</strong> big orders; registering the original DataFrame restored all 8 rows for later blocks. That is replacement working as documented — and a warning about shared names in notebooks. <code>dropTempView("branches")</code> returned <code>True</code> the first time and <code>False</code> when the name was already gone, so the return value tells you whether anything was dropped. Querying the dropped view raised <code>TABLE_OR_VIEW_NOT_FOUND</code>, and selecting <code>nosuchcol</code> raised <code>UNRESOLVED_COLUMN</code> with a list of the columns that do exist. Both errors name the unresolvable identifier; read them before changing anything. The <code>branches</code> view is re-registered in Practice 3 below, because the drop really removed it.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>What changes when you change it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.createOrReplaceTempView(name)</code></td>
+<td>A string name <span class="src">[S55]</span></td>
+<td>Registers the DataFrame as a local temporary view for this SparkSession</td>
+<td>Reusing a name replaces the previous view; a new name adds a second view</td>
+</tr>
+<tr>
+<td><code>spark.catalog.dropTempView(name)</code></td>
+<td>A string name <span class="src">[S55]</span></td>
+<td>Drops the temporary view; returns whether one was dropped (run-verified)</td>
+<td>Later queries naming it raise <code>TABLE_OR_VIEW_NOT_FOUND</code></td>
+</tr>
+<tr>
+<td><code>spark.sql(sqlQuery, args, kwargs)</code></td>
+<td>SQL text, optional bound arguments <span class="src">[S55]</span></td>
+<td>Executes SQL over registered views and returns a DataFrame</td>
+<td>The query text decides the operation; <code>args</code> supplies literal values</td>
+</tr>
+<tr>
+<td><code>:name</code> placeholder with <code>args={"name": value}</code></td>
+<td>Named parameter <span class="src">[S55]</span></td>
+<td>Binds a Python value as a SQL literal</td>
+<td>Changing the value changes which rows match, never the query's structure</td>
+</tr>
+<tr>
+<td><code>?</code> placeholder</td>
+<td>Positional parameter <span class="src">[S55]</span></td>
+<td>Binds values by position</td>
+<td>Reordering the query silently rebinds values; named form is preferred here</td>
+</tr>
+<tr>
+<td><code>kwargs</code> formatter</td>
+<td>Keyword formatting <span class="src">[S55]</span></td>
+<td>Documented as experimental and unstable</td>
+<td>Not used in this course; use <code>args</code></td>
+</tr>
+<tr>
+<td><code>LIMIT n</code></td>
+<td>A row count</td>
+<td>Keeps at most <code>n</code> rows after <code>ORDER BY</code></td>
+<td>Without a tie-breaking <code>ORDER BY</code>, which rows survive is arbitrary</td>
+</tr>
+<tr>
+<td><code>LEFT SEMI JOIN</code> / <code>LEFT ANTI JOIN</code></td>
+<td>Join condition in <code>ON</code></td>
+<td>Keeps left rows with / without a match, left columns only <span class="src">[S48]</span></td>
+<td>Swapping the sides changes the question; semi never duplicates left rows</td>
+</tr>
+<tr>
+<td><code>OVER (PARTITION BY ... ORDER BY ... ROWS BETWEEN ...)</code></td>
+<td>Partition, order, frame</td>
+<td>Defines the window each row's function sees <span class="src">[S49]</span></td>
+<td>A wider frame or different partition changes every value in that column</td>
+</tr>
+<tr>
+<td><code>CAST(x AS type)</code> / <code>try_cast(x AS type)</code></td>
+<td>Target type</td>
+<td>Strict conversion that raises on bad input, or forgiving conversion returning null <span class="src">[S32]</span></td>
+<td><code>CAST</code> stops the pipeline on malformed data; <code>try_cast</code> creates nulls to count</td>
+</tr>
+</tbody>
+</table></div>
+<p>There is no default view name and no default query: you state both. The defaults to distrust are the ones this topic made explicit — null placement in <code>ORDER BY</code>, the window frame when you omit it, and row order when you omit <code>ORDER BY</code> entirely. State all three whenever they can matter.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: known Karachi amounts, biggest first. Predict which orders appear before running.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT customer, amount
+    FROM orders
+    WHERE branch = &#x27;Karachi&#x27; AND amount IS NOT NULL
+    ORDER BY amount DESC, customer ASC
+&quot;&quot;&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+------+
+|customer|amount|
++--------+------+
+|    Chen|   200|
+|    Chen|    50|
++--------+------+</pre>
+<p>Dana's Karachi order is excluded by <code>amount IS NOT NULL</code>, leaving Chen's two orders. The <code>customer</code> tie-breaker is unnecessary today and harmless insurance for the day two amounts tie.</p>
+<p>Practice 2: branches whose average known amount is at least 100, using <code>HAVING</code>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT branch, AVG(amount) AS average
+    FROM orders
+    WHERE branch IS NOT NULL
+    GROUP BY branch
+    HAVING AVG(amount) &gt;= 100
+    ORDER BY average DESC, branch ASC
+&quot;&quot;&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+-------+
+| branch|average|
++-------+-------+
+|Karachi|  125.0|
+| Lahore|  100.0|
++-------+-------+</pre>
+<p>Karachi averages 125.0 and Lahore 100.0 over their known amounts. Quetta's average is null, and <code>null &gt;= 100</code> is not true, so Quetta is filtered out by <code>HAVING</code> — the group-level echo of Practice 1's row filter.</p>
+<p>Practice 3: branches with no orders. The <code>branches</code> view was dropped earlier, so register it again first — that re-registration is part of the lesson.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>branches.createOrReplaceTempView(&quot;branches&quot;)
+spark.sql(&quot;&quot;&quot;
+    SELECT b.branch
+    FROM branches b
+    LEFT ANTI JOIN orders o ON b.branch = o.branch
+    ORDER BY b.branch
+&quot;&quot;&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+
+|  branch|
++--------+
+|Peshawar|
++--------+</pre>
+<p>Peshawar alone has no matching order. If you skip the re-registration, you get the <code>TABLE_OR_VIEW_NOT_FOUND</code> error from the drop block, because a dropped view stays dropped until registered again.</p>
+<p>Practice 4: count orders by size label, grouping on a <code>CASE</code> expression's alias.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT CASE WHEN amount IS NULL THEN &#x27;unknown&#x27;
+                WHEN amount &gt;= 100 THEN &#x27;big&#x27;
+                ELSE &#x27;small&#x27; END AS size_label,
+           COUNT(*) AS rows_count
+    FROM orders
+    GROUP BY size_label
+    ORDER BY size_label
+&quot;&quot;&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+----------+----------+
+|size_label|rows_count|
++----------+----------+
+|       big|         2|
+|     small|         3|
+|   unknown|         3|
++----------+----------+</pre>
+<p>Two big orders (120 and 200), three small (80, 50, 70) and three unknown (the null amounts): 2 + 3 + 3 = <strong>8</strong>, the full table accounted for. Grouping by the <code>SELECT</code> alias <code>size_label</code> works in Spark SQL; grouping by repeating the whole <code>CASE</code> expression would give the same result.</p>
+<p>Practice 5: the top order per branch, with a window inside a subquery. Predict Quetta's row before running.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT order_id, branch, amount
+    FROM (
+        SELECT order_id, branch, amount,
+               ROW_NUMBER() OVER (
+                   PARTITION BY branch
+                   ORDER BY amount DESC NULLS LAST, order_id ASC) AS rn
+        FROM orders
+        WHERE branch IS NOT NULL
+    )
+    WHERE rn = 1
+    ORDER BY branch
+&quot;&quot;&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+-------+------+
+|order_id| branch|amount|
++--------+-------+------+
+|       4|Karachi|   200|
+|       1| Lahore|   120|
+|       7| Quetta|  NULL|
++--------+-------+------+</pre>
+<p>The inner query numbers each branch's orders; the outer query keeps number 1 from each. Quetta's only order is its top order even though its amount is null — <code>NULLS LAST</code> ranks it after known amounts, but there are none, so it still wins its partition. The subquery is needed because <code>WHERE rn = 1</code> cannot sit in the same query level that defines <code>rn</code>: <code>WHERE</code> is understood before <code>SELECT</code>, as the clause-order formula stated.</p>
+<p>Practice 6: a parameterized query whose result is finished in Python.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.sql(&quot;&quot;&quot;
+    SELECT order_id, customer, amount
+    FROM orders
+    WHERE branch = :branch
+    ORDER BY order_id
+&quot;&quot;&quot;, args={&quot;branch&quot;: &quot;Karachi&quot;}).filter(
+    F.col(&quot;amount&quot;).isNotNull()
+).orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+--------+--------+------+
+|order_id|customer|amount|
++--------+--------+------+
+|       4|    Chen|   200|
+|       6|    Chen|    50|
++--------+--------+------+</pre>
+<p>SQL selected Karachi's orders with the branch bound as a parameter <span class="src">[S55]</span>; Python then removed Dana's null amount. Either step could have done both jobs; the split shows the boundary is a choice, not a wall.</p></div><div class="page" hidden><h3>Small topic project: the same question in SQL and the DataFrame API, checked equal</h3>
+<p>This topic can carry a complete small project, because the real skill is not writing one spelling but proving two spellings agree. The question: which branches, ignoring the branchless order, have a total of at least 200, and how many orders does each have, biggest total first? Answer it once in SQL over the temporary view and once with <code>filter</code>/<code>groupBy</code>/<code>agg</code>/<code>filter</code>/<code>orderBy</code>, collect both small results, and check they are equal row for row.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>sql_result = spark.sql(&quot;&quot;&quot;
+    SELECT branch, COUNT(*) AS orders, SUM(amount) AS total
+    FROM orders
+    WHERE branch IS NOT NULL
+    GROUP BY branch
+    HAVING SUM(amount) &gt;= 200
+    ORDER BY total DESC, branch ASC
+&quot;&quot;&quot;)
+df_result = (orders.filter(F.col(&quot;branch&quot;).isNotNull())
+             .groupBy(&quot;branch&quot;)
+             .agg(F.count(&quot;*&quot;).alias(&quot;orders&quot;),
+                  F.sum(&quot;amount&quot;).alias(&quot;total&quot;))
+             .filter(F.col(&quot;total&quot;) &gt;= 200)
+             .orderBy(F.col(&quot;total&quot;).desc(), F.col(&quot;branch&quot;).asc()))
+sql_result.show()
+df_result.show()
+print(&quot;SQL rows:&quot;, sql_result.collect())
+print(&quot;DF rows: &quot;, df_result.collect())
+print(&quot;equal:&quot;, sql_result.collect() == df_result.collect())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-------+------+-----+
+| branch|orders|total|
++-------+------+-----+
+|Karachi|     3|  250|
+| Lahore|     3|  200|
++-------+------+-----+
+
++-------+------+-----+
+| branch|orders|total|
++-------+------+-----+
+|Karachi|     3|  250|
+| Lahore|     3|  200|
++-------+------+-----+
+
+SQL rows: [Row(branch=&#x27;Karachi&#x27;, orders=3, total=250), Row(branch=&#x27;Lahore&#x27;, orders=3, total=200)]
+DF rows:  [Row(branch=&#x27;Karachi&#x27;, orders=3, total=250), Row(branch=&#x27;Lahore&#x27;, orders=3, total=200)]
+equal: True</pre>
+<p>How to read your own project: the clause-by-clause mapping is exact — <code>WHERE branch IS NOT NULL</code> is the first <code>filter</code>, <code>GROUP BY</code> with <code>COUNT</code>/<code>SUM</code> aliases is <code>groupBy(...).agg(...)</code>, <code>HAVING SUM(amount) &gt;= 200</code> is the second <code>filter</code> on the grouped result, and <code>ORDER BY total DESC, branch ASC</code> is the <code>orderBy</code> with its tie-breaker. The equality check compares collected rows including order, which is why both sides needed the same deterministic sort; collecting is safe here because the result has <strong>2</strong> rows, and on a large result you would compare counts and aggregates instead of collecting. To extend it: add <code>AVG(amount)</code> to both sides and re-check, remembering averages are doubles; change the threshold to a bound <code>:min_total</code> parameter on the SQL side; or add the anti-join question — branches with no orders — in both spellings. Whichever you choose, keep the equality check: it is what turns "I translated it" into "I proved the translation".</p>
+<p>Finally, stop the session, which also ends every temporary view, as in Module 2:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Expecting a temporary view to persist.</strong> Its lifetime is tied to the SparkSession <span class="src">[S55]</span>; a new session knows nothing of it. Save data with the Module 2 writer if it must survive.</li>
+<li><strong>Replacing a view by accident.</strong> Registering an existing name replaces what queries read. Register each name once, near its query, and treat re-registration as a visible decision.</li>
+<li><strong>Formatting user values into SQL.</strong> F-strings and concatenation invite SQL injection. Bind values with <code>:name</code> and <code>args={...}</code> <span class="src">[S55]</span>; names come from an allow-list, never from input.</li>
+<li><strong>Putting an aggregate in <code>WHERE</code>.</strong> <code>WHERE</code> filters rows before grouping; test aggregates such as <code>SUM(amount)</code> in <code>HAVING</code>, after groups form.</li>
+<li><strong>Using <code>LIMIT</code> without a tie-breaking <code>ORDER BY</code>.</strong> The surviving rows are arbitrary. Sort by the measure, state null placement, and add a unique secondary key.</li>
+<li><strong>Forgetting table aliases in joins.</strong> <code>o.branch</code> and <code>b.branch</code> say which side a column comes from; unqualified names invite ambiguity errors, as in Topic 1.</li>
+<li><strong>Predicting the wrong join row count.</strong> Left, semi and anti joins answer different questions, and fan-out repeats left rows. Count first, then query <span class="src">[S48]</span>.</li>
+<li><strong>Confusing the window <code>ORDER BY</code> with the display <code>ORDER BY</code>.</strong> The one inside <code>OVER</code> defines ranking and frames <span class="src">[S49]</span>; the outer one only sorts the printed rows.</li>
+<li><strong>Using <code>CAST</code> on dirty text, or <code>try_cast</code> without counting nulls.</strong> Strict <code>CAST</code> raises <code>CAST_INVALID_INPUT</code> under ANSI mode; <code>try_cast</code> returns null instead <span class="src">[S32]</span>. Either stop loudly or count what became null.</li>
+<li><strong>Testing nulls with <code>= NULL</code>.</strong> Comparison with null yields null, not true. Write <code>IS NULL</code> / <code>IS NOT NULL</code> in SQL and <code>isNull()</code> / <code>isNotNull()</code> in Python.</li>
+<li><strong>Treating the SQL result as a dead end.</strong> <code>spark.sql</code> returns a DataFrame <span class="src">[S55]</span>; filter, extend and sort it in Python instead of rewriting the whole pipeline in SQL.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>The dangerous SQL errors are silent: a replaced view, an arbitrary <code>LIMIT</code>, a fan-out doubling a total, <code>try_cast</code> nulls never counted, a formatted user value changing the query. Predict row counts, bind parameters, state null placement and tie-breakers, and check a translation against the other spelling before anyone else sees the numbers.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: temporary views and queries</b><ul>
+<li><code>createOrReplaceTempView(name)</code> registers a DataFrame under a SQL name for this SparkSession; registering the same name replaces it, and <code>spark.catalog.dropTempView(name)</code> drops it <span class="src">[S55]</span>.</li>
+<li><code>spark.sql(...)</code> executes SQL over registered views and returns a DataFrame <span class="src">[S55],</span> so Python code continues from the result.</li>
+<li>Clause order is written <code>SELECT ... FROM ... JOIN ... WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT ...</code> and understood rows first, groups next, display last: <code>WHERE</code> filters rows, <code>HAVING</code> filters groups.</li>
+<li>Alias every computed column, state <code>NULLS FIRST</code>/<code>NULLS LAST</code>, and break ties before <code>LIMIT</code>.</li>
+<li>Aggregate and null rules are Module 3's rules in SQL spelling: <code>COUNT(*)</code> counts rows, <code>COUNT(amount)</code> skips nulls, <code>SUM</code>/<code>AVG</code> ignore nulls and return null for an all-null group.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: joins, windows, expressions and safety</b><ul>
+<li>SQL joins map onto Topic 1: <code>JOIN</code> inner, <code>LEFT JOIN</code> keeps left rows, <code>LEFT SEMI JOIN</code> / <code>LEFT ANTI JOIN</code> keep left rows with or without a match and return left columns only <span class="src">[S48]</span>. Alias both sides and predict the row count.</li>
+<li>Windows annotate rows without collapsing them: <code>ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)</code> numbers from 1 per partition <span class="src">[S49]</span>; an explicit <code>ROWS BETWEEN</code> frame states which rows an aggregate sees.</li>
+<li><code>CASE WHEN ... THEN ... ELSE ... END</code> is <code>when</code>/<code>otherwise</code> in SQL; first true condition wins, null is not true.</li>
+<li><code>CAST</code> raises on malformed input under ANSI mode while <code>try_cast</code> returns null <span class="src">[S32]</span>; count the nulls <code>try_cast</code> creates.</li>
+<li>Bind values with <code>:name</code> parameters and <code>args={...}</code> <span class="src">[S55]</span>; never format user values into SQL text (course rule, run-verified in this topic). <code>expr</code> and <code>selectExpr</code> are previews for short expressions, with the same warning.</li>
+</ul></div>
+<p>SQL or DataFrame API is a readability choice on the same engine; prove a translation by checking both spellings return equal rows, as the small project does. Their physical plans are not compared here.</p></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A colleague registers <code>orders</code> as a temporary view, stops the session, starts a new one, and queries <code>FROM orders</code>. What happens, and what should they have done if the data had to survive?
+</summary><p>The query fails with a table-or-view-not-found analysis error, because a temporary view's lifetime is tied to the SparkSession that registered it <span class="src">[S55]</span>; stopping the session ends every view. If the data had to survive, they should have written it out with the DataFrame writer from Module 2, or kept the code that rebuilds and re-registers the DataFrame in the new session. Persistent catalog tables are a later topic, not a property of a temporary view.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Explain the difference between <code>WHERE SUM(amount) &gt;= 200</code> and <code>HAVING SUM(amount) &gt;= 200</code> in a query grouping orders by branch, and state which branches the correct form returns for this topic's data.
+</summary><p><code>WHERE</code> filters individual rows before grouping, when no <code>SUM</code> exists yet, so testing an aggregate there is an error. <code>HAVING</code> filters finished groups and may test <code>SUM(amount)</code>. With <code>WHERE branch IS NOT NULL</code> removing the branchless order first, the groups are Karachi total 250, Lahore 200 and Quetta null; <code>HAVING SUM(amount) &gt;= 200</code> returns Karachi and Lahore, because Quetta's null total does not satisfy the comparison. These are the values verified in the Code section.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A program builds a query with an f-string: <code>f"SELECT * FROM orders WHERE branch = '{branch}'"</code>, where <code>branch</code> comes from a form. Give the attack, the fix, and one thing the fix cannot do.
+</summary><p>A value containing a quote, such as <code>Lahore' OR '1'='1</code>, ends the string literal and injects query logic, potentially returning every row; that is SQL injection. The fix is parameterized SQL: write <code>WHERE branch = :branch</code> and pass <code>args={"branch": branch}</code>, so Spark binds the value as one literal and the hostile string matches 0 rows, as run in this topic <span class="src">[S55]</span>. The fix binds values only: it cannot supply a table or column name, which must be chosen from a fixed allow-list in code.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A colleague writes one SQL query over temporary views of this topic's orders and branches: orders left-joined to branches, grouped by region, with <code>SUM(amount) AS total</code>, ordered by total descending, limited to 2 — and reports that the company operates in two regions with totals they read off the output. Using the topic's data — Lahore amounts 120, 80, null; Karachi 200, null, 50; Quetta one null amount; one branchless order of 70; branches Lahore/Punjab, Karachi/Sindh, Quetta/Balochistan, Peshawar/Khyber Pakhtunkhwa — work out what the query actually returns, identify every way the report misleads, and give a corrected query plus the checks that would have caught each problem.
+</summary><p>The left join keeps all 8 orders; Eli's branchless order matches no branch, so its region is null. Grouping by region gives Sindh total 250 (200 + 50, null ignored), Punjab 200 (120 + 80, null ignored), the null region 70, and Balochistan null (Quetta's only amount is null). Ordered by total descending with default null placement and limited to 2, the output shows Sindh and Punjab — the two largest totals happen to survive, but the report misleads in four ways. First, "two regions" is false: the data has four branch regions plus a null region from the unmatched order, and <code>LIMIT 2</code> hid the rest rather than proving absence. Second, Peshawar never appears at all, because the join started from orders; finding branches with no orders needs a <code>LEFT ANTI JOIN</code> of branches to orders <span class="src">[S48],</span> which returns Peshawar. Third, Balochistan's total is null, not zero, and the branchless order's 70 sits in a null-region group that a region report must either explain or exclude deliberately with <code>WHERE o.branch IS NOT NULL</code> before grouping. Fourth, the ordering has no tie-breaker and no stated null placement, so tied totals or the null total could move between runs and <code>LIMIT</code> could keep a different pair. A corrected region report states its choices: <code>SELECT b.region, COUNT(*) AS orders, COUNT(o.amount) AS known_amounts, SUM(o.amount) AS total FROM orders o LEFT JOIN branches b ON o.branch = b.branch GROUP BY b.region ORDER BY total DESC NULLS LAST, b.region ASC NULLS LAST</code>, with no <code>LIMIT</code> unless a top-N is truly wanted, in which case the tie-breaker stays. The checks: predict the join row count (8) before grouping; compare <code>COUNT(*)</code> with <code>COUNT(amount)</code> per group to expose unknown amounts; look for null keys and null totals in the full, unlimited output; run the anti join to list unmatched branches; and verify the SQL against the DataFrame spelling of the same question, as in the small project, before reporting.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S32</b> ANSI Compliance, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-ref-ansi-compliance.html">Open the source</a></li><li><b>S48</b> pyspark.sql.DataFrame.join, PySpark 4.3.0 documentation, Apache Spark project. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.join.html">Open the source</a></li><li><b>S49</b> pyspark.sql.functions (window and generator sections), PySpark 4.3.0 documentation, Apache Spark project. Same index page as [S31], re-opened 2026-12-28 lines for Window Functions and Generator Functions. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/functions.html">Open the source</a></li><li><b>S55</b> Temporary views and spark.sql, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.createOrReplaceTempView.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Designing large Spark systems · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m10-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to design a large Spark system before writing its first job: state requirements in numbers, choose a workload shape, lay out data and table boundaries, size driver and executors, plan for failure and backpressure, and record trade-offs so another engineer can review and later revise the design. It uses almost everything before it — partitions, shuffles, skew, Catalyst, memory, deployment — as design inputs.</p>
+<p>Concretely: how <strong>volume</strong>, <strong>velocity</strong>, <strong>latency</strong> and <strong>correctness</strong> constrain later choices; how <strong>batch</strong>, <strong>streaming</strong>, <strong>interactive</strong> and <strong>machine learning</strong> shapes differ on one engine; how partition counts, file sizes, skew and table ownership decide whether a design scales; how <strong>driver</strong>, <strong>executors</strong> and <strong>cluster manager</strong> divide responsibility, including documented Kubernetes and dynamic-allocation behaviour; how retries, backlog drain and replay windows are budgeted; and how <strong>design review</strong> with <strong>decision records</strong> makes judgement checkable.</p>
+<p>You need DataFrames, partitioning, shuffles, skew, file layout, Structured Streaming, MLlib pipelines, deployment and Module 9's Catalyst and memory material, plus basic Python. Cost governance is Topic 2, migration Topic 3 and the capstone Topic 4; where money would enter, this topic names the quantity to measure.</p>
+<p>Three evidence labels are used. <strong>Documented</strong> means official Spark 4.3.0 documentation <span class="src">[S6][S139][S152][S153]</span> or the peer-reviewed papers <span class="src">[S66][S67],</span> dated where it matters. <strong>Run-verified</strong> means the Code section ran it locally on PySpark 4.3.0. <strong>Course advice</strong> is recommendation built on those. Cluster, YARN and Kubernetes behaviour is documented-only, never claimed run. Invented numbers are labelled invented; no vendor price or outside statistic is quoted.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine designing a city's water system. You do not start by ordering pipes. You start with requirements: how much water is used each day, how fast demand arrives at peak, how quickly a tap must respond, and what quality must be met — contaminated water delivered quickly is still failure. Only then do you choose the shape: reservoirs filling overnight differ from a continuous river intake, and both differ from a laboratory needing small amounts instantly. Then come storage, pumping capacity, pump failure, excess demand, and a written record of why each choice was made.</p>
+<p>Designing a large Spark system is the same discipline with different nouns. Spark applications run as independent sets of processes on a cluster, coordinated by the driver, with executors running computations and storing data and a cluster manager allocating resources <span class="src">[S6]</span>. That machinery cannot know your requirements: whether an answer in four hours is fine or useless, whether a duplicated row is rounding or a regulatory breach, or whether tomorrow's input doubles. The designer's job is to state those numbers, choose a shape that fits, and size the machinery to match. Most failures this course prepared you for — skew, shuffle storms, driver blow-ups, backlogs that never drain — are visible at design time to anyone who writes the numbers down.</p>
+<p>The analogy stops in three places. Pipes are fixed once buried; a Spark design can be repartitioned and redeployed, making decision records more important because cheap change invites unrecorded change. Water demand is roughly predictable; data volume and skew can jump when an upstream system changes, so designs need headroom and revisit triggers. And correctness here has many tests — duplicates, late data, schema change, reconciliation — which must be chosen explicitly, because the engine will happily compute the wrong thing at scale.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Large Spark system design</b><p><strong>Large Spark system design</strong> is deciding, before and alongside implementation, how Spark applications meet stated volume, velocity, latency and correctness requirements, by choosing workload shape, data layout with explicit table boundaries, compute topology of driver, executors and cluster manager <span class="src">[S6], and</span> a failure plan, recording trade-offs in checkable decision records. A design that cannot state requirements in numbers, or what happens when a component fails, is not yet a design (course advice).</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Requirement</b><p>A <strong>requirement</strong> is a measurable statement the system must satisfy, with a unit, a bound and a measurement point: for example an invented requirement of the form "the nightly result is published within <strong>4 hours</strong> of the input landing, measured at the publish step". A wish without a number ("fast", "scalable", "reliable") is not a requirement, because no design can be shown to meet it and no review can check it (course advice).</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Workload shape</b><p>A <strong>workload shape</strong> is the arrival, latency and iteration pattern a job presents: <strong>batch</strong> processes bounded input to completion; <strong>streaming</strong> processes unbounded input continuously; <strong>interactive</strong> answers bounded questions within a patience budget; <strong>machine learning</strong> iterates while fitting or scoring. One engine serves all four <span class="src">[S66][S67],</span> but each sizes partitions, executors and failure handling differently (course advice).</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Compute topology</b><p>The <strong>compute topology</strong> of a Spark application is the arrangement of its processes: one <strong>driver</strong> program coordinating the application, <strong>executors</strong> as processes on cluster nodes that run tasks and store data, and a <strong>cluster manager</strong> — standalone, YARN or Kubernetes — that allocates resources <span class="src">[S6]</span>. Each application gets its own executors for its duration, running tasks in multiple threads <span class="src">[S6]</span>. Topology decisions include executor count, cores and memory per executor, driver memory and result-size limits, and whether executor count is fixed or dynamically allocated <span class="src">[S153]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Backpressure and recovery budget</b><p><strong>Backpressure</strong> is data arriving faster than it is processed, so backlog grows; stability requires service rate above arrival rate. A <strong>recovery budget</strong> is pre-computed failure arithmetic: extra executions retries may cause, backlog drain time, and replay window from checkpoint interval plus restart (course advice).</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Partition, wave and container arithmetic</b><p>Course notation over invented inputs and documented memory rules. Partitions $P = \lceil V / T \rceil$, where $V$ is input volume and $T$ is the target partition size, both in the same unit. Waves $W = \lceil P / S \rceil$, where $S$ is the number of parallel task slots, because one task runs for each partition. Container memory $C = H + \max(384\text{ MB}, f \cdot H)$, where $H$ is heap memory and $f$ is the documented memory-overhead factor, default <strong>0.10</strong> with minimum overhead <strong>384m</strong>, supported on YARN and Kubernetes <span class="src">[S153]</span>. The formulas are course advice; the overhead rule and its defaults are documented <span class="src">[S153]</span>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: requirements first, machinery last</b><p>Every later decision in this topic is a function of four stated numbers — volume, velocity, latency, correctness — and a chosen workload shape. Executor counts, partition targets and retry budgets computed without those numbers are guesses wearing arithmetic as a costume. Write the requirements first, derive the machinery, and record both (course advice).</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the design sequence. Requirements constrain shape, shape constrains layout, layout and shape size the topology, failure handling is designed against all of it, and review records the trade-offs. The dashed loop is the honest part: measured behaviour revises the requirements.</p>
+<figure class="figure"><img src="/preview/spark/m10/large-system-design.svg" alt="Diagram of large Spark system design as six stacked steps. Step 1, requirements before architecture: volume, velocity, latency and correctness. Step 2, workload shape: batch, streaming, interactive and machine learning. Step 3, data layout and table boundaries: partitions, file sizes, skew and ownership. Step 4, compute topology: driver to executors, allocated by the cluster manager. Step 5, failure, backpressure and recovery: retries, backlog drain and replay window. Step 6, design review and decision record: trade-offs, evidence and revisit triggers. A dashed red arrow loops from step 6 back to step 1, labelled measured behaviour revises requirements. A note says each step constrains the next and skipping step 1 makes the rest guesswork." loading="lazy"><figcaption>Notice the cluster manager appears only at step 4, although beginners ask about it first: standalone, YARN and Kubernetes allocate resources <span class="src">[S6],</span> but none tells you how much your requirements imply. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The running example is invented teaching data: a nightly batch of <strong>960 GB</strong>, target partition size <strong>128 MB</strong>, <strong>240</strong> parallel task slots, and <strong>20,000</strong> invented events per second at <strong>500</strong> invented bytes each — chosen so arithmetic is checkable by hand and in code. Where documented defaults exist, the documented value is used and cited <span class="src">[S139][S153]</span>.</p></div><div class="page" hidden><h3>Requirements before architecture: volume, velocity, latency and correctness</h3>
+<p><strong>Volume</strong> is how much data exists or arrives per run, with a unit and growth assumption; "large" is not a volume. An invented <strong>960 GB</strong> input at <strong>128 MB</strong> target partition size implies <strong>7,680</strong> partitions, run-verified in code; change either number and partitions, tasks and executor sizing change with it. Growth matters: an invented <strong>5%</strong> monthly growth is a different problem from a fixed archive, and the record should say when quantities are recomputed. For scale intent, the 2015 papers report — as authors' accounts, not controlled measurements — an <strong>8,000</strong>-node deployment with over <strong>100 PB</strong> <span class="src">[S66] and</span> individual jobs over <strong>1 PB</strong> <span class="src">[S67]</span>. Your volume comes from measuring your input, not from those dated figures.</p>
+<p><strong>Velocity</strong> is volume per unit time, converting a storage question into a throughput question. The invented <strong>20,000</strong> events per second at <strong>500</strong> bytes each is <strong>864.0 GB</strong> per day, run-verified — comparable to the invented nightly batch but arriving continuously, which forbids some designs and demands others. State peak as well as average: a system sized for average arrival accumulates backlog at every peak and needs a drain plan. A daily total alone hides the peak; a peak rate alone hides the total (course advice).</p>
+<p><strong>Latency</strong> is time from a defined start event to a defined usable result. The Code section budgets invented stages — ingest <strong>20</strong>, process <strong>90</strong>, publish <strong>30</strong> seconds — against a <strong>180</strong>-second budget, leaving <strong>40</strong> seconds headroom, run-verified. Lessons: latency is end-to-end, so a fast job in a slow pipeline still misses; headroom is a design quantity, not luck; and start and end points must be named — input landing, submission, published, visible — or two teams measure different latencies and both claim success.</p>
+<p><strong>Correctness</strong> is most often left implicit and most expensive to retrofit: must duplicates be deduplicated, does late data change published results or get dropped, must a rerun produce identical output, may partial results publish, and how is output reconciled against a source of truth? The engine computes over the data given; it cannot know an upstream retry delivered a file twice. Declarative DataFrame expressions help because Catalyst can inspect their structure <span class="src">[S66],</span> unlike opaque functions the engine cannot analyse, a challenge named in the scaling paper <span class="src">[S67]</span>. Write correctness as checkable statements with named verification: row-count reconciliation, checksum, uniqueness assertion.</p>
+<p>A reviewable requirements statement gives each quantity a number, unit, measurement point and peak or growth assumption — plus what is <em>not</em> required. "No result needed before tomorrow morning" licenses a simpler batch design and forbids streaming machinery nobody needs (course advice).</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: a requirement without a measurement point cannot be met or missed</b><p>"Within four hours" measured from input landing, from job submission and from the previous run's completion are three different requirements with three different designs. Name the start event, the end event and who measures, or the first incident review will be an argument about definitions instead of a repair (course advice).</p></div></div><div class="page" hidden><h3>Workload shapes: batch, streaming, interactive and machine learning</h3>
+<p>A <strong>batch</strong> workload processes bounded input to completion; its centre is throughput per run. Partitions over slots gives waves, waves over per-task time gives duration: invented <strong>7,680</strong> partitions at <strong>240</strong> slots is <strong>32</strong> waves, run-verified. Batch tolerates minutes-to-hours latency, licensing large partitions and full recomputation after failure. Characteristic risks are skew — one partition far above the mean, so one task sets stage duration — and small files. Debugging difficulty with skew was already a named production challenge in 2015 <span class="src">[S67]</span>; the slowest task still bounds the stage.</p>
+<p>A <strong>streaming</strong> workload processes unbounded input continuously; its centre is stability: service rate must exceed arrival at peak, with budgeted drain time after any outage. Latency is freshness per event, and correctness must state what late data does. Streaming forbids assuming an end: no global sort of everything, no unbounded state without a stated bound. Falling behind is cumulative — each second of deficit joins a backlog that spare capacity must later drain, and that capacity must be designed too.</p>
+<p>An <strong>interactive</strong> workload answers bounded questions within a human patience budget — an invented <strong>3</strong>-second dashboard query in the classifier. Its centre is latency at small scale: pruning, pre-aggregation, avoiding shuffles whose fixed cost dwarfs the data. Here the documented auto-broadcast threshold matters: a relation estimated under <strong>10485760</strong> bytes (<strong>10 MB</strong>) may broadcast instead of shuffling, <strong>-1</strong> disables it, and missing statistics hinder exactly these plan choices <span class="src">[S139]</span>. Scanning the full invented <strong>960 GB</strong> per question confuses the shapes; the fix is layout or pre-aggregation, not more executors.</p>
+<p>A <strong>machine learning</strong> workload iterates: training passes over data repeatedly, scoring applies a fitted model in batch or streaming shape. Its centre is iteration cost and reuse — what is cached, in what form, and whether features are computed identically in training and scoring. MLlib pipelines and DataFrames as library input/output were in the design from the start <span class="src">[S66][S67]</span>. The characteristic error is treating training as ordinary batch: acceptable once may be unacceptable forty times, and a feature computed differently in scoring silently invalidates the model.</p>
+<p>Real systems combine shapes: streaming ingest feeding batch reconciliation, interactive queries over batch tables, batch-trained models scored in streaming. Name each component's shape, because each inherits different sizing arithmetic and failure plans. The Code classifier is deliberately crude — boundedness, latency, iteration in, shape out — because shape is decided by requirements, not API preference (course advice).</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Shape</th>
+<th>Input</th>
+<th>Latency centre</th>
+<th>Binding arithmetic</th>
+<th>Characteristic risk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Batch</td>
+<td>Bounded</td>
+<td>Minutes to hours per run</td>
+<td>Partitions, waves, per-task time</td>
+<td>Skew; small files</td>
+</tr>
+<tr>
+<td>Streaming</td>
+<td>Unbounded</td>
+<td>Freshness per event</td>
+<td>Arrival vs service rate; drain time</td>
+<td>Backlog that never drains</td>
+</tr>
+<tr>
+<td>Interactive</td>
+<td>Bounded question</td>
+<td>Seconds per query</td>
+<td>Scan size; shuffle avoidance <span class="src">[S139]</span></td>
+<td>Full scans; missing statistics <span class="src">[S139]</span></td>
+</tr>
+<tr>
+<td>Machine learning</td>
+<td>Bounded, iterated</td>
+<td>Cost per iteration</td>
+<td>Passes over data; cached form</td>
+<td>Training/scoring feature mismatch</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Data layout and table boundaries at scale</h3>
+<p>Data layout is where volume becomes physical. The partition target decides task count, since one task runs per partition: too few partitions starve executors and risk per-task memory; too many let scheduling and shuffle overhead dominate. The Code sweep of invented <strong>960 GB</strong> across <strong>64</strong>, <strong>128</strong>, <strong>256</strong> and <strong>512 MB</strong> targets gives <strong>15,360</strong>, <strong>7,680</strong>, <strong>3,840</strong> and <strong>1,920</strong> partitions and <strong>64</strong>, <strong>32</strong>, <strong>16</strong> and <strong>8</strong> waves at <strong>240</strong> slots, run-verified. That is a dial, not an answer; the record states the target and its evidence. Shuffle partitions are separate configuration, documented default <strong>200</strong> <span class="src">[S139]</span> — leaving it default while input partitions number thousands is an unrecorded decision.</p>
+<p><strong>Skew</strong> is layout failure measured. Invented counts — five near <strong>1,200</strong> rows, one at <strong>9,800</strong> — give mean <strong>2,633.3</strong> and max-to-mean ratio <strong>3.72</strong>, flagged against an invented threshold of <strong>3</strong>, run-verified. The ratio is unit-free, comparable across tables, and predicts the stage penalty because the stage waits for its slowest task; review asks for it on the largest shuffle. Remedies from earlier modules — partition keys, salting, pre-aggregation — are chosen and recorded where the ratio is high. AQE, default since Spark <strong>3.2.0</strong> <span class="src">[S139],</span> revises plans from runtime statistics and coalesces the Code aggregation to <strong>1</strong> partition, run-verified: a safety net, not a substitute for balanced layout.</p>
+<p><strong>File size</strong> is the same problem at rest. The invented list — <strong>8</strong> files, <strong>428 MB</strong>, <strong>5</strong> under an invented <strong>32 MB</strong> line — compacts to <strong>4</strong> files at <strong>128 MB</strong>, run-verified. Small files tax readers with per-file overhead and inflate task counts; oversized files defeat pruning and parallelism. Layout states a target file size, compaction cadence and owner. Statistics belong here too: plan choice depends on data-source and catalog statistics from <code>ANALYZE TABLE</code>, and missing statistics hinder optimal choice <span class="src">[S139],</span> so collection schedule and owner are layout decisions.</p>
+<p><strong>Table boundaries</strong> are the organisational half: which tables exist, who owns each, its schema contract, and who may depend on it. A boundary is well drawn when one team's internal change does not silently break another's correctness. Review asks: one published table per concept or drifting near-copies? Grain stated — one row per what? Late corrections applied, restated or forbidden, per the correctness requirement? Which inputs require schema-change notice, and which tables are internal scratch nobody may depend on? At scale, consumer count, not row count, makes change dangerous (course advice).</p>
+<p>Layout also decides failure cost. Overwriting in place recovers differently from publishing a new version and switching readers; named, owned, retained intermediates allow restart from the last good boundary instead of reprocessing raw input. State restart points and the volume each reprocesses (course advice).</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: layout is measured with ratios and counts, not adjectives</b><p>Partitions from volume over target size, waves from partitions over slots, skew as max-to-mean ratio, small files as a count under a stated line, statistics collected on a stated schedule <span class="src">[S139]</span>. A layout section that reports these five numbers can be reviewed; one that says "partitioned appropriately" cannot (course advice).</p></div></div><div class="page" hidden><h3>Compute topology: driver, executors and cluster manager</h3>
+<p>The documented topology: applications run as independent process sets coordinated by the driver; cluster managers — standalone, YARN, Kubernetes — allocate resources; executors run computations and store data; the driver sends code, then tasks; each application gets its own executors for its duration, running tasks in multiple threads <span class="src">[S6]</span>. Respect the asymmetry: one driver, many executors, so anything funnelled through the driver is a designed bottleneck or an accidental one.</p>
+<p>The <strong>driver</strong> is sized by coordination and what it must hold. Documented defaults: <code>spark.driver.memory</code> <strong>1g</strong>, <code>spark.driver.cores</code> <strong>1</strong> in cluster mode, <code>spark.driver.maxResultSize</code> <strong>1g</strong> with <strong>0</strong> unlimited and abort above the limit <span class="src">[S153]</span>. Code flags an invented <strong>1,400 MB</strong> result against <strong>1,024 MB</strong>, run-verified arithmetic standing for documented abort behaviour <span class="src">[S153]</span>. A design ending in <code>collect()</code> on an unbounded table works until the result crosses the limit; state the largest result the driver will hold and what happens beyond it.</p>
+<p><strong>Executors</strong> are sized by cores, heap and overhead together. <code>spark.executor.memory</code> defaults to <strong>1g</strong>, minimum <strong>450m</strong> <span class="src">[S153]</span>. On YARN and Kubernetes the container is heap plus overhead — heap times a factor, default <strong>0.10</strong> except <strong>0.40</strong> for Kubernetes non-JVM jobs, minimum <strong>384m</strong> — possibly plus off-heap and PySpark memory <span class="src">[S153]</span>. Invented heaps <strong>1,024</strong>, <strong>4,096</strong>, <strong>8,192 MB</strong> request <strong>1,408</strong>, <strong>4,506</strong>, <strong>9,012 MB</strong> containers, run-verified: the minimum dominates at small heap, the factor at large. Unset <code>spark.executor.pyspark.memory</code> means Python memory unlimited unless set <span class="src">[S153],</span> leaving part of a PySpark container unbudgeted. Count follows waves: invented <strong>7,680</strong> partitions in at most <strong>4</strong> waves need <strong>1,920</strong> slots, <strong>480</strong> executors at <strong>4</strong> cores, run-verified — a number that forces the review question, since shuffle is all-to-all movement and the largest networking challenge named in 2015 <span class="src">[S67]</span>.</p>
+<p>The <strong>cluster manager</strong> is documented behaviour to select among. On Kubernetes, <code>spark-submit</code> creates a driver pod, the driver creates executor pods, executors terminate and are cleaned up on completion while the driver pod persists logs using no compute or memory until garbage collected, and Kubernetes handles pod scheduling <span class="src">[S152]</span>. Prerequisites: Kubernetes <strong>1.34</strong> or later, <code>kubectl</code> access, pod list/create/edit/delete permissions, a driver service account able to create pods, services and configmaps, and Kubernetes DNS <span class="src">[S152]</span>. Authentication and similar security features are not enabled by default; untrusted networks must be secured <span class="src">[S152]</span>. Client mode requires the driver routable from executors via headless service and driver host/port <span class="src">[S152]</span>. Documented-only: no cluster was run here.</p>
+<p><strong>Dynamic allocation</strong> makes executor count follow workload. Disabled by default (<strong>false</strong>), it scales executors up and down when enabled <span class="src">[S153]</span>. Defaults: <code>minExecutors</code> <strong>0</strong>, <code>maxExecutors</code> infinity, <code>initialExecutors</code> the minimum, <code>executorIdleTimeout</code> <strong>60s</strong>, cached-executor timeout infinity, <code>schedulerBacklogTimeout</code> <strong>1s</strong>, allocation ratio <strong>1</strong> (<strong>0.5</strong> halves the target, bounds still override) <span class="src">[S153]</span>. It requires external shuffle service, shuffle tracking, shuffle-block decommission or custom reliable shuffle IO <span class="src">[S153]</span>; on Kubernetes, shuffle tracking specifically <span class="src">[S152]</span>. Review asks what minimum protects latency, what maximum bounds cost and cluster share, what idle timeout balances restart against holding, and whether the prerequisite is in place. Code prints these keys unset locally, run-verified: unset means documented defaults govern, and the design states which it accepts. Cost is Topic 2; bounding them is decided here.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: unset configuration is still a design decision</b><p>Dynamic allocation off, executor memory <strong>1g</strong>, driver result limit <strong>1g</strong>, shuffle partitions <strong>200</strong> <span class="src">[S139][S153]</span> — every default you do not override is a value you have chosen. A design document lists the defaults it relies on, so a future upgrade that changes a default is a visible event rather than a silent behaviour change (course advice).</p></div></div><div class="page" hidden><h3>Failure, backpressure and recovery by design</h3>
+<p>At scale, failure is steady-state input: executors lost, tasks failing, inputs late or duplicated. The engine recomputes lost partitions and each application holds its own executors <span class="src">[S6]</span>; the designer's part is three budgets computed in advance.</p>
+<p>The <strong>retry budget</strong> bounds extra work. Invented <strong>7,680</strong> tasks with <strong>3</strong> retries allow <strong>30,720</strong> worst-case executions; one retry of every task adds <strong>7,680</strong>, run-verified. The cluster must absorb that inside the latency budget, and a failure mode retrying everything — poison input, undersized executors — multiplies work when the system is least able. State the allowance, distinguish transient from deterministic failure, and alert on retry rate: succeeding after retrying a third of tasks is information a green status hides (course advice).</p>
+<p>The <strong>backpressure budget</strong> governs streaming and queued batch. Stability needs service above arrival: invented backlog <strong>900,000</strong> events, arrival <strong>20,000</strong>/s, service <strong>26,000</strong>/s drains in <strong>150</strong> seconds, while <strong>18,000</strong>/s service never catches up, run-verified. Drain time is backlog over the <em>difference</em> of rates, so running at <strong>95%</strong> of capacity drains an outage backlog twenty times slower than it formed. Check freshness after the largest credible outage, and record the tolerated outage and accepted breach. Dynamic allocation can buy drain capacity within documented bounds <span class="src">[S153],</span> limited by how fast executors arrive — on Kubernetes, pod creation by the driver <span class="src">[S152]</span>.</p>
+<p>The <strong>recovery budget</strong> states what is replayed or recomputed to restore correctness: invented <strong>300</strong>-second interval plus <strong>120</strong>-second restart gives a <strong>420</strong>-second worst replay window, run-verified; for batch, the restart boundary and volume reprocessed. It also states the rule during recovery — readers see the last complete result or partial output, and how replay duplicates are deduplicated. Restoring speed while publishing duplicates recovers the wrong property.</p>
+<p>Three rules complete the subtopic. Exercise failure handling — kill an executor, delay an input, replay a file — against the budgets, because untested recovery is a hypothesis. Give every budget an owner and alert. And degrade deliberately: shed least-important work by stated priority rather than failing everything at random. Which work is least important is a requirements question, which is why this comes fifth (course advice).</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: three budgets, computed before deployment</b><p>Retry budget: worst-case and single-retry extra task executions. Backpressure budget: drain time as backlog over service-minus-arrival, checked after the largest credible outage. Recovery budget: replay window from interval plus restart, with the correctness rule readers see during recovery. If a design cannot state these three numbers, its failure behaviour will be discovered in production (course advice).</p></div></div><div class="page" hidden><h3>Design review: trade-offs and decision records</h3>
+<p>A <strong>design review</strong> challenges a design before building and periodically after, checking requirements arithmetic, shape, layout numbers, topology and failure budgets against evidence. Its output is <strong>decision records</strong>: decision, alternatives, trade-offs, evidence, and the condition for revisiting. Code checks a toy record and finds missing <code>revisit_when</code>, run-verified — the field most omitted and most useful a year later.</p>
+<p>Trade-offs recur. Larger partitions cut task overhead but raise per-task memory and skew exposure. More executors shorten waves but widen shuffle fan-in <span class="src">[S67] and</span> idle holding unless dynamic allocation bounds it <span class="src">[S153]</span>. Broadcasting avoids shuffle but is bounded by the <strong>10 MB</strong> threshold and estimate quality <span class="src">[S139]</span>. Streaming buys freshness with stability obligations; batch buys simplicity with latency; caching buys iteration speed with memory execution cannot use. No side is universally right — only right for stated requirements, which the record must quote, or nobody can tell whether the requirement changed.</p>
+<p>Evidence discipline separates review from opinion. Documented behaviour is cited by source and version <span class="src">[S6][S139][S152][S153]</span>. Paper evidence carries its 2015 date and kind: deployment experience and design intent, scale figures as authors' reports <span class="src">[S66][S67]</span>. Run-verified evidence proves arithmetic and API behaviour on invented inputs, never cluster performance. Advice is labelled advice.</p>
+<p>Review checklist, in order: requirements numbered with units, measurement points and peak/growth assumptions? Shape following from them, per component? Partition, wave, skew and small-file counts supporting layout, statistics owned <span class="src">[S139]</span>? Topology sized — driver bound, heap plus documented overhead <span class="src">[S153],</span> count from waves, cluster prerequisites and security <span class="src">[S152][S6]</span>? Dynamic-allocation bounds and prerequisites explicit <span class="src">[S153][S152]</span>? Retry, backpressure and recovery budgets computed, owned, alerted? Every decision recorded with alternatives, trade-offs, evidence and revisit trigger? A design passing this may still be wrong, but measurably and explainably so (course advice).</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: a decision record without a revisit trigger is a monument</b><p>"Batch, hourly" was right for an invented <strong>3,600</strong>-second latency budget; it stops being right when the budget becomes <strong>60</strong> seconds. Without the recorded trigger, the team defends the old decision as identity instead of re-deriving it from new requirements. Record the condition that would change your mind while you still remember what it is (course advice).</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Sizing a nightly batch from requirements (invented inputs, run-verified arithmetic)</b><p>Imagine a nightly batch with invented publication requirement of <strong>4 hours</strong> from input landing. Invented <strong>960 GB</strong> at <strong>128 MB</strong> target is <strong>7,680</strong> partitions; at <strong>240</strong> slots, <strong>32</strong> waves; at invented <strong>2</strong> minutes per task, <strong>64</strong> minutes of stage time before shuffles, skew and retries, run-verified. The review question is concrete: does that fit the budget with headroom, and what changes if volume doubles?</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The stream that falls behind politely (invented inputs, run-verified arithmetic)</b><p>Imagine invented arrival <strong>20,000</strong> events/second at <strong>500</strong> bytes — <strong>864.0 GB</strong>/day, run-verified. Service at invented <strong>26,000</strong>/second looks comfortable until a <strong>45</strong>-second outage builds a <strong>900,000</strong>-event backlog needing <strong>150</strong> seconds to drain, run-verified, breaching freshness meanwhile. At <strong>18,000</strong>/second it never catches up. The record states tolerated outage, accepted breach and spare capacity bought — or names who accepted the breach.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Topology arithmetic meets documented overhead (invented heaps, documented rule)</b><p>Imagine executor heap for Kubernetes, documented-only cluster behaviour <span class="src">[S152]</span>. Container is heap plus overhead, the larger of <strong>384m</strong> and <strong>0.10</strong> of heap by documented default <span class="src">[S153]</span>: invented heaps <strong>1,024</strong>, <strong>4,096</strong>, <strong>8,192 MB</strong> request <strong>1,408</strong>, <strong>4,506</strong>, <strong>9,012 MB</strong>, run-verified arithmetic. Budgeting heap alone under-requests every executor, worst at small heap; leaving PySpark memory unset leaves Python memory unlimited and unbudgeted <span class="src">[S153]</span>. Review asks for container arithmetic, not heap adjectives.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: A layout review in five numbers (invented inputs, run-verified arithmetic)</b><p>Imagine invented partition counts five near <strong>1,200</strong>, one <strong>9,800</strong>: mean <strong>2,633.3</strong>, ratio <strong>3.72</strong>, flagged at invented threshold <strong>3</strong>, run-verified. Invented files: <strong>428 MB</strong> over <strong>8</strong> files, <strong>5</strong> under <strong>32 MB</strong>, compacting to <strong>4</strong> at <strong>128 MB</strong>, run-verified. Statistics unowned, so plans rest on missing estimates <span class="src">[S139]</span>. Verdict: fix partition key or salt the hot key, schedule compaction, assign statistics — before discussing executor count.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank's nightly risk aggregation requiring exact reconciliation to source positions by a morning deadline. Batch-shaped, skew ratio kept near one across portfolios, retry budget inside the deadline, restart at the last reconciled boundary. When a merger doubles one partition, the ratio moves first and the record's revisit trigger forces a layout change before the deadline is missed.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine hospital analytics with strict table ownership and a rule that published cohort counts never include partial data. Streaming ingest with a stated late-data rule, batch publication switching readers to complete versions only, recovery budget stating the replay window. Review time goes on boundaries and atomicity, because the dangerous failures are correctness failures in performance clothing.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer combining streaming clickstream, hourly batch attribution and interactive dashboards, each named by shape: streaming by arrival-versus-service stability, batch by partitions and waves, interactive by scan size and broadcast under the documented <strong>10 MB</strong> threshold <span class="src">[S139]</span>. Records prevent chasing dashboard latency by adding batch executors when the constraint was a full scan layout should have removed.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university course — this one — teaching design without a cluster. Students compute partitions, waves, container memory from the documented overhead rule <span class="src">[S153],</span> drain and retry budgets from invented inputs, run-verified locally, reading cluster and Kubernetes behaviour as documented-only <span class="src">[S6][S152]</span>. The 2015 papers supply scale intent and named challenges <span class="src">[S66][S67],</span> dated. The lesson is evidence discipline.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer aggregating sensor readings by plant, one plant flooding after a sensor fault. The backpressure budget states tolerated backlog and drain; dynamic allocation, if enabled, is bounded with shuffle tracking on Kubernetes <span class="src">[S152][S153]</span>. Beyond budget, designed degradation sheds least-important telemetry by recorded priority instead of losing safety readings at random.</p></div>
+<p>Illustrative uses, not claims about named organisations: state the four requirements, name each shape, measure layout, size topology from documented rules, budget failure, record decisions.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code was run on PySpark 4.3.0 in local mode; outputs are real. Blocks form one program in order. Setup is the pinned Module 8 install: <code>pip install "pyspark[connect,ml]==4.3.0" "pandas&lt;3"</code>. Most blocks are deterministic calculators over invented inputs; one runs a real aggregation showing partition counts. No cluster, YARN or Kubernetes behaviour is run — documented-only <span class="src">[S6][S152][S153]</span>. Table reads are ordered before display or collection.</p></div><div class="page" hidden><h3>Session and configuration: unset means documented defaults govern</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import math
+
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;large-system-design&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+print(&quot;Spark version:&quot;, spark.version)
+conf = spark.sparkContext.getConf()
+for key in [&quot;spark.dynamicAllocation.enabled&quot;,
+            &quot;spark.dynamicAllocation.minExecutors&quot;,
+            &quot;spark.dynamicAllocation.maxExecutors&quot;,
+            &quot;spark.dynamicAllocation.executorIdleTimeout&quot;,
+            &quot;spark.driver.maxResultSize&quot;,
+            &quot;spark.executor.memory&quot;,
+            &quot;spark.sql.shuffle.partitions&quot;]:
+    print(key, &quot;=&quot;, conf.get(key, &quot;(unset)&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Spark version: 4.3.0
+spark.dynamicAllocation.enabled = (unset)
+spark.dynamicAllocation.minExecutors = (unset)
+spark.dynamicAllocation.maxExecutors = (unset)
+spark.dynamicAllocation.executorIdleTimeout = (unset)
+spark.driver.maxResultSize = (unset)
+spark.executor.memory = (unset)
+spark.sql.shuffle.partitions = 4</pre>
+<p>Line by line: <code>local[1]</code>, driver memory <code>640m</code>, UI off, shuffle partitions <strong>4</strong> instead of documented default <strong>200</strong> <span class="src">[S139]</span>. The loop prints <code>(unset)</code> for keys not set, run-verified. Unset is not undefined: dynamic allocation defaults <strong>false</strong>, minimum <strong>0</strong>, maximum infinity, idle timeout <strong>60s</strong> <span class="src">[S153]</span>; driver result limit <strong>1g</strong> <span class="src">[S153]</span>; executor memory <strong>1g</strong> <span class="src">[S153]</span>. Reading what is set, what is defaulted and what the documented default is, is a review habit: an upgrade changing a default changes every design that relied on it silently.</p></div><div class="page" hidden><h3>Requirements arithmetic: partitions, waves, velocity and latency budget</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def ceil_div(a, b):
+    if b &lt;= 0:
+        raise ValueError(&quot;divisor must be positive&quot;)
+    return -(-a // b)
+
+# Invented teaching inputs: a nightly batch of 960 GB, target
+# partition size 128 MB, 240 parallel task slots, 2 invented
+# minutes of work per task.
+volume_mb = 960 * 1024
+target_partition_mb = 128
+partitions = ceil_div(volume_mb, target_partition_mb)
+slots = 240
+waves = ceil_div(partitions, slots)
+print(&quot;volume_mb:&quot;, volume_mb)
+print(&quot;partitions:&quot;, partitions)
+print(&quot;waves at 240 slots:&quot;, waves)
+print(&quot;invented minutes at 2 per task:&quot;, waves * 2)
+# Velocity: invented 20,000 events/second at 500 bytes each.
+events_per_second = 20000
+bytes_per_event = 500
+gb_per_day = events_per_second * bytes_per_event * 86400 / 1e9
+print(&quot;invented GB per day:&quot;, round(gb_per_day, 1))
+# Latency budget: invented stage budgets in seconds.
+stages = {&quot;ingest&quot;: 20, &quot;process&quot;: 90, &quot;publish&quot;: 30}
+budget_seconds = 180
+print(&quot;stage total seconds:&quot;, sum(stages.values()))
+print(&quot;within 180s budget:&quot;, sum(stages.values()) &lt;= budget_seconds)
+print(&quot;headroom seconds:&quot;, budget_seconds - sum(stages.values()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>volume_mb: 983040
+partitions: 7680
+waves at 240 slots: 32
+invented minutes at 2 per task: 64
+invented GB per day: 864.0
+stage total seconds: 140
+within 180s budget: True
+headroom seconds: 40</pre>
+<p>Line by line: <code>ceil_div</code> rounds up — a part-filled partition is still a partition, a part-filled wave still takes a wave's time. Volume over target gives <strong>7,680</strong> partitions, over slots <strong>32</strong> waves, times invented per-task minutes a <strong>64</strong>-minute floor skew, shuffles and retries only increase. Velocity converts rate to <strong>864.0</strong> invented GB/day, revealing a modest stream as batch-sized continuous input. The latency budget prints headroom explicitly, the quantity review argues about. Inputs invented; arithmetic and order are the content (course advice).</p></div><div class="page" hidden><h3>Workload-shape classifier</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def classify(bounded, latency_seconds, iterative):
+    if not bounded and latency_seconds &lt;= 60:
+        return &quot;streaming&quot;
+    if iterative:
+        return &quot;machine learning&quot;
+    if latency_seconds &lt;= 10:
+        return &quot;interactive&quot;
+    return &quot;batch&quot;
+
+workloads = [
+    (&quot;nightly ledger&quot;, True, 4 * 3600, False),
+    (&quot;fraud alerts&quot;, False, 5, False),
+    (&quot;dashboard query&quot;, True, 3, False),
+    (&quot;model training&quot;, True, 3600, True),
+    (&quot;hourly report&quot;, True, 600, False),
+]
+for name, bounded, latency, iterative in sorted(workloads):
+    print(name, &quot;-&gt;&quot;, classify(bounded, latency, iterative))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>dashboard query -&gt; interactive
+fraud alerts -&gt; streaming
+hourly report -&gt; batch
+model training -&gt; machine learning
+nightly ledger -&gt; batch</pre>
+<p>Line by line: the classifier takes the requirement properties deciding shape — boundedness, latency, iteration — with course-advice invented thresholds of <strong>60</strong> and <strong>10</strong> seconds. Unbounded and tight is streaming; iterative is machine learning; bounded and human-scale is interactive; the rest batch. Invented workloads are sorted for deterministic output. A component classifying two ways — streaming scoring of a batch-trained model — is two components, each designed by its own arithmetic.</p></div><div class="page" hidden><h3>Data layout checks: skew ratio and small files</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre># Invented partition row counts after a shuffle.
+counts = [1200, 1150, 1300, 9800, 1250, 1100]
+mean_count = sum(counts) / len(counts)
+print(&quot;partitions:&quot;, len(counts))
+print(&quot;mean rows:&quot;, round(mean_count, 1))
+print(&quot;max rows:&quot;, max(counts))
+print(&quot;max/mean ratio:&quot;, round(max(counts) / mean_count, 2))
+print(&quot;skew flag (invented threshold 3):&quot;, max(counts) / mean_count &gt; 3)
+# Invented file sizes in MB; invented small-file line at 32 MB.
+file_sizes_mb = [8, 12, 120, 9, 128, 16, 124, 11]
+small = [s for s in file_sizes_mb if s &lt; 32]
+print(&quot;files:&quot;, len(file_sizes_mb), &quot;small files:&quot;, len(small))
+print(&quot;total MB:&quot;, sum(file_sizes_mb))
+print(&quot;files after compacting to 128 MB:&quot;,
+      ceil_div(sum(file_sizes_mb), 128))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>partitions: 6
+mean rows: 2633.3
+max rows: 9800
+max/mean ratio: 3.72
+skew flag (invented threshold 3): True
+files: 8 small files: 5
+total MB: 428
+files after compacting to 128 MB: 4</pre>
+<p>Line by line: invented counts reduce to max-to-mean ratio <strong>3.72</strong> against invented threshold <strong>3</strong>; the ratio predicts slowest-task stage penalty, so it belongs in review. The file check counts <strong>5</strong> of <strong>8</strong> invented files under <strong>32 MB</strong> and computes <strong>4</strong> compacted at <strong>128 MB</strong>. Thresholds are course advice set from measured overhead in real systems; counting and flagging mechanically is the transferable skill. Statistics ownership belongs in the same review <span class="src">[S139]</span>.</p></div><div class="page" hidden><h3>Compute topology arithmetic: containers, slots and the driver bound</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def container_mb(heap_mb, overhead_factor=0.10, minimum_mb=384):
+    overhead = max(minimum_mb, math.ceil(heap_mb * overhead_factor))
+    return heap_mb + overhead, overhead
+
+for heap_mb in [1024, 4096, 8192]:
+    total, overhead = container_mb(heap_mb)
+    print(&quot;heap&quot;, heap_mb, &quot;MB overhead&quot;, overhead,
+          &quot;MB container&quot;, total, &quot;MB&quot;)
+# Invented: 7680 partitions, want at most 4 waves, 4 cores/executor.
+needed_slots = ceil_div(7680, 4)
+print(&quot;slots for &lt;=4 waves:&quot;, needed_slots)
+print(&quot;executors at 4 cores:&quot;, ceil_div(needed_slots, 4))
+# Invented result size against documented 1g driver limit.
+result_mb = 1400
+print(&quot;invented result MB:&quot;, result_mb,
+      &quot;exceeds 1024 MB:&quot;, result_mb &gt; 1024)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>heap 1024 MB overhead 384 MB container 1408 MB
+heap 4096 MB overhead 410 MB container 4506 MB
+heap 8192 MB overhead 820 MB container 9012 MB
+slots for &lt;=4 waves: 1920
+executors at 4 cores: 480
+invented result MB: 1400 exceeds 1024 MB: True</pre>
+<p>Line by line: <code>container_mb</code> implements the documented rule — overhead the larger of <strong>384m</strong> minimum and <strong>0.10</strong> of heap, container heap plus overhead on YARN and Kubernetes <span class="src">[S153]</span> — over invented heaps; the minimum dominates at <strong>1,024 MB</strong>, the factor above. Rounding note: this topic's calculator rounds overhead <strong>up to whole MB</strong> (<code>math.ceil</code>), so <strong>4,096 MB</strong> heap gives <strong>410 MB</strong> overhead and a <strong>4,506 MB</strong> container; Topic 2's calculator keeps <strong>fractional MiB</strong> and gives <strong>409.6 MiB</strong> overhead and <strong>4,505.6 MiB</strong> for the same heap. Both are labelled course models of the same documented rule <span class="src">[S153],</span> which does not state a rounding convention — the <strong>0.4</strong> difference is the models', not Spark's, and either is fine if you state which you used. Inverting waves, <strong>7,680</strong> partitions in <strong>4</strong> waves need <strong>1,920</strong> slots and <strong>480</strong> executors at <strong>4</strong> cores, forcing the shuffle fan-in question <span class="src">[S67]</span>. The last check flags invented <strong>1,400 MB</strong> against the documented <strong>1g</strong> driver limit, above which jobs abort <span class="src">[S153]</span>. Executor heap defaults <strong>1g</strong>, minimum <strong>450m</strong>, unset PySpark memory unlimited <span class="src">[S153]</span> — all in the same container budget.</p></div><div class="page" hidden><h3>Failure, backpressure and recovery budgets</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>tasks = 7680
+retries = 3
+print(&quot;tasks:&quot;, tasks, &quot;retries allowed:&quot;, retries)
+print(&quot;worst-case task executions:&quot;, tasks * (1 + retries))
+print(&quot;extra executions if every task retries once:&quot;, tasks)
+# Invented backlog: arrival vs service, events per second.
+backlog = 900000
+arrival = 20000
+service = 26000
+print(&quot;stable (service &gt; arrival):&quot;, service &gt; arrival)
+print(&quot;seconds to drain invented backlog:&quot;,
+      backlog // (service - arrival))
+print(&quot;unstable example stable:&quot;, 18000 &gt; arrival)
+# Invented checkpoint interval and restart time, seconds.
+print(&quot;worst invented replay window seconds:&quot;, 300 + 120)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tasks: 7680 retries allowed: 3
+worst-case task executions: 30720
+extra executions if every task retries once: 7680
+stable (service &gt; arrival): True
+seconds to drain invented backlog: 150
+unstable example stable: False
+worst invented replay window seconds: 420</pre>
+<p>Line by line: invented tasks times one plus allowance gives <strong>30,720</strong> worst-case executions, with single-retry cost stated separately as the likelier incident. Backlog over rate difference — service minus arrival — gives <strong>150</strong> seconds to drain; note spare capacity, not total, sets recovery speed. Replay window adds invented interval and restart: <strong>420</strong> seconds. Inputs invented; real ones are measured, owned and alerted (course advice).</p></div><div class="page" hidden><h3>A real DataFrame aggregation and its partition counts</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>rows = [(1, &quot;north&quot;, 120), (2, &quot;south&quot;, 80), (3, &quot;north&quot;, 50),
+        (4, &quot;east&quot;, 70), (5, &quot;south&quot;, 30), (6, &quot;east&quot;, 90),
+        (7, &quot;north&quot;, 10), (8, &quot;west&quot;, 60)]
+events = spark.createDataFrame(rows, [&quot;event_id&quot;, &quot;region&quot;, &quot;amount&quot;])
+spread = events.repartition(4)
+print(&quot;partitions after repartition(4):&quot;,
+      spread.rdd.getNumPartitions())
+counts_by_partition = (spread
+    .groupBy(F.spark_partition_id().alias(&quot;partition&quot;))
+    .agg(F.count(&quot;*&quot;).alias(&quot;rows&quot;))
+    .orderBy(&quot;partition&quot;))
+per_partition = sorted(row[&quot;rows&quot;]
+                       for row in counts_by_partition.collect())
+print(&quot;rows per non-empty partition, sorted:&quot;, per_partition)
+totals = (spread.groupBy(&quot;region&quot;)
+          .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;),
+               F.count(&quot;*&quot;).alias(&quot;events&quot;))
+          .orderBy(&quot;region&quot;))
+print(&quot;partitions after aggregation:&quot;,
+      totals.rdd.getNumPartitions())
+totals.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>partitions after repartition(4): 4
+rows per non-empty partition, sorted: [2, 2, 2, 2]
+partitions after aggregation: 1
++------+-----+------+
+|region|total|events|
++------+-----+------+
+|  east|  160|     2|
+| north|  180|     3|
+| south|  110|     2|
+|  west|   60|     1|
++------+-----+------+</pre>
+<p>Line by line: eight invented rows over <strong>4</strong> partitions measure <strong>2</strong> rows per non-empty partition via <code>spark_partition_id()</code>, run-verified — the layout-review measurement at toy scale. Aggregation reports <strong>1</strong> partition, not the configured <strong>4</strong>: AQE, default since <strong>3.2.0</strong> <span class="src">[S139],</span> coalesces tiny shuffle output from runtime statistics <span class="src">[S139]</span>. That is a safety net on toy data, not a sizing promise; at volume, configured shuffle partitions (documented default <strong>200</strong> <span class="src">[S139]</span>) and layout arithmetic decide. Ordered totals: east <strong>160</strong>, north <strong>180</strong>, south <strong>110</strong>, west <strong>60</strong>.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<p>Parameters divide into documented configuration, accepted or overridden explicitly, and invented teaching inputs whose real counterparts must be measured.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default or invented value</th>
+<th>Effect of increasing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spark.sql.shuffle.partitions</code></td>
+<td>Partitions after a shuffle</td>
+<td>Documented default <strong>200</strong> <span class="src">[S139]</span>; <strong>4</strong> in this code</td>
+<td>More, smaller tasks; less per-task memory, more scheduling and shuffle overhead</td>
+</tr>
+<tr>
+<td><code>spark.sql.autoBroadcastJoinThreshold</code></td>
+<td>Estimated size under which a relation may broadcast</td>
+<td>Documented <strong>10485760</strong> bytes (<strong>10 MB</strong>); <strong>-1</strong> disables <span class="src">[S139]</span></td>
+<td>More joins broadcast; more driver and executor memory per broadcast</td>
+</tr>
+<tr>
+<td><code>spark.executor.memory</code></td>
+<td>Executor heap</td>
+<td>Documented default <strong>1g</strong>, minimum <strong>450m</strong> <span class="src">[S153]</span></td>
+<td>Larger container via heap plus overhead <span class="src">[S153]</span>; fewer executors per node</td>
+</tr>
+<tr>
+<td>Memory overhead factor</td>
+<td>Overhead as a fraction of heap</td>
+<td>Documented <strong>0.10</strong>, minimum <strong>384m</strong>; <strong>0.40</strong> for Kubernetes non-JVM jobs <span class="src">[S153]</span></td>
+<td>Larger container request on YARN and Kubernetes <span class="src">[S153]</span></td>
+</tr>
+<tr>
+<td><code>spark.driver.maxResultSize</code></td>
+<td>Largest result collected to the driver</td>
+<td>Documented <strong>1g</strong>; <strong>0</strong> unlimited; abort above limit <span class="src">[S153]</span></td>
+<td>Larger collects allowed; more driver memory risk</td>
+</tr>
+<tr>
+<td><code>spark.dynamicAllocation.enabled</code></td>
+<td>Scale executors with workload</td>
+<td>Documented <strong>false</strong> <span class="src">[S153]</span></td>
+<td>Executor count follows workload between stated bounds <span class="src">[S153]</span></td>
+</tr>
+<tr>
+<td><code>spark.dynamicAllocation.minExecutors</code> / <code>maxExecutors</code></td>
+<td>Bounds on dynamic allocation</td>
+<td>Documented <strong>0</strong> / infinity <span class="src">[S153]</span></td>
+<td>Higher minimum cuts start latency; higher maximum raises cost ceiling</td>
+</tr>
+<tr>
+<td><code>spark.dynamicAllocation.executorIdleTimeout</code></td>
+<td>Idle time before an executor is released</td>
+<td>Documented <strong>60s</strong> <span class="src">[S153]</span></td>
+<td>Longer holding of idle capacity; fewer restarts</td>
+</tr>
+<tr>
+<td>Target partition size</td>
+<td>Layout dial for partition count</td>
+<td>Invented <strong>128 MB</strong> in this topic</td>
+<td>Fewer, larger partitions and waves; more per-task memory and skew exposure</td>
+</tr>
+<tr>
+<td>Skew flag threshold</td>
+<td>Max-to-mean ratio that triggers review</td>
+<td>Invented <strong>3</strong> in this topic</td>
+<td>Fewer flags; more skew tolerated before review</td>
+</tr>
+<tr>
+<td>Retry allowance</td>
+<td>Retries per task in the budget</td>
+<td>Invented <strong>3</strong> in this topic</td>
+<td>Higher worst-case executions; more transient-failure tolerance</td>
+</tr>
+</tbody>
+</table></div>
+<p>The sweep moves two invented dials: target size trades partition count against per-task size over invented <strong>960 GB</strong>; cores per executor trades executor count against width for fixed invented slots. No row is best alone; requirements and documented container arithmetic pick the row, and the record says why.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for target in [64, 128, 256, 512]:
+    p = ceil_div(volume_mb, target)
+    print(&quot;target&quot;, target, &quot;MB -&gt; partitions&quot;, p,
+          &quot;waves at 240 slots&quot;, ceil_div(p, 240))
+for cores in [1, 2, 4, 8]:
+    print(&quot;cores per executor&quot;, cores, &quot;-&gt; executors for 1920 slots&quot;,
+          ceil_div(1920, cores))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>target 64 MB -&gt; partitions 15360 waves at 240 slots 64
+target 128 MB -&gt; partitions 7680 waves at 240 slots 32
+target 256 MB -&gt; partitions 3840 waves at 240 slots 16
+target 512 MB -&gt; partitions 1920 waves at 240 slots 8
+cores per executor 1 -&gt; executors for 1920 slots 1920
+cores per executor 2 -&gt; executors for 1920 slots 960
+cores per executor 4 -&gt; executors for 1920 slots 480
+cores per executor 8 -&gt; executors for 1920 slots 240</pre></div><div class="page" hidden><h3>Common errors</h3>
+<p>Calculators must reject impossible inputs — zero target, slot count or rate difference — immediately, not emit plausible plans. Below: the <code>ceil_div</code> guard and the driver-bound pre-flight check before collecting.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for label, fn in [
+        (&quot;zero target&quot;, lambda: ceil_div(100, 0)),
+        (&quot;negative divisor&quot;, lambda: ceil_div(100, -5))]:
+    try:
+        fn()
+        print(label, &quot;: no error&quot;)
+    except ValueError as error:
+        print(label, &quot;-&gt; ValueError:&quot;, error)
+print(&quot;guarded collect check, invented 1400 MB &gt; 1024 MB:&quot;,
+      1400 &gt; 1024)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>zero target -&gt; ValueError: divisor must be positive
+negative divisor -&gt; ValueError: divisor must be positive
+guarded collect check, invented 1400 MB &gt; 1024 MB: True</pre>
+<p>Production counterparts are design-shaped. Collecting unbounded results aborts above documented <strong>1g</strong> <span class="src">[S153]</span>; bound results by construction. Dynamic allocation without shuffle-retention prerequisite — shuffle tracking on Kubernetes <span class="src">[S152][S153]</span> — makes executor release unsafe for shuffle data. Kubernetes without documented version, permission and DNS prerequisites fails at submission, and security left not enabled on untrusted networks is a documented hazard <span class="src">[S152]</span>. Shuffle partitions left at documented <strong>200</strong> <span class="src">[S139]</span> against thousands implied by layout is an unrecorded decision; set and record it.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: velocity conversion at three invented scales. Notice how quickly a rate becomes a volume, and state which workload shape each invented rate would force if its latency bound were tight.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for rate, size in [(1000, 200), (20000, 500), (100000, 1000)]:
+    print(rate, &quot;events/s x&quot;, size, &quot;bytes =&quot;,
+          round(rate * size * 86400 / 1e9, 1), &quot;GB/day (invented)&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1000 events/s x 200 bytes = 17.3 GB/day (invented)
+20000 events/s x 500 bytes = 864.0 GB/day (invented)
+100000 events/s x 1000 bytes = 8640.0 GB/day (invented)</pre>
+<p>Practice 2: skew ratio on balanced and skewed invented counts. The skewed case sits exactly at the invented threshold of <strong>3</strong>; decide whether your flag should be strictly above or at-or-above, and record the choice.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for label, cs in [(&quot;balanced&quot;, [100, 110, 90, 105]),
+                  (&quot;skewed&quot;, [100, 110, 90, 900])]:
+    m = sum(cs) / len(cs)
+    print(label, &quot;max/mean:&quot;, round(max(cs) / m, 2))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>balanced max/mean: 1.09
+skewed max/mean: 3.0</pre>
+<p>Practice 3: dynamic-allocation bounds sanity. Documented defaults are minimum <strong>0</strong>, maximum infinity and initial defaulting to the minimum <span class="src">[S153]</span>; any explicit triple a design chooses must at least be internally ordered.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def allocation_ok(minimum, initial, maximum):
+    return 0 &lt;= minimum &lt;= initial &lt;= maximum
+
+for triple in [(0, 0, 50), (10, 10, 100), (20, 10, 100), (0, 5, 3)]:
+    print(&quot;min, initial, max&quot;, triple, &quot;-&gt;&quot;, allocation_ok(*triple))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>min, initial, max (0, 0, 50) -&gt; True
+min, initial, max (10, 10, 100) -&gt; True
+min, initial, max (20, 10, 100) -&gt; False
+min, initial, max (0, 5, 3) -&gt; False</pre>
+<p>Practice 4: decision-record completeness. Extend the record until it passes, writing a real revisit trigger for the invented hourly-batch decision.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>required = [&quot;decision&quot;, &quot;alternatives&quot;, &quot;trade_offs&quot;,
+            &quot;evidence&quot;, &quot;revisit_when&quot;]
+record = {&quot;decision&quot;: &quot;batch hourly&quot;,
+          &quot;alternatives&quot;: &quot;streaming&quot;,
+          &quot;trade_offs&quot;: &quot;freshness vs simplicity&quot;,
+          &quot;evidence&quot;: &quot;invented latency budget 3600s&quot;}
+missing = [f for f in required if f not in record]
+print(&quot;missing decision-record fields:&quot;, missing)
+print(&quot;record complete:&quot;, not missing)
+
+spark.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>missing decision-record fields: [&#x27;revisit_when&#x27;]
+record complete: False</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: choosing the cluster manager before the requirements</b><p>Standalone, YARN and Kubernetes allocate resources <span class="src">[S6]</span>; none of them states how much resource your volume, velocity and latency imply. A design that opens with platform choice and never derives partitions, waves and container sizes has skipped the arithmetic that makes the platform choice checkable (course advice).</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: sizing for the average and meeting the peak</b><p>Velocity stated only as a daily total hides the peak arrival rate, and a streaming system sized for the average accumulates backlog at every peak. Drain time depends on spare capacity — service minus arrival — so a nearly saturated system recovers from an outage far more slowly than the outage created the backlog. State peak and average, and budget the drain (course advice).</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: treating documented defaults as neutral</b><p>Dynamic allocation off, executor memory <strong>1g</strong>, driver result limit <strong>1g</strong>, shuffle partitions <strong>200</strong>, auto-broadcast threshold <strong>10 MB</strong> <span class="src">[S139][S153]</span> — defaults are decisions. Designs that do not list the defaults they rely on break silently when an upgrade changes one, and reviews that do not ask cannot catch it (course advice).</p></div>
+<p>Also: collecting an unbounded result to the single driver and meeting the documented <strong>1g</strong> abort limit in production <span class="src">[S153]</span>; enabling dynamic allocation without verifying its shuffle-retention prerequisite, shuffle tracking on Kubernetes <span class="src">[S152][S153]</span>; submitting to Kubernetes without its documented version, permission and DNS prerequisites, or with security features left not enabled on an untrusted network <span class="src">[S152]</span>; reporting layout quality in adjectives instead of partition counts, skew ratio and small-file counts; leaving statistics collection unowned while expecting optimal plans <span class="src">[S139]</span>; retrying deterministic failures until the retry budget multiplies work during an incident; publishing partial results during recovery when the correctness requirement demanded complete versions only; and recording decisions without alternatives, evidence or a revisit trigger, so the next team must either obey blindly or re-derive from nothing.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the design sequence</b><p>Requirements — volume, velocity, latency, correctness, each with a number, unit, measurement point and peak or growth assumption — decide the workload shape; shape and layout decide partitions, waves, skew ratio and file counts; layout and documented container arithmetic decide driver and executor topology under a cluster manager <span class="src">[S6][S153]</span>; failure, backpressure and recovery are budgeted in retry executions, drain time and replay window; and every significant trade-off is recorded with alternatives, evidence and a revisit trigger (course advice).</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: evidence labels keep design honest</b><p>Documented: topology and cluster managers <span class="src">[S6],</span> statistics, thresholds, AQE and shuffle partitions <span class="src">[S139],</span> Kubernetes submission, prerequisites and security <span class="src">[S152],</span> configuration, overhead and dynamic-allocation defaults <span class="src">[S153], and</span> the dated 2015 paper reports on scale, shuffle cost, skew and opacity <span class="src">[S66][S67]</span>. Run-verified: the local calculators, configuration reading, partition counts and AQE coalescing on invented data. Course advice: the sequence, thresholds, budgets and review checklist. Cluster behaviour is documented-only and was never run for this topic.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. An invented input volume is <strong>480 GB</strong> and the invented target partition size is <strong>128 MB</strong>. Compute the partition count, the waves at an invented <strong>120</strong> parallel task slots, and state two reasons the real stage duration will exceed waves times per-task time.</p>
+<details class="written"><summary></summary><p>Partitions $P = \lceil V/T \rceil = \lceil 480 \times 1024 / 128 \rceil = 3{,}840$ invented partitions. Waves $W = \lceil 3840/120 \rceil = 32$ invented waves. Real duration exceeds the wave estimate because the slowest task bounds each stage, so skew — measured as the max-to-mean partition ratio — stretches stages beyond the mean; and because shuffles, retries and scheduling overhead add work the wave model omits, shuffle being all-to-all movement named the largest networking challenge in the scaling paper <span class="src">[S67]</span>. The inputs are invented; the formulas are course notation.</p></details>
+<p>Short question 2. State the documented defaults for dynamic allocation enabled, minimum and maximum executors, executor idle timeout, and its shuffle-retention prerequisite, including the Kubernetes-specific form.</p>
+<details class="written"><summary></summary><p><code>spark.dynamicAllocation.enabled</code> defaults to <strong>false</strong>; when enabled it scales executors up and down with workload <span class="src">[S153]</span>. <code>minExecutors</code> defaults to <strong>0</strong>, <code>maxExecutors</code> to infinity, <code>initialExecutors</code> to the minimum, and <code>executorIdleTimeout</code> to <strong>60s</strong> <span class="src">[S153]</span>. It requires an external shuffle service, or shuffle tracking, or shuffle-block decommission, or a custom reliable shuffle data IO <span class="src">[S153]</span>; on Kubernetes it requires shuffle tracking because there is no external shuffle service <span class="src">[S152]</span>. All documented-only; none of this was run on a cluster in this topic.</p></details>
+<p>Short question 3. An invented stream arrives at <strong>10,000</strong> events per second, is serviced at <strong>12,000</strong> per second, and an outage builds an invented backlog of <strong>600,000</strong> events. Is the system stable, how long does the backlog take to drain, and what changes if service falls to <strong>9,000</strong> per second?</p>
+<details class="written"><summary></summary><p>Stable, because service exceeds arrival. Drain time is backlog over the rate difference: $600{,}000 / (12{,}000 - 10{,}000) = 300$ invented seconds, during which freshness lags by a shrinking margin. At <strong>9,000</strong> per second service is below arrival, the system is unstable, and the backlog grows without bound until arrival falls or capacity rises — for example through dynamic allocation within its documented bounds and prerequisites <span class="src">[S153]</span>. Inputs invented; arithmetic run-verified in form in the Code section.</p></details>
+<p><strong>Long question.</strong> Design a large Spark system for an invented retailer that ingests clickstream events continuously, publishes hourly attribution tables, and serves interactive campaign dashboards. State requirements for volume, velocity, latency and correctness with measurement points; assign a workload shape to each component and justify it; derive partition, wave, skew and file-size checks for the batch component from invented numbers; size the topology, including driver result bound, executor container arithmetic from the documented overhead rule, cluster-manager prerequisites and security if Kubernetes is chosen, and dynamic-allocation bounds with prerequisites; budget retries, backpressure drain after a stated outage, and recovery replay with the correctness rule readers see; and write two decision records with alternatives, trade-offs, evidence and revisit triggers. Label every claim documented, run-verified or course advice, and mark every invented number.</p>
+<details class="written"><summary></summary><p>Requirements first, all invented and labelled: for example velocity <strong>20,000</strong> events per second at <strong>500</strong> bytes, <strong>864.0 GB</strong> per day run-verified as arithmetic, with a stated peak multiplier; streaming freshness latency measured from event arrival to queryable table; hourly batch publication latency measured from hour close to readers seeing the complete version; dashboard latency of an invented <strong>3</strong> seconds measured at the dashboard; correctness stating deduplication of replayed events, the late-data rule, and atomic publication so readers never see partial attribution. Shapes follow: streaming ingest because input is unbounded with a freshness bound; batch attribution because input is bounded per hour and latency is hourly; interactive dashboards because questions are bounded with a human latency budget — each sized by its own arithmetic, not by preference. Batch layout: invented volume over an invented target partition size gives partitions and waves by $P = \lceil V/T \rceil$ and $W = \lceil P/S \rceil$; skew is checked as max-to-mean ratio against a stated threshold; small files are counted under a stated line with a compaction cadence; statistics collection is owned and scheduled because missing statistics hinder plan choice <span class="src">[S139], and</span> shuffle partitions are set from the layout rather than left at the documented default <strong>200</strong> <span class="src">[S139]</span>. Topology: one driver coordinating executors allocated by the cluster manager <span class="src">[S6]</span>; driver result bound stated against the documented <strong>1g</strong> maximum result size with abort above it <span class="src">[S153],</span> so dashboards read pre-aggregated tables and never collect raw events; executor containers computed as heap plus overhead, overhead the larger of <strong>384m</strong> and <strong>0.10</strong> of heap by documented default, with PySpark memory budgeted rather than left unlimited <span class="src">[S153]</span>; if Kubernetes is chosen, documented prerequisites — version <strong>1.34</strong> or later, pod permissions, driver service account, DNS — and security features not enabled by default are stated <span class="src">[S152],</span> as is driver-pod creation of executor pods and their cleanup <span class="src">[S152]</span>. Dynamic allocation, documented off by default <span class="src">[S153],</span> is either left off with the decision recorded or enabled with minimum, maximum and idle timeout bounded away from the documented <strong>0</strong>, infinity and <strong>60s</strong> defaults as the requirements dictate, with shuffle tracking verified on Kubernetes <span class="src">[S152][S153]</span>. Failure budgets: retry worst case as tasks times one plus allowance; backpressure drain as backlog over service-minus-arrival after the largest credible outage, with the accepted freshness breach named; recovery replay window as interval plus restart, with readers seeing the last complete published version throughout. Decision records: for example hourly batch over continuous attribution, alternatives and freshness-versus-simplicity trade-off recorded, evidence labelled, revisit trigger stated as a latency-budget change; and Kubernetes over YARN or standalone <span class="src">[S6],</span> with prerequisites and security as documented evidence <span class="src">[S152] and</span> a revisit trigger tied to platform support. Documented: topology <span class="src">[S6],</span> statistics, thresholds, AQE, shuffle partitions <span class="src">[S139],</span> Kubernetes behaviour <span class="src">[S152],</span> configuration and overhead defaults <span class="src">[S153],</span> dated paper context on shuffle and skew <span class="src">[S67]</span>. Run-verified: calculator arithmetic and local partition behaviour on invented data. Course advice: sequence, thresholds, budgets and record format. No cluster behaviour is claimed as run.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S6</b> Cluster Mode Overview, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/cluster-overview.html">Open the source</a></li><li><b>S66</b> Michael Armbrust, Reynold S. Xin, Cheng Lian, Yin Huai, Davies Liu, Joseph K. Bradley, Xiangrui Meng, Tomer Kaftan, Michael J. Franklin, Ali Ghodsi and Matei Zaharia (Databricks Inc.; Kaftan and Franklin also AMPLab, UC Berkeley; Zaharia also MIT CSAIL), "Spark SQL: Relational Data Processing in Spark", SIGMOD 2015 (31 May-4 June 2015, Melbourne, Victoria, Australia). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf">Open the source</a></li><li><b>S67</b> Michael Armbrust, Tathagata Das, Aaron Davidson, Ali Ghodsi, Andrew Or, Josh Rosen, Ion Stoica, Patrick Wendell, Reynold Xin and Matei Zaharia (Databricks Inc.; Zaharia also MIT CSAIL), "Scaling Spark in the Real World: Performance and Usability", Proceedings of the VLDB Endowment, Vol. 8, No. 12, 2015 (articles in the volume invited to present at the 41st International Conference on Very Large Data Bases, 31 August-4 September 2015, Kohala Coast, Hawaii). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/vldb_spark.pdf">Open the source</a></li><li><b>S139</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark (re-read in full for Module 9; earlier partial. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li><li><b>S152</b> Running Spark on Kubernetes, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html">Open the source</a></li><li><b>S153</b> Configuration, Spark 4.3.0 Documentation, Apache Spark (re-read targeted sections for Module 10; earlier reads [S15], [S140]). <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/configuration.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

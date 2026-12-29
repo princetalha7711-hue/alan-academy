@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Deployment and spark-submit configuration · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m8-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how a Spark application gets from a file on your machine to processes running on a cluster: what a <strong>cluster manager</strong> is, how the <strong>master URL</strong> names it, and how <code>spark-submit</code> launches an application against it <span class="src">[S25]</span>. You will learn the difference between <strong>client mode</strong> and <strong>cluster mode</strong> — that is, where the <strong>driver</strong> process runs — and why that single choice decides whether closing your laptop kills the job.</p>
+<p>By the end you should be able to read a launch command and say, without running it: which cluster manager will be asked for resources, where the driver will live, how many executor cores and how much executor memory are being requested, which configuration value will win for a given key, and what would break if the submitting machine disconnected.</p>
+<p>You need DataFrames, actions such as <code>collect</code>, the driver/executor picture, and shuffle partitions from the earlier modules. Module 8 is about operating Spark: deployment here, Spark Connect in Topic 2, security in Topic 3, and testing and observability in Topic 4. Catalyst, Tungsten, RDD lineage, Arrow and user-defined function (UDF) internals belong to Module 9 and are named here only as boundaries.</p>
+<p>Three evidence labels are used throughout. <strong>Documented</strong> means the claim comes from the official Spark 4.3.0 configuration or submitting-applications documentation <span class="src">[S15][S25]</span>. <strong>Run-verified</strong> means the Code section ran it locally on Spark 4.3.0 and shows the real output. <strong>Course advice</strong> is a recommendation on top of documented behaviour. No cluster claim goes beyond <span class="src">[S15] and [S25],</span> because the code here runs in local mode only.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a theatre company putting on a play. The script is your application file. The director is the <strong>driver</strong>: the one process that reads the script, decides what happens next, and tells everyone else what to do. The actors are the <strong>executors</strong>: the processes that do the actual work, in parallel, on the machines of the cluster. That booking office is the <strong>cluster manager</strong>, and the person who walks in with the script and the booking form is <code>spark-submit</code>.</p>
+<p>The booking form has a few lines that matter more than all the others. The <strong>master URL</strong> says which booking office to go to: your own machine, a standalone Spark cluster, YARN, or Kubernetes <span class="src">[S25]</span>. The <strong>deploy mode</strong> says where the director sits during the performance: in the audience next to you (<strong>client mode</strong>, the default), or backstage inside the theatre (<strong>cluster mode</strong>) <span class="src">[S25]</span>. The resource lines say how much memory the director gets, how many actors to hire, and how much memory and how many cores each actor gets <span class="src">[S15]</span>.</p>
+<p>The analogy stops in three places. First, the director is a process with a memory limit: results you <code>collect</code> land in driver memory, and <code>spark.driver.maxResultSize</code> defaults to <strong>1g</strong> and aborts jobs whose collected results exceed it <span class="src">[S15]</span>. Second, each actor is a process with its own limit — <code>spark.executor.memory</code>, default <strong>1g</strong>, minimum <strong>450m</strong> <span class="src">[S15]</span>. Third, when script, form and standing instructions disagree about a setting, a documented precedence order decides the winner and the loser is silently ignored <span class="src">[S15]</span>. Most deployment surprises are one of these three.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Cluster manager and master URL</b><p>A <strong>cluster manager</strong> is the external service that allocates resources — machines, cores and memory — to a Spark application. The <strong>master URL</strong>, set with <code>--master</code> or the <code>spark.master</code> configuration, names which cluster manager to connect to: for example <code>local[*]</code> for local threads, <code>spark://host:7077</code> for a standalone cluster, <code>yarn</code> for YARN, or a <code>k8s://</code> URL for Kubernetes <span class="src">[S25]</span>. Local mode uses no cluster manager at all; the application runs in threads on one machine.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Driver, executors and deploy mode</b><p>The <strong>driver</strong> is the process that runs the application's main program, builds the query plans and coordinates the work. <strong>Executors</strong> are the processes, allocated by the cluster manager, that run tasks and hold data in memory or on disk. The <strong>deploy mode</strong>, set with <code>--deploy-mode</code>, decides where the driver runs: in <strong>client mode</strong> (the default) the driver runs in the process that submitted the application; in <strong>cluster mode</strong> the driver runs on a node inside the cluster <span class="src">[S25]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>spark-submit</b><p><strong><code>spark-submit</code></strong> is Spark's command-line tool for launching an application on a cluster. It takes options such as <code>--master</code>, <code>--deploy-mode</code>, <code>--name</code>, <code>--conf</code>, resource options and dependency options, followed by the application file and then the application's own arguments <span class="src">[S25]</span>. The same tool launches Python applications whose primary resource is a <code>.py</code> file, with extra Python files or archives supplied through <code>--py-files</code> <span class="src">[S25]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Configuration precedence</b><p>Spark configuration values can be set in code through <code>SparkConf</code> (or the <code>SparkSession</code> builder), as flags to <code>spark-submit</code>, in a properties file such as <code>spark-defaults.conf</code>, or left to their built-in defaults. When several sources set the same key, the documented precedence is: values set directly in code win first, then <code>spark-submit</code> flags, then the properties file, then built-in defaults <span class="src">[S15]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Requested resources</b><p>If an application requests $E$ executors, each with $C$ cores and $M$ memory, the executor request is $E \times C$ cores and $E \times M$ memory in total. Adding a driver of memory $D$ gives a total memory request of $D + E \times M$. Here $E$ is the executor count, $C$ is <code>spark.executor.cores</code>, $M$ is <code>spark.executor.memory</code> (default <strong>1g</strong>, minimum <strong>450m</strong> <span class="src">[S15]</span>) and $D$ is <code>spark.driver.memory</code> (default <strong>1g</strong> <span class="src">[S15]</span>). The formula is course arithmetic over documented settings; what a cluster manager actually grants can differ, for example when the cluster is full.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: four questions answer most launch problems</b><p>For any launch, ask: (1) Which cluster manager does the master URL name? (2) Where does the driver run — client or cluster mode? (3) How much driver and executor resource is requested, in total? (4) For each important configuration key, which source wins? The rest of this topic is those four questions in detail <span class="src">[S15][S25]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the submit path from left to right: a laptop or gateway machine runs <code>spark-submit</code>, the cluster manager named by the master URL allocates executors, and the driver coordinates those executors. The two panels at the bottom contrast the deploy modes: in client mode the driver stays on the submitting machine, while in cluster mode it runs inside the cluster. Read the top row first, then compare the panels.</p>
+<figure class="figure"><img src="/preview/spark/m8/deployment-submit.svg" alt="Diagram of submitting a Spark application. Top row: a laptop or gateway runs spark-submit with options for master, deploy mode, configuration and the application file; spark-submit asks a cluster manager for resources, where the master URL can name yarn, a k8s:// URL, or a standalone spark://host:7077 address, while local mode uses no cluster; the cluster manager starts executors in the cluster, shown as two executors of two cores and 4g each, where tasks run and shuffle data moves between executors. A note says the driver coordinates the executors and deploy mode decides where the driver process runs. Bottom left panel, client mode, the default: the driver runs on the submitting machine and talks to executors in the cluster; it is good for interactive work, but if the submitting machine or its connection dies, the application dies. Bottom right panel, cluster mode: the driver runs inside the cluster next to the executors; it is good for scheduled production jobs, and the submitting machine can disconnect once the application is launched." loading="lazy"><figcaption>Notice that the executors are in the cluster in both panels — deploy mode moves only the driver. That is why the choice is about the submitting machine's role and reliability, not about where the data work happens. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The running example is imagined: a nightly Python job, <code>nightly_orders.py</code>, that aggregates the day's orders. It is launched with <strong>10</strong> executors of <strong>2</strong> cores and <strong>4g</strong> each — <strong>20</strong> executor cores and <strong>40960 MB</strong> of executor memory by the formula above — and the Code section parses and validates exactly that launch command in Python, without launching a cluster. Everything claimed about clusters below is documented behaviour <span class="src">[S15][S25]</span>; everything claimed about the local session is run-verified in the Code section.</p></div><div class="page" hidden><h3>Cluster managers and master URLs</h3>
+<p>Spark does not own the machines it runs on. A <strong>cluster manager</strong> allocates resources to applications, and Spark supports several: its own <strong>standalone</strong> cluster manager, <strong>YARN</strong>, and <strong>Kubernetes</strong>, with local mode as the no-cluster option for development and testing <span class="src">[S25]</span>. The master URL is how you tell <code>spark-submit</code> — or the <code>SparkSession</code> builder — which one to use. The documented forms include <code>local</code> (one worker thread), <code>local[K]</code> (K worker threads), <code>local[*]</code> (as many worker threads as logical cores on the machine) and <code>local[*,F]</code> (the same, with a maximum number of failures F) <span class="src">[S25]</span>. For a standalone cluster the master URL is <code>spark://host:port</code>; for YARN it is simply <code>yarn</code>; for Kubernetes it is a <code>k8s://</code> URL naming the Kubernetes API server <span class="src">[S25]</span>.</p>
+<p>Course advice is to choose by where the data and machines already are. Local mode is for development and tests: one process's threads, no network between driver and executors, and nothing about cluster behaviour can be inferred from it. Standalone mode is Spark's own manager — simple, but you operate the cluster. YARN suits clusters shared with the Hadoop ecosystem; Kubernetes runs executors (and, in cluster mode, the driver) as pods. The documented facts are the master URL forms and that each manager allocates executors <span class="src">[S25]</span>; how each schedules and queues is beyond <span class="src">[S15] and [S25] and</span> is not claimed here.</p>
+<p>Two consequences follow. First, the same <code>nightly_orders.py</code> launched with <code>local[*]</code>, <code>yarn</code> and a <code>k8s://</code> URL is the same code asking three different booking offices for resources; success in one place proves little about the others. Second, everything the application needs must be reachable from where its processes run — on a cluster, input paths and dependency files must make sense from inside it. The application name, set with <code>--name</code> or <code>spark.app.name</code>, appears in the web UI and logs <span class="src">[S15]</span>; naming applications meaningfully is course advice.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: local success is not cluster evidence</b><p>A job that runs under <code>local[*]</code> has proved its logic, not its deployment. Driver placement, executor sizing, dependency shipping and configuration precedence only bite on a real cluster manager <span class="src">[S25]</span>. Label local results as local, as this topic does.</p></div></div><div class="page" hidden><h3>Client mode versus cluster mode</h3>
+<p>The <strong>deploy mode</strong> decides where the driver process runs <span class="src">[S25]</span>. In <strong>client mode</strong>, the default, the driver runs in the submitting process — on your laptop, or on a gateway machine near the cluster — and the cluster manager only allocates executors. In <strong>cluster mode</strong>, the cluster manager allocates a place for the driver inside the cluster as well, and the submitting process's job ends once the application is launched. The executors are in the cluster either way, as the diagram shows.</p>
+<p>Client mode is the interactive mode. Because the driver is your process, you see its output directly, you can run it from a notebook or shell, and stopping your process stops the application. The costs follow from the same fact: the driver must be network-reachable by the executors for the whole run, its memory is your machine's memory, and if your machine sleeps, disconnects or is closed, the application dies with it. Course advice: client mode for exploration and development against a cluster, from a stable gateway machine rather than a laptop on unreliable Wi-Fi, when the work matters.</p>
+<p>Cluster mode is the production mode for scheduled jobs. The driver runs inside the cluster with resources the cluster manager allocated, and the submitting machine can disconnect after launch, so a scheduler can fire the job and move on. The costs are visibility and access: driver output is in cluster logs rather than your terminal, and files the driver needs must be shipped or reachable from inside the cluster. Finding those logs and the UI after launch is Topic 4; here, cluster mode trades direct visibility for independence from the submitting machine.</p>
+<p>One documented subtlety ties deploy mode to configuration. In client mode, <code>spark.driver.memory</code> must be set through the <code>--driver-memory</code> flag or the properties file, not in code through <code>SparkConf</code>, because by the time your code runs, the driver JVM has already started with whatever memory it was given <span class="src">[S15]</span>. Setting it in code in client mode is therefore a classic silent failure: the value is recorded, but the already-running driver keeps its original heap. The Code section sets driver memory in the builder under <code>local[1]</code>, where driver and executors share one process, and reads it back as <code>640m</code>; that is a local-mode convenience, run-verified, and not a pattern to copy for client-mode cluster launches.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Client mode (default)</th>
+<th>Cluster mode</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Where does the driver run?</td>
+<td>Submitting machine <span class="src">[S25]</span></td>
+<td>Inside the cluster <span class="src">[S25]</span></td>
+</tr>
+<tr>
+<td>What if the submitter disconnects?</td>
+<td>Application dies with the driver</td>
+<td>Application continues</td>
+</tr>
+<tr>
+<td>Where is driver output?</td>
+<td>Submitting terminal</td>
+<td>Cluster logs</td>
+</tr>
+<tr>
+<td>Driver memory set by</td>
+<td><code>--driver-memory</code> or properties file, not code <span class="src">[S15]</span></td>
+<td>Launch options, allocated by the cluster manager</td>
+</tr>
+<tr>
+<td>Typical use (course advice)</td>
+<td>Interactive work, notebooks, development</td>
+<td>Scheduled production jobs</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>spark-submit options and Python applications</h3>
+<p>A <code>spark-submit</code> command has a strict shape: the tool name, then Spark options, then the application file, then the application's own arguments <span class="src">[S25]</span>. Everything before the application file belongs to Spark; everything after it belongs to your program, untouched. The Code section demonstrates this boundary by parsing a launch command in Python: <code>--date 2026-12-29</code> after <code>nightly_orders.py</code> is an application argument, not a Spark option, and confusing the two sides of that boundary is a reliable source of "unknown option" failures. The options fall into groups.</p>
+<p><strong>Where and how to run.</strong> <code>--master</code> names the cluster manager, <code>--deploy-mode</code> chooses client or cluster mode, and <code>--name</code> sets the application name shown in the UI and logs <span class="src">[S15][S25]</span>. <strong>Configuration.</strong> <code>--conf key=value</code> sets any Spark configuration property, and can be repeated; <code>--properties-file</code> points at a properties file instead of, or as well as, the default one <span class="src">[S15][S25]</span>. <strong>Resources.</strong> <code>--driver-memory</code> and <code>--driver-cores</code> size the driver; <code>--executor-memory</code>, <code>--executor-cores</code> and <code>--num-executors</code> size and count the executors <span class="src">[S15][S25]</span>. <strong>Dependencies and files.</strong> <code>--py-files</code> ships Python files and archives, <code>--jars</code> ships Java libraries, <code>--packages</code> fetches libraries by Maven coordinates, and <code>--files</code> and <code>--archives</code> ship general files to the executors' working directories (flag forms observed in <code>spark-submit --help</code> on Spark 4.3.0 <span class="src">[S137]</span>).</p>
+<p>The following is the documented form of the running example's launch. It is shown as documentation, not as a run: no cluster was launched for this topic, and the Code section only parses and validates the same command in Python.</p>
+<pre>spark-submit --master yarn --deploy-mode cluster \
+  --name nightly-orders \
+  --conf spark.executor.memory=4g \
+  --conf spark.executor.cores=2 \
+  --num-executors 10 \
+  --py-files helpers.zip,shared.py \
+  nightly_orders.py --date 2026-12-29</pre>
+<p>Read it against the four questions. Master <code>yarn</code>: YARN allocates the resources. Deploy mode <code>cluster</code>: the driver runs inside the cluster, so the scheduler that fires this command can disconnect. Resources: <strong>10</strong> executors × <strong>2</strong> cores = <strong>20</strong> executor cores, and <strong>10</strong> × <strong>4g</strong> = <strong>40960 MB</strong> of executor memory, plus whatever driver memory is configured — note that this command does not set <code>--driver-memory</code>, so the documented default of <strong>1g</strong> applies unless a properties file or code sets it <span class="src">[S15]</span>. Dependencies: <code>helpers.zip</code> and <code>shared.py</code> are shipped with <code>--py-files</code> so the Python code can import them on machines that have never seen your laptop.</p>
+<p>Python applications have two extra considerations. First, code that runs on executors — transformation functions, UDFs, and anything they import — must be importable there, which is what <code>--py-files</code> is for: a comma-separated list of <code>.zip</code>, <code>.egg</code> and <code>.py</code> files distributed with the application <span class="src">[S25]</span>. A module existing only in your working directory imports fine locally and fails on the cluster. Second, the cluster's Python environment is part of the deployment even though <span class="src">[S25]</span> does not standardise it: course advice is to record which Python and packages the job needs, because a missing library fails at task time, far from the launch command. How UDFs execute is Module 9 material.</p>
+<p>Two more options deserve mention, with their source stated plainly: they are flag forms observed in <code>spark-submit --help</code> on Spark 4.3.0 <span class="src">[S137],</span> not claims from the Submitting Applications page. <code>--verbose</code> prints extra launch information, the first thing to reach for when a command misbehaves <span class="src">[S137]</span>. And management flags are manager-specific: <code>--status</code> and <code>--kill</code> are listed for standalone or Kubernetes in cluster deploy mode, and <code>--supervise</code> — restart a failed driver — for standalone in cluster deploy mode <span class="src">[S137]</span>; do not assume YARN accepts standalone's.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the application file is the boundary</b><p>Spark options come before the application file; application arguments come after it <span class="src">[S25]</span>. When a launch fails with an unrecognised option, check which side of the file name the option is on before checking anything else.</p></div></div><div class="page" hidden><h3>Configuration sources and precedence</h3>
+<p>Almost everything about a Spark application is a configuration property: a <code>spark.*</code> key with a string value. The configuration documentation lists the properties, their defaults and their meanings <span class="src">[S15], and</span> the same key can be set from several places. In code, you set properties through <code>SparkConf</code> or, equivalently in PySpark, through <code>SparkSession.builder.config(key, value)</code> before <code>getOrCreate()</code>. At launch, each <code>--conf key=value</code> flag sets one property, and dedicated flags such as <code>--executor-memory</code> are shorthand for their corresponding properties. A properties file — by default <code>spark-defaults.conf</code> in Spark's configuration directory, or a file named with <code>--properties-file</code> — holds one <code>key value</code> pair per line as standing configuration for launches from that installation.</p>
+<p>When sources disagree, the documented precedence decides, from strongest to weakest: values set directly in code, then flags passed to <code>spark-submit</code>, then the properties file, then built-in defaults <span class="src">[S15]</span>. The Code section simulates this merge in pure Python — labelled as a simulation of the documented order, not a cluster launch — with <code>spark.executor.memory</code> set to the documented default <strong>1g</strong>, <strong>2g</strong> in a properties file, <strong>3g</strong> by a <code>--conf</code> flag and <strong>4g</strong> in code; the effective value is <strong>4g</strong>, won by the code. A key set only in the file keeps its file value, and a key set nowhere keeps its default.</p>
+<p>Precedence has a sharp edge for operators. A properties file holds cluster-wide defaults, but one <code>--conf</code> flag overrides the file, and a value hard-coded in the application overrides both <span class="src">[S15]</span>. Course advice: do not hard-code resource settings in code, because code wins and silently defeats launch-time choices; leave resources to the launch command and properties file. The running example obeys this — executor memory and cores are <code>--conf</code> flags an operator can change without editing <code>nightly_orders.py</code>.</p>
+<p>Not every property can be changed at every time. SQL-related properties can generally be set at runtime with <code>spark.conf.set</code> and read with <code>spark.conf.get</code>, while <strong>static</strong> properties — those that size processes or are fixed when the session starts — cannot be modified after startup. The Code section demonstrates both halves, run-verified: <code>spark.sql.shuffle.partitions</code> changes from <strong>2</strong> to <strong>4</strong> at runtime and reads back as <strong>4</strong>, while attempting to set <code>spark.driver.memory</code> at runtime raises an <code>AnalysisException</code> with code <code>CANNOT_MODIFY_CONFIG</code>, and the driver memory stays at its launch value. This is the runtime echo of the client-mode driver-memory rule: the driver process already exists, so its memory is no longer negotiable <span class="src">[S15]</span>. A second run-verified detail: reading a key that was never set, with no fallback, raises an exception rather than returning a default, while <code>spark.conf.get(key, fallback)</code> returns the fallback. In the Code section, <code>spark.executor.memory</code> was never set in the local session, so the fallback form prints <code>not set here</code> — a reminder that "the documented default is <strong>1g</strong>" <span class="src">[S15] and</span> "this session's configuration map contains the key" are different statements.</p>
+<p>Custom keys are allowed: the Code section sets <code>spark.course.launch_label</code> in the builder, reads it back, and changes it at runtime, all run-verified. Spark carries unknown <code>spark.*</code> keys without interpreting them — useful as launch labels, and a warning that a misspelled key is carried just as silently. Course advice: log the effective values of the keys that matter at startup, because the value you typed is not necessarily the value that won <span class="src">[S15]</span>. What not to log is Topic 3's subject.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Source</th>
+<th>How it is set</th>
+<th>Precedence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Code</td>
+<td><code>SparkConf</code> / builder <code>.config(...)</code></td>
+<td>Highest — wins over all <span class="src">[S15]</span></td>
+</tr>
+<tr>
+<td>Launch flags</td>
+<td><code>--conf key=value</code>, <code>--executor-memory</code>, …</td>
+<td>Second <span class="src">[S15]</span></td>
+</tr>
+<tr>
+<td>Properties file</td>
+<td><code>spark-defaults.conf</code> or <code>--properties-file</code></td>
+<td>Third <span class="src">[S15]</span></td>
+</tr>
+<tr>
+<td>Built-in default</td>
+<td>Documented per property, e.g. executor memory <strong>1g</strong> <span class="src">[S15]</span></td>
+<td>Lowest</td>
+</tr>
+<tr>
+<td>Runtime</td>
+<td><code>spark.conf.set</code> for SQL properties</td>
+<td>Only where the property is runtime-settable; static properties refuse</td>
+</tr>
+</tbody>
+</table></div>
+<p>One refinement to the table: <code>spark-defaults.conf</code> is the default properties file, so a <code>--conf</code> flag or a file named with <code>--properties-file</code> both sit above it — <code>--properties-file</code> values take precedence over <code>spark-defaults.conf</code>, and <code>--conf</code> flags take precedence over both <span class="src">[S15][S137]</span>.</p></div><div class="page" hidden><h3>Driver and executor resources</h3>
+<p>Resource sizing is arithmetic before it is tuning. The driver gets <code>spark.driver.memory</code> (default <strong>1g</strong>) and <code>spark.driver.cores</code>; each executor gets <code>spark.executor.memory</code> (default <strong>1g</strong>, minimum <strong>450m</strong>) and <code>spark.executor.cores</code>, and <code>spark.executor.instances</code> — or <code>--num-executors</code> — says how many executors to request <span class="src">[S15][S25]</span>. The formula from the Formal definition turns those into totals: executors × cores is the number of tasks that can run at once, and executors × memory is the aggregate executor memory requested. The Code section computes three imagined scenarios — <strong>4</strong> executors of <strong>2</strong> cores and <strong>2g</strong> (<strong>8</strong> cores, <strong>8192 MB</strong>), the running example's <strong>10</strong> × <strong>2</strong> cores and <strong>4g</strong> (<strong>20</strong> cores, <strong>40960 MB</strong>), and a wide <strong>20</strong> × <strong>4</strong> cores and <strong>8g</strong> (<strong>80</strong> cores, <strong>163840 MB</strong>) — and adds a <strong>2g</strong> driver to the running example for a total request of <strong>43008 MB</strong>.</p>
+<p>Executor cores and memory trade against each other at fixed totals. <strong>20</strong> cores as <strong>10</strong> executors of <strong>2</strong> cores differs from <strong>5</strong> executors of <strong>4</strong> cores: fewer, larger executors give each task more memory headroom and fewer processes to manage; more, smaller executors spread work over more machines and lose less when one fails. That is course reasoning over documented settings, not a guarantee. The documented floor is non-negotiable: executor memory below <strong>450m</strong> is not accepted <span class="src">[S15], and</span> the Code section's validator rejects <strong>256m</strong> and <strong>449m</strong> while accepting <strong>450m</strong>, <strong>512m</strong> and <strong>1g</strong>. Memory strings use suffixes such as <code>m</code> and <code>g</code> <span class="src">[S15]</span>.</p>
+<p>The driver deserves separate thought, because it is a single process with two distinct jobs. It coordinates: planning queries, scheduling tasks, tracking executors. And it receives: anything you <code>collect</code>, <code>show</code> in bulk, or pull back with <code>toPandas</code> lands in driver memory, as do broadcast variables' driver-side copies from the earlier modules. The documented guard rail is <code>spark.driver.maxResultSize</code>, default <strong>1g</strong>: it limits the total size of serialized results of each action, and jobs abort when results exceed it <span class="src">[S15]</span>. The Code section estimates an imagined collect of <strong>2,000,000</strong> rows at <strong>100</strong> bytes per row as <strong>190.7 MB</strong>, comfortably under <strong>1g</strong> — and the lesson is to do that multiplication before collecting, not after the abort. Course advice: size the driver for coordination plus the largest result you genuinely intend to collect, treat <code>maxResultSize</code> as a safety limit rather than a target, and write large results to storage instead of collecting them.</p>
+<p>Two failure shapes follow. An executor out of memory fails its tasks, and repeated failures can lose the executor and force recomputation of its shuffle output — lineage, which Module 9 explains and this topic only names. A driver out of memory, or tripping <code>maxResultSize</code>, fails the whole application, because there is exactly one driver <span class="src">[S15]</span>. Executor sizing is about throughput and task survival; driver sizing is about application survival. Course advice: be generous with the one driver, deliberate with executors, whose totals multiply.</p>
+<p>Finally, remember precedence while sizing: an executor memory set in code beats the launch flag, which beats the properties file <span class="src">[S15]</span>. A sizing change that "had no effect" is very often a stronger source still holding the old value. Verify the effective values at startup, as the Code section does for its local session, before concluding that a size is wrong.</p></div><div class="page" hidden><h3>Dependencies, files and reproducible launches</h3>
+<p>A cluster launch must carry everything the application needs, because the machines that run it have only what you ship and what the cluster provides. <code>spark-submit</code> documents the shipping options: <code>--py-files</code> for Python <code>.zip</code>, <code>.egg</code> and <code>.py</code> files, <code>--jars</code> for Java libraries, <code>--packages</code> for libraries fetched by Maven coordinates (with <code>--repositories</code> for where to fetch them from), and <code>--files</code> and <code>--archives</code> for general files and archives placed in the executors' working directories (observed in <code>spark-submit --help</code> <span class="src">[S137]</span>). The running example ships <code>helpers.zip</code> and <code>shared.py</code> with <code>--py-files</code>. Data files follow the same logic: ship small lookup files with <code>--files</code> or read them from shared storage, never by a laptop path — especially in cluster mode, where even the driver is elsewhere <span class="src">[S25]</span>.</p>
+<p>Reproducibility is the goal that ties this subtopic together: the same launch, tomorrow, should start the same application. Course advice, built on the documented mechanisms, is a short checklist. Pin dependency versions — a <code>--packages</code> coordinate without a version, or a <code>--py-files</code> archive rebuilt silently, changes the application without changing the command. Keep the launch command and any properties file in version control next to the application code, so the reviewed artefact is the launched artefact. Set the application name deliberately, since it appears in the UI and logs <span class="src">[S15] and</span> is how a run is found later. Make master, deploy mode and resources explicit on the command or in the properties file rather than inherited from whichever machine happens to submit, because precedence means inherited values are invisible until they differ <span class="src">[S15]</span>.</p>
+<p>The opposite of reproducible is the launch that works once: a path existing only on one gateway, a hand-installed library, a forgotten properties-file edit, a driver-memory setting in code that client mode silently ignores <span class="src">[S15]</span>. Each is a documented mechanism used carelessly. The Code section's validator is a miniature defence: check mechanically that a master is present, the deploy mode is <code>client</code> or <code>cluster</code>, executor memory is at least <strong>450m</strong> <span class="src">[S15],</span> shipped Python files have shippable extensions <span class="src">[S25], and</span> the application file is a <code>.py</code> file.</p>
+<p>One boundary to state plainly: this topic covers launching one application reproducibly. Scheduling many applications, queueing them fairly on a shared cluster, securing them, and watching them run are the subjects of the rest of Module 8 — Connect in Topic 2 changes the client/driver relationship itself, security in Topic 3 covers authentication and secrets in configuration, and testing and observability in Topic 4 cover verifying launches and reading UIs and logs. Deployment is where those topics start, not where they end.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: "it imported on my machine" proves nothing</b><p>Local mode imports from your working directory and installed packages. On a cluster, only shipped files (<code>--py-files</code>, <code>--files</code>, <code>--jars</code>, <code>--packages</code>) and the cluster's own environment exist <span class="src">[S25]</span>. Ship every module your code imports, or the failure arrives at task time.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Reading a launch command (imagined)</b><p>Imagine the running example's command: <code>spark-submit --master yarn --deploy-mode cluster --name nightly-orders --conf spark.executor.memory=4g --conf spark.executor.cores=2 --num-executors 10 --py-files helpers.zip,shared.py nightly_orders.py --date 2026-12-29</code>. YARN allocates the resources, the driver runs inside the cluster so the submitter can disconnect, <strong>10</strong> executors of <strong>2</strong> cores and <strong>4g</strong> request <strong>20</strong> cores and <strong>40960 MB</strong>, the two Python dependencies are shipped, and <code>--date</code> is an application argument because it follows the application file <span class="src">[S25]</span>. Driver memory is unset, so the documented default <strong>1g</strong> applies unless a properties file or code sets it <span class="src">[S15]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The value that lost (imagined)</b><p>Imagine a platform team's properties file sets <code>spark.executor.memory</code> to <strong>2g</strong>, an operator launches with <code>--conf spark.executor.memory=3g</code> for a heavy night, and the application code sets <strong>4g</strong> in its builder. The effective value is <strong>4g</strong>: code beats launch flags, which beat the properties file <span class="src">[S15]</span>. The operator's change appears to do nothing, and the fix is to remove the hard-coded value from the code so launch-time sizing works.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Client mode from a laptop (imagined)</b><p>Imagine an analyst exploring data interactively with <code>--master yarn</code> and no <code>--deploy-mode</code>, so client mode, the default, puts the driver on the laptop while executors run in the cluster <span class="src">[S25]</span>. Output appears in the analyst's terminal, which is convenient — until the laptop sleeps and the driver, and therefore the application, dies. The same work as a scheduled job belongs in cluster mode, with <code>--driver-memory</code> set at launch because client-mode driver memory cannot be set in code after the driver JVM has started <span class="src">[S15]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Sizing before launching (imagined)</b><p>Imagine a job that needs about <strong>40</strong> tasks running at once and roughly <strong>160 GB</strong> of aggregate executor memory. <strong>20</strong> executors of <strong>2</strong> cores and <strong>8g</strong> request exactly <strong>40</strong> cores and <strong>163840 MB</strong>; <strong>10</strong> executors of <strong>4</strong> cores and <strong>16g</strong> request the same totals with fewer, larger executors. Either is arithmetically sound; the choice is course judgement about failure cost and per-task headroom, checked against the documented floor that each executor's memory must be at least <strong>450m</strong> <span class="src">[S15]</span> — satisfied many times over here.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank's nightly risk job launched by a scheduler in cluster mode on YARN, with executor resources on the launch command and a properties file holding the cluster's standing defaults. The scheduler disconnects after submission because the driver runs inside the cluster <span class="src">[S25],</span> the application name identifies the run in the UI and logs <span class="src">[S15], and</span> nobody hard-codes resources in the code, so the operators can resize the launch on heavy nights without a code change — precedence makes that discipline necessary, not polite <span class="src">[S15]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital analytics team running a weekly cohort aggregation on Kubernetes. The launch command, properties file and pinned dependency versions live in version control beside the application, <code>--py-files</code> ships the team's shared Python modules <span class="src">[S25], and</span> the job logs its effective configuration at startup. When an auditor asks what ran, the team can show the exact command and the values that won, rather than reconstructing them from memory.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer's marketing team exploring campaign data interactively in client mode from a gateway machine: the driver is their process, output is immediate, and executors in the cluster do the heavy lifting <span class="src">[S25]</span>. The nightly production version of the same analysis runs in cluster mode from the scheduler. The team learned the distinction the documented way — client mode is the default <span class="src">[S25]</span> — after a laptop-sleep incident killed an exploration that had quietly become important.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university course teaching deployment exactly as this topic does: students run local sessions, inspect effective configuration, simulate precedence, and parse launch commands, while cluster behaviour is taught from the official documentation <span class="src">[S15][S25] and</span> labelled as documented rather than run. Students leave able to read any launch command and say where the driver lives and which configuration value wins, without the course pretending a laptop is a cluster.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer aggregating sensor data from many plants, sizing executors by arithmetic before each launch: executor count times cores for parallelism, executor count times memory for aggregate capacity, and a driver sized for coordination plus a modest collected summary, checked against the <strong>1g</strong> default <code>spark.driver.maxResultSize</code> <span class="src">[S15]</span>. When a plant doubles its data, the team changes <code>--num-executors</code> on the launch command — and verifies the effective value at startup, because a stronger configuration source could silently override it <span class="src">[S15]</span>.</p></div>
+<p>Illustrative uses, not claims about named organisations: choose deploy mode by who must stay alive, and verify which configuration source won.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order: run them top to bottom in one file or notebook session. No cluster is launched; cluster behaviour is documented from <span class="src">[S15] and [S25],</span> while the launch command is parsed and validated in Python. Every table read is ordered before display, so row order is guaranteed rather than incidental. The orders and launch values are imagined teaching data.</p></div><div class="page" hidden><h3>Inspecting the effective configuration</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import shlex
+
+from pyspark.sql import SparkSession
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;deployment-submit&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;2&quot;)
+         .config(&quot;spark.course.launch_label&quot;, &quot;module8-topic1&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+print(&quot;Spark version:&quot;, spark.version)
+print(&quot;master:&quot;, spark.sparkContext.master)
+print(&quot;app name:&quot;, spark.sparkContext.appName)
+print(&quot;launch label:&quot;,
+      spark.conf.get(&quot;spark.course.launch_label&quot;))
+print(&quot;driver memory:&quot;,
+      spark.conf.get(&quot;spark.driver.memory&quot;))
+print(&quot;shuffle partitions:&quot;,
+      spark.conf.get(&quot;spark.sql.shuffle.partitions&quot;))
+print(&quot;executor memory (with fallback):&quot;,
+      spark.conf.get(&quot;spark.executor.memory&quot;, &quot;not set here&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Spark version: 4.3.0
+master: local[1]
+app name: deployment-submit
+launch label: module8-topic1
+driver memory: 640m
+shuffle partitions: 2
+executor memory (with fallback): not set here</pre>
+<p>Line by line: <code>shlex</code> parses the launch command later. The builder asks for <code>local[1]</code> — one worker thread <span class="src">[S25]</span> — names the application, sets driver memory, disables the UI, sets shuffle partitions to <strong>2</strong>, and sets a custom key, <code>spark.course.launch_label</code>, showing unknown <code>spark.*</code> keys are carried along. The prints read the effective configuration back: version <strong>4.3.0</strong>, master <code>local[1]</code>, name, label, driver memory <code>640m</code>, shuffle partitions <strong>2</strong>. The last line is subtle: <code>spark.executor.memory</code> was never set here, so the fallback form prints <code>not set here</code>, even though the documented default is <strong>1g</strong> <span class="src">[S15]</span>. Setting driver memory in the builder works in local mode; in client mode on a cluster it must be set at launch <span class="src">[S15]</span>.</p></div><div class="page" hidden><h3>Runtime-settable versus static configuration</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+print(&quot;shuffle partitions after runtime set:&quot;,
+      spark.conf.get(&quot;spark.sql.shuffle.partitions&quot;))
+try:
+    spark.conf.set(&quot;spark.driver.memory&quot;, &quot;2g&quot;)
+except Exception as error:
+    first_line = str(error).strip().splitlines()[0]
+    print(&quot;static config change -&gt;&quot;,
+          type(error).__name__ + &quot;:&quot;, first_line[:110])
+print(&quot;driver memory still:&quot;,
+      spark.conf.get(&quot;spark.driver.memory&quot;))
+spark.conf.set(&quot;spark.sql.shuffle.partitions&quot;, &quot;2&quot;)
+orders = spark.sql(
+    &quot;SELECT * FROM VALUES &quot;
+    &quot;(2, &#x27;ben&#x27;, 80), (1, &#x27;ana&#x27;, 120), (3, &#x27;cy&#x27;, 50) &quot;
+    &quot;AS t(order_id, customer, amount)&quot;)
+orders.orderBy(&quot;order_id&quot;).show()
+print(&quot;order count:&quot;, orders.count())</pre></div>
+<p>Output (the error message is trimmed to its first 110 characters by the code itself, and labelled as trimmed):</p>
+<pre>shuffle partitions after runtime set: 4
+static config change -&gt; AnalysisException: [CANNOT_MODIFY_CONFIG] Cannot modify the value of the Spark config: &quot;spark.driver.memory&quot;.
+driver memory still: 640m
++--------+--------+------+
+|order_id|customer|amount|
++--------+--------+------+
+|       1|     ana|   120|
+|       2|     ben|    80|
+|       3|      cy|    50|
++--------+--------+------+
+
+order count: 3</pre>
+<p><code>spark.sql.shuffle.partitions</code> is runtime-settable: setting it to <strong>4</strong> works and reads back as <strong>4</strong>. <code>spark.driver.memory</code> is static: setting it raises <code>AnalysisException</code> with code <code>CANNOT_MODIFY_CONFIG</code>, the error is caught and printed trimmed, and the driver memory is still <code>640m</code> afterwards. This is run-verified behaviour, and it is the runtime form of the documented rule that driver memory is fixed when the driver process starts <span class="src">[S15]</span>. The block then restores shuffle partitions to <strong>2</strong> and runs a small SQL query over three imagined orders, ordered by <code>order_id</code>, to show the session is unharmed: <strong>3</strong> rows, ana <strong>120</strong>, ben <strong>80</strong>, cy <strong>50</strong>.</p></div><div class="page" hidden><h3>Simulating configuration precedence</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>layers = [
+    (&quot;built-in defaults&quot;, {
+        &quot;spark.executor.memory&quot;: &quot;1g&quot;,
+        &quot;spark.driver.memory&quot;: &quot;1g&quot;,
+        &quot;spark.course.launch_label&quot;: &quot;unset&quot;,
+    }),
+    (&quot;properties file&quot;, {
+        &quot;spark.executor.memory&quot;: &quot;2g&quot;,
+        &quot;spark.course.launch_label&quot;: &quot;from-file&quot;,
+    }),
+    (&quot;--conf flags&quot;, {
+        &quot;spark.executor.memory&quot;: &quot;3g&quot;,
+    }),
+    (&quot;SparkConf in code&quot;, {
+        &quot;spark.executor.memory&quot;: &quot;4g&quot;,
+    }),
+]
+effective = {}
+winner = {}
+for layer_name, values in layers:
+    for key, value in values.items():
+        effective[key] = value
+        winner[key] = layer_name
+for key in sorted(effective):
+    print(key, &quot;=&quot;, effective[key],
+          &quot;(won by:&quot;, winner[key] + &quot;)&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>spark.course.launch_label = from-file (won by: properties file)
+spark.driver.memory = 1g (won by: built-in defaults)
+spark.executor.memory = 4g (won by: SparkConf in code)</pre>
+<p>This is a simulation, in pure Python, of the documented precedence <span class="src">[S15]</span> — not a cluster launch; layer values are imagined except the documented <strong>1g</strong> defaults <span class="src">[S15]</span>. Layers apply weakest first and each overwrites the keys it sets, recording the winner. <code>spark.executor.memory</code>, set everywhere, ends at <strong>4g</strong> won by the code; the label keeps its file value; driver memory keeps its default. Predict each winner before running: the rule is mechanical, which is why silent overrides surprise people who do not apply it.</p></div><div class="page" hidden><h3>Parsing and validating a spark-submit command</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def memory_mb(text):
+    text = text.strip().lower()
+    if text.endswith(&quot;g&quot;):
+        return int(float(text[:-1]) * 1024)
+    if text.endswith(&quot;m&quot;):
+        return int(float(text[:-1]))
+    if text.endswith(&quot;k&quot;):
+        return int(float(text[:-1]) / 1024)
+    return int(text)
+
+
+command = (
+    &quot;spark-submit --master yarn --deploy-mode cluster &quot;
+    &quot;--name nightly-orders &quot;
+    &quot;--conf spark.executor.memory=4g &quot;
+    &quot;--conf spark.executor.cores=2 &quot;
+    &quot;--num-executors 10 &quot;
+    &quot;--py-files helpers.zip,shared.py &quot;
+    &quot;nightly_orders.py --date 2026-12-29&quot;)
+tokens = shlex.split(command)
+print(&quot;tokens:&quot;, tokens)
+value_options = {
+    &quot;--master&quot;, &quot;--deploy-mode&quot;, &quot;--name&quot;, &quot;--conf&quot;,
+    &quot;--num-executors&quot;, &quot;--py-files&quot;,
+    &quot;--driver-memory&quot;, &quot;--executor-memory&quot;,
+}
+parsed = {&quot;conf&quot;: {}}
+app_file = None
+app_args = []
+index = 1
+while index &lt; len(tokens):
+    token = tokens[index]
+    if app_file is not None:
+        app_args.append(token)
+        index += 1
+    elif token in value_options:
+        value = tokens[index + 1]
+        if token == &quot;--conf&quot;:
+            key, _, setting = value.partition(&quot;=&quot;)
+            parsed[&quot;conf&quot;][key] = setting
+        else:
+            parsed[token[2:].replace(&quot;-&quot;, &quot;_&quot;)] = value
+        index += 2
+    elif token.startswith(&quot;--&quot;):
+        parsed[token[2:].replace(&quot;-&quot;, &quot;_&quot;)] = True
+        index += 1
+    else:
+        app_file = token
+        index += 1
+parsed[&quot;app_file&quot;] = app_file
+parsed[&quot;app_args&quot;] = app_args
+for key in sorted(parsed):
+    print(key, &quot;=&quot;, parsed[key])
+checks = {
+    &quot;master present&quot;: &quot;master&quot; in parsed,
+    &quot;deploy-mode is client or cluster&quot;:
+        parsed.get(&quot;deploy_mode&quot;) in (&quot;client&quot;, &quot;cluster&quot;),
+    &quot;executor memory at least 450m&quot;:
+        memory_mb(parsed[&quot;conf&quot;][&quot;spark.executor.memory&quot;]) &gt;= 450,
+    &quot;py-files are .zip, .egg or .py&quot;:
+        all(name.endswith((&quot;.zip&quot;, &quot;.egg&quot;, &quot;.py&quot;))
+            for name in parsed[&quot;py_files&quot;].split(&quot;,&quot;)),
+    &quot;app file is a .py file&quot;:
+        parsed[&quot;app_file&quot;].endswith(&quot;.py&quot;),
+}
+for label in sorted(checks):
+    print(&quot;check:&quot;, label, &quot;-&gt;&quot;, checks[label])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>tokens: [&#x27;spark-submit&#x27;, &#x27;--master&#x27;, &#x27;yarn&#x27;, &#x27;--deploy-mode&#x27;, &#x27;cluster&#x27;, &#x27;--name&#x27;, &#x27;nightly-orders&#x27;, &#x27;--conf&#x27;, &#x27;spark.executor.memory=4g&#x27;, &#x27;--conf&#x27;, &#x27;spark.executor.cores=2&#x27;, &#x27;--num-executors&#x27;, &#x27;10&#x27;, &#x27;--py-files&#x27;, &#x27;helpers.zip,shared.py&#x27;, &#x27;nightly_orders.py&#x27;, &#x27;--date&#x27;, &#x27;2026-12-29&#x27;]
+app_args = [&#x27;--date&#x27;, &#x27;2026-12-29&#x27;]
+app_file = nightly_orders.py
+conf = {&#x27;spark.executor.memory&#x27;: &#x27;4g&#x27;, &#x27;spark.executor.cores&#x27;: &#x27;2&#x27;}
+deploy_mode = cluster
+master = yarn
+name = nightly-orders
+num_executors = 10
+py_files = helpers.zip,shared.py
+check: app file is a .py file -&gt; True
+check: deploy-mode is client or cluster -&gt; True
+check: executor memory at least 450m -&gt; True
+check: master present -&gt; True
+check: py-files are .zip, .egg or .py -&gt; True</pre>
+<p><code>memory_mb</code> converts documented memory strings such as <code>450m</code> and <code>4g</code> <span class="src">[S15]</span> to megabytes. <code>shlex.split</code> tokenises the command as a shell would. The loop encodes the documented command shape <span class="src">[S25]</span>: before the application file, <code>--option value</code> pairs are Spark options, with <code>--conf</code> split into key and setting; the first bare token is the application file; everything after it is an application argument. The result shows <code>master = yarn</code>, <code>deploy_mode = cluster</code>, both <code>--conf</code> settings, and <code>app_args = ['--date', '2026-12-29']</code> — the boundary respected. The checks validate master present, deploy mode documented <span class="src">[S25],</span> executor memory at least <strong>450m</strong> <span class="src">[S15],</span> shippable Python extensions <span class="src">[S25], and</span> a <code>.py</code> application file; all print <code>True</code>. This parser is teaching code, not a replacement for <code>spark-submit</code>.</p></div><div class="page" hidden><h3>Resource arithmetic</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def resource_totals(executors, cores_each, memory_each):
+    return {
+        &quot;executor_cores_total&quot;: executors * cores_each,
+        &quot;executor_memory_mb_total&quot;:
+            executors * memory_mb(memory_each),
+    }
+
+
+scenarios = [
+    (&quot;small&quot;, 4, 2, &quot;2g&quot;),
+    (&quot;nightly-orders&quot;, 10, 2, &quot;4g&quot;),
+    (&quot;wide&quot;, 20, 4, &quot;8g&quot;),
+]
+for label, executors, cores_each, memory_each in scenarios:
+    totals = resource_totals(executors, cores_each, memory_each)
+    print(label + &quot;:&quot;,
+          executors, &quot;executors x&quot;, cores_each, &quot;cores =&quot;,
+          totals[&quot;executor_cores_total&quot;], &quot;cores;&quot;,
+          executors, &quot;x&quot;, memory_each, &quot;=&quot;,
+          totals[&quot;executor_memory_mb_total&quot;], &quot;MB executor memory&quot;)
+driver_mb = memory_mb(&quot;2g&quot;)
+nightly = resource_totals(10, 2, &quot;4g&quot;)
+print(&quot;nightly-orders plus a 2g driver:&quot;,
+      nightly[&quot;executor_memory_mb_total&quot;] + driver_mb,
+      &quot;MB requested in total (driver + executors)&quot;)
+rows_to_collect = 2000000
+bytes_per_row = 100
+estimated_mb = rows_to_collect * bytes_per_row / (1024 * 1024)
+print(&quot;imagined collect estimate:&quot;,
+      rows_to_collect, &quot;rows x&quot;, bytes_per_row, &quot;bytes =&quot;,
+      round(estimated_mb, 1), &quot;MB, against the default&quot;,
+      &quot;spark.driver.maxResultSize of 1g&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>small: 4 executors x 2 cores = 8 cores; 4 x 2g = 8192 MB executor memory
+nightly-orders: 10 executors x 2 cores = 20 cores; 10 x 4g = 40960 MB executor memory
+wide: 20 executors x 4 cores = 80 cores; 20 x 8g = 163840 MB executor memory
+nightly-orders plus a 2g driver: 43008 MB requested in total (driver + executors)
+imagined collect estimate: 2000000 rows x 100 bytes = 190.7 MB, against the default spark.driver.maxResultSize of 1g</pre>
+<p><code>resource_totals</code> is the Formal definition's formula as code: executors × cores, executors × memory. The three imagined scenarios give <strong>8</strong> cores and <strong>8192 MB</strong>, <strong>20</strong> cores and <strong>40960 MB</strong>, and <strong>80</strong> cores and <strong>163840 MB</strong> respectively. Adding a <strong>2g</strong> driver to the running example gives <strong>43008 MB</strong> requested in total. The last line estimates an imagined collect — <strong>2,000,000</strong> rows at <strong>100</strong> bytes each is <strong>190.7 MB</strong> — against the documented default <code>spark.driver.maxResultSize</code> of <strong>1g</strong>, above which jobs abort <span class="src">[S15]</span>. Do this arithmetic before launching and before collecting; both failures are cheaper on paper.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Option or property</th>
+<th>Meaning</th>
+<th>Default or requirement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--master</code> / <code>spark.master</code></td>
+<td>Cluster manager to connect to <span class="src">[S25]</span></td>
+<td><code>local</code> one thread; <code>local[K]</code> K threads; <code>local[*]</code> as many threads as logical cores; <code>local[*,F]</code> with max failures F <span class="src">[S25]</span>; <code>spark://host:port</code> standalone; <code>yarn</code>; <code>k8s://...</code> Kubernetes</td>
+</tr>
+<tr>
+<td><code>--deploy-mode</code></td>
+<td>Where the driver runs <span class="src">[S25]</span></td>
+<td>Default <code>client</code>; <code>cluster</code> puts the driver inside the cluster <span class="src">[S25]</span></td>
+</tr>
+<tr>
+<td><code>--name</code> / <code>spark.app.name</code></td>
+<td>Application name, shown in UI and logs <span class="src">[S15]</span></td>
+<td>Set deliberately (course advice)</td>
+</tr>
+<tr>
+<td><code>--conf key=value</code></td>
+<td>Set one configuration property; repeatable <span class="src">[S25]</span></td>
+<td>Beats properties file, loses to code <span class="src">[S15]</span></td>
+</tr>
+<tr>
+<td><code>--properties-file</code></td>
+<td>Properties file to load instead of the default <span class="src">[S25]</span></td>
+<td>Default file is <code>spark-defaults.conf</code>; loses to flags and code <span class="src">[S15]</span></td>
+</tr>
+<tr>
+<td><code>--driver-memory</code> / <code>spark.driver.memory</code></td>
+<td>Driver heap size <span class="src">[S15]</span></td>
+<td>Default <strong>1g</strong> <span class="src">[S15]</span>; in client mode set at launch, not in code <span class="src">[S15]</span></td>
+</tr>
+<tr>
+<td><code>spark.driver.maxResultSize</code></td>
+<td>Limit on serialized results per action; jobs abort above it <span class="src">[S15]</span></td>
+<td>Default <strong>1g</strong> <span class="src">[S15]</span></td>
+</tr>
+<tr>
+<td><code>--executor-memory</code> / <code>spark.executor.memory</code></td>
+<td>Memory per executor <span class="src">[S15]</span></td>
+<td>Default <strong>1g</strong>, minimum <strong>450m</strong> <span class="src">[S15]</span></td>
+</tr>
+<tr>
+<td><code>--executor-cores</code> / <code>spark.executor.cores</code></td>
+<td>Cores per executor</td>
+<td>Set explicitly; totals are executors × cores</td>
+</tr>
+<tr>
+<td><code>--num-executors</code> / <code>spark.executor.instances</code></td>
+<td>Number of executors requested</td>
+<td>Set explicitly; totals are executors × memory</td>
+</tr>
+<tr>
+<td><code>--py-files</code></td>
+<td>Python <code>.zip</code>, <code>.egg</code>, <code>.py</code> files to ship, comma-separated <span class="src">[S25]</span></td>
+<td>Ship every module the code imports</td>
+</tr>
+<tr>
+<td><code>--jars</code>, <code>--packages</code>, <code>--files</code>, <code>--archives</code></td>
+<td>Java libraries, Maven-coordinate libraries, general files and archives to ship <span class="src">[S25][S137]</span></td>
+<td>Pin versions for reproducibility (course advice)</td>
+</tr>
+<tr>
+<td>Application arguments</td>
+<td>Everything after the application file <span class="src">[S25]</span></td>
+<td>Belong to your program, not to Spark</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def validate_launch(master, deploy_mode, executor_memory):
+    problems = []
+    if not master:
+        problems.append(&quot;no master URL&quot;)
+    if deploy_mode not in (&quot;client&quot;, &quot;cluster&quot;):
+        problems.append(&quot;deploy-mode must be client or cluster&quot;)
+    if memory_mb(executor_memory) &lt; 450:
+        problems.append(&quot;executor memory below the 450m minimum&quot;)
+    return problems
+
+
+bad_launches = [
+    (&quot;missing master&quot;, &quot;&quot;, &quot;client&quot;, &quot;1g&quot;),
+    (&quot;bad deploy mode&quot;, &quot;yarn&quot;, &quot;everywhere&quot;, &quot;1g&quot;),
+    (&quot;tiny executor&quot;, &quot;yarn&quot;, &quot;cluster&quot;, &quot;256m&quot;),
+    (&quot;sound launch&quot;, &quot;yarn&quot;, &quot;cluster&quot;, &quot;4g&quot;),
+]
+for label, master, mode, memory in bad_launches:
+    print(label, &quot;-&gt;&quot;,
+          validate_launch(master, mode, memory) or &quot;no problems&quot;)
+try:
+    spark.conf.get(&quot;spark.course.not_set_anywhere&quot;)
+except Exception as error:
+    first_line = str(error).strip().splitlines()[0]
+    print(&quot;missing config key -&gt;&quot;,
+          type(error).__name__ + &quot;:&quot;, first_line[:110])
+print(&quot;missing key with fallback:&quot;,
+      spark.conf.get(&quot;spark.course.not_set_anywhere&quot;, &quot;not set&quot;))</pre></div>
+<p>Output (the error message is trimmed to its first 110 characters by the code itself, and labelled as trimmed):</p>
+<pre>missing master -&gt; [&#x27;no master URL&#x27;]
+bad deploy mode -&gt; [&#x27;deploy-mode must be client or cluster&#x27;]
+tiny executor -&gt; [&#x27;executor memory below the 450m minimum&#x27;]
+sound launch -&gt; no problems
+missing config key -&gt; SparkNoSuchElementException: [SQL_CONF_NOT_FOUND] The SQL config &quot;spark.course.not_set_anywhere&quot; cannot be found. Please verify that the co
+missing key with fallback: not set</pre>
+<p>The validator catches three launch errors before any cluster is involved: no master URL, a deploy mode that is neither documented value <span class="src">[S25], and</span> executor memory of <strong>256m</strong>, below the documented <strong>450m</strong> minimum <span class="src">[S15]</span>; the sound launch passes. The last two lines are run-verified session behaviour: reading a configuration key that was never set raises <code>SparkNoSuchElementException</code>, while the fallback form returns <code>not set</code>. When inspecting a real application, always read with fallbacks, and remember that a missing key means "documented default or manager-supplied", not zero <span class="src">[S15]</span>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: a local launch command. Quoting protects <code>local[*]</code> from the shell, and <code>shlex</code> keeps it as one token.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>local_command = (&quot;spark-submit --master &#x27;local[*]&#x27; &quot;
+                 &quot;--name local-check check_orders.py&quot;)
+local_tokens = shlex.split(local_command)
+print(&quot;local tokens:&quot;, local_tokens)
+print(&quot;master token:&quot;, local_tokens[2])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>local tokens: [&#x27;spark-submit&#x27;, &#x27;--master&#x27;, &#x27;local[*]&#x27;, &#x27;--name&#x27;, &#x27;local-check&#x27;, &#x27;check_orders.py&#x27;]
+master token: local[*]</pre>
+<p><code>local[*]</code> means as many worker threads as logical cores on the machine <span class="src">[S25]</span>. The quotes matter in a real shell, where an unquoted <code>*</code> would be expanded to file names before <code>spark-submit</code> ever saw it.</p>
+<p>Practice 2: a two-layer merge. A properties file sets both memories; a flag overrides one of them.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>file_layer = {&quot;spark.executor.memory&quot;: &quot;2g&quot;,
+              &quot;spark.driver.memory&quot;: &quot;2g&quot;}
+flag_layer = {&quot;spark.driver.memory&quot;: &quot;3g&quot;}
+merged = dict(file_layer)
+merged.update(flag_layer)
+for key in sorted(merged):
+    print(key, &quot;=&quot;, merged[key])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>spark.driver.memory = 3g
+spark.executor.memory = 2g</pre>
+<p>Driver memory ends at <strong>3g</strong> because launch flags beat the properties file, while executor memory keeps the file's <strong>2g</strong> <span class="src">[S15]</span>. Precedence is per key, not per layer.</p>
+<p>Practice 3: the executor-memory floor. Which of these sizes satisfy the documented minimum <span class="src">[S15]</span>?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for memory in [&quot;450m&quot;, &quot;449m&quot;, &quot;1g&quot;, &quot;512m&quot;]:
+    print(memory, &quot;=&quot;, memory_mb(memory), &quot;MB;&quot;,
+          &quot;at least 450m:&quot;, memory_mb(memory) &gt;= 450)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>450m = 450 MB; at least 450m: True
+449m = 449 MB; at least 450m: False
+1g = 1024 MB; at least 450m: True
+512m = 512 MB; at least 450m: True</pre>
+<p><strong>450m</strong> itself passes; <strong>449m</strong> fails. The documented default, <strong>1g</strong> <span class="src">[S15],</span> is comfortably above the floor.</p>
+<p>Practice 4: totals for a different shape. Six executors, three cores and <strong>3g</strong> each.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>totals = resource_totals(6, 3, &quot;3g&quot;)
+print(&quot;6 executors x 3 cores =&quot;, totals[&quot;executor_cores_total&quot;],
+      &quot;cores&quot;)
+print(&quot;6 executors x 3g =&quot;,
+      totals[&quot;executor_memory_mb_total&quot;], &quot;MB&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>6 executors x 3 cores = 18 cores
+6 executors x 3g = 18432 MB</pre>
+<p><strong>18</strong> executor cores and <strong>18432 MB</strong> of executor memory requested, before the driver is added.</p>
+<p>Practice 5: a custom key at runtime. The launch label set in the builder can be changed and restored.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(&quot;spark.course.launch_label&quot;, &quot;changed-at-runtime&quot;)
+print(&quot;launch label now:&quot;,
+      spark.conf.get(&quot;spark.course.launch_label&quot;))
+spark.conf.set(&quot;spark.course.launch_label&quot;, &quot;module8-topic1&quot;)
+print(&quot;launch label restored:&quot;,
+      spark.conf.get(&quot;spark.course.launch_label&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>launch label now: changed-at-runtime
+launch label restored: module8-topic1</pre>
+<p>Custom keys are carried and runtime-changeable in this session, run-verified — useful for your own labelling, and a warning that a misspelled real key would be carried just as silently.</p>
+<p>Practice 6: a standalone-cluster command. Find the deploy mode in the tokens.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>cluster_command = (
+    &quot;spark-submit --master spark://cluster.example:7077 &quot;
+    &quot;--deploy-mode cluster --name totals &quot;
+    &quot;--driver-memory 2g --executor-memory 4g &quot;
+    &quot;totals.py&quot;)
+cluster_tokens = shlex.split(cluster_command)
+print(&quot;standalone tokens:&quot;, cluster_tokens)
+print(&quot;deploy-mode token:&quot;,
+      cluster_tokens[cluster_tokens.index(&quot;--deploy-mode&quot;) + 1])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>standalone tokens: [&#x27;spark-submit&#x27;, &#x27;--master&#x27;, &#x27;spark://cluster.example:7077&#x27;, &#x27;--deploy-mode&#x27;, &#x27;cluster&#x27;, &#x27;--name&#x27;, &#x27;totals&#x27;, &#x27;--driver-memory&#x27;, &#x27;2g&#x27;, &#x27;--executor-memory&#x27;, &#x27;4g&#x27;, &#x27;totals.py&#x27;]
+deploy-mode token: cluster</pre>
+<p>The master URL <code>spark://cluster.example:7077</code> names a standalone cluster <span class="src">[S25]</span> — the host name is imagined — and the deploy mode is <code>cluster</code>, so the driver would run inside that cluster with the requested <strong>2g</strong> of driver memory.</p>
+<p>Finally, stop the session:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;session stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>session stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: setting driver memory in code in client mode</b><p>In client mode the driver JVM has already started when your code runs, so <code>spark.driver.memory</code> set through <code>SparkConf</code> does not resize it; set <code>--driver-memory</code> or use the properties file <span class="src">[S15]</span>. The runtime form of the same rule is run-verified in the Code section: setting it after startup raises <code>CANNOT_MODIFY_CONFIG</code>.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: hard-coding resources in the application</b><p>Configuration set in code beats launch flags and the properties file <span class="src">[S15]</span>. Resource values hard-coded in the application therefore silently defeat operator resizing at launch time. Leave master, deploy mode and resources to the launch command and properties file; keep in code only what is part of the program's logic.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: assuming the default deploy mode is cluster mode</b><p>The default deploy mode is client: the driver runs on the submitting machine <span class="src">[S25]</span>. A scheduled job launched without <code>--deploy-mode cluster</code> dies when the submitting process or machine goes away, however healthy the cluster is.</p></div>
+<p>Also: putting Spark options after the application file, where they become application arguments <span class="src">[S25]</span>; importing a module that was never shipped with <code>--py-files</code> <span class="src">[S25]</span>; requesting executor memory below the documented <strong>450m</strong> minimum <span class="src">[S15]</span>; collecting results without estimating their size against the <strong>1g</strong> default <code>spark.driver.maxResultSize</code> <span class="src">[S15]</span>; reading a configuration key with no fallback and treating the resulting exception as a zero value; and treating a successful <code>local[*]</code> run as evidence about cluster behaviour.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: deployment</b><p>The master URL names the cluster manager — local threads, standalone, YARN or Kubernetes <span class="src">[S25]</span>. Deploy mode places the driver: client mode, the default, on the submitting machine; cluster mode inside the cluster, where the submitter can disconnect <span class="src">[S25]</span>. Executors are in the cluster either way. <code>spark-submit</code> options come before the application file; application arguments come after it <span class="src">[S25]</span>.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: configuration and resources</b><p>Precedence, strongest first: code, <code>spark-submit</code> flags, properties file, built-in defaults <span class="src">[S15]</span>. Driver and executor memory both default to <strong>1g</strong>, executor memory has a <strong>450m</strong> minimum, and <code>spark.driver.maxResultSize</code> defaults to <strong>1g</strong> with jobs aborting above it <span class="src">[S15]</span>. Totals are arithmetic: executors × cores and executors × memory, plus the driver. Ship dependencies explicitly (<code>--py-files</code>, <code>--jars</code>, <code>--packages</code>, <code>--files</code>) and verify the effective configuration at startup <span class="src">[S15][S25]</span>.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. A launch command is <code>spark-submit --master yarn --name totals totals.py --deploy-mode cluster</code>. Where does the driver run, and why?</p>
+<details class="written"><summary></summary><p>The driver runs on the submitting machine, in client mode. Client mode is the default deploy mode <span class="src">[S25], and</span> <code>--deploy-mode cluster</code> appears after the application file <code>totals.py</code>, so it is an application argument belonging to the program, not a Spark option <span class="src">[S25]</span>. Moving it before <code>totals.py</code> would put the driver inside the cluster.</p></details>
+<p>Short question 2. <code>spark.executor.memory</code> is <strong>2g</strong> in the properties file, <strong>3g</strong> in a <code>--conf</code> flag, and <strong>4g</strong> in the application code. What is the effective value, and what single change would let operators resize the job at launch time?</p>
+<details class="written"><summary></summary><p>The effective value is <strong>4g</strong>, because configuration set in code takes highest precedence, then <code>spark-submit</code> flags, then the properties file <span class="src">[S15]</span>. Removing the hard-coded value from the code lets the <code>--conf</code> flag win, so operators can resize without editing the application.</p></details>
+<p>Short question 3. A job requests <strong>12</strong> executors of <strong>3</strong> cores and <strong>6g</strong> each, with a <strong>2g</strong> driver. State the executor cores, aggregate executor memory and total memory requested. The job then collects an estimated <strong>1.4 GB</strong> of results with default settings: what happens?</p>
+<details class="written"><summary></summary><p>Executor cores are <strong>12</strong> × <strong>3</strong> = <strong>36</strong>; aggregate executor memory is <strong>12</strong> × <strong>6g</strong> = <strong>73728 MB</strong>; adding the <strong>2g</strong> driver gives <strong>75776 MB</strong> requested in total. The collect exceeds the default <code>spark.driver.maxResultSize</code> of <strong>1g</strong>, which limits serialized results per action, so the job aborts <span class="src">[S15]</span>. The fix is to write results to storage or collect far less, not merely to raise the limit without driver memory to match.</p></details>
+<p><strong>Long question.</strong> A team has a Python job that aggregates daily orders. It currently runs interactively from an analyst's laptop against YARN, imports a shared helper module from the analyst's working directory, hard-codes executor memory in code, and collects the full result to the laptop. It must become a scheduled nightly production job. Design the launch: state the master, deploy mode, application name, resource options, dependency shipping and configuration placement, justify each choice, and say how you would verify the launch before trusting it. State explicitly which of your claims are documented behaviour and which are course advice.</p>
+<details class="written"><summary></summary><p>Launch with <code>--master yarn</code> and <code>--deploy-mode cluster</code>, so YARN allocates resources and the driver runs inside the cluster while the scheduler disconnects <span class="src">[S25]</span>; unset, deploy mode defaults to client and the job's survival stays tied to the submitting machine <span class="src">[S25]</span>. <code>--name</code> identifies the run in the UI and logs <span class="src">[S15]</span>. Resources are explicit launch options sized by totals arithmetic — executors × cores, executors × memory plus driver — each executor at or above the <strong>450m</strong> minimum, with the <strong>1g</strong> driver and executor defaults treated as floors, not sizing <span class="src">[S15]</span>. The hard-coded executor memory is removed from code, because code beats launch flags and the properties file <span class="src">[S15]</span>; standing defaults go in the properties file, nightly sizing on the command. The helper module ships via <code>--py-files</code> <span class="src">[S25]</span> instead of a laptop directory. The full collect becomes a write to storage, since <code>spark.driver.maxResultSize</code> defaults to <strong>1g</strong> and jobs abort above it <span class="src">[S15]</span>; only a small, estimated summary is collected. Verification: validate the command mechanically, log effective configuration at startup, and label local runs as local. Documented: master and deploy-mode meanings and defaults, command shape, <code>--py-files</code>, precedence, and the memory defaults, minimum and result limit <span class="src">[S15][S25]</span>. Course advice: cluster mode for scheduled jobs, resources on the command not in code, pinned version-controlled launch artefacts, startup logging, and estimating collect size first.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S15</b> Configuration, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/configuration.html">Open the source</a></li><li><b>S25</b> Submitting Applications, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/submitting-applications.html">Open the source</a></li><li><b>S137</b> spark-submit --help, Spark 4.3.0, run locally 2026-12-29 (observed output, Module 8 fixer pass).</li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

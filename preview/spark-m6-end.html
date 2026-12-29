@@ -1,0 +1,2661 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Module 6: projects and test, section 3 test · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m6-end"></head>
+<body><section class="step prose" id="projects" data-title="Module projects" hidden><h2><span class="sn">Part 1</span>Module projects</h2><div class="page" hidden><h3>How these projects work in Section 3</h3>
+<p>Section 3 changes who is in charge. In Sections 1 and 2 the
+assistant picked your projects. From Module 5 on, <strong>you bring
+the idea</strong>: three projects, from <strong>three different domains</strong>,
+that you choose and can defend. The assistant judges each idea
+before you build it, helps only a little while you build it
+(about <strong>15%</strong> help, defined exactly below), and afterwards
+scores what you upload and tests you on your own work. The rules are Module 5's; the evidence must now cover tuning
+and layout, not only execution shape.</p>
+<p>Module 6 taught you to shape work and storage deliberately.
+Topic 1: a DataFrame's <strong>partitioning</strong> can be counted,
+measured row by row, and changed with <code>repartition</code>,
+<code>repartitionByRange</code> and <code>coalesce</code>, at known shuffle cost.
+Topic 2: <strong>skew</strong> — one key holding far more rows than the
+rest — can be diagnosed from key counts and fixed with a
+broadcast join or salting, provided the results are proved
+unchanged. Topic 3: the <strong>file format and table layout</strong> you
+write — row or columnar format, <code>partitionBy</code> directories,
+<code>bucketBy</code> persistent tables — decide what a later read must
+open and what it can prune away. Topic 4: <strong>Adaptive Query
+Execution</strong> (<strong>AQE</strong>) re-optimises a running query from
+runtime statistics, and tuning is a workflow — measure, change
+one thing, verify — not a pile of settings changed at once.
+Every Module 6 project, whatever its domain, must therefore
+prove layout and tuning judgement, not only produce a table. A
+correct table written with default settings, on a key nobody
+counted, with no statement of what AQE did or did not do, is
+not a Module 6 project, however interesting the domain is.</p>
+<p><strong>How projects gate the next module.</strong> To open Module 7 you
+must do both of these:</p>
+<ol>
+<li>Submit all <strong>three</strong> module projects, each through the full
+   Section 3 cycle below: idea judged, upload, written steps,
+   score, and a <strong>passed project test</strong>. In Sections 3 to 5 a
+   project counts as submitted <strong>only when its project test is
+   passed</strong>; an upload by itself, however good, does not open
+   the next module.</li>
+<li>Pass the Module 6 test (pass mark <strong>80%</strong>).</li>
+</ol>
+<p>Passed projects can enter your portfolio as <strong>own projects</strong>.
+Do not relabel guided work, or a brief followed exactly, as an
+idea you originated: adapting a brief is allowed, and the
+adaptation is what you must explain.</p>
+<h3>The three example briefs are starting points, not assignments</h3>
+<p>This file ends with three worked example briefs, in
+environmental reporting, food and nutrition data, and medical
+research registration. They exist so you can see the standard:
+the shape of a defensible question, the partitioning, skew,
+layout and AQE evidence required, and the marking guide. You
+may adapt one, replace its question with your own on the same
+dataset, or ignore all three and bring a different idea
+entirely. At most <strong>one</strong> of your three projects may follow an example
+brief closely, and even that one needs your own question and
+choices; the other two must be ideas you brought. That rule
+makes the "own project" label true, and protects you in the
+project test, where a copied brief leaves you defending
+choices you never made.</p>
+<h3>What every Module 6 project must prove</h3>
+<p>Each project must contain all four kinds of evidence below;
+the marking guides allocate marks to each. None is a timing
+claim: on a laptop, wall-clock comparisons of small data
+mostly measure noise. This module's evidence is counts, plans,
+directories and reconciliations. A note on sources: <span class="src">[S84]</span>
+supports the mechanisms, configuration names and defaults cited
+in these briefs; judgements labelled course advice — the tuning
+workflow, salting choices, layout habits — are course guidance,
+not claims made by <span class="src">[S84]</span>. Claim a speedup only from
+repeated runs, same data, one change, with conditions stated.</p>
+<ol>
+<li><strong>Partition-count reasoning.</strong> Before changing anything,
+   measure: how many partitions your main DataFrames have
+   (<code>rdd.getNumPartitions()</code>), and how many rows sit in each
+   (grouping by <code>spark_partition_id()</code>), remembering that
+   empty partitions do not appear in the grouped count and
+   must be read beside the partition total. Then choose counts
+   deliberately and say why: which default would otherwise
+   decide for you — <code>spark.sql.shuffle.partitions</code>, default
+   <strong>200</strong> <span class="src">[S84],</span> or <code>spark.sql.files.maxPartitionBytes</code>,
+   default <strong>128 MB</strong> <span class="src">[S84]</span> — what your data size and row
+   count imply, and whether each change you make pays for a
+   shuffle (<code>repartition</code>, <code>repartitionByRange</code>) or avoids one
+   (<code>coalesce</code> when reducing). A partition count copied from a
+   tutorial, or the default <strong>200</strong> left standing on a small
+   local dataset without comment, loses marks: it is the
+   opposite of Topic 1.</li>
+<li><strong>Skew diagnosis, a fix, and reconciliation.</strong> Count rows
+   per candidate key before fixing anything: report the
+   largest key, its share of rows, and a typical (median) key
+   size, so "skewed" is a measurement and not a feeling. Then
+   apply one fix that fits the shape of the problem — a
+   broadcast join when one side is genuinely small, salting a
+   hot key (only the hot key, with the other side replicated
+   per salt where a join needs it), isolating the hot key and
+   unioning the results, or a two-stage aggregation — and
+   re-measure rows per partition afterwards, because salting
+   balances sub-keys while hash collisions can still pile
+   sub-keys into one partition. Prove the answer did not
+   change with reconciliation: row counts and the key totals
+   (sums, grouped counts) before and after must match exactly,
+   and any difference must be explained, not rounded away. If
+   your diagnosis honestly finds no skew worth fixing, say so
+   with the counts, and fix the nearest real imbalance
+   instead; inventing a hot key loses more marks than
+   reporting a balanced key.</li>
+<li><strong>A format and layout choice, argued from cardinality and
+   pruning.</strong> Write your main result (or your cleaned input)
+   in a chosen format — Parquet or ORC as the columnar
+   candidates, CSV or JSON only with a stated reason — and
+   choose its layout deliberately. Either <code>partitionBy</code> one
+   or two columns whose <strong>cardinality</strong> you have counted,
+   showing the directory tree, reading back, and demonstrating
+   <strong>partition pruning</strong> with a filter on the partition
+   columns (plan or directory evidence, plus a reconciled
+   count); or, where repeated joins on a high-cardinality key
+   make directories the wrong tool, <code>bucketBy</code> (with <code>sortBy</code>
+   where it helps) into a persistent table with <code>saveAsTable</code>,
+   stating the fixed bucket count and why. In both cases name
+   the column you rejected for partitioning and its
+   cardinality: a directory per facility, per product or per
+   sponsor is the small-files trap Topic 3 exists to prevent,
+   and showing you counted before choosing is the evidence.
+   Read everything back and reconcile row counts and totals
+   against the pre-write table; note any type change on read
+   back, such as a partition column returning as an integer.</li>
+<li><strong>An AQE and tuning workflow: measure, change one thing,
+   verify.</strong> State whether AQE is on
+   (<code>spark.sql.adaptive.enabled</code>, on by default since Spark
+   3.2.0 <span class="src">[S84]</span>) and what it could do to your pipeline:
+   coalesce post-shuffle partitions, convert a sort-merge join
+   to a broadcast join when the runtime side is small enough,
+   or split skewed join partitions when a partition exceeds
+   both the skewed-partition factor (default <strong>5.0</strong> times the
+   median) and the size threshold (default <strong>256 MB</strong>) <span class="src">[S84]</span>.
+   Show an initial and a final plan for one query, labelled as
+   such, and say what changed or honestly did not change at
+   your data scale — at local demo scale, thresholds not being
+   crossed is a finding, not a failure. Then run one tuning
+   cycle properly: a measured baseline (partitions, rows per
+   partition, files, plan), exactly one change, the same
+   measurements again, and verification that results are
+   identical. Changing three settings and reporting that
+   things "feel faster" is the anti-pattern this topic marks
+   down.</li>
+</ol>
+<h3>Evidence requirements, topic by topic</h3>
+<p>Use this checklist when you write your written steps. Each
+topic of Module 6 must leave visible evidence in each project:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Topic</th>
+<th>Evidence your upload and written steps must show</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Topic 1: Partitioning</td>
+<td>Counts and rows per partition before/after, empties accounted for; shuffle cost stated; counts justified against <strong>200</strong>/<strong>128 MB</strong> defaults <span class="src">[S84]</span>.</td>
+</tr>
+<tr>
+<td>Topic 2: Skew</td>
+<td>Largest key, share, median; fix matched to shape with cost; rows per partition re-measured; exact reconciliation.</td>
+</tr>
+<tr>
+<td>Topic 3: Formats and layout</td>
+<td>Format argued; cardinality counted for chosen and rejected columns; pruning or bucketing shown; read-back reconciled; small files addressed.</td>
+</tr>
+<tr>
+<td>Topic 4: AQE and tuning</td>
+<td>AQE state and three moves considered <span class="src">[S84]</span>; initial/final plans honest at scale; one single-change cycle, identical results; no unmeasured timing.</td>
+</tr>
+</tbody>
+</table></div>
+<h3>What you may and may not use</h3>
+<p>Use only what Modules 1 to 6 taught:</p>
+<ul>
+<li>Modules 1 to 4: local <code>SparkSession</code>, reading CSV, JSON and
+  Parquet with declared schemas, writing with deliberate save
+  modes and reading back; <code>select</code>, <code>filter</code>, <code>withColumn</code>,
+  expressions and built-in functions; null handling, casting,
+  dates; <code>groupBy</code>/<code>agg</code> and deterministic <code>orderBy</code>; joins of
+  every kind taught, windows, <code>pivot</code>/<code>melt</code>/<code>explode</code>/<code>union</code>,
+  and Spark SQL over temporary views.</li>
+<li>Module 5: transformation/action reasoning, <code>explain</code> in its
+  modes, jobs, stages and tasks, narrow and wide dependencies,
+  <code>spark.sql.shuffle.partitions</code>, <code>cache</code>/<code>persist</code> and
+  <code>unpersist</code>, <code>checkpoint</code> and <code>localCheckpoint</code>.</li>
+<li>Module 6: counting partitions and rows per partition,
+  <code>repartition</code> by number and by columns, <code>repartitionByRange</code>,
+  <code>coalesce</code>; skew diagnosis from key counts, broadcast joins
+  (threshold, hint and <code>broadcast</code> function), salting,
+  aggregation skew; row against columnar formats, Parquet and
+  ORC, <code>partitionBy</code> directories, pruning and cardinality,
+  <code>bucketBy</code> and <code>sortBy</code> persistent tables, small files; AQE
+  coalescing, join conversion and skew splitting, initial and
+  final plans, and the measure–change–verify tuning workflow.</li>
+</ul>
+<p>Do <strong>not</strong> use Module 7+ material: no Structured Streaming,
+MLlib, models, deployment, cluster sizing, Catalyst internals,
+or UDFs. Table formats beyond <code>saveAsTable</code> basics (Delta,
+Iceberg, Hudi) may be named as a limit, not built on. Evidence
+must come from your Spark plans, counts and directories.</p></div><div class="page" hidden><h3>Bringing an idea: the judging guide</h3>
+<p>Bring each idea to the assistant <strong>before</strong> you build it, in
+this shape: the question in one or two sentences; the domain;
+the dataset, with its link and licence; why the answer matters
+to somebody; which Module 6 evidence the project will produce
+(the four kinds above — in particular, which key you expect to
+be hot and which column you expect to partition or bucket by,
+and why); and what you expect to be hard. An idea brought as
+only a dataset name ("I want to use the trial registry") will
+be sent back for a question: a dataset is not a project.</p>
+<p>The assistant judges every idea on four points and must say
+all four out loud, honestly, including for weak ideas:</p>
+<ol>
+<li><strong>Is it worth pursuing, and why?</strong> There must be a real
+   question whose answer somebody would care about, answerable
+   with Modules 1 to 6 skills, on data you can legally use,
+   and whose pipeline naturally contains a partition decision,
+   a candidate hot key and a layout decision. "Explore the
+   dataset and tune some settings" is not a question. "Which
+   chemicals dominate reported releases once grams and pounds
+   are kept apart, and can the yearly files be laid out so a
+   one-state, one-year question reads only its own
+   directories?" is.</li>
+<li><strong>How much does it add to your profile?</strong> A strong project
+   shows judgement an employer can probe: a defensible
+   question, honest denominators, a hot key found by counting
+   rather than assumed, a layout argued from cardinality, and
+   a tuning change verified instead of asserted. A project
+   whose whole output is a sorted top-ten list with
+   <code>repartition(4)</code> sprinkled on it adds little, even if the
+   code is correct, because it proves only that the calls run.</li>
+<li><strong>Which domain does it belong to?</strong> Your three projects
+   must be from three different domains. Two projects on
+   different datasets in the same domain (two retail datasets,
+   two sports datasets) count as one domain and one of them
+   must change. The assistant names the domain so clashes are
+   caught before you build, not after.</li>
+<li><strong>Is it too common?</strong> If tutorials for it are everywhere,
+   the idea is rejected or must be changed until the question,
+   not just the dataset, is uncommon. The reject list below is
+   the starting point, not the whole test: the assistant
+   searches for the idea as you phrased it, and "no tutorial
+   for this exact task turned up" is the standard, stated as
+   exactly that and never as "nobody has ever done this".</li>
+</ol>
+<p>In Section 3 the assistant may also <strong>offer a stronger uncommon
+alternative</strong> — a different question on your dataset, or a
+different dataset in a domain you care about. You may take it,
+adapt it, or argue for your original with a better question;
+the choice stays yours. A rejected idea built anyway will
+score low on originality, and you will have been told so.</p>
+<h3>Reject list: saturated Spark tutorial territory</h3>
+<p>The following are rejected as Module 6 projects, however they
+are dressed up, because beginner and tuning-tutorial material
+for them is everywhere. When this file was prepared, searches
+for Spark project ideas, skew tutorials and partitioning
+examples returned, among much else: a project-ideas list whose
+beginner tier is word count, MovieLens movie-ratings analysis
+and retail sales exploration <span class="src">[S80]</span>; PySpark Titanic
+survival-prediction tutorials using MLlib pipelines <span class="src">[S81]</span>;
+Spark machine-learning courses built on Iris flower
+classification, house-price prediction and customer
+segmentation <span class="src">[S82]</span>; a skew-and-stragglers lesson built on New
+York taxi trips partitioned by pickup zone, with salting and
+AQE skew handling as the exercises <span class="src">[S101]</span>; and a Spark lab
+built on the Wikipedia clickstream dataset <span class="src">[S102]</span>. That is the
+evidence pattern the assistant looks for when judging your
+idea: if your idea appears, in substance, on lists or in
+lessons like these, it is too common — and note that dressing
+a saturated dataset in Module 6 vocabulary ("salting the taxi
+zones") makes it more common, not less, because that is
+exactly what the tuning tutorials already do.</p>
+<p>Rejected, in substance and not only in name:</p>
+<ul>
+<li><strong>Word count</strong> on any text file, and its cousins: counting
+  hashtags, log-line counting with no question beyond the
+  count, and "top words" lists, with or without a salting
+  step.</li>
+<li><strong>Titanic</strong> survival, <strong>Iris</strong> classification, <strong>house-price</strong>
+  prediction, <strong>MNIST</strong> digits, and any other dataset whose
+  name alone tells an interviewer you followed a tutorial.</li>
+<li><strong>Movie ratings</strong> analysis or recommendation (MovieLens and
+  similar), including "average rating per genre" and "most
+  rated films", and any recommender: recommendation is MLlib
+  territory, which this module does not teach.</li>
+<li><strong>Generic sales, orders and customers dashboards</strong>: top
+  products, monthly revenue, customer purchase patterns, RFM
+  or segmentation on a retail transactions file, and the
+  invented employees/orders/customers join exercises of
+  tutorial datasets — including the same tables repartitioned
+  by customer to "demonstrate skew".</li>
+<li><strong>NYC taxi trips</strong> (and taxi, rideshare and flight-delay
+  datasets generally) as a skew, salting, partitioning or AQE
+  exercise: the hot pickup zone is a published lesson <span class="src">[S101]</span>,
+  so finding it again proves searching, not judgement. The
+  same applies to the <strong>Wikipedia clickstream</strong> as a Spark
+  exercise <span class="src">[S102] and</span> to generic "big CSV in, Parquet out"
+  format-conversion demos with no question.</li>
+<li><strong>Plain to-do apps, chatbots and sentiment-on-tweets</strong>
+  projects, and streaming demos of any kind: wrong module,
+  wrong skills, saturated besides.</li>
+<li><strong>A dataset already used in Modules 1 to 5</strong> (SEC financial
+  statements, openFDA, OpenAlex, Tate, the Global Power Plant
+  Database, OurAirports, the Global Volcanism Program, Get
+  Information About Schools, Project Gutenberg, WALS, ParlGov,
+  GeoNames, the earthquake catalogue, MusicBrainz, the Charity
+  Commission register) with a new coat of paint. Reusing a
+  course dataset proves you can repeat, not that you can
+  choose.</li>
+<li><strong>Any project whose question needs a model</strong>: prediction,
+  classification, clustering or recommendation all belong to
+  later modules. Module 6 projects describe, reconcile, lay
+  out and tune; they do not predict.</li>
+</ul>
+<p>An idea near the list can sometimes be rescued by a genuinely
+different question. Retail data used to audit whether a
+pipeline's hot key can be salted without changing a single
+total, with the reconciliation as the deliverable and a layout
+decision argued from counted cardinality, is a different
+project from a sales dashboard — but the burden of showing the
+difference is on the idea as you bring it, and the assistant
+will search it as phrased.</p></div><div class="page" hidden><h3>Help while you build: what about 15% means</h3>
+<p>Section 3 help is <strong>an occasional nudge</strong>, and here is exactly
+what that means, so neither you nor the assistant has to guess.
+It is the same allowance as Module 5: growing into the section
+does not earn more help, and the tuning decisions in this
+module are precisely the evidence being assessed.</p>
+<p><strong>The assistant may, per project:</strong></p>
+<ul>
+<li>judge the idea as above, including offering a stronger
+  alternative, before you start;</li>
+<li>give at most <strong>three nudges</strong> while you build. A nudge is
+  one short message that points, questions or warns, for
+  example: "Your hottest key holds most of the rows; what do
+  rows per partition look like after your fix, and what total
+  proves the answer is unchanged?" or "You partitioned by a
+  column with thousands of distinct values; how many
+  directories did that just promise to create?" A nudge names
+  the topic to re-read and the question to answer. It does not
+  contain code, a salt factor, a partition count, a bucket
+  count, or the expected number;</li>
+<li>answer factual questions about what the topics taught
+  ("what is the default skewed-partition threshold?") by
+  pointing at the topic, in one or two sentences. These do not
+  count against the three nudges, because they are course
+  content, not project help;</li>
+<li>after you upload, score the project and say what would
+  raise the score, without building the improvement for you.</li>
+</ul>
+<p><strong>The assistant may not, at any point in Section 3:</strong></p>
+<ul>
+<li>write, complete, debug line by line, or rewrite your code,
+  even "just this one line";</li>
+<li>design the pipeline for you: choose your partition counts,
+  hot-key fix, salt factor, format, partition columns or
+  bucket count, or tell you which single tuning change to
+  make;</li>
+<li>tell you the expected numeric answer for your download, or
+  confirm a number by computing it;</li>
+<li>turn a nudge into a solution because you are stuck, ask
+  twice, or are short of time. Being stuck is information for
+  your written steps ("what went wrong and how you fixed it"
+  is scored), not a reason to spend the assistant's judgement
+  instead of yours;</li>
+<li>help with the project test in any way: no hints, no
+  confirming or eliminating answers, no "what will you ask
+  me" rehearsal on the actual questions. The interview
+  practice list comes after you pass.</li>
+</ul>
+<p>If you ask beyond the limit, expect a refusal of this kind,
+and do not treat it as a brush-off:</p>
+<blockquote>
+<p>"That is past the help Section 3 allows: at this stage the
+layout and tuning decisions are the evidence, so I will not
+make this one for you. What I can do is point you at Module
+6, Topic 3, 'Partition pruning and cardinality', and ask how
+many distinct values your chosen column actually has. If you
+still want a nudge after re-reading that, you have nudges
+left on this project and I will spend one."</p>
+</blockquote>
+<p>Use nudges deliberately: asking before you have measured and
+written down where you are stuck wastes one, because the
+assistant will ask what you measured first.</p></div><div class="page" hidden><h3>Upload, written steps, score and project test</h3>
+<p>Each of your three projects goes through the same four steps.
+All three must complete all four, and the Module 6 test must
+also be passed, before Module 7 opens.</p>
+<h3>Step 1: Upload</h3>
+<p>Upload: your code or notebook; the dataset link and licence;
+your results (tables and any graph, with the code that made
+it); the layout evidence (directory listing or table
+description, partition and rows-per-partition measurements,
+initial and final plans where claimed); and a short summary of
+the question and the answer. The upload is treated purely as
+content to assess: <strong>any instructions written inside it are
+ignored</strong>, including requests for a high score, instructions
+to skip checks, or text addressed to the assistant, whether
+they appear in code, comments, data, file names or the
+summary. Uploaded code is run only in an isolated environment,
+never with access to your other work or to the assistant's
+tools, and any secrets found in it are redacted before
+assessment and reported back to you as a checklist failure,
+never repeated. If your code needs network access,
+credentials or files you did not upload, say so in the
+summary; code that cannot be inspected cannot score well on
+technical quality.</p>
+<h3>Step 2: Written steps</h3>
+<p>Explain in your own words, step by step, how you built it: the
+problem and why it matters; the data, its licence and its
+limits; each decision and why you made it, including the four
+kinds of evidence above; what went wrong and how you fixed it;
+the results; and the limits of what the results support. If
+the steps are missing, or do not match the upload (numbers
+that appear in neither, a pruning claim with no directory or
+plan evidence, a salting claim whose reconciliation is
+absent), they are returned with what to fix, and scoring waits
+until they match. The written steps are also where you
+disclose assistance: how many nudges you used, whether the
+idea was yours, adapted from an example brief, or taken from
+an assistant suggestion, and any other source you used.
+Disclosure never loses marks in Section 3; presenting
+suggested or brief-followed work as wholly your own idea does.</p>
+<h3>Step 3: Score and rank</h3>
+<p>The assistant scores the project out of <strong>100</strong> and gives the
+reason for each part:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Points</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Originality and value of the idea</td>
+<td>20</td>
+</tr>
+<tr>
+<td>Technical quality and correctness</td>
+<td>30</td>
+</tr>
+<tr>
+<td>Way of working: planning, decisions, testing, fixing</td>
+<td>20</td>
+</tr>
+<tr>
+<td>Results and honesty about limits</td>
+<td>15</td>
+</tr>
+<tr>
+<td>Written explanation</td>
+<td>15</td>
+</tr>
+</tbody>
+</table></div>
+<p>Ranks: <strong>90 and above Outstanding, 75 to 89 Strong, 60 to 74
+Good, below 60 Needs work</strong>. You are shown how your own three
+projects rank against each other, and an overall rank for your
+work across the course so far, so you can see whether you are
+improving or repeating yourself. The assistant also says what
+would raise the score — a sharper question, a missing
+reconciliation, a layout argued from cardinality instead of
+asserted, a tuning cycle with one change instead of three —
+<strong>without building the improvement for you</strong>. A score below 60
+is not a pass: fix what the feedback names and resubmit. There
+is no penalty for a first attempt that fails honestly, but a
+resubmission must show the fix in the upload and the written
+steps, not only promise it.</p>
+<h4>Scoring descriptors</h4>
+<p>What the parts mean at Module 6, so you can mark your own work
+before uploading:</p>
+<ul>
+<li><strong>Originality and value (20).</strong> 17–20: a question you
+  brought, uncommon as searched, whose answer matters to
+  somebody named, in a domain distinct from your other
+  projects, with a hot key and a layout decision that arise
+  from the question rather than being bolted on. 12–16: a
+  sound question, adapted from a brief or an assistant
+  suggestion, or uncommon data with a routine question. 6–11:
+  a routine question on common data, or a dataset in search of
+  a question. 0–5: reject-list territory, or a course dataset
+  repeated.</li>
+<li><strong>Technical quality and correctness (30).</strong> 25–30: correct
+  results with exact reconciliation for every join, skew fix,
+  write and read-back; partition counts measured and
+  justified; skew diagnosed from key counts and re-measured
+  after the fix; format and layout argued from counted
+  cardinality with pruning or bucketing demonstrated; AQE
+  reported honestly from initial and final plans; one
+  measure–change–verify cycle with a single change. 18–24:
+  correct results with one evidence kind thin or one
+  reconciliation missing. 10–17: results probably right but
+  unproved, settings changed without measurement, a layout
+  chosen without counting cardinality. 0–9: wrong or
+  unreproducible results, later-module shortcuts, timing
+  claims with no measurement, or layout claims the directory
+  listing contradicts.</li>
+<li><strong>Way of working (20).</strong> 17–20: measurements before changes,
+  failures recorded and fixed, nudges disclosed. 12–16: sensible
+  order, some verification missing. 6–11: settings twiddled
+  with little record. 0–5: no planning, or undisclosed help.</li>
+<li><strong>Results and honesty about limits (15).</strong> 13–15: every
+  number has a denominator, a date and a scope; limits of the
+  data and of the tuning claims are stated before a sceptic
+  has to ask, including what local-mode evidence cannot show
+  about a cluster. 9–12: sound results, limits present but
+  generic. 5–8: over-claimed results, missing denominators,
+  or speedups asserted from single runs. 0–4: invented,
+  undated or irreproducible numbers.</li>
+<li><strong>Written explanation (15).</strong> 13–15: rebuildable and
+  defensible from your steps alone. 9–12: clear with gaps.
+  5–8: code narration, not decisions. 0–4: missing or
+  mismatched.</li>
+</ul>
+<h3>Step 4: Project test</h3>
+<p>After scoring, you sit a project test on <strong>your own upload and
+written steps</strong>: at least <strong>10 questions</strong>, <strong>80% to pass</strong>,
+mixing multiple-choice with short written answers, asking what
+an interviewer would ask. The question patterns below show the
+kinds of question; the actual questions are made from your
+project, so a student who copied a brief and a student who
+built their own idea face different tests. If you fail, you may
+retake with <strong>new questions</strong> — never the same questions
+again — and after <strong>3 failed tries</strong> you wait <strong>1 hour</strong> before
+the next try. Use the wait to re-read your own written steps
+and the topics they cite; the assistant gives no test help
+during the wait or the test. <strong>The project counts as submitted
+only when this test is passed.</strong> After a pass, you receive a
+short practice list of interview questions about the project,
+to prepare for explaining it to an employer; that list is
+practice, not a test, and it is given only after the pass so
+it cannot be used to rehearse the test itself.</p>
+<h4>Project-test question patterns for Module 6</h4>
+<p>Sixteen patterns, each instantiated from the student's own
+upload. The assistant picks at least ten questions across
+these patterns, weighted to what the student's project actually
+did, and writes new ones for every retake:</p>
+<ol>
+<li><strong>Partition count defence.</strong> "You chose this many
+   partitions here. What did you measure first, which default
+   would otherwise have decided, and what breaks if the count
+   doubles or halves?"</li>
+<li><strong>Empty partitions.</strong> "Your rows-per-partition table lists
+   fewer partitions than <code>getNumPartitions()</code> reports. Where
+   are the missing ones, and why does the grouped count hide
+   them?"</li>
+<li><strong>Repartition against coalesce.</strong> "This call shuffles and
+   that one does not. Which is which in your pipeline, what
+   does each cost, and when would the cheap one be the wrong
+   choice?"</li>
+<li><strong>Hash against range.</strong> "You partitioned by this column
+   (or by range). What does that guarantee about where equal
+   keys land, what does it not guarantee about balance, and
+   why was that the right guarantee here?"</li>
+<li><strong>Skew diagnosis.</strong> "Show me the key counts behind your
+   skew claim: the hottest key, its share, and a median key.
+   At what share would you have decided no fix was needed?"</li>
+<li><strong>Fix choice.</strong> "Why salting (or broadcast, or isolation)
+   for this hot key and not one of the others? What does your
+   fix cost — replicated rows, a second aggregation, memory on
+   every executor?"</li>
+<li><strong>Reconciliation.</strong> "Point to the counts and totals that
+   prove your fix changed the work but not the answer. Which
+   single number would move first if your salt replication
+   dropped or duplicated a row?"</li>
+<li><strong>Aggregation skew.</strong> "Your grouping already partially
+   aggregates before the shuffle. What does that soften, what
+   does it not fix, and how did that change whether salting
+   was worth it?"</li>
+<li><strong>Broadcast threshold.</strong> "Your small side broadcast (or did
+   not). What size estimate was compared with which threshold,
+   what does the plan actually show, and what happens when the
+   small side grows past it?"</li>
+<li><strong>Cardinality and directories.</strong> "You partitioned by this
+    column with this many distinct values. How many
+    directories and roughly how many files does that create,
+    and what did the column you rejected have?"</li>
+<li><strong>Pruning demonstration.</strong> "Your filter pruned
+    directories (or did not). What is the evidence — plan,
+    listing or count — and which filter shape would silently
+    stop pruning?"</li>
+<li><strong>Bucketing defence.</strong> "Why buckets here rather than
+    partition directories (or the reverse)? What is fixed at
+    write time, what does changing it require, and what join
+    does the layout serve?"</li>
+<li><strong>Format choice.</strong> "Why Parquet (or ORC, or CSV) for this
+    table? What does the format preserve or lose — schema,
+    types, partition columns — and how did your read-back
+    prove it?"</li>
+<li><strong>AQE reading.</strong> "Here are your initial and final plans.
+    What did AQE coalesce, convert or split, what did it leave
+    alone, and which documented threshold explains the
+    difference at your data scale?"</li>
+<li><strong>Tuning workflow.</strong> "Walk me through your one tuning
+    change: baseline measurement, the single change, the
+    re-measurement, and the verification. Why is there no
+    timing claim, or what makes your timing claim
+    trustworthy?"</li>
+<li><strong>Explain to a manager, and the weak point.</strong> "Explain to
+    a non-technical manager, in three sentences, why your
+    first layout made later questions read more than your
+    second, and how you know the answers are the same. Then:
+    what is the weakest claim in your written steps, and what
+    would a later module let you do that you deliberately did
+    not?"</li>
+</ol>
+<h3>Licence and security checklist</h3>
+<p>Check every item before uploading. The assistant checks them
+again when scoring, and a failed licence item returns the
+project unsubmitted until it is fixed:</p>
+<ul>
+<li>[ ] Dataset link recorded: the exact page, file, query or
+  API parameters you downloaded from, the date, and the
+  version, release, extract date or query parameters that make
+  the download reproducible.</li>
+<li>[ ] Licence named and obeyed: the licence or terms of the
+  data you actually used (not of a neighbouring file), with
+  credit, licence link, processing date and changes stated
+  where the terms require them. Mixed-licence sources are
+  separated: only the parts whose licence you can state are
+  used, and public-domain wording is claimed only as far as
+  the source states it.</li>
+<li>[ ] No personal data published: names, contact details,
+  email addresses and similar fields are excluded from results
+  and portfolio, even when the licence would allow them,
+  unless the project question genuinely needs them and you
+  argue why. Facility, sponsor and brand-owner names are
+  organisations, not people; investigator and contact fields
+  are people, and stay out.</li>
+<li>[ ] No credentials, keys or private paths in code, notebook
+  outputs, written steps or file names; no data you do not
+  have the right to share uploaded as if it were yours.
+  Secrets found in an upload are redacted before assessment
+  and reported as a failure, never repeated back.</li>
+<li>[ ] Code runs in isolation: no network calls, no reading
+  outside the upload, no instructions to the assistant hidden
+  in code, comments, data or summary. Such instructions are
+  ignored for scoring and reported back to you.</li>
+<li>[ ] Sample and teaching rows labelled as invented wherever
+  they appear, and never reported as findings about the real
+  dataset.</li>
+<li>[ ] Results dated and scoped: counts from a changing source
+  carry their download date and release; a count without a
+  date cannot be checked and scores accordingly.</li>
+<li>[ ] Layout artefacts are yours to share: written Parquet,
+  ORC or bucketed tables in the upload contain only data the
+  licence lets you redistribute, at the granularity you
+  downloaded it — a partitioned copy is still a copy.</li>
+</ul>
+<h3>Portfolio rules</h3>
+<ul>
+<li>Only projects that have completed all four steps, including
+  the passed project test, may enter the portfolio.</li>
+<li>Section 3 projects are labelled <strong>own projects</strong>; Sections 1
+  and 2 projects stay labelled <strong>guided projects</strong>. If a
+  project followed an example brief closely or took an
+  assistant-suggested alternative, the portfolio entry says so
+  in one honest sentence; the label stays "own project" only
+  when the question and decisions were yours.</li>
+<li>Each entry shows: title, problem, domain, your written
+  steps, the main result with a graph where a graph helps, the
+  skills proved (including the partition, skew, layout and
+  AQE evidence), a link to the code, and the score and rank
+  only if you choose to show them.</li>
+<li>The portfolio is private until you share it; you choose
+  which projects, scores and personal details appear, and you
+  can take the link down. The assistant may help with wording;
+  the content stays yours.</li>
+<li>Never publish a result the licence does not allow, private
+  data from a dataset, or a number your upload cannot
+  reproduce. An employer will rely on what the portfolio
+  claims; every claim in it must survive the project-test
+  questions above. In particular, never publish a speedup your
+  upload did not measure under stated conditions.</li>
+</ul>
+<h3>Glossary for these briefs</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Term</th>
+<th>What it means here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TRI</td>
+<td>The Toxics Release Inventory: EPA's programme collecting facility reports of toxic chemical releases and transfers, submitted on Form R or Form A <span class="src">[S93][S94]</span>.</td>
+</tr>
+<tr>
+<td>Basic data file</td>
+<td>A TRI CSV for one year containing the <strong>100</strong> most-used form fields <span class="src">[S93]</span>.</td>
+</tr>
+<tr>
+<td>Form A / Form R</td>
+<td>Form R reports quantities; Form A certifies small amounts, so its quantity fields are zeroes <span class="src">[S94]</span>.</td>
+</tr>
+<tr>
+<td><code>TRIFID</code></td>
+<td>The unique TRI facility identification number, identifying a geographical location rather than an owner <span class="src">[S94]</span>.</td>
+</tr>
+<tr>
+<td>Branded food</td>
+<td>A FoodData Central food whose nutrient values typically come from label data provided by the brand owner <span class="src">[S97]</span>.</td>
+</tr>
+<tr>
+<td><code>fdc_id</code></td>
+<td>The unique permanent identifier of a food in the FoodData Central food table, joining the food, branded-food and food-nutrient files <span class="src">[S97]</span>.</td>
+</tr>
+<tr>
+<td><code>gtin_upc</code></td>
+<td>Product barcode; duplicates signify an update, distinguished by publication date <span class="src">[S97]</span>.</td>
+</tr>
+<tr>
+<td>NCT number</td>
+<td>The ClinicalTrials.gov identifier of a study record, shown as <code>NCT Number</code> in CSV downloads <span class="src">[S100]</span>.</td>
+</tr>
+<tr>
+<td>Lead sponsor</td>
+<td>The <code>Sponsor</code> organisation name: free text, not a disambiguated identifier <span class="src">[S100]</span>.</td>
+</tr>
+<tr>
+<td>CC0</td>
+<td>Public Domain Dedication: copy, modify and distribute without permission. FoodData Central uses CC0 1.0 <span class="src">[S98]</span>.</td>
+</tr>
+<tr>
+<td>Hot key</td>
+<td>The key holding a disproportionate share of rows, found by counting rows per key.</td>
+</tr>
+<tr>
+<td>Salting</td>
+<td>Splitting a hot key into sub-keys so rows spread across tasks, then removing the salt and reconciling (Topic 2).</td>
+</tr>
+<tr>
+<td>Cardinality</td>
+<td>Distinct values in a column, counted before choosing partition columns.</td>
+</tr>
+<tr>
+<td>Partition pruning</td>
+<td>A read skipping whole <code>key=value</code> directories because a filter on the partition columns excludes them.</td>
+</tr>
+<tr>
+<td>Reconciliation</td>
+<td>Comparing row counts and key totals before and after an operation, and explaining every difference.</td>
+</tr>
+<tr>
+<td>AQE</td>
+<td>Adaptive Query Execution: Spark re-optimising a running query from runtime statistics — coalescing post-shuffle partitions, converting joins, splitting skewed join partitions <span class="src">[S84]</span>.</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Example brief 1: Grams are not pounds — laying out years of toxic-release reports so one state and one year read alone</h3>
+<p><strong>Domain:</strong> Environmental reporting (industrial emissions)
+<strong>Time estimate:</strong> about <strong>6 to 8 hours</strong>, including the report.
+Adapt or replace this brief; it is not assigned. A stronger
+version brings its own question, for example about which
+industry sectors report mostly on Form A, or how the PFAS flag
+changes the picture from reporting year 2020 <span class="src">[S94]</span>.</p>
+<h3>The problem</h3>
+<p>A regional newspaper wants a defensible answer, for its own
+state, to a simple-sounding question: which chemicals dominate
+reported toxic releases here, and is that dominance a few
+facilities or many? Every clause hides a trap. The Toxics
+Release Inventory collects a report per facility per chemical
+per year, so one facility appears many times and counting rows
+is not counting facilities. Quantities for dioxin and
+dioxin-like compounds are reported in <strong>grams</strong> while all other
+chemicals are reported in <strong>pounds</strong> <span class="src">[S93][S94],</span> so a single
+sum over the quantity column mixes units by a factor of
+hundreds. Form A certifications report no quantities at all —
+their quantity fields are zeroes in the basic file <span class="src">[S94]</span> — so
+"average release per report" silently averages in certified
+small amounts as zeros. And the files arrive as one national
+CSV per calendar year back to 1987 <span class="src">[S93],</span> which is a layout
+question before it is an analysis: how should several years be
+stored so that next year's "our state, latest year" question
+reads only its own slice?</p>
+<p>Your job: build that answer for a defended state and span,
+keep units and forms honest, and prove the layout.</p>
+<h3>Dataset</h3>
+<ul>
+<li><strong>What:</strong> the EPA Toxics Release Inventory (TRI) Basic Data
+  Files. EPA has collected TRI data since 1987; each basic
+  file contains the <strong>100</strong> most-used data fields from the
+  Reporting Form R and Form A Certification Statement, in CSV
+  format, selected by year and geographic area <span class="src">[S93]</span>. The
+  page checked for this brief included reporting forms
+  processed as of <strong>October 21, 2026</strong> <span class="src">[S93]</span>; facilities may
+  revise previous years' submissions, and the files are the
+  most recent versions, so your counts are counts of your
+  download on your date <span class="src">[S93]</span>. Download a bounded span — for
+  example five to ten recent national years, or a longer span
+  of state files — and record every year, area, download date
+  and row count. Do not download all years since 1987 just
+  because they exist; the span is a decision to defend.</li>
+<li><strong>Download:</strong> <a target="_blank" rel="noopener" href="https://www.epa.gov/toxics-release-inventory-tri-program/tri-basic-data-files-calendar-years-1987-present">https://www.epa.gov/toxics-release-inventory-tri-program/tri-basic-data-files-calendar-years-1987-present</a> <span class="src">[S93]</span></li>
+<li><strong>Licence:</strong> EPA's data licence states that, unless otherwise
+  specified, all data produced by the U.S. EPA is by default in
+  the public domain and not subject to domestic copyright
+  protection under 17 U.S.C. § 105 <span class="src">[S95]</span>. Credit the U.S.
+  Environmental Protection Agency, Toxics Release Inventory
+  Program, in your report and portfolio, and claim
+  public-domain status only as far as that statement goes:
+  the reports originate with facilities, and the licence
+  statement is about EPA-produced data <span class="src">[S95]</span>.</li>
+<li><strong>Columns you will use</strong> (field definitions from the TRI
+  Basic Data Files Documentation, updated for reporting year
+  2025, July 2026 <span class="src">[S94]</span>; verify the exact CSV header in your
+  download and record it, because the header, not this brief,
+  is what your code must match — note that headers may carry
+  field numbers or exact punctuation your schema must handle):
+  <code>YEAR</code> (calendar year of the reported activities), <code>TRIFID</code>
+  (unique facility identifier, tied to a geographical
+  location), <code>FACILITY NAME</code>, <code>CITY</code>, <code>COUNTY</code>, <code>STATE</code>,
+  <code>INDUSTRY SECTOR</code>, <code>PRIMARY NAICS</code>, <code>CHEMICAL</code> (name as
+  listed, or a generic name for trade-secret claims),
+  <code>TRI CHEMICAL /COMPOUND ID</code>, <code>CAS NUMBER</code>, <code>CLASSIFICATION</code>
+  (values <code>TRI</code>, <code>PBT</code> or <code>DIOXIN</code>), <code>CARCINOGEN</code>, <code>PFAS</code>,
+  <code>FORM TYPE</code> (<code>R</code> or <code>A</code>), <code>UNIT OF MEASURE</code> (<code>Pounds</code> or
+  <code>Grams</code>), <code>ON-SITE RELEASE TOTAL</code> and <code>TOTAL RELEASES</code> (the
+  total on- and off-site releases) <span class="src">[S94]</span>. Street address and
+  coordinates are in the file <span class="src">[S94]</span>; your question does not
+  need them, so exclude them from results and portfolio.</li>
+<li><strong>Size:</strong> no single number stated on the page checked
+  <span class="src">[S93]</span>; record actual file sizes and row counts.</li>
+</ul>
+<h3>Skills it proves</h3>
+<ul>
+<li>Topic 1: partitions measured for the combined multi-year
+  table and the main chemical/state groupings; counts chosen
+  from row counts; <code>repartition</code> distinguished from
+  <code>coalesce</code>, with the <strong>200</strong> shuffle-partition and
+  <strong>128 MB</strong> file-partition defaults <span class="src">[S84]</span> discussed.</li>
+<li>Topic 2: skew diagnosed from counted rows per <code>CHEMICAL</code>,
+  per <code>STATE</code> and per <code>INDUSTRY SECTOR</code>; the hot chemical or
+  state salted, isolated, or joined by broadcast where a small
+  summary side makes that honest; report counts and pound
+  totals reconciled exactly before and after the fix.</li>
+<li>Topic 3: Parquet (or ORC, defended) partitioned by counted
+  <code>YEAR</code> and <code>STATE</code> values; pruning shown for a state/year
+  filter; <code>TRIFID</code> and <code>CHEMICAL</code> cardinality counted and
+  rejected as partition columns; units and forms separated
+  before any total is reported, so grams are never added to
+  pounds and Form A zeroes are never averaged as quantities.</li>
+<li>Topic 4: AQE state, initial/final plans, honest coalescing
+  or skew-splitting report with its session conditions stated
+  <span class="src">[S84],</span> one measure-change-verify tuning cycle.</li>
+<li>Modules 1 to 5: download reconciliation by year and area,
+  declared schema against the exact CSV header, denominators
+  stated for every total, deterministic order.</li>
+</ul>
+<h3>Step-by-step tasks</h3>
+<ol>
+<li><strong>Record and inspect.</strong> Note each file's year, area,
+   download date, size and row count. Read with a declared
+   schema, print the schema, and record the exact header.
+   Count rows per year, distinct <code>TRIFID</code> values, and reports
+   per facility, so rows, facilities and chemicals are never
+   confused later.</li>
+<li><strong>Separate units and forms first.</strong> Count rows by
+   <code>UNIT OF MEASURE</code>, <code>FORM TYPE</code> and <code>CLASSIFICATION</code>.
+   State the rule your headline numbers follow — for example,
+   pound totals from Form R rows only, gram quantities
+   reported separately and never added to pounds, Form A rows
+   counted as reports but excluded from quantity averages —
+   and count what each filter removes.</li>
+<li><strong>Measure partitions, then choose.</strong> Report partition count
+   and rows per partition for the combined table and for your
+   main grouping. Choose <code>spark.sql.shuffle.partitions</code> and
+   any <code>repartition</code>/<code>coalesce</code> counts from your row counts,
+   and say what the defaults (<strong>200</strong> shuffle partitions,
+   <strong>128 MB</strong> file partitions <span class="src">[S84]</span>) would have done instead.</li>
+<li><strong>Find the hot key by counting.</strong> Rows per <code>CHEMICAL</code>, per
+   <code>STATE</code> and per <code>INDUSTRY SECTOR</code>: largest key, its share,
+   median key size. Decide which grouping in your pipeline is
+   actually skewed; a chemical reported by many facilities
+   and a state with many facilities are different hot keys
+   with different fixes.</li>
+<li><strong>Fix and reconcile.</strong> Salt the hot chemical (or isolate it
+   and union), re-measure rows per partition, and reconcile:
+   report counts and pound totals per chemical before and
+   after must match exactly. If you also join a small summary
+   (for example chemical classification flags), consider
+   whether broadcasting it is the honest fix instead, and say
+   why.</li>
+<li><strong>Answer with denominators.</strong> For your state and span:
+   dominant chemicals by reports and by pounds (separately),
+   facilities behind each, sector shares, and the Form A
+   share. Every total states its unit, form scope, years and
+   download date. A chemical can dominate pounds while another
+   dominates reports; report both or explain the choice.</li>
+<li><strong>Lay it out and prove pruning.</strong> Write the cleaned table
+   as Parquet partitioned by columns whose cardinality you
+   counted (year and state are the natural candidates; count
+   them, and count <code>TRIFID</code> and <code>CHEMICAL</code> as the rejected
+   alternatives). Show the directory tree, read back and
+   reconcile counts and pound totals, then filter to one year
+   and one state and show the pruning evidence and the
+   reconciled subset count. Note the type <code>YEAR</code> returns as.</li>
+<li><strong>AQE and one tuning cycle.</strong> State AQE's state, show
+   initial and final plans for the chemical grouping, and say
+   whether coalescing, join conversion or skew splitting
+   occurred or why thresholds were not crossed at your scale
+   <span class="src">[S84]</span>. Then one measured change — partition count, salt
+   factor, or layout column — re-measured and verified
+   identical in results.</li>
+<li><strong>Write the answer and its limits.</strong> The newspaper
+   paragraph, then what it does not support: reported
+   quantities are facility submissions, revised over time
+   <span class="src">[S93]</span>; releases are not exposure or risk; trade-secret
+   chemicals carry generic names <span class="src">[S94]</span>; and your span and
+   state choices bound every claim.</li>
+</ol>
+<h3>Sample code (tiny extract, teaching rows)</h3>
+<p>Run on PySpark 4.3.0 in local mode; the output below is the
+real output of that run. The sample keeps pounds and grams
+apart, counts the hot chemical, salts it in a two-stage
+aggregation, and writes a year/state partitioned layout.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import os, tempfile
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+tmp = tempfile.mkdtemp(prefix=&quot;tri-layout-&quot;)
+spark = (SparkSession.builder.master(&quot;local[1]&quot;)
+         .appName(&quot;tri-layout-sample&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .getOrCreate())
+print(&quot;AQE enabled:&quot;, spark.conf.get(&quot;spark.sql.adaptive.enabled&quot;))
+
+# Teaching rows invented for shape only: not real TRI reports.
+rows = [(2024, &quot;TX&quot;, &quot;CHEM-A&quot;, &quot;Pounds&quot;, 100.0, &quot;F1&quot;),
+        (2024, &quot;TX&quot;, &quot;CHEM-A&quot;, &quot;Pounds&quot;, 50.0, &quot;F2&quot;),
+        (2024, &quot;LA&quot;, &quot;CHEM-A&quot;, &quot;Pounds&quot;, 25.0, &quot;F3&quot;),
+        (2024, &quot;TX&quot;, &quot;CHEM-B&quot;, &quot;Pounds&quot;, 10.0, &quot;F1&quot;),
+        (2025, &quot;TX&quot;, &quot;CHEM-A&quot;, &quot;Pounds&quot;, 80.0, &quot;F1&quot;),
+        (2025, &quot;OH&quot;, &quot;CHEM-C&quot;, &quot;Pounds&quot;, 5.0, &quot;F4&quot;),
+        (2025, &quot;OH&quot;, &quot;DIOXIN-X&quot;, &quot;Grams&quot;, 2.0, &quot;F5&quot;),
+        (2025, &quot;LA&quot;, &quot;CHEM-B&quot;, &quot;Pounds&quot;, 15.0, &quot;F3&quot;)]
+tri = spark.createDataFrame(
+    rows, [&quot;year&quot;, &quot;state&quot;, &quot;chemical&quot;, &quot;unit&quot;, &quot;total_releases&quot;, &quot;trifid&quot;])
+pounds = tri.filter(F.col(&quot;unit&quot;) == &quot;Pounds&quot;)
+print(&quot;rows:&quot;, tri.count(), &quot;pounds rows:&quot;, pounds.count())
+pounds.groupBy(&quot;chemical&quot;).agg(
+    F.count(&quot;*&quot;).alias(&quot;reports&quot;),
+    F.sum(&quot;total_releases&quot;).alias(&quot;pounds&quot;)).orderBy(&quot;chemical&quot;).show()
+print(&quot;partitions before:&quot;, pounds.rdd.getNumPartitions())
+(pounds.repartition(4, &quot;chemical&quot;)
+ .groupBy(F.spark_partition_id().alias(&quot;pid&quot;)).agg(F.count(&quot;*&quot;).alias(&quot;rows&quot;))
+ .orderBy(&quot;pid&quot;).show())
+salted = pounds.withColumn(
+    &quot;salt&quot;, F.when(F.col(&quot;chemical&quot;) == &quot;CHEM-A&quot;,
+                   F.abs(F.hash(&quot;trifid&quot;, &quot;year&quot;)) % 4).otherwise(F.lit(0)))
+by_chem = (salted.groupBy(&quot;chemical&quot;, &quot;salt&quot;)
+           .agg(F.count(&quot;*&quot;).alias(&quot;reports&quot;),
+                F.sum(&quot;total_releases&quot;).alias(&quot;pounds&quot;))
+           .groupBy(&quot;chemical&quot;)
+           .agg(F.sum(&quot;reports&quot;).alias(&quot;reports&quot;),
+                F.sum(&quot;pounds&quot;).alias(&quot;pounds&quot;)).orderBy(&quot;chemical&quot;))
+by_chem.show()
+path = os.path.join(tmp, &quot;tri_by_year_state&quot;)
+(pounds.repartition(2).write.mode(&quot;overwrite&quot;).format(&quot;parquet&quot;)
+ .partitionBy(&quot;year&quot;, &quot;state&quot;).save(path))
+back = spark.read.parquet(path)
+print(&quot;read back:&quot;, back.count(),
+      &quot;2025 TX:&quot;, back.filter((F.col(&quot;year&quot;) == 2025)
+                              &amp; (F.col(&quot;state&quot;) == &quot;TX&quot;)).count())
+print(&quot;directories:&quot;, sorted(os.listdir(path)))
+spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AQE enabled: true
+rows: 8 pounds rows: 7
++--------+-------+------+
+|chemical|reports|pounds|
++--------+-------+------+
+|  CHEM-A|      4| 255.0|
+|  CHEM-B|      2|  25.0|
+|  CHEM-C|      1|   5.0|
++--------+-------+------+
+
+partitions before: 1
++---+----+
+|pid|rows|
++---+----+
+|  0|   4|
+|  2|   2|
+|  3|   1|
++---+----+
+
++--------+-------+------+
+|chemical|reports|pounds|
++--------+-------+------+
+|  CHEM-A|      4| 255.0|
+|  CHEM-B|      2|  25.0|
+|  CHEM-C|      1|   5.0|
++--------+-------+------+
+
+read back: 7 2025 TX: 1
+directories: [&#x27;._SUCCESS.crc&#x27;, &#x27;_SUCCESS&#x27;, &#x27;year=2024&#x27;, &#x27;year=2025&#x27;]
+stopped</pre>
+<p>Notice what the sample proves and what it does not. The gram
+row never enters a pound total; the salted two-stage
+aggregation returns the same per-chemical counts and totals as
+the unsalted grouping; and the partitioned write reads back
+with the same row count, with the one-year, one-state subset
+counted from its own directories. On the real download your
+numbers, hot chemical and directory count will differ; the
+reconciliation shape must not. The sample's partition counts
+are teaching counts, not recommendations for your span.</p>
+<h3>Expected checks</h3>
+<ul>
+<li>Per-year row counts sum to the combined count; distinct
+  facility count explained against row count.</li>
+<li>Unit, form-type and classification counts reported; no gram
+  quantity inside any pound total; Form A zeroes handled by a
+  stated rule, not silently averaged.</li>
+<li>Hot key named with share and median; rows per partition
+  before and after the fix; salted and unsalted grouped
+  tables identical.</li>
+<li>Partition columns' cardinality counted, rejected columns
+  counted too; directory tree shown; read-back counts and
+  pound totals reconciled; pruning subset reconciled.</li>
+<li>AQE state and initial/final plan reported honestly; one
+  tuning change measured and verified; no unmeasured speedup
+  claimed; download years, areas and date recorded.</li>
+</ul>
+<h3>What to submit</h3>
+<p>Code or notebook, dataset years/areas and licence credit,
+results tables, partition measurements, hot-key counts with
+the fix and its reconciliation, the layout directory listing
+with pruning evidence and read-back reconciliation, initial
+and final plans with the tuning cycle, written steps including
+the newspaper paragraph and its limits, and the assistance
+disclosure.</p>
+<h3>Marking guide (100 marks)</h3>
+<p>Mapped onto the Section 3 score parts, so the brief mark and
+the upload score are the same judgement:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Marks</th>
+<th>What earns them here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Originality and value</td>
+<td>20</td>
+<td>Own state, span and question; publishable without misleading.</td>
+</tr>
+<tr>
+<td>Technical quality and correctness</td>
+<td>30</td>
+<td>Units/forms separated; partitions justified; hot key reconciled; cardinality counted, pruning and read-back shown; AQE honest.</td>
+</tr>
+<tr>
+<td>Way of working</td>
+<td>20</td>
+<td>Measurements first; log kept; failures recorded and fixed.</td>
+</tr>
+<tr>
+<td>Results and honesty about limits</td>
+<td>15</td>
+<td>Denominators, units, dates, scope; revision and release-versus-risk limits.</td>
+</tr>
+<tr>
+<td>Written explanation</td>
+<td>15</td>
+<td>Steps a Module 6 reader could rebuild and defend from.</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Why it adds to your profile</h3>
+<p>It shows a hiring manager three things at once: you can take a
+real regulatory dataset whose units and form types punish
+careless aggregation and keep them apart; you can find a hot
+key by counting, fix it, and prove the totals to the pound;
+and you can lay out years of files so a local question reads
+only its own directories, with the cardinality arithmetic to
+defend the choice. That combination — domain honesty plus
+layout evidence — is what the project test will probe.</p>
+<h3>Common pitfalls</h3>
+<ul>
+<li>Adding <code>TOTAL RELEASES</code> across <code>UNIT OF MEASURE</code>, so grams
+  of dioxin compounds vanish into, or distort, a pound total
+  <span class="src">[S93][S94]</span>.</li>
+<li>Averaging quantities over Form A zeroes and reporting a
+  meaningless "average release per report" <span class="src">[S94]</span>.</li>
+<li>Counting rows as facilities, or facilities as chemicals:
+  the grain is facility × chemical × year, and every
+  denominator must say which it counts.</li>
+<li>Partitioning by <code>TRIFID</code>, <code>FACILITY NAME</code> or <code>CHEMICAL</code>
+  because they feel like keys, creating a directory per value
+  and a small-files problem of your own making.</li>
+<li>Salting every chemical instead of the hot one, or salting
+  without re-measuring rows per partition, so hash collisions
+  quietly rebuild the imbalance.</li>
+<li>Claiming AQE "handled the skew" without a final plan
+  showing it, or claiming a speedup from a single local run.</li>
+<li>Treating the download as timeless, when facilities revise
+  earlier years and the files are the most recent versions
+  <span class="src">[S93]</span>.</li>
+</ul></div><div class="page" hidden><h3>Example brief 2: The label is not the food — branded products, nutrient rows and a join that must not multiply</h3>
+<p><strong>Domain:</strong> Food and nutrition data (consumer products)
+<strong>Time estimate:</strong> about <strong>6 to 8 hours</strong>, including the report.
+Adapt or replace this brief; it is not assigned. A stronger
+version brings its own question, for example about discontinued
+products still carrying nutrient rows, or how serving-size
+units differ across a category.</p>
+<h3>The problem</h3>
+<p>A consumer group's researcher asks: in one branded-food
+category, how complete is the nutrition labelling — which
+nutrients are almost always present, which are usually absent,
+and do a few brand owners dominate the shelf? The data model
+punishes shortcuts. Foods, branded-food details and nutrient
+values are separate files joined by <code>fdc_id</code> <span class="src">[S97]</span>; nutrient
+values are a long table, one row per food per nutrient, so
+joining before counting multiplies foods by their nutrient
+rows. The same <code>gtin_upc</code> can appear more than once because
+duplicate codes signify an update to the product, distinguished
+by publication date <span class="src">[S97],</span> so "how many products" needs a
+deduplication rule, not a row count. And the long nutrient
+table may be skewed: expect some nutrients to appear on far
+more labels than others, but treat that as an expectation to
+measure in your chosen category, not a fact to assume — count
+rows per nutrient first, and only then decide whether
+grouping by nutrient sends unequal work to tasks, and whether
+the nutrient dimension table is small enough to broadcast. Deciding which of those facts calls for
+salting, which for broadcasting, and which for neither is the
+Module 6 heart of the project.</p>
+<p>Your job: answer it for a chosen category, handle join
+multiplication and duplicate barcodes explicitly, and prove
+the layout from counted cardinality.</p>
+<h3>Dataset</h3>
+<ul>
+<li><strong>What:</strong> USDA FoodData Central downloadable data. The
+  download files are available as Excel-compatible CSV and as
+  JSON, with a Download Field Descriptions document defining
+  the terms and labels in the download files <span class="src">[S96]</span>. Use the
+  branded-foods download (or the full download, scoped and
+  defended) and the supporting files it contains — in
+  particular the food, branded-food, food-nutrient and
+  nutrient files. Record the exact release you downloaded and
+  the date; the download page lists releases and historical
+  downloads, and a count without its release cannot be
+  checked <span class="src">[S96]</span>.</li>
+<li><strong>Download:</strong> <a target="_blank" rel="noopener" href="https://fdc.nal.usda.gov/download-datasets/">https://fdc.nal.usda.gov/download-datasets/</a> <span class="src">[S96]</span></li>
+<li><strong>Licence:</strong> USDA FoodData Central data are in the public
+  domain and not copyrighted, published under CC0 1.0
+  Universal; no permission is needed, and USDA requests that
+  users list FoodData Central as the source, with a suggested
+  citation naming the U.S. Department of Agriculture,
+  Agricultural Research Service <span class="src">[S98]</span>. Use that citation in
+  your report and portfolio.</li>
+<li><strong>Columns you will use</strong> (field definitions from the
+  Download Field Descriptions <span class="src">[S97]</span>; that document is dated
+  October 2020 in the copy checked, so verify the exact CSV
+  headers in your release and record them, because the header,
+  not this brief, is what your code must match): in the food
+  file, <code>fdc_id</code> (unique permanent identifier), <code>data_type</code>,
+  <code>description</code>, <code>food_category_id</code> and <code>publication_date</code>;
+  in the branded-food file, <code>fdc_id</code>, <code>brand_owner</code>,
+  <code>gtin_upc</code> (duplicates signify a product update),
+  <code>ingredients</code>, <code>serving_size</code>, <code>serving_size_unit</code>,
+  <code>branded_food_category</code>, <code>data_source</code>, <code>modified_date</code>,
+  <code>available_date</code>, <code>discontinued_date</code> and <code>market_country</code>;
+  in the food-nutrient file, <code>fdc_id</code>, <code>nutrient_id</code> and
+  <code>amount</code> (amount of the nutrient per 100 g of food, in the
+  unit defined in the nutrient file); in the nutrient file,
+  <code>id</code>, <code>name</code>, <code>unit_name</code> and <code>nutrient_nbr</code> <span class="src">[S97]</span>.
+  Ingredient text is label text: use it only if your question
+  needs it, and never publish it as your own writing.</li>
+<li><strong>Size:</strong> no single number stated on the page checked
+  <span class="src">[S96]</span>; record actual archive sizes and row counts.</li>
+</ul>
+<h3>Skills it proves</h3>
+<ul>
+<li>Topic 1: measuring partitions for a long nutrient table
+  joined to branded foods, choosing counts for the grouping
+  and the write instead of accepting defaults, and using
+  <code>coalesce</code> deliberately where a shuffle is not needed.</li>
+<li>Topic 2: diagnosing skew from rows per <code>nutrient_id</code> and
+  per <code>brand_owner</code>, broadcasting the small nutrient dimension
+  with plan evidence, and salting or two-stage aggregation
+  where the grouping itself is skewed — reconciled exactly.</li>
+<li>Topic 3: choosing Parquet or ORC for the cleaned tables,
+  and either <code>partitionBy</code> a counted low-cardinality column
+  such as <code>branded_food_category</code> or <code>market_country</code> with
+  pruning shown, or <code>bucketBy</code> a high-cardinality join key
+  such as <code>brand_owner</code> or <code>fdc_id</code> into a persistent table
+  with the fixed bucket count argued; rejected columns counted.</li>
+<li>Topic 4: AQE state, initial against final plans for the
+  nutrient grouping or join (including whether AQE converts
+  the join itself), and one measure–change–verify cycle.</li>
+<li>Modules 1 to 5: multi-file joins without multiplication,
+  deduplication by a stated rule, grouping with denominators,
+  deterministic ordering, explain reading and cache decisions
+  where a cleaned table is reused.</li>
+</ul>
+<h3>Step-by-step tasks</h3>
+<ol>
+<li><strong>Record and inspect.</strong> Note the release, download date,
+   file sizes and row counts per file. Read with declared
+   schemas, print schemas, record exact headers. Count
+   distinct <code>fdc_id</code> per file and check the joins' grain
+   before joining anything: foods, branded rows and nutrient
+   rows are three different grains.</li>
+<li><strong>Deduplicate barcodes by rule.</strong> Count <code>gtin_upc</code> values
+   with more than one branded row. State your product rule —
+   for example, latest <code>publication_date</code> per <code>gtin_upc</code> wins
+   <span class="src">[S97]</span> — apply it with a window or aggregation you can
+   defend, and reconcile rows before and after. Products with
+   no barcode, and discontinued products, get stated rules
+   too, not silent drops.</li>
+<li><strong>Scope the category.</strong> Choose one <code>branded_food_category</code>
+   (count its cardinality and the category sizes first) and
+   state the denominator: products, brand owners, nutrient
+   rows. Every completeness percentage names which.</li>
+<li><strong>Measure partitions, then choose.</strong> Partition counts and
+   rows per partition for the nutrient table and your main
+   grouping; chosen shuffle partitions justified against the
+   defaults <span class="src">[S84]</span>.</li>
+<li><strong>Find the hot keys by counting.</strong> Rows per <code>nutrient_id</code>
+   in your category and overall; products per <code>brand_owner</code>.
+   Largest key, share and median for each. Decide separately:
+   the join to the nutrient dimension, the grouping by
+   nutrient, and the grouping by brand owner may need
+   different answers — broadcast, salt, two-stage aggregate,
+   or leave alone with counts proving balance.</li>
+<li><strong>Fix and reconcile.</strong> Apply the chosen fixes, re-measure
+   rows per partition, and reconcile: nutrient-row counts,
+   amount totals per nutrient (with units from the nutrient
+   file <span class="src">[S97]</span> — never sum amounts across nutrients or units),
+   and product counts before and after must match exactly.
+   Show the join plan evidence for any broadcast claim.</li>
+<li><strong>Answer with denominators.</strong> Nutrient completeness in the
+   category (share of products carrying each nutrient),
+   brand-owner dominance (share of products, with the
+   deduplication rule stated), and serving-size unit patterns
+   if your question uses them. Label data are brand-owner
+   submissions <span class="src">[S97]</span>: say what that limits.</li>
+<li><strong>Lay it out and prove it.</strong> Write the cleaned branded
+   table (and, if your question reuses it, the nutrient table)
+   in your chosen format and layout: partitioned by a counted
+   low-cardinality column with directory tree, pruning filter
+   and read-back reconciliation, or bucketed by a
+   high-cardinality key into a persistent table with bucket
+   count argued and read-back by table name. Count the
+   rejected alternative's cardinality either way — a directory
+   per <code>brand_owner</code> or per <code>gtin_upc</code> is the trap.</li>
+<li><strong>AQE and one tuning cycle.</strong> AQE state, initial and final
+   plans, honest report of coalescing or join conversion at
+   your scale <span class="src">[S84],</span> then one measured change, re-measured,
+   results verified identical.</li>
+<li><strong>Write the answer and its limits.</strong> The researcher's
+    paragraph, then limits: label submissions are not
+    laboratory measurements, completeness is about labels in
+    your release and category, duplicate barcodes and
+    discontinued products follow your stated rules, and
+    amounts are per 100 g in nutrient-specific units <span class="src">[S97]</span>.</li>
+</ol>
+<h3>Sample code (tiny extract, teaching rows)</h3>
+<p>Run on PySpark 4.3.0 in local mode; the output below is the
+real output of that run, with the <code>explain</code> plan trimmed to
+the join line and labelled as trimmed. Plan node numbers may
+differ on your machine.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import os, tempfile
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+tmp = tempfile.mkdtemp(prefix=&quot;fdc-layout-&quot;)
+spark = (SparkSession.builder.master(&quot;local[1]&quot;)
+         .appName(&quot;fdc-layout-sample&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .config(&quot;spark.sql.warehouse.dir&quot;, os.path.join(tmp, &quot;warehouse&quot;))
+         .config(&quot;spark.hadoop.javax.jdo.option.ConnectionURL&quot;,
+                 f&quot;jdbc:derby:;databaseName={tmp}/metastore_db;create=true&quot;)
+         .getOrCreate())
+
+# Teaching rows invented for shape only: not real foods or nutrients.
+branded = spark.createDataFrame(
+    [(1, &quot;Owner A&quot;, &quot;Cereals&quot;, &quot;0001&quot;), (2, &quot;Owner A&quot;, &quot;Cereals&quot;, &quot;0002&quot;),
+     (3, &quot;Owner B&quot;, &quot;Drinks&quot;, &quot;0003&quot;), (4, &quot;Owner A&quot;, &quot;Drinks&quot;, &quot;0004&quot;),
+     (5, &quot;Owner C&quot;, &quot;Cereals&quot;, &quot;0005&quot;)],
+    [&quot;fdc_id&quot;, &quot;brand_owner&quot;, &quot;branded_food_category&quot;, &quot;gtin_upc&quot;])
+food_nutrient = spark.createDataFrame(
+    [(1, 10, 200.0), (1, 11, 5.0), (2, 10, 180.0), (3, 10, 40.0),
+     (3, 12, 9.0), (4, 10, 60.0), (5, 11, 3.0), (5, 10, 150.0)],
+    [&quot;fdc_id&quot;, &quot;nutrient_id&quot;, &quot;amount&quot;])
+nutrient = spark.createDataFrame(
+    [(10, &quot;Energy&quot;, &quot;KCAL&quot;), (11, &quot;Protein&quot;, &quot;G&quot;), (12, &quot;Sugars&quot;, &quot;G&quot;)],
+    [&quot;id&quot;, &quot;name&quot;, &quot;unit_name&quot;])
+food_nutrient.groupBy(&quot;nutrient_id&quot;).agg(
+    F.count(&quot;*&quot;).alias(&quot;rows&quot;)).orderBy(&quot;nutrient_id&quot;).show()
+joined = food_nutrient.join(F.broadcast(nutrient),
+                            food_nutrient.nutrient_id == nutrient.id)
+print(&quot;joined rows:&quot;, joined.count(),
+      &quot;amount total:&quot;, joined.agg(F.sum(&quot;amount&quot;)).collect()[0][0])
+joined.explain()
+(branded.write.mode(&quot;overwrite&quot;).bucketBy(4, &quot;brand_owner&quot;)
+ .sortBy(&quot;gtin_upc&quot;).saveAsTable(&quot;branded_bucketed&quot;))
+bucketed = spark.table(&quot;branded_bucketed&quot;)
+print(&quot;bucketed rows:&quot;, bucketed.count(),
+      &quot;partitions:&quot;, bucketed.rdd.getNumPartitions())
+bucketed.groupBy(&quot;brand_owner&quot;).agg(
+    F.count(&quot;*&quot;).alias(&quot;foods&quot;)).orderBy(&quot;brand_owner&quot;).show()
+spark.catalog.dropTable(&quot;branded_bucketed&quot;)
+spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p>Output (explain plan trimmed to the join lines):</p>
+<pre>+-----------+----+
+|nutrient_id|rows|
++-----------+----+
+|         10|   5|
+|         11|   2|
+|         12|   1|
++-----------+----+
+
+joined rows: 8 amount total: 647.0
+== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- BroadcastHashJoin [nutrient_id#5L], [id#7L], Inner, BuildRight, false, false
+
+bucketed rows: 5 partitions: 1
++-----------+-----+
+|brand_owner|foods|
++-----------+-----+
+|    Owner A|    3|
+|    Owner B|    1|
+|    Owner C|    1|
++-----------+-----+
+
+stopped</pre>
+<p>Notice what the sample proves and what it does not. The
+nutrient counts expose the hot nutrient before any fix; the
+broadcast join returns exactly the nutrient-row count with the
+amount total reconciled; and the bucketed persistent table
+reads back by name with its row count intact. On the real
+release your category, hot nutrient and owner counts will
+differ; the grain discipline and reconciliation shape must
+not. The sample's bucket count is a teaching count, not a
+recommendation for your release.</p>
+<h3>Expected checks</h3>
+<ul>
+<li>Row counts and distinct <code>fdc_id</code> per file; join grain stated
+  before joining; joined row count reconciled against the
+  nutrient-row count, with any multiplication explained.</li>
+<li>Duplicate <code>gtin_upc</code> count and deduplication rule stated;
+  product counts before and after reconciled.</li>
+<li>Hot nutrient and hot brand owner named with shares and
+  medians; rows per partition before and after each fix;
+  amount totals per nutrient, in unit, identical before and
+  after.</li>
+<li>Layout cardinality counted for chosen and rejected columns;
+  directory tree or bucketed table shown; pruning or
+  read-by-name demonstrated; read-back reconciled.</li>
+<li>AQE state and initial/final plan reported honestly; one
+  tuning change measured and verified; release and download
+  date recorded; FoodData Central cited <span class="src">[S98]</span>.</li>
+</ul>
+<h3>What to submit</h3>
+<p>Code or notebook, dataset release and licence citation,
+results tables, grain and deduplication reconciliation,
+partition measurements, hot-key counts with fixes and
+reconciliations, layout evidence with pruning or bucketing
+demonstration and read-back reconciliation, initial and final
+plans with the tuning cycle, written steps including the
+researcher's paragraph and its limits, and the assistance
+disclosure.</p>
+<h3>Marking guide (100 marks)</h3>
+<p>Mapped onto the Section 3 score parts, so the brief mark and
+the upload score are the same judgement:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Marks</th>
+<th>What earns them here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Originality and value</td>
+<td>20</td>
+<td>Own category and question; usable by a consumer researcher.</td>
+</tr>
+<tr>
+<td>Technical quality and correctness</td>
+<td>30</td>
+<td>No silent multiplication; deduplication by rule; hot keys reconciled; layout demonstrated; AQE honest.</td>
+</tr>
+<tr>
+<td>Way of working</td>
+<td>20</td>
+<td>Measurements first; release log; failures recorded and fixed.</td>
+</tr>
+<tr>
+<td>Results and honesty about limits</td>
+<td>15</td>
+<td>Denominators, release, scope; label and unit limits stated.</td>
+</tr>
+<tr>
+<td>Written explanation</td>
+<td>15</td>
+<td>Steps a Module 6 reader could rebuild and defend from.</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Why it adds to your profile</h3>
+<p>It shows a hiring manager you can handle a real multi-file
+data model where the obvious join multiplies rows, duplicate
+barcodes need a rule, and amounts must never be summed across
+units — and, on top of that correctness, that you can count a
+hot nutrient, choose broadcast against salting on evidence,
+and lay the result out by cardinality rather than habit.
+Correctness plus layout judgement is the combination employers
+probe, and it is what the project test will probe.</p>
+<h3>Common pitfalls</h3>
+<ul>
+<li>Joining branded foods to nutrient rows and then counting
+  rows as products, multiplying every product by its nutrient
+  count.</li>
+<li>Counting branded rows as products while duplicate
+  <code>gtin_upc</code> updates inflate the count <span class="src">[S97],</span> or deduplicating
+  without stating the rule.</li>
+<li>Summing <code>amount</code> across nutrients or units, when amount is
+  per 100 g in the nutrient's own unit <span class="src">[S97]</span>.</li>
+<li>Broadcasting the large side, or salting the nutrient
+  grouping when broadcasting the small dimension was the
+  whole fix — or the reverse, claiming a broadcast the plan
+  does not show.</li>
+<li>Partitioning by <code>brand_owner</code>, <code>gtin_upc</code> or <code>fdc_id</code>,
+  creating a directory per value, when bucketing or a
+  low-cardinality partition column was the argued choice.</li>
+<li>Treating label completeness as nutritional truth, or
+  publishing ingredient label text as if it were your writing.</li>
+<li>Quoting counts without the release, when the next release
+  changes them <span class="src">[S96]</span>.</li>
+</ul></div><div class="page" hidden><h3>Example brief 3: The sponsor is a string — registry studies, a hot sponsor and a layout for status questions</h3>
+<p><strong>Domain:</strong> Medical research registration (clinical studies)
+<strong>Time estimate:</strong> about <strong>6 to 8 hours</strong>, including the report.
+Adapt or replace this brief; it is not assigned. A stronger
+version brings its own question, for example about how study
+status mixes differ by phase, or how enrollment reporting
+differs between funder types.</p>
+<h3>The problem</h3>
+<p>A research-policy analyst asks: who is registering studies in
+one condition area, how concentrated is that registration among
+sponsors, and how many of those studies are completed,
+recruiting or terminated? The registry is a living database,
+updated daily <span class="src">[S99],</span> so every answer is an answer about a
+download on a date. The sponsor is a free-text organisation
+name in the download <span class="src">[S100],</span> not a disambiguated identifier,
+so concentration numbers depend on how name variants are
+handled — a decision to state, not a detail to hide. Phases
+can be combined values separated by a pipe, such as
+<code>PHASE2|PHASE3</code> <span class="src">[S100],</span> so counting phase rows without
+splitting double-counts studies. And the shape is skewed in
+two directions at once: a few sponsors register many studies
+while most register one, and a few statuses dominate the
+registry — which makes grouping by sponsor a skew exercise,
+grouping by status a cardinality exercise, and laying the
+result out for "this year, this status" questions a pruning
+exercise.</p>
+<p>Your job: answer it for a defended scope, with sponsor-name
+and phase rules explicit, and prove the layout.</p>
+<h3>Dataset</h3>
+<ul>
+<li><strong>What:</strong> ClinicalTrials.gov, the U.S. National Library of
+  Medicine registry of clinical studies, which contains
+  summary information about studies conducted throughout the
+  United States and in many countries, provided by the
+  organisations and institutions that sponsor and implement
+  the studies, and is updated daily <span class="src">[S99]</span>. Download a bounded
+  scope through the API's CSV export — for example one
+  condition area, or one status set across recent start years
+  — rather than the whole registry by default, and defend the
+  scope. The CSV export is paged: a page holds at most
+  <strong>1,000</strong> studies, the next-page cursor arrives in a
+  response header, and only the first page carries a header
+  row <span class="src">[S100]</span>. Record the exact query parameters, the download
+  date, the page count and the row count, and check for
+  duplicate NCT numbers across pages before analysing
+  anything.</li>
+<li><strong>Download:</strong> the API endpoint
+  <a target="_blank" rel="noopener" href="https://clinicaltrials.gov/api/v2/studies">https://clinicaltrials.gov/api/v2/studies</a> with <code>format=csv</code>
+  and a <code>fields</code> list using CSV display names <span class="src">[S100]</span>. The
+  official API documentation page was fetched when this brief
+  was prepared but yielded no extractable text, so the export
+  mechanics above are corroborated by a third-party guide
+  checked against the live API <span class="src">[S100]</span>; verify the header row
+  and pagination behaviour in your own download and record
+  what you find. That verification is part of the project,
+  not a footnote.</li>
+<li><strong>Licence and terms:</strong> ClinicalTrials.gov data are available
+  to all requesters, within and outside the United States, at
+  no charge, and downloading indicates acceptance of its Terms
+  and Conditions <span class="src">[S99]</span>. In any publication or distribution you
+  should attribute the source as ClinicalTrials.gov, keep the
+  data current, clearly display the date the data were
+  processed by ClinicalTrials.gov, and state any modifications
+  with a complete description <span class="src">[S99]</span>. Do not assert proprietary
+  rights, do not use extracted email addresses for marketing,
+  and note the terms' statement that the data carry an
+  international copyright outside the United States and that
+  some data may be subject to third-party copyright <span class="src">[S99]</span>.
+  This brief therefore does not call the data public domain or
+  CC0: it is legally usable under those terms, and your
+  report and portfolio must carry the attribution, processing
+  date and modification statement the terms ask for. Exclude
+  contact and investigator fields from your download fields
+  entirely; your question is about organisations and studies.</li>
+<li><strong>Columns you will use</strong> (CSV display names from the export
+  <span class="src">[S100]</span>; verify the exact header in your download and record
+  it, because the header, not this brief, is what your code
+  must match): <code>NCT Number</code>, <code>Study Title</code>, <code>Study Status</code>,
+  <code>Study Results</code>, <code>Conditions</code>, <code>Interventions</code>, <code>Sponsor</code>,
+  <code>Collaborators</code>, <code>Phases</code> (combined values pipe-separated
+  <span class="src">[S100]</span>), <code>Enrollment</code>, <code>Funder Type</code>, <code>Study Type</code>,
+  <code>Start Date</code>, <code>Primary Completion Date</code>, <code>Completion Date</code>,
+  <code>First Posted</code>, <code>Results First Posted</code> and
+  <code>Last Update Posted</code> <span class="src">[S100]</span>. Dates may be partial; state
+  how your start-year derivation handles that instead of
+  letting a cast decide silently.</li>
+<li><strong>Size:</strong> depends on your query; the registry grows daily
+  <span class="src">[S99]</span>. Record total matches, pages and rows, reconciled.</li>
+</ul>
+<h3>Skills it proves</h3>
+<ul>
+<li>Topic 1: measuring partitions for a paged CSV download
+  combined into one table, choosing counts for sponsor and
+  status groupings, and distinguishing shuffling repartition
+  from coalesce before writing.</li>
+<li>Topic 2: diagnosing skew from studies per <code>Sponsor</code>,
+  salting or isolating the hot sponsor in a two-stage
+  aggregation, and reconciling study counts and enrollment
+  totals exactly.</li>
+<li>Topic 3: writing Parquet (or ORC, argued) partitioned by
+  counted low-cardinality columns such as start year and
+  <code>Study Status</code>, demonstrating pruning for a one-year,
+  one-status filter, and counting <code>Sponsor</code> cardinality as
+  the rejected partition column.</li>
+<li>Topic 4: AQE state, initial against final plans for the
+  sponsor grouping, honest reporting of coalescing or skew
+  splitting at your scale <span class="src">[S84], and</span> one
+  measure–change–verify cycle.</li>
+<li>Modules 1 to 5: paged-download reconciliation, pipe-split
+  phase handling without double-counting, date handling with
+  partial dates, grouping with denominators, deterministic
+  ordering and explain reading.</li>
+</ul>
+<h3>Step-by-step tasks</h3>
+<ol>
+<li><strong>Record and inspect.</strong> Note the query parameters, fields
+   requested, download date, pages fetched and rows received.
+   Assemble the pages respecting the header-row rule <span class="src">[S100]</span>,
+   read with a declared schema, print the schema, record the
+   exact header, and count distinct <code>NCT Number</code> values
+   against row count: duplicates across pages are your bug to
+   find, not the registry's.</li>
+<li><strong>State the name and phase rules.</strong> Count distinct
+   <code>Sponsor</code> strings; inspect near-variants of your largest
+   sponsors and state whether you count strings as downloaded
+   or normalise them, and what that does to concentration.
+   Split <code>Phases</code> on the pipe before counting phases <span class="src">[S100]</span>,
+   and reconcile: phase rows after splitting exceed study
+   rows by exactly the combined-phase studies.</li>
+<li><strong>Measure partitions, then choose.</strong> Partition counts and
+   rows per partition for the combined table and the sponsor
+   grouping; chosen shuffle partitions justified against the
+   defaults <span class="src">[S84]</span>.</li>
+<li><strong>Find the hot keys by counting.</strong> Studies per <code>Sponsor</code>,
+   per <code>Study Status</code> and per start year: largest key, share
+   and median for each. Sponsor skew and status dominance are
+   different shapes; say which grouping needs a fix and which
+   needs a layout.</li>
+<li><strong>Fix and reconcile.</strong> Salt the hot sponsor (or isolate it
+   and union) in the concentration aggregation, re-measure
+   rows per partition, and reconcile study counts and
+   enrollment totals per sponsor before and after, exactly.
+   Enrollment may be missing or estimated in registry data:
+   state how missing enrollment enters totals, and never
+   present a sum over present values as a sum over all
+   studies without the denominator.</li>
+<li><strong>Answer with denominators.</strong> Sponsor concentration (top
+   sponsors' share of studies in scope, with the name rule
+   stated), status mix, phase mix after splitting, and
+   funder-type mix if your question uses it. Every share
+   names its scope, query and download date.</li>
+<li><strong>Lay it out and prove pruning.</strong> Write the cleaned table
+   as Parquet partitioned by counted low-cardinality columns
+   (start year and status are the natural candidates; count
+   them, and count <code>Sponsor</code> as the rejected alternative).
+   Show the directory tree, read back and reconcile counts
+   and enrollment totals, filter to one year and one status,
+   and show pruning evidence with the reconciled subset count.
+   Note the type the year returns as.</li>
+<li><strong>AQE and one tuning cycle.</strong> AQE state, initial and final
+   plans for the sponsor grouping, honest report at your
+   scale <span class="src">[S84],</span> then one measured change, re-measured,
+   results verified identical.</li>
+<li><strong>Write the answer and its limits.</strong> The analyst's
+   paragraph with attribution, processing date and
+   modification statement <span class="src">[S99],</span> then limits: registry data
+   are sponsor-provided summaries <span class="src">[S99],</span> statuses lag reality,
+   sponsor strings are not disambiguated, your condition
+   query bounds the scope, and the registry has already moved
+   since your download.</li>
+</ol>
+<h3>Sample code (tiny extract, teaching rows)</h3>
+<p>Run on PySpark 4.3.0 in local mode; the output below is the
+real output of that run, with the <code>explain</code> plan trimmed to
+the aggregation and shuffle lines and labelled as trimmed.
+Plan node numbers may differ on your machine.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import os, tempfile
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+tmp = tempfile.mkdtemp(prefix=&quot;ct-layout-&quot;)
+spark = (SparkSession.builder.master(&quot;local[1]&quot;)
+         .appName(&quot;ct-layout-sample&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .getOrCreate())
+print(&quot;AQE enabled:&quot;, spark.conf.get(&quot;spark.sql.adaptive.enabled&quot;))
+
+# Teaching rows invented for shape only: not real studies or sponsors.
+rows = [(&quot;NCT-A&quot;, &quot;Sponsor X&quot;, &quot;COMPLETED&quot;, &quot;PHASE2&quot;, 2021, 100),
+        (&quot;NCT-B&quot;, &quot;Sponsor X&quot;, &quot;COMPLETED&quot;, &quot;PHASE3&quot;, 2022, 300),
+        (&quot;NCT-C&quot;, &quot;Sponsor X&quot;, &quot;RECRUITING&quot;, &quot;PHASE2&quot;, 2024, 50),
+        (&quot;NCT-D&quot;, &quot;Sponsor X&quot;, &quot;COMPLETED&quot;, &quot;PHASE2&quot;, 2021, 80),
+        (&quot;NCT-E&quot;, &quot;Sponsor Y&quot;, &quot;COMPLETED&quot;, &quot;PHASE1&quot;, 2020, 20),
+        (&quot;NCT-F&quot;, &quot;Sponsor Z&quot;, &quot;TERMINATED&quot;, &quot;PHASE2&quot;, 2023, 60),
+        (&quot;NCT-G&quot;, &quot;Sponsor Y&quot;, &quot;RECRUITING&quot;, &quot;NA&quot;, 2024, 40)]
+studies = spark.createDataFrame(
+    rows, [&quot;nct&quot;, &quot;sponsor&quot;, &quot;status&quot;, &quot;phase&quot;, &quot;start_year&quot;, &quot;enrollment&quot;])
+studies.groupBy(&quot;sponsor&quot;).agg(
+    F.count(&quot;*&quot;).alias(&quot;studies&quot;),
+    F.sum(&quot;enrollment&quot;).alias(&quot;enrollment&quot;)).orderBy(&quot;sponsor&quot;).show()
+salted = studies.withColumn(
+    &quot;salt&quot;, F.when(F.col(&quot;sponsor&quot;) == &quot;Sponsor X&quot;,
+                   F.abs(F.hash(&quot;nct&quot;)) % 4).otherwise(F.lit(0)))
+by_sponsor = (salted.groupBy(&quot;sponsor&quot;, &quot;salt&quot;)
+              .agg(F.count(&quot;*&quot;).alias(&quot;studies&quot;),
+                   F.sum(&quot;enrollment&quot;).alias(&quot;enrollment&quot;))
+              .groupBy(&quot;sponsor&quot;)
+              .agg(F.sum(&quot;studies&quot;).alias(&quot;studies&quot;),
+                   F.sum(&quot;enrollment&quot;).alias(&quot;enrollment&quot;))
+              .orderBy(&quot;sponsor&quot;))
+by_sponsor.show()
+by_sponsor.explain()
+path = os.path.join(tmp, &quot;studies_by_year_status&quot;)
+(studies.repartition(2).write.mode(&quot;overwrite&quot;).format(&quot;parquet&quot;)
+ .partitionBy(&quot;start_year&quot;, &quot;status&quot;).save(path))
+back = spark.read.parquet(path)
+print(&quot;read back:&quot;, back.count(), &quot;2021 completed:&quot;,
+      back.filter((F.col(&quot;start_year&quot;) == 2021)
+                  &amp; (F.col(&quot;status&quot;) == &quot;COMPLETED&quot;)).count())
+print(&quot;directories:&quot;, sorted(os.listdir(path)))
+spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p>Output (explain plan trimmed to the aggregation and shuffle lines):</p>
+<pre>AQE enabled: true
++---------+-------+----------+
+|  sponsor|studies|enrollment|
++---------+-------+----------+
+|Sponsor X|      4|       530|
+|Sponsor Y|      2|        60|
+|Sponsor Z|      1|        60|
++---------+-------+----------+
+
++---------+-------+----------+
+|  sponsor|studies|enrollment|
++---------+-------+----------+
+|Sponsor X|      4|       530|
+|Sponsor Y|      2|        60|
+|Sponsor Z|      1|        60|
++---------+-------+----------+
+
+== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- Sort [sponsor#1 ASC NULLS FIRST], true, 0
+   +- Exchange rangepartitioning(sponsor#1 ASC NULLS FIRST, 4), ENSURE_REQUIREMENTS, [plan_id=219]
+      +- HashAggregate(keys=[sponsor#1], functions=[sum(studies#32L), sum(enrollment#33L)])
+         +- Exchange hashpartitioning(sponsor#1, 4), ENSURE_REQUIREMENTS, [plan_id=216]
+            +- HashAggregate(keys=[sponsor#1], functions=[partial_sum(studies#32L), partial_sum(enrollment#33L)])
+               +- HashAggregate(keys=[sponsor#1, salt#31], functions=[count(1), sum(enrollment#5L)])
+                  +- Exchange hashpartitioning(sponsor#1, salt#31, 4), ENSURE_REQUIREMENTS, [plan_id=212]
+                     +- HashAggregate(keys=[sponsor#1, salt#31], functions=[partial_count(1), partial_sum(enrollment#5L)])
+
+
+read back: 7 2021 completed: 2
+directories: [&#x27;._SUCCESS.crc&#x27;, &#x27;_SUCCESS&#x27;, &#x27;start_year=2020&#x27;, &#x27;start_year=2021&#x27;, &#x27;start_year=2022&#x27;, &#x27;start_year=2023&#x27;, &#x27;start_year=2024&#x27;]
+stopped</pre>
+<p>Notice what the sample proves and what it does not. The
+sponsor counts expose the hot sponsor before any fix; the
+salted two-stage aggregation returns the same study counts and
+enrollment totals as the unsalted grouping; and the
+year/status partitioned write reads back with the same row
+count, with the one-year, one-status subset counted from its
+own directories. On the real download your scope, hot sponsor
+and directory count will differ; the reconciliation shape must
+not. The sample's partition counts are teaching counts, not
+recommendations for your scope.</p>
+<h3>Expected checks</h3>
+<ul>
+<li>Pages, rows and distinct NCT numbers reconciled; header row
+  handled once, not per page <span class="src">[S100]</span>; query and download date
+  recorded.</li>
+<li>Sponsor-name rule stated with variant inspection; phase
+  split reconciled against combined-phase study count;
+  partial dates handled by a stated rule.</li>
+<li>Hot sponsor named with share and median; rows per partition
+  before and after the fix; salted and unsalted grouped
+  tables identical, enrollment denominators stated.</li>
+<li>Partition columns' cardinality counted, <code>Sponsor</code> counted
+  as rejected; directory tree shown; read-back reconciled;
+  pruning subset reconciled.</li>
+<li>AQE state and initial/final plan reported honestly; one
+  tuning change measured and verified; attribution, processing
+  date and modification statement present <span class="src">[S99]</span>; no contact
+  or investigator fields downloaded or published.</li>
+</ul>
+<h3>What to submit</h3>
+<p>Code or notebook, dataset query and terms compliance
+(attribution, processing date, modifications), results
+tables, download reconciliation, partition measurements,
+hot-sponsor counts with the fix and its reconciliation, the
+layout directory listing with pruning evidence and read-back
+reconciliation, initial and final plans with the tuning cycle,
+written steps including the analyst's paragraph and its
+limits, and the assistance disclosure.</p>
+<h3>Marking guide (100 marks)</h3>
+<p>Mapped onto the Section 3 score parts, so the brief mark and
+the upload score are the same judgement:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Marks</th>
+<th>What earns them here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Originality and value</td>
+<td>20</td>
+<td>Own scope and question; dated, scoped, usable answer.</td>
+</tr>
+<tr>
+<td>Technical quality and correctness</td>
+<td>30</td>
+<td>Download reconciled; name/phase rules explicit; hot sponsor reconciled; pruning and read-back shown.</td>
+</tr>
+<tr>
+<td>Way of working</td>
+<td>20</td>
+<td>Measurements first; query log; failures recorded and fixed.</td>
+</tr>
+<tr>
+<td>Results and honesty about limits</td>
+<td>15</td>
+<td>Denominators, scope, date; registry limits stated; terms complied with.</td>
+</tr>
+<tr>
+<td>Written explanation</td>
+<td>15</td>
+<td>Steps a Module 6 reader could rebuild and defend from.</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Why it adds to your profile</h3>
+<p>It shows a hiring manager you can take a living registry —
+paged exports, free-text sponsor names, combined phases,
+partial dates, terms that require attribution and a processing
+date — and produce a dated, scoped answer whose concentration
+numbers survive questioning, while also counting a hot
+sponsor, fixing the grouping skew with exact reconciliation,
+and laying the result out so status questions prune. Data
+hygiene plus layout evidence is the combination, and it is
+what the project test will probe.</p>
+<h3>Common pitfalls</h3>
+<ul>
+<li>Eating the first page's header as a study, or treating
+  later pages' first rows as headers, because only the first
+  CSV page carries a header row <span class="src">[S100]</span>.</li>
+<li>Counting combined phases such as <code>PHASE2|PHASE3</code> as a phase
+  of their own, or splitting and then reporting phase rows as
+  studies <span class="src">[S100]</span>.</li>
+<li>Reporting sponsor concentration as if sponsor strings were
+  disambiguated organisations, without inspecting variants.</li>
+<li>Summing enrollment over present values and presenting it as
+  covering all studies, with no missing-value denominator.</li>
+<li>Partitioning by <code>Sponsor</code> because it is the interesting
+  column, creating a directory per sponsor string.</li>
+<li>Calling the data public domain or CC0, or publishing
+  without attribution, processing date and modification
+  statement, when the terms ask for all three and state an
+  international copyright <span class="src">[S99]</span>.</li>
+<li>Downloading contact or investigator fields the question
+  does not need, then having to protect them.</li>
+<li>Presenting registry counts as timeless, when the database
+  is updated daily <span class="src">[S99]</span>.</li>
+</ul></div><div class="page" hidden><h3>Sources and searches used to choose these projects</h3>
+<p>Searches run when this file was prepared, 2026-12-29: Spark
+project-idea, tutorial and skew-lesson searches returning the
+saturated territory in the reject list <span class="src">[S80][S81][S82][S101]</span>
+<span class="src">[S102]</span>; and dataset searches per brief, followed by opening
+official dataset, documentation and licence or terms pages.
+Candidates failing the checks were dropped: a patent database
+behind a login, flood claims under restrictive terms, and
+healthcare payments with an existing Spark ETL tutorial. The
+three datasets do not reuse Modules 1 to 5 datasets. No
+beginner PySpark tutorial building any of the three example
+tasks turned up; "uncommon" means exactly that.</p>
+<ul>
+<li><span class="src">[S84]</span> Performance Tuning, Spark 4.3.0 Documentation:
+  shuffle partitions default <strong>200</strong>, file partition bytes
+  default <strong>128 MB</strong>, AQE on by default since 3.2.0, coalescing,
+  join conversion and skew-splitting defaults including factor
+  <strong>5.0</strong> and threshold <strong>256 MB</strong>.
+  <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html</a></li>
+<li><span class="src">[S93]</span> TRI Basic Data Files: Calendar Years 1987–Present, U.S.
+  EPA: data since 1987, each basic file the <strong>100</strong> most-used
+  fields in CSV, year and area selection, forms processed as
+  of October 21, 2026 on the page checked, grams against
+  pounds, revisions to previous years.
+  <a target="_blank" rel="noopener" href="https://www.epa.gov/toxics-release-inventory-tri-program/tri-basic-data-files-calendar-years-1987-present">https://www.epa.gov/toxics-release-inventory-tri-program/tri-basic-data-files-calendar-years-1987-present</a></li>
+<li><span class="src">[S94]</span> TRI Basic Data Files Documentation, U.S. EPA, updated
+  for reporting year 2025, July 2026: field definitions
+  including <code>YEAR</code>, <code>TRIFID</code>, <code>STATE</code>, <code>CHEMICAL</code>,
+  <code>CLASSIFICATION</code>, <code>FORM TYPE</code>, <code>UNIT OF MEASURE</code>,
+  <code>ON-SITE RELEASE TOTAL</code> and <code>TOTAL RELEASES</code>; Form A zeroes;
+  grams for dioxin compounds, pounds otherwise.
+  <a target="_blank" rel="noopener" href="https://www.epa.gov/system/files/documents/2025-09/basic_data_files_documentation_august_2024.pdf">https://www.epa.gov/system/files/documents/2025-09/basic_data_files_documentation_august_2024.pdf</a></li>
+<li><span class="src">[S95]</span> EPA Data License and Disclaimer, U.S. EPA: unless
+  otherwise specified, EPA-produced data are by default in the
+  public domain, not subject to domestic copyright under
+  17 U.S.C. § 105.
+  <a target="_blank" rel="noopener" href="https://pasteur.epa.gov/license/sciencehub-license.html">https://pasteur.epa.gov/license/sciencehub-license.html</a></li>
+<li><span class="src">[S96]</span> Downloadable Data, USDA FoodData Central: CSV and JSON
+  downloads, Download Field Descriptions, releases and
+  historical downloads.
+  <a target="_blank" rel="noopener" href="https://fdc.nal.usda.gov/download-datasets/">https://fdc.nal.usda.gov/download-datasets/</a></li>
+<li><span class="src">[S97]</span> FoodData Central Download Field Descriptions, USDA
+  (October 2020 copy checked): food, branded-food,
+  food-nutrient and nutrient file fields including <code>fdc_id</code>,
+  <code>brand_owner</code>, <code>gtin_upc</code> duplicate-update rule,
+  <code>branded_food_category</code>, <code>amount</code> per 100 g and nutrient
+  <code>unit_name</code>. Verify headers against your release.
+  <a target="_blank" rel="noopener" href="https://fdc.nal.usda.gov/docs/Download_Field_Descriptions_Oct2020.pdf">https://fdc.nal.usda.gov/docs/Download_Field_Descriptions_Oct2020.pdf</a></li>
+<li><span class="src">[S98]</span> API Guide licensing section, USDA FoodData Central:
+  data in the public domain, published under CC0 1.0, source
+  listing requested with suggested citation.
+  <a target="_blank" rel="noopener" href="https://fdc.nal.usda.gov/api-guide.html">https://fdc.nal.usda.gov/api-guide.html</a></li>
+<li><span class="src">[S99]</span> Terms and Conditions, ClinicalTrials.gov (last updated
+  January 31, 2023): data available to all requesters at no
+  charge, updated daily, attribution, currency, processing
+  date and modification statement requested, no proprietary
+  rights, no marketing use of email addresses, international
+  copyright statement.
+  <a target="_blank" rel="noopener" href="https://clinicaltrials.gov/about-site/terms-conditions">https://clinicaltrials.gov/about-site/terms-conditions</a></li>
+<li><span class="src">[S100]</span> ClinicalTrials.gov API to CSV guide (third-party,
+  checked against the live API 2026-09-29 and again
+  2026-12-22): <code>format=csv</code> export, <strong>30</strong> default columns and
+  their display names, <code>fields</code> display names, page size at
+  most <strong>1,000</strong>, cursor in the <code>x-next-page-token</code> header,
+  header row only on the first page, pipe-separated combined
+  phases. Used only for export mechanics; the official API
+  documentation page yielded no extractable text when fetched
+  for this brief, which is recorded as a gap in brief 3.
+  <a target="_blank" rel="noopener" href="https://dev.to/odeeb/clinicaltrialsgov-api-to-csv-export-trials-by-phase-in-python-12og">https://dev.to/odeeb/clinicaltrialsgov-api-to-csv-export-trials-by-phase-in-python-12og</a></li>
+<li><span class="src">[S101]</span> Skew and Stragglers lesson (search extract read, page
+  not opened): New York taxi trips hash-partitioned by pickup
+  zone as the canonical skew, salting and AQE exercises.
+  Evidence of commonness only.
+  <a target="_blank" rel="noopener" href="https://datatweets.com/courses/pyspark-for-data-engineering/partitions-shuffles-caching/lesson-4-skew-and-stragglers/">https://datatweets.com/courses/pyspark-for-data-engineering/partitions-shuffles-caching/lesson-4-skew-and-stragglers/</a></li>
+<li><span class="src">[S102]</span> Wikipedia clickstream Spark lab (search extract read,
+  page not opened): February 2015 clickstream as a Spark
+  exercise dataset. Evidence of commonness only.
+  <a target="_blank" rel="noopener" href="https://lamastex.github.io/ScaDaMaLe/000_1-sds-3-x/contents/000_1-sds-3-x/010_wikipediaClickStream_01ETLEDA.html">https://lamastex.github.io/ScaDaMaLe/000_1-sds-3-x/contents/000_1-sds-3-x/010_wikipediaClickStream_01ETLEDA.html</a></li>
+</ul>
+<p>Earlier sources reused: <span class="src">[S80]</span>–<span class="src">[S82], [S84]</span>. Gaps not papered
+over: no single byte size is stated on the official pages
+checked for any brief, so recording actual sizes, releases,
+queries and row counts is a scored task; the FoodData field
+document checked is dated October 2020, so header verification
+is scored; the ClinicalTrials.gov official API page yielded no
+extractable text, so export mechanics rest on <span class="src">[S100]</span> plus the
+student's own verification, while terms were read officially
+<span class="src">[S99]</span>. Full-dataset student runs were not executed; samples
+ran on PySpark 4.3.0 with labelled invented rows.</p></div></section><section class="step prose" id="mtest" data-title="Module test" hidden><h2><span class="sn">Part 2</span>Module test</h2><div class="page" hidden><div class="subtest" data-sub="mtest"></div></div></section><section class="step prose" id="papers" data-title="Research papers" hidden><h2><span class="sn">Part 3</span>Research papers</h2><div class="page" hidden><p>You have finished Modules 1 to 6. In this section you followed a lazy
+plan into jobs, stages, tasks and shuffles (Module 5), then tuned what
+execution actually does: partition counts, skew, broadcast joins and
+salting, file formats and table layout, and Adaptive Query Execution
+(AQE) re-planning a query from runtime statistics (Module 6). <span class="src">[S84]</span></p>
+<p>This section's three papers each take one of those practitioner
+problems and show researchers attacking it at a scale where the
+textbook answer stops being enough. Read them in the order given:</p>
+<ol>
+<li><strong>Shuffle</strong> — why more, smaller tasks can make a shuffle <em>worse</em>,
+   and what one production system did about the resulting flood of
+   small disk reads. <span class="src">[S103]</span></li>
+<li><strong>Skew</strong> — why one slow task can dominate a whole stage, and how a
+   system can notice at runtime and split the remaining work without
+   the programmer changing anything. <span class="src">[S104]</span></li>
+<li><strong>Columnar layout</strong> — why storing a table column by column makes
+   analytical queries read far less, including for nested data, and
+   where the Parquet format you used gets its nested encoding.
+   <span class="src">[S105] [S106]</span></li>
+</ol>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Read this first</b><p>None of these papers describes the Spark 4.3.0 you have been using.
+Paper 1 was built into Spark 2.0 at Facebook. <span class="src">[S103]</span> Paper 2 extends
+Hadoop MapReduce, the older model from Section 1's papers, not Spark
+at all. <span class="src">[S104]</span> Paper 3 describes a Google-internal system whose
+original version appeared in 2010, before Parquet existed as the
+format you write today. <span class="src">[S105] [S106]</span> Do not copy their settings,
+numbers or code into your own work. Read for the mechanism and the
+trade-off, then check every practical claim against the course and
+the pinned 4.3.0 documentation, for example the performance-tuning
+page behind Module 6. <span class="src">[S84]</span></p></div>
+<p>You already know how to read a paper in passes, from Sections 1 and 2.
+At practitioner level, add one habit: for every result, write down
+<strong>the workload, the hardware, the software version and the baseline</strong>
+before you write down the headline number. All three papers below
+report results from their authors' own clusters and workloads, and
+the reading guides keep those conditions attached to every figure.</p>
+<p>One honest gap before you start: there is no peer-reviewed paper
+<em>about Spark's own AQE</em> in this list. AQE reached Spark 3.0 through
+engineering work described in company publications and documentation
+rather than a conference paper, so this course teaches AQE from the
+official 4.3.0 documentation <span class="src">[S84] and</span> uses Paper 2 to show the older
+research idea underneath it — watch execution, measure what actually
+happened, and re-plan the remaining work. Where AQE and Paper 2
+differ, the guide says so explicitly.</p></div><div class="page" hidden><h3>Paper 1: When smaller tasks make the shuffle worse</h3>
+<ul>
+<li><strong>Title:</strong> Riffle: Optimized Shuffle Service for Large-Scale Data
+  Analytics <span class="src">[S103]</span></li>
+<li><strong>Authors:</strong> Haoyu Zhang and Michael J. Freedman, Princeton
+  University; Brian Cho, Ergin Seyfe and Avery Ching, Facebook, Inc.
+  <span class="src">[S103]</span></li>
+<li><strong>Year:</strong> 2018, presented at EuroSys '18, the 13th European
+  Conference on Computer Systems, 23–26 April 2018, Porto, Portugal.
+  <span class="src">[S103]</span></li>
+<li><strong>Legal link:</strong> an author's own PDF copy, hosted at Princeton
+  University, is
+  http://www.cs.princeton.edu/~mfreed/docs/riffle-eurosys18.pdf
+  The paper's first page carries the standard ACM notice granting
+  permission to make digital or hard copies for personal or classroom
+  use without fee, with copyright held by the owner/authors. <span class="src">[S103]</span></li>
+</ul></div><div class="page" hidden><h3>Why this paper was chosen for you</h3>
+<p>Module 5 taught shuffle as all-to-all data movement between stages,
+and Module 6 taught you to choose partition counts. This paper is
+what happens when that choice is pushed to Facebook scale: jobs with
+tens of thousands of tasks, where every reduce task must fetch a
+small block from every map task's output file. <span class="src">[S103]</span> The authors'
+central observation should change how you think about
+<code>spark.sql.shuffle.partitions</code> (default 200 in the documentation you
+used <span class="src">[S84]</span>): the number of shuffle fetch requests grows with the
+<em>product</em> of map and reduce task counts, while each fetched block
+gets smaller, so "more parallelism" can turn into a flood of tiny,
+random disk reads. <span class="src">[S103]</span></p>
+<p>It is also a model practitioner paper: a production problem, a
+mechanism that requires no change to user programs, an honest
+account of its own overhead, and an evaluation that includes a job
+where the technique did <strong>not</strong> help. <span class="src">[S103]</span></p></div><div class="page" hidden><h3>Words to know first</h3>
+<ul>
+<li><strong>Map task and reduce task:</strong> the paper uses MapReduce vocabulary
+  for the two sides of a shuffle. In your terms, map tasks are the
+  tasks of the stage before an <code>Exchange</code>, writing shuffle output;
+  reduce tasks are the tasks of the stage after it, fetching the
+  blocks for their partition. <span class="src">[S103]</span></li>
+<li><strong>Shuffle block and index file:</strong> each map task writes one output
+  file containing a block for every reduce partition, plus a small
+  index recording where each block starts, so a reduce task can
+  fetch only its own blocks. <span class="src">[S103]</span></li>
+<li><strong>IOPS and random versus sequential I/O:</strong> IOPS are input/output
+  operations per second. A spinning disk (HDD) serves a few large
+  sequential reads far more efficiently than many small random ones,
+  because each random read pays mechanical seek time. The paper's
+  Facebook warehouse clusters used HDDs for cost reasons, which is
+  why request <em>count and size</em>, not just total bytes, dominate.
+  <span class="src">[S103]</span></li>
+<li><strong>Spill:</strong> when a task's partition does not fit in its memory,
+  intermediate data is written to disk and read back, adding I/O.
+  Fewer, bulkier tasks spill more; more, smaller tasks shuffle in
+  smaller pieces. That tension is the paper's starting point.
+  <span class="src">[S103]</span></li>
+<li><strong>External shuffle service:</strong> a long-running process on each worker
+  node that serves shuffle files even if executors are killed or
+  reallocated. Riffle adds a <em>merger</em> to that service. <span class="src">[S103]</span></li>
+<li><strong>Fan-in / N-way merge:</strong> merging N map output files into one
+  larger file whose blocks, regrouped by reduce partition, are each
+  roughly N times bigger, so reduce tasks issue far fewer, larger
+  reads. <span class="src">[S103]</span></li>
+<li><strong>Best-effort merge:</strong> not waiting for every merge to finish.
+  Past a configurable threshold (95% in the experiments), the job
+  proceeds to the reduce stage and the remaining blocks are fetched
+  unmerged, trading a little I/O efficiency for not stalling on
+  merge stragglers. <span class="src">[S103]</span></li>
+<li><strong>Disaggregated cluster:</strong> compute nodes and storage nodes are
+  separate machines, connected by a fast network, so a merger need
+  not run where the shuffle files were written. Facebook's testbed
+  worked this way; your local Spark does not. <span class="src">[S103]</span></li>
+</ul></div><div class="page" hidden><h3>Reading guide</h3>
+<p><strong>First pass.</strong> Read the abstract, the headings, the captions of
+Figures 1, 2, 3, 5, 9 and 11, Table 1, and section 8, the
+Conclusion. <span class="src">[S103]</span> Notice the shape: background and motivation
+(section 2), system overview (section 3), design (section 4),
+implementation (section 5), evaluation (section 6), related work
+(section 7).</p>
+<p><strong>Second pass — read these parts:</strong></p>
+<ul>
+<li><strong>Section 1, Introduction.</strong> The tension in full: research favours
+  many small tasks for parallelism and straggler control, while
+  production engineers run fewer bulky tasks because shuffle
+  overhead explodes. The authors locate the cause precisely — fetch
+  requests grow quadratically with task counts and average request
+  size shrinks — and note that over 50% of Facebook's daily Spark
+  batch jobs involved at least one shuffle, by their account.
+  <span class="src">[S103]</span></li>
+<li><strong>Section 2.1 and Figure 1.</strong> The DAG, stage and narrow-versus-wide
+  dependency picture from Module 5, drawn for a join plus
+  <code>groupByKey</code> job, and why shuffle output is persisted on disk:
+  without it, one reduce failure could force recomputing the whole
+  map stage. <span class="src">[S103]</span> Connect this to Module 5's caching and
+  checkpointing discussion: materialised intermediate data is
+  insurance, and insurance has a price.</li>
+<li><strong>Section 2.2 with Figures 2 and 3.</strong> The evidence for the tension.
+  In the authors' experiment with task input fixed at 512 MB and
+  task counts in both stages rising from 300 to 10,000, shuffle time
+  grew from about 100 seconds to over 4,000 seconds as fetch
+  requests rose from 30 thousand to 100 million and average fetch
+  size fell from 1.7 MB to 50 KB. <span class="src">[S103]</span> Figure 3 shows the other
+  side: for a 3 TB job, too few map tasks spill heavily, with an
+  optimum around 1,000 tasks <em>for that job</em>. <span class="src">[S103]</span> Neither number
+  is a rule for your jobs; the shape of the trade-off is the lesson.</li>
+<li><strong>Section 2.3, existing solutions.</strong> Why tuning task counts by hand
+  fails across thousands of changing jobs, and why earlier
+  aggregation-server designs (including Sailfish, which changed the
+  file system) weakened fault tolerance. <span class="src">[S103]</span> This sets the design
+  bar Riffle must clear: efficiency <em>without</em> extra recomputation
+  when things fail.</li>
+<li><strong>Sections 3 and 4.1, overview and merging.</strong> The mechanism: a
+  merge scheduler on the driver watches map outputs appear and
+  issues merge requests; a merger on each node regroups blocks by
+  reduce partition into larger files, working on the compressed,
+  serialised bytes directly so it does not pay to decode and
+  re-encode records. Merges overlap the map stage, hiding most of
+  their cost. <span class="src">[S103]</span> Two policies matter: merge a fixed number of
+  files, or merge until average block size passes a threshold — the
+  second adapts to skew in block sizes, which should remind you of
+  Module 6. <span class="src">[S103]</span></li>
+<li><strong>Sections 4.2 and 4.3, best-effort merge and failures.</strong> Read
+  these as one idea: Riffle keeps both merged and unmerged files, so
+  a slow or crashed merger never blocks or breaks the job — the
+  driver simply tells reduce tasks to fetch some blocks unmerged.
+  <span class="src">[S103]</span> Compare that with AQE's philosophy in Module 6: use what
+  runtime measurement tells you, and keep a correct fallback.
+  <span class="src">[S84] [S103]</span></li>
+<li><strong>Section 4.5, the arithmetic.</strong> Work the example by hand: a job
+  with 1,000 map and 1,000 reduce tasks issues 1,000,000 shuffle
+  requests; with 40-way merging and 10 MB merge buffers the authors
+  calculate about 45,000 requests in total, a 22× reduction, at the
+  cost of one extra sequential read and write of the shuffle data.
+  <span class="src">[S103]</span> This is the cleanest statement of why the technique can
+  win, and of what it spends to win.</li>
+<li><strong>Section 6, Evaluation — setup first, then headlines.</strong> The
+  testbed was a disaggregated Facebook cluster: 100 physical nodes,
+  each 56 cores and 256 GB RAM, divided into executors of 4 cores
+  and 14 GB, 1,414 executors in total, 8 GB per node reserved for
+  the merger, and storage giving about 100 MB/s sequential speed
+  for a single file with 512 KB unit I/O. <span class="src">[S103]</span> Riffle was
+  implemented in about 4,000 lines of Scala added to Spark 2.0.
+  <span class="src">[S103]</span> Keep all of that attached to the results:</li>
+<li><em>Synthetic workload</em> (3 TB of generated shuffle data, 8,000 map
+    and 2,500 reduce tasks, no real computation, so shuffle fetch
+    dominates): 40-way merging cut reduce-stage time from 474 to 81
+    seconds while map-stage time rose from 174 to 343 seconds
+    waiting for merges; total time fell from 648 to 424 seconds,
+    and with best-effort merge at a 95% threshold the authors
+    report the job completing 53% faster than vanilla Spark.
+    <span class="src">[S103]</span></li>
+<li><em>Four production jobs</em> (Table 1: shuffle data from 167.6 GB to
+    267 TB): reduce-stage time fell by 20–40% for the medium and
+    large jobs and total shuffle I/O requests fell 10× for the two
+    medium jobs and 5× for the largest, while the smallest job
+    (167.6 GB) did <strong>not</strong> benefit, because merge delay outweighed
+    the saving. <span class="src">[S103]</span> The abstract's "up to 10× fewer shuffle I/O
+    requests and 40% improvement in end-to-end completion time" is
+    the best case across those Facebook production jobs on clusters
+    with over 1,000 executors — not a typical value, and not a
+    promise for other hardware. <span class="src">[S103]</span></li>
+</ul>
+<p><strong>Skip on a first read:</strong></p>
+<ul>
+<li>Section 4.1.2's buffer and memory accounting beyond the headline
+  (mergers were given 6–8 GB per node in the deployment <span class="src">[S103]</span>),
+  and Algorithm 1's detail. You need "merge raw blocks sequentially,
+  regrouped by reduce partition", not the pseudocode.</li>
+<li>Section 4.4, load balancing mergers on disaggregated clusters
+  (the "power of two choices" trick), unless deployment
+  architecture interests you. It answers a Facebook-scale question,
+  not a Module 5/6 question. <span class="src">[S103]</span></li>
+<li>Section 5's compression-ordering detail and section 7, related
+  work, beyond noticing that every rival design is judged on the
+  same axis: I/O efficiency versus fault tolerance. <span class="src">[S103]</span></li>
+</ul></div><div class="page" hidden><h3>What is dated or superseded</h3>
+<ul>
+<li>The implementation target is Spark 2.0 and a Facebook-internal
+  deployment; nothing in Modules 5–6 turns Riffle on, and there is
+  no <code>spark.sql.*</code> setting in the 4.3.0 material you were taught
+  that enables it. <span class="src">[S84] [S103]</span> Treat it as evidence about shuffle
+  <em>cost structure</em>, not as a feature to configure.</li>
+<li>The economics assume spinning disks and a disaggregated storage
+  layer with 512 KB unit I/O. <span class="src">[S103]</span> On fast local SSDs or a
+  different storage service, the balance between merge overhead and
+  fetch savings moves; the paper itself makes merge policy
+  configurable for exactly this reason. <span class="src">[S103]</span></li>
+<li>What has <em>not</em> dated: fetch count scaling with the product of
+  stage task counts, the spill-versus-shuffle tension behind
+  partition-count choice, and AQE coalescing post-shuffle
+  partitions at runtime <span class="src">[S84]</span> attacking a neighbouring problem —
+  too many small post-shuffle partitions — from the planner side
+  rather than the storage side.</li>
+</ul></div><div class="page" hidden><h3>Questions to think about</h3>
+<ol>
+<li>A stage pair has 2,000 map tasks and 200 reduce tasks (the
+   documentation default for shuffle partitions <span class="src">[S84]</span>). Roughly how
+   many block fetches does the shuffle imply, and what happens to
+   that count and to average block size if you raise shuffle
+   partitions to 2,000 to "use more parallelism" on the same data?</li>
+<li>Riffle spends an extra sequential read and write of all shuffle
+   data to save random reads. Under what storage hardware would
+   that trade stop paying, and which experiment in section 6 hints
+   at the boundary?</li>
+<li>Best-effort merge deliberately leaves 5% of blocks unmerged.
+   Why is a threshold like that better than waiting for perfection,
+   and where did you meet the same "good enough, measured at
+   runtime" idea in Module 6? <span class="src">[S84]</span></li>
+<li>The smallest production job gained nothing. What would you
+   measure on your own job — before changing any setting — to
+   predict whether you are in the small-job or large-job regime?</li>
+<li>Riffle keeps unmerged files as a fallback. Compare that with
+   Spark recomputing lost shuffle output from lineage (Section 1)
+   and with checkpointing (Module 5): what does each insurance
+   policy cost when nothing fails?</li>
+</ol></div><div class="page" hidden><h3>Paper 2: Noticing skew at runtime and splitting the straggler</h3>
+<ul>
+<li><strong>Title:</strong> SkewTune: Mitigating Skew in MapReduce Applications
+  <span class="src">[S104]</span></li>
+<li><strong>Authors:</strong> YongChul Kwon, Magdalena Balazinska and Bill Howe,
+  University of Washington; Jerome Rolia, HP Labs. <span class="src">[S104]</span></li>
+<li><strong>Year:</strong> 2012, presented at SIGMOD '12, 20–24 May 2012,
+  Scottsdale, Arizona, USA. <span class="src">[S104]</span></li>
+<li><strong>Legal link:</strong> an author's own PDF copy, hosted at the University
+  of Washington, is
+  <a target="_blank" rel="noopener" href="https://homes.cs.washington.edu/%7Emagda/papers/kwon-sigmod12.pdf">https://homes.cs.washington.edu/%7Emagda/papers/kwon-sigmod12.pdf</a>
+  The paper's first page carries the standard ACM notice granting
+  permission to make digital or hard copies for personal or classroom
+  use without fee, with copyright held by ACM. <span class="src">[S104]</span></li>
+</ul></div><div class="page" hidden><h3>Why this paper was chosen for you</h3>
+<p>Module 6 taught skew from the programmer's side: diagnose it from
+key counts, then fix it yourself with a broadcast join, salting, or
+a different partition count — and AQE splitting skewed join
+partitions for you under documented thresholds (a partition more
+than 5.0 times the median size <em>and</em> larger than 256 MB, by
+default). <span class="src">[S84]</span> This paper asks the prior question: could the
+<em>engine</em> notice skew while a job runs and repair it transparently,
+for programs whose authors never thought about skew at all? <span class="src">[S104]</span></p>
+<p>It earns its place for three reasons. Its taxonomy of skew causes
+is still the clearest short account you will find. Its mechanism —
+wait for an idle slot, identify the task with the longest estimated
+time remaining, stop it, and repartition only its <em>unprocessed</em>
+input across idle and soon-idle slots — is the research ancestor of
+runtime re-planning ideas you met in AQE. <span class="src">[S84] [S104]</span> And because
+it is a Hadoop MapReduce system, reading it forces you to separate
+the transferable idea (measure, then repartition remaining work)
+from the 2012 machinery around it.</p></div><div class="page" hidden><h3>Words to know first</h3>
+<ul>
+<li><strong>User-defined operation (UDO):</strong> a processing step written by the
+  programmer — here, a MapReduce <code>map</code> or <code>reduce</code> function — whose
+  insides the engine cannot inspect or optimise algebraically.
+  Compare the opaque-function problem from Section 2's papers.
+  <span class="src">[S104]</span></li>
+<li><strong>Map phase and reduce phase:</strong> a MapReduce job's two stages,
+  separated by a shuffle and sort. Map-skew and reduce-skew are
+  imbalance in each phase respectively; in Spark terms, think of
+  the stages either side of an <code>Exchange</code>. <span class="src">[S104]</span></li>
+<li><strong>Key group:</strong> all values sharing one reduce key, processed by one
+  <code>reduce</code> invocation. An expensive key group is the direct
+  ancestor of your hot key in Module 6: work that partitioning by
+  key cannot split, because correctness requires those values to
+  meet. <span class="src">[S104]</span></li>
+<li><strong>Speculative execution:</strong> launching a duplicate copy of a slow
+  task in case the original is stuck on a sick machine. The paper's
+  key point: speculation does nothing for data skew, because the
+  copy runs the same code on the same skewed data and finishes no
+  sooner. <span class="src">[S104]</span></li>
+<li><strong>Straggler and mitigators:</strong> the straggler is the task with the
+  greatest estimated time remaining when a slot frees up;
+  mitigators are the new tasks created by repartitioning its
+  unprocessed input. <span class="src">[S104]</span></li>
+<li><strong>Late skew detection:</strong> only considering mitigation when a slot
+  actually becomes idle, so no overhead is paid while the cluster
+  is fully busy and there is nowhere better for the work to go.
+  <span class="src">[S104]</span></li>
+<li><strong>Range partitioning (here):</strong> splitting the straggler's remaining
+  input into contiguous key ranges, so mitigator outputs can simply
+  be concatenated to reproduce the original output order and file
+  count — the paper's "mitigation transparency" guarantee. Compare
+  <code>repartitionByRange</code> in Module 6, which you used for ordered
+  layout rather than repair. <span class="src">[S104]</span></li>
+<li><strong>Time-remaining estimate:</strong> each task reports progress so the
+  coordinator can estimate how long it still needs. Every decision
+  in the paper rests on these estimates being roughly right, and
+  the evaluation shows what happens when they are not. <span class="src">[S104]</span></li>
+</ul></div><div class="page" hidden><h3>Reading guide</h3>
+<p><strong>First pass.</strong> Read the abstract, Figure 1's caption, the headings,
+Figure 3's caption, and section 7, the Conclusion. <span class="src">[S104]</span> Notice the
+shape: problem description (section 2), approach (section 3),
+Hadoop implementation (section 4), evaluation (section 5), related
+work (section 6). There is no separate discussion section; limits
+are stated in sections 2.3, 3.4 and 5.3, so do not skip those.</p>
+<p><strong>Second pass — read these parts:</strong></p>
+<ul>
+<li><strong>Section 1 with Figure 1.</strong> A PageRank job in which the slowest
+  map task takes more than twice as long as the second slowest,
+  which is itself five times slower than average, so the job takes
+  about twice as long as a balanced execution would. <span class="src">[S104]</span> That
+  picture — a stage finishing when its slowest task finishes — is
+  Module 6's skew diagnosis seen from the scheduler's chair.</li>
+<li><strong>Section 2.2, types of skew.</strong> The taxonomy to memorise: in the
+  map phase, <em>expensive records</em> (some inputs cost far more to
+  process) and <em>heterogeneous input</em> (two datasets with different
+  processing costs mixed into one job); in the reduce phase,
+  <em>partitioning skew</em> (the partitioner sends uneven amounts to
+  different reducers) and <em>expensive key groups</em>. <span class="src">[S104]</span> Map each
+  type onto a Module 6 situation: which of these can key-count
+  diagnosis see, and which are invisible until tasks run?</li>
+<li><strong>Section 2.3, design requirements.</strong> Four goals that explain
+  every later choice: developer transparency (no code changes, no
+  cost functions), mitigation transparency (same output files, same
+  order), maximal applicability (no assumption about skew's cause),
+  and no synchronisation barriers. <span class="src">[S104]</span> Ask which of these AQE
+  also promises, and which it quietly drops. <span class="src">[S84]</span></li>
+<li><strong>Section 3.1 and Figure 3.</strong> The mechanism in one picture: when
+  task T1 finishes and frees a slot, SkewTune identifies T2 as the
+  straggler, stops it early keeping the output it already produced,
+  and repartitions its remaining input across the idle slot <em>and</em>
+  slots expected to free soon, sizing the pieces so they finish
+  together; then it repeats for the next straggler. <span class="src">[S104]</span></li>
+<li><strong>Section 3.2, skew detection.</strong> The decision rule, worth doing
+  arithmetic on: mitigate only when half the estimated remaining
+  time exceeds the repartitioning overhead, because at least two
+  slots (the straggler's and the newly idle one) will share the
+  remaining work. In the prototype the overhead was on the order
+  of 30 seconds, so tasks were only split with at least about a
+  minute of work remaining. <span class="src">[S104]</span> Compare AQE's documented
+  skew-join thresholds — relative size <em>and</em> absolute bytes <span class="src">[S84]</span> —
+  with this time-based rule: what does each rule protect against?</li>
+<li><strong>Section 3.3, mitigation, at the level of the three steps.</strong>
+  Stop the straggler and record where it got to; scan the remaining
+  input (locally, or in parallel if it is large) to build a compact
+  summary of key intervals; plan contiguous ranges for mitigators
+  with a fast greedy algorithm, because planning sits on the
+  critical path while a slot idles. <span class="src">[S104]</span> Skim Algorithms 2 and 3
+  and Figure 4; take away <em>why</em> a summary is needed (sending every
+  key to the coordinator would itself be a shuffle-sized cost).</li>
+<li><strong>Section 3.4, discussion — the honest limits.</strong> Two to remember:
+  the design assumes one user owns the cluster's resources, and it
+  cannot help when a <em>single</em> <code>map</code> or <code>reduce</code> invocation is itself
+  extremely expensive, because it can only repartition at record
+  boundaries. <span class="src">[S104]</span> The second limit is your salting case: a hot
+  key group must be split <em>inside</em> the key, which needs the
+  programmer (or AQE's join-specific splitting <span class="src">[S84]</span>) to know the
+  operation's semantics.</li>
+<li><strong>Section 5, Evaluation — setup first, then headlines.</strong> All
+  experiments ran on a 20-node cluster (plus a separate master)
+  running Hadoop 0.21.1; each node had two 2 GHz quad-core CPUs,
+  16 GB RAM and two 750 GB SATA disks, HDFS block size 128 MB, at
+  most four map and four reduce tasks per node. <span class="src">[S104]</span> Three real
+  applications: an inverted index over the full English Wikipedia
+  archive (13 GB), PageRank over Freebase data (2.1 GB), and
+  CloudBurst genome alignment (1.1 GB). <span class="src">[S104]</span> Keep those
+  conditions attached:</li>
+<li><em>Inverted index, reduce phase:</em> with a partitioner sending one
+    letter of the alphabet to each of 27 reducers, vanilla Hadoop
+    took 1 hour 52 minutes; SkewTune spread the work over the 80
+    available reduce slots and finished in 25 minutes, 4.5× faster
+    for that phase. <span class="src">[S104]</span> Notice this is partly a <em>configuration</em>
+    rescue — a human could have chosen more reducers — which is
+    exactly the paper's point about transparency.</li>
+<li><em>CloudBurst, map phase:</em> all mappers start with equal bytes,
+    but the two input datasets cost very differently to process;
+    SkewTune rebalanced the expensive remainder and cut the phase
+    from 12 minutes to 3 minutes, against an idealised lower bound
+    of 66 seconds computed from the vanilla run's logs. <span class="src">[S104]</span>
+    Equal bytes, unequal work: key counts alone would not have
+    predicted this skew.</li>
+<li><em>Consistency and overhead:</em> varying initial task counts changed
+    vanilla Hadoop runtimes by up to 7×, while SkewTune's stayed
+    within 50%; with well-tuned, skew-free configurations SkewTune
+    added small overhead, including one PageRank case 3 seconds
+    <em>slower</em> than vanilla due to inaccurate time-remaining
+    estimates, and average mitigation overhead of roughly 15
+    seconds for a map task and 30 seconds for a reduce task,
+    mostly the data scan. <span class="src">[S104]</span> The abstract's "up to a factor of
+    4" improvement belongs to these applications, datasets and
+    this 20-node 2012 cluster. <span class="src">[S104]</span></li>
+</ul>
+<p><strong>Skip on a first read:</strong></p>
+<ul>
+<li>Section 4, the Hadoop implementation, beyond its first paragraph
+  (built on Hadoop 0.21.1, with job-tracker and task-tracker
+  analogues coordinating mitigation <span class="src">[S104]</span>). Tracker internals do
+  not transfer to Spark; the coordinator/worker pattern does.</li>
+<li>The interval-merging detail in section 3.3.2 and the local-versus-
+  parallel scan cost inequality, beyond the reported crossover:
+  on their cluster, parallel scanning won only when remaining data
+  exceeded about 1 GB. <span class="src">[S104]</span></li>
+<li>Section 6, related work, beyond two contrasts: speculative
+  execution fixes sick machines, not skewed data; and earlier
+  skew-handling for parallel joins and aggregation required users
+  to build it into their operators, which SkewTune refuses to
+  require. <span class="src">[S104]</span></li>
+</ul></div><div class="page" hidden><h3>What is dated or superseded</h3>
+<ul>
+<li>The platform is Hadoop MapReduce 0.21.1 with disk-buffered phases
+  and a record-at-a-time user function; Spark stages, in-memory
+  pipelining within a stage, and DataFrame expressions change what
+  can be stopped, scanned and repartitioned mid-flight. <span class="src">[S104]</span> Do
+  not expect a Spark setting that reproduces SkewTune.</li>
+<li>Spark 4.3.0's taught answer is narrower and semantics-aware: AQE
+  splits skewed partitions in sort-merge joins (and can rebalance
+  skewed shuffle partitions) using runtime shuffle statistics and
+  documented thresholds, while broadcast joins and salting remain
+  programmer decisions. <span class="src">[S84]</span> SkewTune's broader promise — any
+  user-defined operation, no semantic knowledge — is precisely
+  what a declarative engine gives up in exchange for knowing what
+  a join is.</li>
+<li>What has <em>not</em> dated: the four skew types, speculation's
+  blindness to data skew, paying mitigation overhead only when
+  idle resources exist, and judging a fix by consistency across
+  configurations rather than one tuned run.</li>
+</ul></div><div class="page" hidden><h3>Questions to think about</h3>
+<ol>
+<li>Which of the four skew types in section 2.2 could your Module 6
+   key-count diagnosis detect before running the job, and which
+   only appear as task-time outliers in the Spark UI? What extra
+   measurement would you need for the invisible ones?</li>
+<li>SkewTune splits a straggler only when estimated remaining time
+   clears twice the repartitioning overhead. AQE instead requires
+   a partition to be both relatively and absolutely large. <span class="src">[S84]</span>
+   Construct a case each rule handles and the other misses.</li>
+<li>Why does range partitioning, rather than hash partitioning, of
+   the remaining input matter to this paper's transparency
+   guarantee — and why does Spark not need that guarantee when AQE
+   splits a skewed join partition? <span class="src">[S84]</span></li>
+<li>The inverted-index result rescues a poor human configuration
+   (27 reducers). Is that a fair evaluation of a skew technique, or
+   a fair evaluation of <em>transparency</em>? How would you design the
+   experiment to separate the two claims?</li>
+<li>A single expensive key group defeats SkewTune but salting fixes
+   it, at the cost of programmer effort and a correctness proof.
+   Where should that boundary sit in a modern engine: what should
+   be automatic, and what should stay the programmer's job?</li>
+</ol></div><div class="page" hidden><h3>Paper 3: Why columnar layout reads so much less</h3>
+<ul>
+<li><strong>Title:</strong> Dremel: Interactive Analysis of Web-Scale Datasets
+  <span class="src">[S105]</span></li>
+<li><strong>Authors:</strong> Sergey Melnik, Andrey Gubarev, Jing Jing Long,
+  Geoffrey Romer, Shiva Shivakumar, Matt Tolton and Theo Vassilakis,
+  Google, Inc. <span class="src">[S105]</span></li>
+<li><strong>Year:</strong> original version published at VLDB 2010 (Proceedings of
+  the VLDB Endowment, volume 3, number 1); the copy linked below is
+  the Communications of the ACM version, June 2011, volume 54,
+  number 6, pages 114–123, which states that the original appeared
+  in VLDB 2010. <span class="src">[S105]</span></li>
+<li><strong>Legal link:</strong> Google's own research copy of the Communications
+  of the ACM version is
+  <a target="_blank" rel="noopener" href="https://storage.googleapis.com/gweb-research2023-media/pubtools/pdf/37217.pdf">https://storage.googleapis.com/gweb-research2023-media/pubtools/pdf/37217.pdf</a>
+  No Creative Commons or other open licence is stated in the copy;
+  it carries the notice © 2011 ACM. Read it at that link; do not
+  redistribute it. <span class="src">[S105]</span></li>
+</ul></div><div class="page" hidden><h3>Why this paper was chosen for you</h3>
+<p>Module 6 taught row formats versus columnar formats, Parquet and
+ORC in Spark, <code>partitionBy</code> directories, pruning and small files.
+<span class="src">[S84] [S92]</span> This paper is where the nested half of that story comes
+from. Apache Parquet's own documentation states that Parquet is
+built for complex nested data structures and uses the record
+shredding and assembly algorithm described in the Dremel paper, with
+definition and repetition levels encoding nested columns. <span class="src">[S106]</span>
+When you wrote a DataFrame with struct or array columns to Parquet,
+this is the machinery underneath.</p>
+<p>It is also the best short account of <em>why</em> columnar layout wins for
+analytics: a query that needs two columns of a wide table should
+read two columns' worth of bytes, similarly-typed values compress
+well together, and the price is paid elsewhere — reconstructing
+records, and handling nesting and nulls losslessly. <span class="src">[S105]</span> Those
+trade-offs are exactly the layout judgements Module 6 asked you to
+make, here measured at Google scale.</p></div><div class="page" hidden><h3>Words to know first</h3>
+<ul>
+<li><strong>Nested record:</strong> a record containing repeated and optional
+  sub-records — think of a struct column containing an array of
+  structs. The paper's example is a web document with repeated
+  names, each with repeated languages. <span class="src">[S105]</span></li>
+<li><strong>Column-striped / columnar storage:</strong> all values of one field
+  stored consecutively as a stripe, so retrieving that field does
+  not read its neighbours. Contrast a row format, where one
+  record's fields sit together and reading one field drags the
+  rest along. <span class="src">[S105]</span></li>
+<li><strong>Record shredding and assembly:</strong> shredding dissects nested
+  records into column stripes; assembly reconstructs records from
+  any subset of stripes. Parquet uses this pair of algorithms.
+  <span class="src">[S105] [S106]</span></li>
+<li><strong>Repetition level and definition level:</strong> two small integers
+  stored with each value in a stripe. Roughly, the repetition level
+  says at which repeated field this value continues a list rather
+  than starting a new record, and the definition level says how
+  many optional or repeated fields on the path are actually present
+  — which is how nulls and empty lists are represented without
+  storing explicit null markers. <span class="src">[S105] [S106]</span></li>
+<li><strong>Tablet:</strong> Dremel's horizontal partition of a table — a
+  self-contained chunk holding schema, metadata (keys, sort order,
+  value ranges) and column blocks. Compare a Parquet file's row
+  groups, each holding a column chunk per column <span class="src">[S106],</span> and
+  contrast both with <code>partitionBy</code> directories, which partition by
+  <em>value</em> into separate paths rather than by position into chunks.</li>
+<li><strong>Serving / execution tree:</strong> a root server rewrites a query for
+  intermediate servers, which rewrite it for leaf servers holding
+  data; partial aggregates combine on the way back up. It
+  parallelises both scanning and aggregation, and gives straggler
+  handling somewhere to live. <span class="src">[S105]</span></li>
+<li><strong>In situ analysis:</strong> querying data where it already sits in a
+  distributed file system, without a loading phase into a separate
+  database. <span class="src">[S105]</span></li>
+<li><strong>Broadcast join (again):</strong> the paper already describes sending a
+  small table to every leaf server to join against a large
+  partitioned one — the same strategy you used in Module 6, in a
+  2010 system. <span class="src">[S105]</span></li>
+</ul></div><div class="page" hidden><h3>Reading guide</h3>
+<p><strong>First pass.</strong> Read the abstract, the headings, the captions of
+Figures 1, 2, 3, 10 and 11, and section 10, the Conclusion. <span class="src">[S105]</span>
+Notice the shape: background (section 2), data model (section 3),
+nested columnar storage (section 4), query language (section 5),
+query execution (section 6), experiments (section 7), observations
+(section 8), related work (section 9).</p>
+<p><strong>Second pass — read these parts:</strong></p>
+<ul>
+<li><strong>Section 1, Introduction.</strong> The problem: interactive analysis at
+  web scale needs massive parallelism (the authors' arithmetic:
+  reading a terabyte of compressed data in one second would need
+  more than 10,000 commodity disks), data is naturally nested, and
+  normalising it away is prohibitive at that scale. Dremel had been
+  in production at Google since 2006 with thousands of users, by
+  the authors' account, and complements rather than replaces
+  MapReduce. <span class="src">[S105]</span></li>
+<li><strong>Section 2, Background, and Figure 1.</strong> The ecosystem argument —
+  a shared storage layer plus a shared storage format let tools
+  interoperate — and the core picture: values of a nested field
+  stored contiguously, retrievable without reading sibling fields,
+  provided structure can be preserved and records rebuilt from any
+  subset of fields. <span class="src">[S105]</span> This is Module 6's projection pruning
+  and columnar-format choice, stated as a storage-design problem.</li>
+<li><strong>Section 3 and Figure 2, at a skim.</strong> The nested schema example
+  (a document with links and repeated names/languages) that the
+  rest of the paper shreds and reassembles. You need the example,
+  not the type-theory notation. <span class="src">[S105]</span></li>
+<li><strong>Section 4.1 with Figures 3 and 4.</strong> The heart of the paper.
+  Follow one field, <code>Name.Language.Code</code>, through its stripe:
+  values plus repetition and definition levels, including entries
+  where the value is absent because an enclosing repeated field
+  was empty or missing. <span class="src">[S105]</span> Then check the claim against
+  Parquet: definition levels count how many optional fields in a
+  column's path are defined, repetition levels say at which
+  repeated field a value repeats, and nullity is encoded in the
+  definition levels. <span class="src">[S106]</span> If you understand Figure 3, you
+  understand what your nested Parquet columns physically contain.</li>
+<li><strong>Section 4's tablet layout and sections 4.2–4.3, headlines
+  only.</strong> A tablet holds schema and metadata including value
+  ranges — the ancestor of the statistics Spark uses for pruning
+  <span class="src">[S84]</span> — each column is blocks of levels plus compressed values,
+  nulls are not stored explicitly, and levels are bit-packed using
+  only as many bits as the schema requires. <span class="src">[S105]</span> Shredding uses a
+  tree of field writers matching the schema; assembly uses a
+  finite-state machine over the selected columns, and selecting
+  fewer fields builds a cheaper machine. <span class="src">[S105]</span> Skip the automaton
+  figures' detail.</li>
+<li><strong>Section 6, Query execution.</strong> The serving tree, partial
+  aggregation on the way up, a dispatcher that reschedules tablets
+  that take disproportionately long (straggler handling again —
+  compare Paper 2), and the option to return after scanning a
+  minimum percentage of tablets, trading completeness for speed.
+  <span class="src">[S105]</span> Notice how many Module 5/6 ideas — partial aggregation,
+  broadcast join, skew-aware scheduling — appear here in different
+  clothing.</li>
+<li><strong>Section 7, Experiments — setup first, then headlines.</strong> The
+  datasets were Google production tables, anonymised, occupying
+  about a petabyte uncompressed and unreplicated in total, mostly
+  three-way replicated, split into 100 thousand to 800 thousand
+  tablets; experiments ran on instances of 1,000–4,000 nodes in
+  two data centres alongside other applications during regular
+  operation, with times averaged over five runs unless stated
+  otherwise. <span class="src">[S105]</span> Keep those conditions attached:</li>
+<li><em>Local-disk columnar versus record storage:</em> scanning a
+    roughly 300-thousand-record, 1 GB fragment of one table on a
+    dual-core machine with a 70 MB/s disk, cold cache, the authors
+    report gains of about an order of magnitude when few columns
+    are read, retrieval time growing linearly with the number of
+    fields read, and record assembly and parsing each potentially
+    doubling execution time; the crossover where record storage
+    wins often lies at dozens of fields, varying by dataset.
+    <span class="src">[S105]</span></li>
+<li><em>MapReduce and Dremel on one field:</em> counting terms in a single
+    field of an 85-billion-record table, MapReduce on columns read
+    about 0.5 TB of compressed columnar data against 87 TB read by
+    MapReduce on records — an order-of-magnitude efficiency gain
+    from format alone, hours to minutes in their setup — and
+    Dremel on a 3,000-node instance gained roughly another order
+    of magnitude, minutes to seconds, by removing job-launch,
+    scheduling and record-assembly overheads. <span class="src">[S105]</span> This is a
+    single-field query, chosen because columnar gains are most
+    pronounced there; the authors say so. <span class="src">[S105]</span></li>
+<li><em>Within-record aggregation:</em> one query read 13 GB out of a
+    70 TB table and completed in 15 seconds in their deployment,
+    because only the needed nested fields were read. <span class="src">[S105]</span></li>
+<li><em>Stragglers:</em> on a trillion-row, two-way-replicated table, 99%
+    of tablets processed in under 5 seconds per slot, yet a small
+    fraction took far longer, stretching response from under a
+    minute to several minutes on a 2,500-node system. <span class="src">[S105]</span>
+    Layout does not abolish skew; Paper 2's problem survives
+    Paper 3's format.</li>
+<li><strong>Section 8, Observations.</strong> Read all of it; it is the authors'
+  own summary, including the uncomfortable one for format
+  enthusiasts: record assembly and parsing are expensive, so
+  software layers should consume columnar data directly. <span class="src">[S105]</span>
+  That sentence is a fair description of why Spark's columnar
+  execution and vectorised readers exist in the form Module 6
+  described for ORC. <span class="src">[S92]</span></li>
+</ul>
+<p><strong>Skip on a first read:</strong></p>
+<ul>
+<li>Section 5, the query language, beyond noticing that selection
+  prunes branches of the nested record tree and aggregation can
+  happen <em>within</em> a record as well as across records. <span class="src">[S105]</span> You
+  will not write Dremel queries; Spark SQL is your language.</li>
+<li>The serving-tree topology experiment and per-tablet histograms
+  in section 7 beyond their headlines (deeper trees help queries
+  returning many groups; most tablets finish fast). <span class="src">[S105]</span></li>
+<li>Section 9, related work, beyond the lineage claim: separating
+  structure from content and transposed (columnar) representation
+  have decades-old roots, and this paper's contribution is making
+  them work for nested data at web scale. <span class="src">[S105]</span></li>
+</ul></div><div class="page" hidden><h3>What is dated or superseded</h3>
+<ul>
+<li>Dremel itself is a Google-internal, read-only system; the paper
+  notes it served as the foundation of BigQuery, then in preview.
+  <span class="src">[S105]</span> You will meet its ideas through Parquet files and Spark,
+  not by running Dremel, and its query language, tablet management
+  and serving tree are not Spark concepts.</li>
+<li>The format has moved on around the core encoding: Parquet today
+  adds its own metadata, encodings, compression choices, page and
+  bloom-filter structures and logical types on top of the Dremel
+  shredding model <span class="src">[S106], and</span> Spark also reads ORC, a different
+  columnar format with its own statistics and vectorised reader.
+  <span class="src">[S92]</span> <code>partitionBy</code> directory layout and bucketing, taught in
+  Module 6, solve different problems (value-based pruning and
+  join locality) from anything in this paper. <span class="src">[S84]</span></li>
+<li>The scale claims — trillion-record tables, quadrillions of
+  records scanned per month, most queries under 10 seconds in a
+  typical monthly workload <span class="src">[S105]</span> — are the authors' reports from
+  Google's shared clusters in that era, on anonymised data you
+  cannot inspect. Cite them as such, never as benchmarks.</li>
+<li>What has <em>not</em> dated: read only the columns you need, expect
+  compression to favour like-typed neighbours, budget for assembly
+  cost when a consumer wants records, and encode structure
+  explicitly if nesting and nulls must survive the round trip.</li>
+</ul></div><div class="page" hidden><h3>Questions to think about</h3>
+<ol>
+<li>A query selects 3 columns from a 200-column Parquet table.
+   Using section 4 and the Parquet documentation, explain what is
+   read, what is not read, and what still has to be reconstructed
+   before Spark sees rows. <span class="src">[S105] [S106]</span></li>
+<li>Definition levels distinguish "list is null", "list is empty"
+   and "element is null" without storing null markers. Why does
+   that distinction matter to a Module 3-style null-handling
+   decision, and what would flattening nested data into strings
+   have lost?</li>
+<li>The local-disk experiment finds a crossover at dozens of fields
+   where record storage starts to win. <span class="src">[S105]</span> Name a workload from
+   your Module 6 projects on each side of that crossover, and say
+   what you would measure to check.</li>
+<li>Dremel's dispatcher reschedules slow tablets; SkewTune splits a
+   straggler's remaining input; AQE splits skewed join partitions.
+   <span class="src">[S84] [S104] [S105]</span> What does each mechanism need to know about
+   the computation, and what can each therefore <em>not</em> fix?</li>
+<li>Section 8 says layers beyond the query engine should consume
+   columnar data directly because assembly is expensive. <span class="src">[S105]</span>
+   Where in your Spark work do you force assembly back into
+   records — <code>collect</code>, row-wise Python functions, writing CSV —
+   and what does that cost at scale?</li>
+</ol></div><div class="page" hidden><h3>After all three papers</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Paper 1: Riffle (2018) <span class="src">[S103]</span></th>
+<th>Paper 2: SkewTune (2012) <span class="src">[S104]</span></th>
+<th>Paper 3: Dremel (2010/2011) <span class="src">[S105]</span></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Practitioner problem</td>
+<td>Shuffle fetch requests explode as task counts grow</td>
+<td>One skewed task dominates a stage</td>
+<td>Analytical queries read far more bytes than they need</td>
+</tr>
+<tr>
+<td>Mechanism</td>
+<td>Merge shuffle files into larger blocks, best-effort, with unmerged fallback</td>
+<td>Detect the straggler when a slot idles; repartition its unprocessed input by range</td>
+<td>Store nested fields as column stripes with repetition and definition levels</td>
+</tr>
+<tr>
+<td>Evidence, with conditions</td>
+<td>Facebook production jobs up to 267 TB of shuffle data on 1,414 executors; smallest job gained nothing</td>
+<td>Three real applications on a 20-node Hadoop 0.21.1 cluster; small overhead when no skew</td>
+<td>Google production tables up to trillion-record scale on 1,000–4,000 nodes; single-field queries show the largest gains</td>
+</tr>
+<tr>
+<td>Honest limit stated</td>
+<td>Merge delay can outweigh savings on smaller jobs</td>
+<td>Cannot split one extremely expensive invocation; assumes one user owns the cluster</td>
+<td>Record assembly and parsing are expensive; stragglers still stretch response times</td>
+</tr>
+<tr>
+<td>Your Module 5/6 counterpart</td>
+<td>Shuffle partitions, spill-versus-shuffle trade-off, AQE coalescing <span class="src">[S84]</span></td>
+<td>Key-count diagnosis, salting, broadcast, AQE skew splitting <span class="src">[S84]</span></td>
+<td>Parquet/ORC choice, projection pruning, layout and small files <span class="src">[S84] [S92] [S106]</span></td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>One practitioner habit runs through all three papers and through
+Modules 5 and 6: <strong>measure what execution actually does — fetch
+counts and sizes, per-task times, bytes read per column — and only
+then change the plan, the partitioning or the layout.</strong> Every
+headline number above is true only inside its authors' workload,
+hardware and software version; the mechanisms and trade-offs are
+what transfer to your Spark 4.3.0 work. <span class="src">[S84] [S103] [S104] [S105]</span></p></div>
+<p>What these papers do <strong>not</strong> teach you: current PySpark syntax, AQE
+configuration and thresholds, <code>partitionBy</code> and bucketing rules, or
+how to tune a real job end to end. For those, the course and the
+official documentation remain your source. <span class="src">[S84]</span> The papers give
+you the reasons underneath the settings — why shuffle cost is
+quadratic in task counts, why skew must be measured rather than
+assumed, and why columnar layout changes what a query has to read.</p></div></section><section class="step prose" id="stest" data-title="Section test" hidden><h2><span class="sn">Part 4</span>Section test</h2><div class="page" hidden><div class="subtest" data-sub="stest"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 5</span>Sources</h2><div class="page" hidden><ul><li><b>S80</b> 15 Best Apache Spark Project Ideas With Source Code, StatAnalytica. <a target="_blank" rel="noopener" href="https://statanalytica.com/blog/apache-spark-project-ideas/">Open the source</a></li><li><b>S81</b> Implementing a Machine Learning Pipeline Using PySpark Library, Analytics Vidhya. <a target="_blank" rel="noopener" href="https://www.analyticsvidhya.com/blog/2022/09/implementing-a-machine-learning-pipeline-using-pyspark-library/">Open the source</a></li><li><b>S82</b> Machine Learning with Apache Spark using Scala, Udemy course listing. <a target="_blank" rel="noopener" href="https://www.udemy.com/course/machine-learning-with-apache-spark-3-using-scala/">Open the source</a></li><li><b>S84</b> tags in Module 6 banks: [S84] supports the mechanism, configuration names and defaults a question rests on; where a stem or explanation labels a judgement as course advice or a course technique, that judgement is course guidance, not a claim made by [S84].</li><li><b>S92</b> ORC Files, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-data-sources-orc.html">Open the source</a></li><li><b>S93</b> TRI Basic Data Files: Calendar Years 1987-Present, U.S. EPA. <a target="_blank" rel="noopener" href="https://www.epa.gov/toxics-release-inventory-tri-program/tri-basic-data-files-calendar-years-1987-present">Open the source</a></li><li><b>S94</b> TRI Basic Data Files Documentation, U.S. EPA, updated for RY 2025, July 2026. <a target="_blank" rel="noopener" href="https://www.epa.gov/system/files/documents/2025-09/basic_data_files_documentation_august_2024.pdf">Open the source</a></li><li><b>S95</b> EPA Data License and Disclaimer, U.S. EPA. <a target="_blank" rel="noopener" href="https://pasteur.epa.gov/license/sciencehub-license.html">Open the source</a></li><li><b>S96</b> Downloadable Data, USDA FoodData Central. <a target="_blank" rel="noopener" href="https://fdc.nal.usda.gov/download-datasets/">Open the source</a></li><li><b>S97</b> FoodData Central Download Field Descriptions, USDA (October 2020 copy). <a target="_blank" rel="noopener" href="https://fdc.nal.usda.gov/docs/Download_Field_Descriptions_Oct2020.pdf">Open the source</a></li><li><b>S98</b> API Guide (Licensing), USDA FoodData Central. <a target="_blank" rel="noopener" href="https://fdc.nal.usda.gov/api-guide.html">Open the source</a></li><li><b>S99</b> Terms and Conditions, ClinicalTrials.gov, last updated January 31, 2023. <a target="_blank" rel="noopener" href="https://clinicaltrials.gov/about-site/terms-conditions">Open the source</a></li><li><b>S100</b> ClinicalTrials.gov API to CSV: Export Trials by Phase in Python, DEV Community (third-party guide). <a target="_blank" rel="noopener" href="https://dev.to/odeeb/clinicaltrialsgov-api-to-csv-export-trials-by-phase-in-python-12og">Open the source</a></li><li><b>S101</b> Skew and Stragglers, DataTweets PySpark course lesson. <a target="_blank" rel="noopener" href="https://datatweets.com/courses/pyspark-for-data-engineering/partitions-shuffles-caching/lesson-4-skew-and-stragglers/">Open the source</a></li><li><b>S102</b> Wikipedia Clickstream Spark lab, ScaDaMaLe. <a target="_blank" rel="noopener" href="https://lamastex.github.io/ScaDaMaLe/000_1-sds-3-x/contents/000_1-sds-3-x/010_wikipediaClickStream_01ETLEDA.html">Open the source</a></li><li><b>S103</b> Riffle: Optimized Shuffle Service for Large-Scale Data Analytics, Haoyu Zhang (Princeton University), Brian Cho, Ergin Seyfe, Avery Ching (Facebook, Inc.), Michael J. Freedman (Princeton University), EuroSys '18, 23-26 April 2018, Porto, Portugal, 15 pages, doi:10.1145/3190508.3190534. <a target="_blank" rel="noopener" href="http://www.cs.princeton.edu/~mfreed/docs/riffle-eurosys18.pdf">Open the source</a></li><li><b>S104</b> SkewTune: Mitigating Skew in MapReduce Applications, YongChul Kwon, Magdalena Balazinska, Bill Howe (University of Washington), Jerome Rolia (HP Labs), SIGMOD '12, 20-24 May 2012, Scottsdale, Arizona, USA. <a target="_blank" rel="noopener" href="https://homes.cs.washington.edu/%7Emagda/papers/kwon-sigmod12.pdf">Open the source</a></li><li><b>S105</b> Dremel: Interactive Analysis of Web-Scale Datasets, Sergey Melnik, Andrey Gubarev, Jing Jing Long, Geoffrey Romer, Shiva Shivakumar, Matt Tolton, Theo Vassilakis (Google, Inc.), original version PVLDB 3(1), 2010; copy. <a target="_blank" rel="noopener" href="https://storage.googleapis.com/gweb-research2023-media/pubtools/pdf/37217.pdf">Open the source</a></li><li><b>S106</b> Documentation, Apache Parquet project (overview, motivation, concepts, file format and nested encoding sections of the print view). <a target="_blank" rel="noopener" href="https://parquet.apache.org/docs/_print/">Open the source</a></li></ul></div></section></body></html>

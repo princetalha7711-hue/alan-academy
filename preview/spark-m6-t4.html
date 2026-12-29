@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Adaptive Query Execution and the tuning workflow · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m6-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how Spark can change its mind while a query is running — safely, and only about <em>how</em> the answer is computed, never about <em>what</em> the answer is. By the end you will be able to explain, in exam-ready words, what <strong>Adaptive Query Execution</strong> (<strong>AQE</strong>) re-optimises at run time; state its three main moves — coalescing post-shuffle partitions, converting joins, and splitting skewed join partitions — together with the default settings that control each one; read the initial and final plans that <code>explain</code> shows you and say which is which; and follow a disciplined tuning workflow: measure first, change one thing, then verify that the results did not change.</p>
+<p>You need the whole of this module first. Topic 1 gave you partitions, <code>repartition</code> and <code>coalesce</code>; Topic 2 gave you skew, broadcast joins and salting; Topic 3 gave you file layout and why small files and partition counts matter. You also need Module 5: jobs, stages, tasks, shuffles marked as Exchange in a plan, and reading a physical plan with <code>explain</code>. Module 5 ended with a warning that a plan headed <code>AdaptiveSparkPlan isFinalPlan=false</code> may be revised while the job runs. This topic is that machinery, explained. How Catalyst, Spark's optimiser, builds the first plan is Module 9; here Catalyst is named only where you need the word. Sizing a cluster is Module 8.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine planning a wedding reception for 200 guests. Weeks ahead, you book a hall, order tables, and assign seating based on your best guess of who will come. On the day, reality arrives: only 60 guests show up, one family brings 40 extra people, and the small side room you booked for gifts turns out to hold everything easily. A rigid host keeps all 200 seats set, spreads 60 guests thinly across a huge hall, and lets one table overflow while others sit empty. A sensible host adapts: fold away the spare tables, move everyone into the rooms that fit, and split the overflowing family across two tables. The wedding is the same wedding. Only the seating plan changed, and it changed using facts that were not available when the plan was made.</p>
+<p>Spark faces the same problem every time it plans a query. Before execution it must choose how many partitions a shuffle will produce, whether a join should shuffle both sides or broadcast the small one, and how the work will be divided into tasks — all based on estimates, because the real sizes are not known until data has actually moved <span class="src">[S84]</span>. Estimates can be badly wrong: a filter may remove far more rows than expected, a join side may turn out tiny, one key may dominate a partition. <strong>Adaptive Query Execution</strong> is Spark's sensible host. It is enabled by default — <code>spark.sql.adaptive.enabled</code> defaults to <strong>true</strong>, and has done since Spark <strong>3.2.0</strong> <span class="src">[S84]</span> — and it re-optimises the query plan <em>during</em> execution, using runtime statistics collected from stages that have already finished <span class="src">[S84]</span>.</p>
+<p>The analogy stops in three places. First, the host adapts once, by judgement; AQE adapts mechanically, at each shuffle boundary, by fixed rules with named settings you can read and change. Second, the host can change the event itself — a different menu, a different room; AQE can only change the execution shape, and the result rows must be exactly the rows the original plan would have produced. Third, the host sees the guests; AQE sees only statistics — partition sizes and row counts from completed shuffle stages — so it can only fix problems that those statistics reveal, at the moment a stage finishes. Keep those limits in mind and AQE will never surprise you: it is a re-planning loop, not magic.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Adaptive Query Execution (AQE)</b><p><strong>Adaptive Query Execution (AQE)</strong> is Spark SQL's run-time re-optimisation of a query plan: with <code>spark.sql.adaptive.enabled</code> set to <strong>true</strong> — the default since Spark <strong>3.2.0</strong> <span class="src">[S84]</span> — Spark executes the plan stage by stage, collects runtime statistics from each finished shuffle stage, and revises the remaining plan before running it <span class="src">[S84]</span>. The revision changes execution shape only; the query's result is unchanged.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Initial plan and final plan</b><p>The <strong>initial plan</strong> is the physical plan Spark builds before execution, from estimates; while it may still be revised, <code>explain</code> heads it <code>AdaptiveSparkPlan isFinalPlan=false</code> (run-verified observation on Spark 4.3.0 in this topic's Code section). The <strong>final plan</strong> is the plan as actually executed after run-time re-optimisation, headed <code>isFinalPlan=true</code> and showing both the final and initial forms (same run-verified observation). Reading plans is taught in full below.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Coalescing post-shuffle partitions</b><p><strong>Coalescing post-shuffle partitions</strong> is AQE's merging of small shuffle-output partitions into fewer, larger ones before the next stage reads them, so the next stage runs fewer tasks <span class="src">[S84]</span>. It is controlled by <code>spark.sql.adaptive.coalescePartitions.enabled</code>, default <strong>true</strong> <span class="src">[S84]</span>. This is the same word as the <code>coalesce</code> operation from Topic 1, but a different actor: there you asked for fewer partitions; here Spark decides, from measured sizes.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Skewed partition (AQE's test)</b><p>For AQE's skew handling, a join partition counts as <strong>skewed</strong> only when <em>both</em> tests pass: its size is more than <code>spark.sql.adaptive.skewJoin.skewedPartitionFactor</code> times the median partition size — default factor <strong>5.0</strong> — <em>and</em> larger than <code>spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes</code> — default <strong>256 MB</strong> <span class="src">[S84]</span>. Both conditions, not either one: a partition can be fifty times the median and still not be split if it is small in absolute bytes.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The three AQE moves and their switches</b><p>Coalesce: merge small post-shuffle partitions (<code>coalescePartitions.enabled</code>, default <strong>true</strong> <span class="src">[S84]</span>). Convert: change a sort-merge join to a broadcast join when a side proves small at run time, below the adaptive broadcast threshold, whose default is the same as <code>spark.sql.autoBroadcastJoinThreshold</code>, <strong>10 MB</strong> <span class="src">[S84]</span>. Split: divide a skewed sort-merge join partition into several tasks (<code>skewJoin.enabled</code>, default <strong>true</strong> <span class="src">[S84]</span>), when it exceeds <strong>5.0</strong> times the median size <em>and</em> <strong>256 MB</strong> <span class="src">[S84]</span>. Every default in this box is a number to learn; the Code section prints them from a live session.</p></div>
+<p>One sentence ties the definitions together, and it is worth memorising for the exam: AQE waits until a shuffle stage has finished and the true sizes are known, then re-plans only the part of the query that has not run yet. Work already done is never redone, and the answer is never renegotiated. Everything in this topic is a consequence of that sentence.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the whole topic in one picture: an initial plan runs a stage, the finished shuffle yields runtime statistics, the remaining plan is re-optimised, and the next stage runs in its revised shape, repeating at each shuffle boundary. Notice that the loop is driven by <em>measured</em> sizes from work already finished — that is the difference between AQE and every tuning decision you made by hand in Topics 1 to 3, which had to be made before the data moved.</p>
+<figure class="figure"><img src="/preview/spark/m6/aqe-replan-loop.svg" alt="Diagram of the Adaptive Query Execution loop: an initial plan marked isFinalPlan=false runs a query stage, the finished shuffle produces runtime statistics on partition sizes and skew, the remaining plan is re-optimised by coalescing partitions, converting a join, or splitting skew, the next stage runs with the revised plan, and the loop repeats at each shuffle boundary until the final plan, marked isFinalPlan=true, completes with the same results in a new shape" loading="lazy"><figcaption>Caption: Notice that re-planning happens between stages, using statistics from a shuffle that has already finished, and that only the not-yet-run part of the plan can change. Original diagram made for this course.</figcaption></figure>
+<p>The running example is imagined and small, and the Code section builds it exactly: 400 sales, 100 in each of four branches — north, south, east, west — with amounts cycling from 1 to 7, plus a four-row table of branch managers. The branch totals are north <strong>398</strong>, south <strong>400</strong>, east <strong>402</strong> and west <strong>397</strong>. The session sets <code>spark.sql.shuffle.partitions</code> to <strong>20</strong>, far more partitions than four branches need, deliberately: it creates exactly the situation AQE exists to fix, so you can watch it work. The documented default for that setting is <strong>200</strong> <span class="src">[S84],</span> which on small data creates the same situation at larger scale.</p></div><div class="page" hidden><h3>What AQE re-optimises at run time</h3>
+<p>Before execution, Spark's planner works from estimates. Where do estimates come from? The documentation lists the sources of statistics Spark can use: metadata from the data source, such as counts and minimum/maximum values stored with Parquet files; catalog statistics gathered by <code>ANALYZE TABLE</code>; and, at run time, AQE itself <span class="src">[S84]</span>. When statistics are missing or stale, the planner can choose a poor plan — the documentation says plainly that missing statistics harm plan choice <span class="src">[S84]</span>. AQE is the safety net for exactly that failure: whatever the planner guessed, the first shuffle stage that finishes reports the truth about its output, and the rest of the plan can be corrected.</p>
+<p>Mechanically, AQE splits the physical plan into <strong>query stages</strong> at shuffle boundaries. Each query stage runs to completion; its shuffle output sizes and row counts become runtime statistics; then Spark re-optimises the remaining plan using those numbers before launching the next stage <span class="src">[S84]</span>. Three kinds of revision are documented, and they are the next three subtopics: coalescing small post-shuffle partitions into fewer tasks, converting a sort-merge join into a broadcast join (or a shuffled hash join) when a side turns out small, and splitting skewed join partitions so one huge task becomes several <span class="src">[S84]</span>. A fourth documented behaviour, optimising skew when partitions are rebalanced, is named here only: <code>spark.sql.adaptive.optimizeSkewsInRebalancePartitions.enabled</code> defaults to <strong>true</strong> <span class="src">[S84], and</span> rebalancing itself belongs with the layout material of Topic 3.</p>
+<p>Notice what is <em>not</em> on that list. AQE does not rewrite your query, remove a filter, choose different columns, or change an aggregation. It does not re-plan work that has already run. And it only learns at shuffle boundaries: a long chain of narrow operations with no shuffle gives it no statistics and no decision point until a shuffle finally happens. If your pipeline's problem is inside one stage — a slow user-defined function, a bad filter — AQE has nothing to say about it. Knowing the boundary of a tool is part of knowing the tool.</p>
+<p>There is also a master switch and a consequence worth stating now. Setting <code>spark.sql.adaptive.enabled</code> to <code>false</code> turns the whole loop off: the initial plan is the plan, partition counts stay exactly as configured, and <code>explain</code> shows no <code>AdaptiveSparkPlan</code> wrapper — all demonstrated in the Code section. Turning AQE off is occasionally a diagnostic step, to prove whether AQE caused a surprising task count. As a permanent setting it throws away the safety net, and this course's advice is to leave it on unless you have measured a reason not to. That sentence is course advice, labelled as such; the defaults and mechanisms around it are documented fact <span class="src">[S84]</span>.</p></div><div class="page" hidden><h3>Coalescing post-shuffle partitions</h3>
+<p>The most visible AQE move answers a question from Topic 1: how many partitions should a shuffle produce? You had to guess in advance, with <code>spark.sql.shuffle.partitions</code> defaulting to <strong>200</strong> <span class="src">[S84]</span>. Guess too high for the data that actually arrives and the next stage runs hundreds of tasks, most of them tiny or empty, each paying task-scheduling overhead to process almost nothing. Guess too low and each task is huge, parallelism is wasted, and one slow task holds up the stage. The guess is made before anyone knows how many rows survive the filters and partial aggregation upstream.</p>
+<p>Coalescing removes the penalty for guessing high. When a shuffle stage finishes, Spark knows the size of every output partition. With <code>spark.sql.adaptive.coalescePartitions.enabled</code> at its default of <strong>true</strong> <span class="src">[S84],</span> adjacent small partitions are merged — coalesced — into fewer, larger ones before the next stage reads them, so the next stage runs one task per merged partition instead of one per original partition <span class="src">[S84]</span>. In the running example, the grouping shuffle is configured for <strong>20</strong> partitions but only four branches exist; the Code section shows the final stage reading through a node labelled <code>AQEShuffleRead coalesced</code> and the grouped result reporting <strong>1</strong> partition, while the same query with AQE off reports all <strong>20</strong>. Same totals, fewer tasks.</p>
+<p>Three settings steer the merging, and their interaction is a favourite exam trap. <code>spark.sql.adaptive.coalescePartitions.initialPartitionNum</code> is the number of partitions before coalescing; by default it is unset and Spark uses the shuffle-partitions setting <span class="src">[S84]</span>. <code>spark.sql.adaptive.advisoryPartitionSizeInBytes</code>, default <strong>64 MB</strong> <span class="src">[S84],</span> is the target size each merged partition should aim for. And <code>spark.sql.adaptive.coalescePartitions.parallelismFirst</code>, default <strong>true</strong> <span class="src">[S84],</span> changes which target rules: when it is true, Spark <em>ignores</em> the advisory size and instead coalesces based on cluster parallelism, respecting <code>spark.sql.adaptive.coalescePartitions.minPartitionSize</code>, default <strong>1 MB</strong> <span class="src">[S84],</span> as the smallest size a merged partition should reach before merging stops. The documentation recommends setting <code>parallelismFirst</code> to <code>false</code> on a busy cluster <span class="src">[S84],</span> where maximising parallelism for one query steals capacity from others. The Code section shows what these settings do — and, honestly, what they do not visibly do — at toy scale: flipping <code>parallelismFirst</code> alone changed nothing observable in this run, and only lowering <code>minPartitionSize</code> to <strong>1</strong> byte stopped the merging, at <strong>3</strong> partitions, the number actually occupied by the four branches. A setting whose effect you cannot observe at your scale is a setting to leave at its default until you can measure it.</p>
+<p>Two clarifications prevent confusion with earlier topics. First, this coalescing is not the <code>coalesce</code> operation from Topic 1 <span class="src">[S86],</span> although the idea — merge partitions without another shuffle — is the same; nobody wrote <code>coalesce</code> in the query, and the decision uses measured sizes. Second, coalescing only ever <em>reduces</em> the partition count from the configured starting number; it cannot split a partition that turned out too big. That asymmetry is why guessing high is now cheap but guessing low is still expensive, and why the documented guidance pairs a generous initial partition count with AQE rather than asking you to find one perfect number <span class="src">[S84]</span>. The practical habit, as course advice: set the initial shuffle partitions generously, let coalescing trim, and check the final plan to see what it did.</p></div><div class="page" hidden><h3>Converting joins at run time</h3>
+<p>Topic 2 taught broadcast joins: when one side of a join is small, copy it to every executor and skip shuffling the large side. The planner decides this in advance by comparing the estimated size of a side against <code>spark.sql.autoBroadcastJoinThreshold</code>, default <strong>10 MB</strong> (<strong>10485760</strong> bytes); setting it to <strong>-1</strong> disables that automatic, planning-time broadcast choice <span class="src">[S84]</span> (an explicit <code>broadcast</code> mark, as Topic 2 showed, is a separate route). The weakness is the word <em>estimated</em>. A side that looks large before a filter, or whose size is simply unknown because no statistics exist, gets planned as a sort-merge join — both sides shuffled and sorted — even if the data that actually arrives would fit comfortably in a broadcast.</p>
+<p>AQE fixes this after the fact. When a shuffle stage feeding a sort-merge join finishes and the measured size of one side is below the adaptive broadcast threshold, Spark converts the join to a broadcast join for the remaining execution <span class="src">[S84]</span>. The adaptive threshold, <code>spark.sql.adaptive.autoBroadcastJoinThreshold</code>, defaults to the same value as <code>spark.sql.autoBroadcastJoinThreshold</code> — <strong>10 MB</strong> unless you changed it <span class="src">[S84]</span>. A companion setting, <code>spark.sql.adaptive.localShuffleReader.enabled</code>, default <strong>true</strong> <span class="src">[S84],</span> lets the converted join read the already-shuffled side locally instead of shuffling it again, so the conversion does not waste the work already done. There is a second documented conversion, from sort-merge to shuffled hash join: its switch, <code>spark.sql.adaptive.convertSortMergeJoinToShuffledHashJoin.enabled</code>, defaults to <strong>true</strong>, but the per-partition size threshold that gates it, <code>spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold</code>, defaults to <strong>0</strong>, so it does not engage at default settings <span class="src">[S84]</span>. It is named here for completeness and not practised, because at the scale of this course the broadcast conversion is the one you will meet.</p>
+<p>The Code section demonstrates the conversion honestly, including two surprises. First, joining the 400 sales to the four-row manager table does <em>not</em> plan a broadcast join from size alone in this session, because a DataFrame built in memory carries no size statistics for the planner to compare against the <strong>10 MB</strong> threshold <span class="src">[S84]</span>; marking the small side yourself with the <code>broadcast</code> function <span class="src">[S91],</span> as Topic 2 taught, puts <code>BroadcastHashJoin</code> in the initial plan, while without the mark the initial plan shows a sort-merge join. Second, when AQE converts that sort-merge join at run time, the final plan shows <code>BroadcastHashJoin</code> with <code>AQEShuffleRead local</code> on both sides — and because both sides proved small, the build side AQE chose may be the sales side (<code>BuildLeft</code>) or the manager side (<code>BuildRight</code>); either is the conversion. Claim only what the final plan in front of you shows. That is the whole lesson in miniature: planning-time decisions are only as good as planning-time statistics, and AQE exists for the gap between the two.</p>
+<p>Note the direction of conversion. AQE converts <em>toward</em> broadcast when reality proves a side small; it does not convert a planned broadcast join back into a sort-merge join if the side proves large, because by the time the truth is known the broadcast may already be the committed shape of the remaining plan. The defence against an over-large broadcast therefore remains yours: the threshold, the hint used with judgement, and the skew and size checks from Topic 2. AQE narrows the cost of a pessimistic plan; it does not rescue an optimistic one.</p></div><div class="page" hidden><h3>Splitting skewed join partitions</h3>
+<p>Topic 2's villain was skew: one join key with vastly more rows than the others, so the partition holding that key becomes one enormous task while its sibling tasks finish and idle, and the stage lasts as long as its slowest task. Your manual defences were to broadcast the small side or to salt the hot key. AQE adds an automatic defence for sort-merge joins: when a shuffle stage finishes and a partition is detected as skewed, Spark splits that partition into several smaller tasks and replicates the matching partition from the other side of the join to each of them, so the hot key's work is shared <span class="src">[S84]</span>. The switch is <code>spark.sql.adaptive.skewJoin.enabled</code>, default <strong>true</strong> <span class="src">[S84]</span>.</p>
+<p>The detection test is the definition box from earlier, and both halves matter. A partition is skewed when its size exceeds <code>spark.sql.adaptive.skewJoin.skewedPartitionFactor</code> — default <strong>5.0</strong> — times the <em>median</em> partition size, <em>and</em> exceeds <code>spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes</code> — default <strong>256 MB</strong> <span class="src">[S84]</span>. The factor test asks "is this partition an outlier among its siblings?"; the byte test asks "is it big enough in absolute terms to be worth splitting?" A partition of 10 MB among siblings of 1 MB passes the factor test at <strong>10</strong> times the median and still is not split, because 10 MB is far below <strong>256 MB</strong>. Conversely a 300 MB partition among 200 MB siblings passes the byte test and fails the factor test, and is not split either — that is a uniformly large stage, not skew, and the remedy is more partitions overall, not splitting.</p>
+<p>This has a direct consequence for learning the feature: on toy data, skew splitting will not trigger under default settings, because no partition in a classroom example reaches <strong>256 MB</strong>. The Code section says this out loud and proves the default case: a deliberately hot key, <strong>4000</strong> rows against <strong>1000</strong> rows spread over <strong>100</strong> other keys, produces no split under defaults — the final plan shows the sort-merge join reading its shuffle stages with no skewed-partition handling, and the partition count stays at the configured <strong>4</strong>. It then lowers both thresholds in configuration — a legitimate experiment, clearly labelled — in this topic's <strong>one-thread</strong> session, and there the lowered run still showed no split: rows and partition count were unchanged. That non-result is scoped to the session, not a general law: splitting creates extra tasks, so it needs parallelism to use them, and the same lowered settings in a four-thread check of this program did split the hot partition, reporting <strong>7</strong> partitions (run-verified for this topic; your count may differ with your parallelism). The mechanism itself is documented <span class="src">[S84]</span>; what the classroom runs establish is that the two thresholds are necessary conditions, and that the session's parallelism is part of the experiment you must state. In production the same logic runs in reverse: if you expected a split and none happened, check both tests and the available parallelism before concluding AQE failed; usually the partition was an outlier but not yet <strong>256 MB</strong>, or large but not <strong>5.0</strong> times the median — and record the non-result, with its conditions, rather than assuming.</p>
+<p>Splitting also has a cost that explains the high default threshold. Replicating the other side's partition to each split task copies data, and the split tasks each redo the matching work for their slice. For a partition only slightly above its siblings, that overhead buys nothing. The defaults — <strong>5.0</strong> times the median <em>and</em> <strong>256 MB</strong> <span class="src">[S84]</span> — are deliberately conservative: intervene only when one task would otherwise dominate the stage. Your Topic 2 techniques remain necessary for the cases AQE will not touch: skew in aggregation rather than a join, skew below the byte threshold that still hurts at your scale, and skew so extreme that even split tasks struggle. AQE is a safety net, not a substitute for knowing your keys.</p></div><div class="page" hidden><h3>Reading initial and final plans</h3>
+<p>Everything AQE does is visible in <code>explain</code> output, if you know which plan you are looking at. Before any action runs, <code>explain</code> shows the initial plan: headed <code>AdaptiveSparkPlan isFinalPlan=false</code>, with ordinary operators — HashAggregate, Exchange, SortMergeJoin — and no query-stage wrappers (run-verified observation on Spark 4.3.0 in this topic's Code section). This is the plan built from estimates. It tells you the starting shape: how many shuffle partitions are configured, which join strategy was planned, where the stage boundaries are. It does not tell you what will actually run, and treating it as a promise was the Module 5 mistake this topic now explains.</p>
+<p>After that DataFrame itself has been executed as the root of an action — <code>collect()</code> on it, in the Code section — <code>explain</code> on the same DataFrame shows the final plan: headed <code>AdaptiveSparkPlan isFinalPlan=true</code>, containing a <code>== Final Plan ==</code> section — with <code>ResultQueryStage</code> and <code>ShuffleQueryStage</code> wrappers and <code>AQEShuffleRead</code> nodes marking where shuffle output was read adaptively, labelled <code>coalesced</code> when partitions were merged — followed by a <code>== Initial Plan ==</code> section preserving the starting shape for comparison (same run-verified observation). Reading the two sections against each other <em>is</em> reading AQE's decisions: Exchange says <strong>20</strong> partitions in the initial plan, <code>AQEShuffleRead coalesced</code> and a reported count of <strong>1</strong> in the final; SortMergeJoin in the initial plan, a broadcast join in the final. The Code section prints both forms, trimmed and labelled, for the grouping and the join.</p>
+<p>Three reading habits, offered as course advice, make this reliable. First, always note whether you are looking at an initial or a final plan before drawing any conclusion; <code>isFinalPlan=false</code> means "not yet decided", however detailed the tree looks. Second, compare like with like: the same DataFrame, before and after its own execution, under a stated configuration — a fresh DataFrame built from the same expression starts again from an initial plan, because AQE's decisions belong to an execution, not to an expression. A related trap, observed in this topic's runs: calling <code>count()</code> on a joined DataFrame, or collecting an <code>orderBy</code> built on top of it, executes a <em>different</em> root plan, and <code>explain</code> on the original DataFrame still shows <code>isFinalPlan=false</code> afterwards. To see a final plan, execute that DataFrame itself. Third, rest conclusions on operator names and partition counts you controlled, never on internal identifiers such as column suffixes or <code>plan_id</code> values, which change between sessions. With AQE disabled, none of this apparatus appears: the plan is a plain physical plan, which is itself a useful diagnostic contrast, shown in the Code section.</p>
+<p>One more honesty note. Asking a grouped DataFrame for its partition count through <code>rdd.getNumPartitions()</code> is not a passive peek in these runs: it forces the adaptive execution to happen so the count can be reported, and the plan afterwards is final (run-verified observation in this topic's Code section). That is convenient for demonstrations and worth knowing before you sprinkle partition-count prints through production code expecting them to be free. Inspection has a cost when the thing inspected is decided at run time.</p></div><div class="page" hidden><h3>A tuning workflow: measure, change one thing, verify</h3>
+<p>The workflow in this subtopic is <strong>course advice</strong>, not documented Spark behaviour: a disciplined way of working that this course recommends, built from the documented mechanisms above. It is labelled as advice wherever it appears, so you never mistake a habit we teach for a guarantee Spark makes. The workflow has three steps, and its power comes from refusing to skip any of them.</p>
+<p><strong>Measure.</strong> Before changing anything, record what is true now: the configuration in force, the initial plan, the final plan after a run, the partition counts, and the result itself — row counts and key totals you can reconcile later. Most tuning folklore fails here: a setting is changed, the job "feels faster", and nobody can say what the plan looked like before, or whether the answer changed. The Code section's checklist starts by printing the relevant configuration and both plans, because a measurement you did not write down is a rumour.</p>
+<p>Change one thing. Alter a single setting or a single line — shuffle partitions, <code>parallelismFirst</code>, a broadcast threshold, a hint — and re-run the identical query on the identical data. If you change three things and the plan improves, you have learned nothing you can reuse, and if it worsens you do not know which change to undo. One change per experiment is slower per step and far faster per lesson. The Code section practises this literally: AQE on against AQE off with everything else fixed, then one threshold at a time.</p>
+<p><strong>Verify.</strong> Two checks, both required. First, correctness: the results after the change must equal the results before it, row for row — the Code section reconciles AQE-on and AQE-off totals with an explicit equality check, because a tuning change that alters the answer is not a tuning change, it is a bug. Second, effect: the final plan or partition count must show the change you intended, in the direction you predicted, before you claim success. If the final plan is unchanged, your setting did not engage — perhaps a threshold was not crossed, as with the <strong>256 MB</strong> skew test on small data <span class="src">[S84]</span> — and that non-result is itself the finding to record.</p>
+<p>Around those three steps sit the standing rules of this module. Leave AQE on by default, since it is on by default since <strong>3.2.0</strong> <span class="src">[S84] and</span> exists to correct estimate errors you cannot see in advance. Prefer generous initial partition counts that coalescing can trim over precise-looking counts that cannot grow. Treat every default in this topic — <strong>64 MB</strong> advisory size, <strong>1 MB</strong> minimum partition size, <strong>10 MB</strong> broadcast threshold, <strong>5.0</strong> skew factor, <strong>256 MB</strong> skew threshold <span class="src">[S84]</span> — as a starting point to measure against, not a law. And write down what you measured, changed and verified, so the next engineer — usually you, in three months — inherits evidence instead of folklore.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Twenty partitions for four branches (imagined)</b><p>Imagine grouping the running example's 400 sales by branch with shuffle partitions set to <strong>20</strong>. The initial plan's Exchange specifies <strong>20</strong> partitions; only four branches exist, so at most four partitions can hold a group, and hash collisions may put two branches in one. With AQE on, the final stage reads the shuffle through <code>AQEShuffleRead coalesced</code> and the result reports <strong>1</strong> partition; with AQE off it reports <strong>20</strong>. The totals — north <strong>398</strong>, south <strong>400</strong>, east <strong>402</strong>, west <strong>397</strong> — are identical either way, which is the point: shape changed, answer did not.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The small side nobody knew was small (imagined)</b><p>Imagine joining sales to a manager table whose size the planner cannot estimate, because it was built in memory with no statistics. The initial plan chooses a sort-merge join, shuffling both sides, even though the manager side has four rows. At run time the finished shuffle stages reveal the true sizes, far below the <strong>10 MB</strong> broadcast threshold <span class="src">[S84], and</span> AQE converts the join to a broadcast join for the remaining execution, reading the already-shuffled sides locally <span class="src">[S84]</span> — with both sides proved small, the build side in the final plan may be either side, so read it rather than guessing it. The lesson generalises: unknown size is treated as large size at planning time, and AQE is the correction.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Skewed, but not skewed enough (imagined)</b><p>Imagine a join where one key's partition holds 40 MB and the median partition holds 2 MB. The hot partition is <strong>20</strong> times the median, comfortably past the <strong>5.0</strong> factor test <span class="src">[S84]</span> — and it will not be split, because 40 MB is below the <strong>256 MB</strong> byte threshold <span class="src">[S84]</span>. Both tests must pass. If that 40 MB task still dominates your stage, the fix is yours: broadcast the other side, salt the key as in Topic 2, or deliberately lower the threshold as a measured experiment — not a complaint that AQE ignored the skew.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Tuning by folklore versus tuning by workflow (imagined)</b><p>Imagine a nightly grouping job that runs slowly. The folklore approach changes shuffle partitions, adds a broadcast hint and disables AQE in one edit, then declares victory when the job finishes sooner once. The workflow approach records the initial and final plans first, notices the final stage already coalesced <strong>200</strong> configured partitions <span class="src">[S84]</span> down to a handful, changes exactly one thing — say the initial partition count — and verifies that totals match the previous run exactly and that the final plan changed as predicted. Only the second approach produces knowledge the next job can use.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>The five boxes below are imagined illustrations in the five domains this course uses throughout. They describe how AQE and the tuning workflow are used to reason about real systems; they are not claims about named organisations, and no number in them is a measurement.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank's overnight transaction grouping, configured with the default <strong>200</strong> shuffle partitions <span class="src">[S84]</span> but producing far fewer groups after filtering. The engineer checks the final plan, sees <code>AQEShuffleRead coalesced</code>, and confirms AQE already trimmed the task count — so the tuning conversation moves to the stage that actually dominates, instead of guessing at partition counts. Results are reconciled against the previous night's totals before any setting changes.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital research team joining admissions to a small diagnosis-code table. The planner, lacking statistics for the code table, plans a sort-merge join; at run time AQE converts it to a broadcast join once the side proves smaller than the <strong>10 MB</strong> threshold <span class="src">[S84]</span>. The team verifies the joined row count is unchanged, because in medical reporting a faster wrong answer is worse than a slow right one.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer's customer-segment join where one segment — say, a default or unknown bucket — holds a huge share of orders. If that partition exceeds <strong>5.0</strong> times the median and <strong>256 MB</strong> <span class="src">[S84],</span> AQE splits it automatically; the team still investigates the unknown bucket itself, because split tasks treat the symptom while the data-quality cause remains.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university analysing enrolments per course, where a student sets shuffle partitions to <strong>4</strong> for a tiny table and is confused when the final plan shows fewer tasks. Reading the initial plan against the final plan — <code>isFinalPlan=false</code> against <code>isFinalPlan=true</code> — turns the confusion into the lesson: the plan was revised using measured sizes, exactly as designed.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: tech industry (imagined)</b><p>Imagine a platform team whose shared cluster runs many teams' queries at once. They set <code>parallelismFirst</code> to <code>false</code>, as the documentation recommends for a busy cluster <span class="src">[S84],</span> so one query's coalescing targets the <strong>64 MB</strong> advisory size <span class="src">[S84]</span> instead of maximising its own parallelism at everyone else's expense — a measured change, verified in final plans, not a copied snippet.</p></div>
+<p>The pattern across all five is identical: let AQE correct estimate errors at shuffle boundaries, read the initial plan against the final plan to see what it decided, and change settings one at a time with results reconciled. The domains differ; the loop does not care.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code was run on PySpark 4.3.0; outputs are real captured outputs, long plans trimmed and labelled. Blocks form one program in order, in a one-thread local session (<code>local[1]</code>, as in Topics 1 to 3) so partition counts are reproducible; where a result depends on that choice, the text says so. Shuffle partitions start at <strong>20</strong> — the documented default is <strong>200</strong> <span class="src">[S84]</span> — deliberately more than four branches need, so coalescing has something to fix. Internal column numbers and <code>plan_id</code> values will differ on your machine and mean nothing. No timing is claimed: every claim rests on plans, partition counts and reconciled results.</p></div><div class="page" hidden><h3>Setting up and printing the defaults</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;adaptive-query-execution&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;20&quot;)
+         .getOrCreate())
+
+for key in [&quot;spark.sql.adaptive.enabled&quot;,
+            &quot;spark.sql.adaptive.coalescePartitions.enabled&quot;,
+            &quot;spark.sql.adaptive.coalescePartitions.parallelismFirst&quot;,
+            &quot;spark.sql.adaptive.coalescePartitions.minPartitionSize&quot;,
+            &quot;spark.sql.adaptive.advisoryPartitionSizeInBytes&quot;,
+            &quot;spark.sql.autoBroadcastJoinThreshold&quot;,
+            &quot;spark.sql.adaptive.skewJoin.enabled&quot;,
+            &quot;spark.sql.adaptive.skewJoin.skewedPartitionFactor&quot;,
+            &quot;spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes&quot;,
+            &quot;spark.sql.shuffle.partitions&quot;]:
+    print(key, &quot;=&quot;, spark.conf.get(key))
+
+branches = [&quot;north&quot;, &quot;south&quot;, &quot;east&quot;, &quot;west&quot;]
+sales = spark.createDataFrame(
+    [(i, branches[i % 4], (i % 7) + 1) for i in range(400)],
+    [&quot;sale_id&quot;, &quot;branch&quot;, &quot;amount&quot;])
+managers = spark.createDataFrame(
+    [(&quot;north&quot;, &quot;Nadia&quot;), (&quot;south&quot;, &quot;Sara&quot;),
+     (&quot;east&quot;, &quot;Elias&quot;), (&quot;west&quot;, &quot;Wren&quot;)],
+    [&quot;branch&quot;, &quot;manager&quot;])
+print(&quot;sales rows:&quot;, sales.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>spark.sql.adaptive.enabled = true
+spark.sql.adaptive.coalescePartitions.enabled = true
+spark.sql.adaptive.coalescePartitions.parallelismFirst = true
+spark.sql.adaptive.coalescePartitions.minPartitionSize = 1048576b
+spark.sql.adaptive.advisoryPartitionSizeInBytes = 67108864b
+spark.sql.autoBroadcastJoinThreshold = 10485760b
+spark.sql.adaptive.skewJoin.enabled = true
+spark.sql.adaptive.skewJoin.skewedPartitionFactor = 5.0
+spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes = 268435456b
+spark.sql.shuffle.partitions = 20
+sales rows: 400</pre>
+<p>Line by line: the builder sets one worker thread and shuffle partitions to <strong>20</strong>, leaves every adaptive setting at its default, and the loop prints those defaults from the live session — AQE and coalescing on (<strong>true</strong> <span class="src">[S84]</span>), <code>parallelismFirst</code> <strong>true</strong>, minimum size <strong>1048576</strong> bytes (<strong>1 MB</strong> <span class="src">[S84]</span>), advisory size <strong>67108864</strong> bytes (<strong>64 MB</strong> <span class="src">[S84]</span>), broadcast threshold <strong>10485760</strong> bytes (<strong>10 MB</strong> <span class="src">[S84]</span>), skew factor <strong>5.0</strong>, skew threshold <strong>268435456</strong> bytes (<strong>256 MB</strong> <span class="src">[S84]</span>). Printing the configuration before measuring is step one of the workflow. The data is deterministic: branch cycles every four rows, amount cycles 1 to 7.</p></div><div class="page" hidden><h3>Coalescing: AQE on, initial plan against final plan</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>grouped = sales.groupBy(&quot;branch&quot;).agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;))
+grouped.explain()
+print(&quot;AQE on, partitions:&quot;, grouped.rdd.getNumPartitions())
+grouped.explain()
+totals_on = sorted((row.branch, row.total) for row in grouped.collect())
+print(&quot;AQE on, totals:&quot;, totals_on)</pre></div>
+<p>Output (plans trimmed; the <code>...</code> lines mark removed plan detail):</p>
+<pre>== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- HashAggregate(keys=[branch#1], functions=[sum(amount#2L)])
+   +- Exchange hashpartitioning(branch#1, 20), ENSURE_REQUIREMENTS, [plan_id=49]
+...
+AQE on, partitions: 1
+== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=true
++- == Final Plan ==
+   ResultQueryStage 1
+   +- *(2) HashAggregate(keys=[branch#1], functions=[sum(amount#2L)])
+      +- AQEShuffleRead coalesced
+         +- ShuffleQueryStage 0
+            +- Exchange hashpartitioning(branch#1, 20), ENSURE_REQUIREMENTS, [plan_id=62]
+...
++- == Initial Plan ==
+   HashAggregate(keys=[branch#1], functions=[sum(amount#2L)])
+   +- Exchange hashpartitioning(branch#1, 20), ENSURE_REQUIREMENTS, [plan_id=49]
+...
+AQE on, totals: [(&#x27;east&#x27;, 402), (&#x27;north&#x27;, 398), (&#x27;south&#x27;, 400), (&#x27;west&#x27;, 397)]</pre>
+<p>The first <code>explain</code> shows the initial plan: <code>isFinalPlan=false</code>, an Exchange specifying <strong>20</strong> partitions. Asking for the partition count forces the adaptive execution to happen — inspection is not free — and the answer is <strong>1</strong>: the shuffle output was coalesced before the final aggregate read it. The second <code>explain</code> proves it in plan language: <code>isFinalPlan=true</code>, a Final Plan reading through <code>AQEShuffleRead coalesced</code>, and the Initial Plan preserved below. Totals are sorted in Python after <code>collect()</code> for a deterministic printed order.</p></div><div class="page" hidden><h3>The same grouping with AQE off</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(&quot;spark.sql.adaptive.enabled&quot;, &quot;false&quot;)
+grouped_off = sales.groupBy(&quot;branch&quot;).agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;))
+grouped_off.explain()
+print(&quot;AQE off, partitions:&quot;, grouped_off.rdd.getNumPartitions())
+totals_off = sorted((row.branch, row.total)
+                    for row in grouped_off.collect())
+print(&quot;AQE off, totals:&quot;, totals_off)
+occupied = sorted(row[0] for row in grouped_off
+                  .select(F.spark_partition_id()).distinct().collect())
+print(&quot;AQE off, occupied partition ids:&quot;, occupied)
+spark.conf.set(&quot;spark.sql.adaptive.enabled&quot;, &quot;true&quot;)</pre></div>
+<p>Output (plan trimmed as before):</p>
+<pre>== Physical Plan ==
+*(2) HashAggregate(keys=[branch#1], functions=[sum(amount#2L)])
++- Exchange hashpartitioning(branch#1, 20), ENSURE_REQUIREMENTS, [plan_id=96]
+...
+AQE off, partitions: 20
+AQE off, totals: [(&#x27;east&#x27;, 402), (&#x27;north&#x27;, 398), (&#x27;south&#x27;, 400), (&#x27;west&#x27;, 397)]
+AQE off, occupied partition ids: [5, 16, 19]</pre>
+<p>One thing changed — <code>adaptive.enabled</code> to <code>false</code>. The plan has no <code>AdaptiveSparkPlan</code> wrapper, partitions stay at <strong>20</strong>, and totals are exactly the AQE-on totals: shape changed, answer did not. Only <strong>3</strong> of the <strong>20</strong> partitions hold a branch — two branches hash together — so <strong>17</strong> final-stage tasks would process nothing. Distinct <code>spark_partition_id()</code> values count occupied partitions, never total partitions.</p></div><div class="page" hidden><h3>parallelismFirst, advisory size and minimum size at toy scale</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for parallelism_first, advisory, minimum in [
+        (&quot;false&quot;, &quot;64b&quot;, &quot;1048576b&quot;),
+        (&quot;false&quot;, &quot;64b&quot;, &quot;1b&quot;),
+        (&quot;true&quot;, &quot;64b&quot;, &quot;1b&quot;)]:
+    spark.conf.set(
+        &quot;spark.sql.adaptive.coalescePartitions.parallelismFirst&quot;,
+        parallelism_first)
+    spark.conf.set(&quot;spark.sql.adaptive.advisoryPartitionSizeInBytes&quot;,
+                   advisory)
+    spark.conf.set(
+        &quot;spark.sql.adaptive.coalescePartitions.minPartitionSize&quot;,
+        minimum)
+    trial = sales.groupBy(&quot;branch&quot;).agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;))
+    print(&quot;parallelismFirst&quot;, parallelism_first,
+          &quot;advisory&quot;, advisory, &quot;minPartitionSize&quot;, minimum,
+          &quot;-&gt; partitions:&quot;, trial.rdd.getNumPartitions())
+spark.conf.set(&quot;spark.sql.adaptive.coalescePartitions.parallelismFirst&quot;,
+               &quot;true&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.advisoryPartitionSizeInBytes&quot;,
+               &quot;67108864b&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.coalescePartitions.minPartitionSize&quot;,
+               &quot;1048576b&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>parallelismFirst false advisory 64b minPartitionSize 1048576b -&gt; partitions: 1
+parallelismFirst false advisory 64b minPartitionSize 1b -&gt; partitions: 3
+parallelismFirst true advisory 64b minPartitionSize 1b -&gt; partitions: 3</pre>
+<p>Read this honestly. Advisory size cut to <strong>64</strong> bytes with <code>minPartitionSize</code> at its <strong>1 MB</strong> default <span class="src">[S84]</span> still merged everything into <strong>1</strong> partition: the minimum size was the binding constraint. Only cutting the minimum to <strong>1</strong> byte stopped merging early, at <strong>3</strong> — the occupied count. And <code>parallelismFirst</code> true against false changed nothing observable: <strong>3</strong> either way. Record that conclusion precisely — not "parallelismFirst does nothing", but "not observable at this scale; leave the documented default of <strong>true</strong> <span class="src">[S84]</span> until real-scale measurement says otherwise, noting <code>false</code> is recommended on a busy cluster <span class="src">[S84]</span>". The block restores all three defaults, because an experiment that leaves the session altered corrupts the next measurement.</p></div><div class="page" hidden><h3>Converting a join at run time</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+planned = sales.join(F.broadcast(managers), &quot;branch&quot;)
+planned.explain()
+
+spark.conf.set(&quot;spark.sql.autoBroadcastJoinThreshold&quot;, &quot;-1&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.autoBroadcastJoinThreshold&quot;,
+               &quot;10485760b&quot;)
+joined = sales.join(managers, &quot;branch&quot;)
+joined.explain()
+print(&quot;joined rows:&quot;, len(joined.collect()))
+joined.explain()
+print(&quot;joined partitions:&quot;, joined.rdd.getNumPartitions())</pre></div>
+<p>Output (plans trimmed as before; only the join lines and their immediate context are kept):</p>
+<pre>== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- Project [branch#1, sale_id#0L, amount#2L, manager#4]
+   +- BroadcastHashJoin [branch#1], [branch#3], Inner, BuildRight, false, false
+...
+== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- Project [branch#1, sale_id#0L, amount#2L, manager#4]
+   +- SortMergeJoin [branch#1], [branch#3], Inner
+...
+joined rows: 400
+== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=true
++- == Final Plan ==
+   ResultQueryStage 3
+   +- *(3) Project [branch#1, sale_id#0L, amount#2L, manager#4]
+      +- *(3) BroadcastHashJoin [branch#1], [branch#3], Inner, BuildLeft, false, false
+         :- BroadcastQueryStage 2
+         :  +- BroadcastExchange HashedRelationBroadcastMode(List(input[1, string, false]),false), [plan_id=394]
+         :     +- AQEShuffleRead local
+...
+         +- AQEShuffleRead local
+...
++- == Initial Plan ==
+   Project [branch#1, sale_id#0L, amount#2L, manager#4]
+   +- SortMergeJoin [branch#1], [branch#3], Inner
+...
+joined partitions: 1</pre>
+<p>Three plans, three lessons. With <code>broadcast(managers)</code> marking the small side <span class="src">[S91],</span> the <em>initial</em> plan already contains <code>BroadcastHashJoin</code>, <code>BuildRight</code>: a planned broadcast. Without the mark, planning-time broadcasting disabled at <strong>-1</strong> <span class="src">[S84] and</span> the adaptive threshold set to <strong>10485760</strong> bytes (<strong>10 MB</strong> <span class="src">[S84]</span>), the initial plan is <code>SortMergeJoin</code>. After <code>collect()</code> executes <code>joined</code> itself, the final plan shows the conversion — <code>BroadcastHashJoin</code> in the Final Plan, <code>SortMergeJoin</code> preserved in the Initial Plan, <code>AQEShuffleRead local</code> on both sides, the local shuffle reader (default <strong>true</strong> <span class="src">[S84]</span>) reusing shuffle output. Note <code>BuildLeft</code> in this captured run: both sides proved small, so AQE broadcast the sales side here; in another session it may build the manager side instead. Report the build side the plan shows, not the one you expected.</p></div><div class="page" hidden><h3>Skew splitting: defaults, then lowered thresholds in a one-thread session</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.enabled&quot;, &quot;true&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.skewJoin.enabled&quot;, &quot;true&quot;)
+spark.conf.set(
+    &quot;spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes&quot;,
+    &quot;268435456b&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.skewJoin.skewedPartitionFactor&quot;, &quot;5.0&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.advisoryPartitionSizeInBytes&quot;,
+               &quot;67108864b&quot;)
+spark.conf.set(&quot;spark.sql.autoBroadcastJoinThreshold&quot;, &quot;-1&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.autoBroadcastJoinThreshold&quot;, &quot;-1&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.coalescePartitions.enabled&quot;, &quot;false&quot;)
+fact = spark.createDataFrame(
+    [(i, 1, 1) for i in range(4000)]
+    + [(4000 + i, 2 + (i % 100), 1) for i in range(1000)],
+    [&quot;id&quot;, &quot;key&quot;, &quot;amount&quot;])
+keys = spark.createDataFrame(
+    [(k, &quot;label-%d&quot; % k) for k in range(1, 102)], [&quot;key&quot;, &quot;label&quot;])
+
+skewed = fact.join(keys, &quot;key&quot;)
+print(&quot;skew defaults, rows:&quot;, len(skewed.collect()),
+      &quot;partitions:&quot;, skewed.rdd.getNumPartitions())
+skewed.explain()
+
+spark.conf.set(
+    &quot;spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes&quot;,
+    &quot;8192b&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.skewJoin.skewedPartitionFactor&quot;, &quot;1.5&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.advisoryPartitionSizeInBytes&quot;, &quot;8192b&quot;)
+fact2 = spark.createDataFrame(
+    [(100000 + i, 1, 1) for i in range(4000)]
+    + [(104000 + i, 2 + (i % 100), 1) for i in range(1000)],
+    [&quot;id&quot;, &quot;key&quot;, &quot;amount&quot;])
+keys2 = spark.createDataFrame(
+    [(k, &quot;label-%d&quot; % k) for k in range(1, 102)], [&quot;key&quot;, &quot;label&quot;])
+skewed2 = fact2.join(keys2, &quot;key&quot;)
+print(&quot;skew lowered, rows:&quot;, len(skewed2.collect()),
+      &quot;partitions:&quot;, skewed2.rdd.getNumPartitions())
+
+spark.conf.set(&quot;spark.sql.adaptive.coalescePartitions.enabled&quot;, &quot;true&quot;)
+spark.conf.set(
+    &quot;spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes&quot;,
+    &quot;268435456b&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.skewJoin.skewedPartitionFactor&quot;, &quot;5.0&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.advisoryPartitionSizeInBytes&quot;,
+               &quot;67108864b&quot;)
+spark.conf.set(&quot;spark.sql.autoBroadcastJoinThreshold&quot;, &quot;10485760b&quot;)
+spark.conf.set(&quot;spark.sql.adaptive.autoBroadcastJoinThreshold&quot;,
+               &quot;10485760b&quot;)
+spark.conf.set(&quot;spark.sql.shuffle.partitions&quot;, &quot;20&quot;)</pre></div>
+<p>Output (final plan trimmed as before):</p>
+<pre>skew defaults, rows: 5000 partitions: 4
+== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=true
++- == Final Plan ==
+   ResultQueryStage 3
+   +- *(5) Project [key#54L, id#53L, amount#55L, label#57]
+      +- *(5) SortMergeJoin [key#54L], [key#56L], Inner
+         :- *(3) Sort [key#54L ASC NULLS FIRST], false, 0
+         :  +- ShuffleQueryStage 0
+...
+         +- *(4) Sort [key#56L ASC NULLS FIRST], false, 0
+            +- ShuffleQueryStage 1
+...
++- == Initial Plan ==
+...
+skew lowered, rows: 5000 partitions: 4</pre>
+<p>Every relevant setting is stated at the top of the block — shuffle partitions <strong>4</strong>, AQE and skew joining on, both skew thresholds and the advisory size at their defaults — so the experiment does not inherit whatever earlier blocks left behind. Broadcasting is disabled on both thresholds so the join stays sort-merge; coalescing is disabled so partition counts cannot hide a split. Key <strong>1</strong> has <strong>4000</strong> rows; the other <strong>100</strong> keys share <strong>1000</strong>. Under defaults there is no split — the final join reads its shuffle stages directly, no <code>AQEShuffleRead</code> node, partitions stay at <strong>4</strong> — as the <strong>256 MB</strong> byte test predicts <span class="src">[S84]</span>. Both thresholds are then lowered, to <strong>8192</strong> bytes and factor <strong>1.5</strong>, with the advisory size also <strong>8192</strong> bytes, and the join is rebuilt from fresh DataFrames so no earlier shuffle stage is reused. In this one-thread session that lowered run <em>still</em> showed no split: <strong>5000</strong> rows, <strong>4</strong> partitions. Report it with its conditions, not as a general claim: splitting makes extra tasks, and with one worker thread there is no parallelism for them to use. The same program checked in a four-thread session split the hot partition and reported <strong>7</strong> partitions under the lowered thresholds, while the default run stayed at <strong>4</strong> — so the thresholds, not the data, were the binding constraint there. Your session's parallelism is part of the experiment; state it whenever you report a split or a non-result. The block restores every setting it changed, so later blocks measure the state they claim to.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spark.sql.adaptive.enabled</code></td>
+<td>Master switch for run-time re-optimisation <span class="src">[S84]</span></td>
+<td><strong>true</strong>, since <strong>3.2.0</strong> <span class="src">[S84]</span></td>
+<td><code>false</code> makes the initial plan final; no coalescing, conversion or splitting</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.coalescePartitions.enabled</code></td>
+<td>Merge small post-shuffle partitions <span class="src">[S84]</span></td>
+<td><strong>true</strong> <span class="src">[S84]</span></td>
+<td><code>false</code> keeps the configured partition count, as Practice 1 shows</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.coalescePartitions.parallelismFirst</code></td>
+<td>Coalesce for parallelism, ignoring advisory size <span class="src">[S84]</span></td>
+<td><strong>true</strong> <span class="src">[S84]</span></td>
+<td><code>false</code> targets the advisory size; recommended on a busy cluster <span class="src">[S84]</span>; not observable at toy scale in this run</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.advisoryPartitionSizeInBytes</code></td>
+<td>Target merged-partition size <span class="src">[S84]</span></td>
+<td><strong>64 MB</strong> <span class="src">[S84]</span></td>
+<td>Smaller targets mean more, smaller partitions — when it is the binding constraint</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.coalescePartitions.minPartitionSize</code></td>
+<td>Smallest size merging aims to reach <span class="src">[S84]</span></td>
+<td><strong>1 MB</strong> <span class="src">[S84]</span></td>
+<td>Lowering it stopped merging at <strong>3</strong> partitions in this run</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.coalescePartitions.initialPartitionNum</code></td>
+<td>Partitions before coalescing <span class="src">[S84]</span></td>
+<td>unset: uses shuffle partitions <span class="src">[S84]</span></td>
+<td>Sets the starting count coalescing trims from</td>
+</tr>
+<tr>
+<td><code>spark.sql.autoBroadcastJoinThreshold</code></td>
+<td>Planning-time broadcast size limit <span class="src">[S84]</span></td>
+<td><strong>10 MB</strong> <span class="src">[S84]</span></td>
+<td><strong>-1</strong> disables planning-time broadcast <span class="src">[S84]</span></td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.autoBroadcastJoinThreshold</code></td>
+<td>Run-time conversion size limit <span class="src">[S84]</span></td>
+<td>same as the planning threshold <span class="src">[S84]</span></td>
+<td>Set explicitly when the planning threshold is <strong>-1</strong> but conversion is wanted</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.localShuffleReader.enabled</code></td>
+<td>Read shuffled side locally after conversion <span class="src">[S84]</span></td>
+<td><strong>true</strong> <span class="src">[S84]</span></td>
+<td><code>false</code> forgoes that reuse</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.skewJoin.enabled</code></td>
+<td>Split skewed join partitions <span class="src">[S84]</span></td>
+<td><strong>true</strong> <span class="src">[S84]</span></td>
+<td><code>false</code> leaves hot partitions to manual fixes</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.skewJoin.skewedPartitionFactor</code></td>
+<td>Outlier test against median size <span class="src">[S84]</span></td>
+<td><strong>5.0</strong> <span class="src">[S84]</span></td>
+<td>Lower splits less extreme outliers — if the byte test also passes</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes</code></td>
+<td>Absolute size test <span class="src">[S84]</span></td>
+<td><strong>256 MB</strong> <span class="src">[S84]</span></td>
+<td>Lowering it (with the factor) produced no split in this one-thread run, and a split in a four-thread check</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors</h3>
+<p>A mistyped configuration value fails immediately, at the <code>set</code> call, with a typed error — it does not silently fall back to a default:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for key in [&quot;spark.sql.adaptive.enabled&quot;,
+            &quot;spark.sql.adaptive.advisoryPartitionSizeInBytes&quot;]:
+    try:
+        spark.conf.set(key, &quot;banana&quot;)
+    except Exception as error:
+        print(key, &quot;-&gt;&quot;, type(error).__name__, str(error))
+print(&quot;adaptive.enabled is still:&quot;,
+      spark.conf.get(&quot;spark.sql.adaptive.enabled&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>spark.sql.adaptive.enabled -&gt; IllegalArgumentException [INVALID_CONF_VALUE.TYPE_MISMATCH] The value &#x27;banana&#x27; in the config &quot;spark.sql.adaptive.enabled&quot; is invalid. It should be a/an &#x27;boolean&#x27; value. SQLSTATE: 22022
+spark.sql.adaptive.advisoryPartitionSizeInBytes -&gt; IllegalArgumentException [INVALID_CONF_VALUE.TYPE_MISMATCH] The value &#x27;banana&#x27; in the config &quot;spark.sql.adaptive.shuffle.targetPostShuffleInputSize&quot; is invalid. It should be a/an &#x27;bytes in BYTE&#x27; value. SQLSTATE: 22022
+adaptive.enabled is still: true</pre>
+<p>Read the error before fixing it: it names the config, the offending value and the expected type — <code>boolean</code>, or <code>bytes in BYTE</code>, which is why sizes here are written <code>"64b"</code> and <code>"1048576b"</code>. The second message reveals an internal alias for the advisory size; keep using the documented name. Because the <code>set</code> was rejected, the previous value survives, as the last line proves. Supply a value of the named type, then re-print the configuration to confirm the state you are measuring.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: AQE on, coalescing off. Predict the partition count before reading the output — which switch was actually responsible for the <strong>1</strong> earlier?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(&quot;spark.sql.adaptive.coalescePartitions.enabled&quot;, &quot;false&quot;)
+no_coalesce = sales.groupBy(&quot;branch&quot;).agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;))
+print(&quot;AQE on, coalescing off, partitions:&quot;,
+      no_coalesce.rdd.getNumPartitions())
+spark.conf.set(&quot;spark.sql.adaptive.coalescePartitions.enabled&quot;, &quot;true&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AQE on, coalescing off, partitions: 20</pre>
+<p><strong>20</strong>: with coalescing disabled, AQE alone does not trim partitions. This isolates the cause — one switch at a time — exactly as the workflow demands.</p>
+<p>Practice 2: totals by manager, joining then grouping, ordered deterministically. Predict each total from the branch totals before reading.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_manager = (sales.join(managers, &quot;branch&quot;)
+              .groupBy(&quot;manager&quot;)
+              .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;))
+              .orderBy(&quot;manager&quot;))
+print(&quot;totals by manager:&quot;,
+      [(row.manager, row.total) for row in by_manager.collect()])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>totals by manager: [(&#x27;Elias&#x27;, 402), (&#x27;Nadia&#x27;, 398), (&#x27;Sara&#x27;, 400), (&#x27;Wren&#x27;, 397)]</pre>
+<p>Elias inherits east's <strong>402</strong>, Nadia north's <strong>398</strong>, Sara south's <strong>400</strong>, Wren west's <strong>397</strong> — the join changed labels, not amounts.</p></div><div class="page" hidden><h3>The tuning workflow checklist and reconciliation</h3>
+<p>The checklist is course advice, labelled as such, applied to everything above:</p>
+<ol>
+<li><strong>Measure</strong>: print the configuration in force; save the initial plan; run once; save the final plan, partition counts and reconciled totals.</li>
+<li>Change one thing: one setting or one line, identical query, identical data.</li>
+<li><strong>Verify correctness</strong>: results after the change equal results before it, exactly.</li>
+<li><strong>Verify effect</strong>: the final plan or partition count changed in the predicted direction — or record honestly that it did not, with its conditions, as with <code>parallelismFirst</code> and the lowered skew thresholds in this topic's one-thread session.</li>
+<li>Restore or keep deliberately: return experimental settings to defaults, or keep the change with its evidence written down.</li>
+</ol>
+<p>The reconciliation step, using the totals stored earlier in this program:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>assert totals_on == totals_off
+print(&quot;results equal with AQE on and off:&quot;, totals_on == totals_off)
+spark.stop()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>results equal with AQE on and off: True</pre>
+<p>An <code>assert</code> is the right shape: if a tuning change ever alters the answer, the program fails loudly at the reconciliation instead of drifting on with wrong numbers. Measure, change one thing, verify — the habit this module has been building towards.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: treating the initial plan as what will run</b><p><code>explain</code> before an action shows the initial plan, headed <code>AdaptiveSparkPlan isFinalPlan=false</code>. Partition counts and join strategy there are starting estimates. What ran is the final plan, <code>isFinalPlan=true</code>, shown after execution. Quoting the initial plan as evidence of executed task counts is the Module 5 error, now with its explanation.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: expecting skew splitting on small data</b><p>A partition must exceed <strong>5.0</strong> times the median size <em>and</em> <strong>256 MB</strong> before AQE splits it <span class="src">[S84]</span>. Classroom data never reaches <strong>256 MB</strong>, and neither does a merely lopsided production partition of 40 MB. No split does not mean no skew; it means one of the two tests failed. Check both before blaming AQE.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: assuming a small table will be broadcast automatically</b><p>The planner compares an <em>estimated</em> size against the <strong>10 MB</strong> threshold <span class="src">[S84]</span>. A table with no statistics has no usable estimate, so the initial plan may shuffle both sides of a join whose small side has four rows — as this topic's run showed. Use the <code>broadcast</code> function <span class="src">[S91]</span> when you know, or let AQE convert at run time; do not assume.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: turning AQE off to "make plans predictable"</b><p>Disabling AQE does make the initial plan final — and throws away coalescing, join conversion and skew splitting, the corrections for estimate errors you cannot see in advance. AQE is on by default since <strong>3.2.0</strong> <span class="src">[S84]</span>. Turn it off as a diagnostic to prove a cause, then turn it back on.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: changing three settings and declaring victory</b><p>If shuffle partitions, a threshold and a hint all change at once, no observed improvement can be attributed to any one of them, and a regression cannot be undone selectively. The workflow — course advice, labelled as such — is measure, change one thing, verify, including verifying that results are unchanged.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake: reading advisory size as a guarantee</b><p>The <strong>64 MB</strong> advisory partition size <span class="src">[S84]</span> is a target for coalescing, and with <code>parallelismFirst</code> at its default of <strong>true</strong> <span class="src">[S84]</span> it is ignored in favour of parallelism and the <strong>1 MB</strong> minimum partition size <span class="src">[S84]</span>. Merged partitions will not each be exactly <strong>64 MB</strong>; quoting the advisory value as the executed partition size is wrong.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><p>Adaptive Query Execution re-optimises the not-yet-run part of a query plan at shuffle boundaries, using runtime statistics from finished stages <span class="src">[S84]</span>. It is enabled by default, <code>spark.sql.adaptive.enabled</code> defaulting to <strong>true</strong> since Spark <strong>3.2.0</strong> <span class="src">[S84], and</span> it changes execution shape only, never results.</p></div>
+<ul>
+<li>Three moves: coalesce small post-shuffle partitions into fewer tasks <span class="src">[S84]</span>; convert a sort-merge join to a broadcast join when a side proves smaller than the adaptive threshold, default <strong>10 MB</strong> <span class="src">[S84]</span>; split a skewed join partition when it exceeds <strong>5.0</strong> times the median size <em>and</em> <strong>256 MB</strong> <span class="src">[S84]</span>.</li>
+<li>Coalescing is steered by the <strong>64 MB</strong> advisory size, the <strong>1 MB</strong> minimum partition size, and <code>parallelismFirst</code>, default <strong>true</strong>, which ignores the advisory size and is recommended <code>false</code> on a busy cluster <span class="src">[S84]</span>.</li>
+<li>Read plans in pairs: initial plan (<code>isFinalPlan=false</code>) before execution, final plan (<code>isFinalPlan=true</code>, with <code>AQEShuffleRead</code> nodes) after it. The difference between them is AQE's decisions.</li>
+<li>AQE corrects pessimistic plans — too many partitions, an unbroadcast small side, a split-worthy hot partition. It does not rescue optimistic ones, rewrite your query, or fix problems inside a single stage.</li>
+<li>Tuning workflow (course advice): measure the configuration and both plans, change one thing, then verify both that results are identical and that the final plan changed as predicted.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1: Define Adaptive Query Execution and state when it makes its decisions.</p>
+<details class="written"><summary></summary><p>AQE is Spark SQL's run-time re-optimisation of a query plan, enabled by default since Spark <strong>3.2.0</strong> with <code>spark.sql.adaptive.enabled</code> defaulting to <strong>true</strong> <span class="src">[S84]</span>. It decides at shuffle boundaries: each query stage runs to completion, its shuffle output provides runtime statistics on true partition sizes, and the remaining, not-yet-run part of the plan is revised before the next stage launches <span class="src">[S84]</span>. Work already done is never redone, and the result is unchanged; only execution shape — task counts, join strategy, task splitting — can change.</p></details>
+<p>Short question 2: A join partition holds 90 MB; the median partition holds 10 MB. Will AQE split it? Justify with both thresholds.</p>
+<details class="written"><summary></summary><p>No. The factor test passes: 90 MB is <strong>9</strong> times the median, above the default <code>skewedPartitionFactor</code> of <strong>5.0</strong> <span class="src">[S84]</span>. The byte test fails: 90 MB is below the default <code>skewedPartitionThresholdInBytes</code> of <strong>256 MB</strong> <span class="src">[S84]</span>. AQE splits only when <em>both</em> tests pass, so this partition runs as one task. If it dominates the stage, the remedy is manual — broadcast the other side, salt the key, or lower the threshold as a measured experiment.</p></details>
+<p>Short question 3: A grouping is configured with 200 shuffle partitions but the final stage runs far fewer tasks, while the totals are correct. Explain, naming the plan evidence you would cite.</p>
+<details class="written"><summary></summary><p><strong>200</strong> is the default value of <code>spark.sql.shuffle.partitions</code> <span class="src">[S84],</span> chosen before the true output size was known. With coalescing enabled by default <span class="src">[S84],</span> AQE measured the finished shuffle output and merged small adjacent partitions before the final stage, so fewer tasks ran. The evidence is the plan pair: the initial plan's Exchange specifying <strong>200</strong> partitions under <code>isFinalPlan=false</code>, against the final plan's <code>AQEShuffleRead coalesced</code> node under <code>isFinalPlan=true</code>. Correct totals are expected, because AQE changes shape, not meaning.</p></details>
+<p>Long question: A colleague's nightly job joins a large fact table to a small dimension table, groups by a category, and runs slowly. They propose disabling AQE "for predictability", setting shuffle partitions to exactly the number of categories, and adding a broadcast hint, all in one change. Critique the proposal and describe what you would do instead, using AQE's mechanisms, defaults and plan reading.</p>
+<details class="written"><summary></summary><p>The proposal bundles three changes, so no outcome can be attributed to any one of them, and each is questionable alone. Disabling AQE removes the safety net that is on by default since <strong>3.2.0</strong> <span class="src">[S84]</span>: coalescing of the default <strong>200</strong> shuffle partitions <span class="src">[S84]</span> down to what the data needs, conversion of the join to broadcast if the dimension side proves below the <strong>10 MB</strong> adaptive threshold at run time <span class="src">[S84], and</span> splitting of any join partition exceeding <strong>5.0</strong> times the median and <strong>256 MB</strong> <span class="src">[S84]</span>. Predictability bought by disabling correction is predictability of the uncorrected plan. Setting shuffle partitions to the category count repeats the planning-time guessing AQE exists to soften: coalescing can only reduce partition counts from the configured start, never increase them, so a too-small start cannot be repaired, while a generous start is trimmed using measured sizes <span class="src">[S84]</span>. A broadcast hint may be right, but the planner's failure to broadcast usually means missing size statistics rather than a wrong threshold <span class="src">[S84], and</span> AQE conversion plus local shuffle reading <span class="src">[S84]</span> may already fix it without a hint that forces the choice even if the dimension grows. Instead, following the course's tuning workflow — labelled advice, not Spark documentation — I would measure first: record the configuration, the initial plan and, after a run, the final plan, noting where <code>AQEShuffleRead</code> appears, which join strategy actually ran, and the executed partition counts, together with reconciled totals. Then change one thing — for example only the initial shuffle partitions, or only the hint — re-run the identical query, and verify two things: the results are row-for-row identical to the measured baseline, and the final plan changed in the predicted direction. If the final plan did not change, the setting did not engage, perhaps because a threshold was not crossed, and that is the finding to record before trying the next single change.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S84</b> tags in Module 6 banks: [S84] supports the mechanism, configuration names and defaults a question rests on; where a stem or explanation labels a judgement as course advice or a course technique, that judgement is course guidance, not a claim made by [S84].</li><li><b>S86</b> pyspark.sql.DataFrame.coalesce, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.DataFrame.coalesce.html">Open the source</a></li><li><b>S91</b> pyspark.sql.functions.broadcast, PySpark 4.3.0 documentation. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/api/pyspark.sql.functions.broadcast.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

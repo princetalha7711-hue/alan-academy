@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Arrow, pandas and user-defined functions · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m9-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to extend Spark SQL with your own Python logic without giving up more than you have to. The topic compares three ways to compute the same column: <strong>built-in functions</strong> that Spark already knows, a <strong>scalar Python user-defined function (UDF)</strong> that Spark treats as a black box, and a <strong>pandas UDF</strong> that receives and returns whole columns as pandas Series, carried between the Java virtual machine (JVM) and Python in <strong>Apache Arrow</strong> batches. You will also learn the three driver-side transfers — <code>toPandas</code>, <code>createDataFrame</code> from a pandas DataFrame, and <code>toArrow</code> — and how to choose among all of these safely.</p>
+<p>You need the earlier modules' DataFrames, expressions, grouping and aggregation, and Topic 1 of this module: Catalyst, logical and physical plans, and the idea that an opaque function is one Catalyst cannot see inside. That opacity idea is assumed here and applied, not re-taught. Large-system design, cost modelling and migration belong to Module 10 and are named only as a boundary.</p>
+<p>Three evidence labels are used throughout. <strong>Documented</strong> means the claim comes from the official Spark 4.3.0 configuration documentation <span class="src">[S140]</span> or the pinned package metadata <span class="src">[S138]</span>. <strong>Run-verified</strong> or <strong>observed</strong> means the Code section ran it locally on Spark 4.3.0 and shows the real output; observed defaults are labelled observed where the opened documentation extract does not state them in the form printed. <strong>Course advice</strong> is a recommendation built on top of documented and run-verified behaviour. No timing claim is made anywhere in this topic: the code compares results and plan markers, never speed, because a four-row local run cannot support a speed claim.</p>
+<p>The running example is imagined teaching data: four orders with an <code>id</code>, a <code>region</code>, an <code>amount</code> and a <code>discount_pct</code>, including two nulls placed deliberately. The job is to compute <code>net</code>, the amount after discount, rounded to two decimals. That one small function is written three ways, so every difference you see is a difference of mechanism, not of arithmetic.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a factory floor whose machines speak one language — the JVM, where Spark's engine lives — and a specialist workshop next door that speaks Python. Work crossing between them must be packed, carried and unpacked, and the manager, Catalyst, can only optimise work it can see.</p>
+<p>A <strong>built-in function</strong> is a machine already on the factory floor. When you write <code>round(amount * (1 - coalesce(discount_pct, 0) / 100), 2)</code>, every part of that expression is a machine Catalyst recognises: it can see the columns involved, move the expression around, drop columns nobody needs, and compile it into the generated code for the stage. Nothing crosses the door to Python at all.</p>
+<p>A <strong>scalar Python UDF</strong> is sending one item at a time through the door to your workshop. Spark hands your Python function the values of one row, your function returns one value, and this repeats row by row. Catalyst knows the function's name, its argument types and its declared return type — and nothing else. It cannot tell whether your function is cheap or expensive, whether it returns null for null input, or whether it secretly depends on the time of day. That is the <strong>opacity</strong> from Topic 1, now with a concrete price: the plan must stop, cross to Python, and wait.</p>
+<p>A <strong>pandas UDF</strong> sends a whole tray of items through the door at once. The tray is an Arrow batch: columns packed in a standard columnar layout that both the JVM and Python understand. Your function receives pandas Series — one per argument column — and returns a Series of results. Inside the workshop you can use vectorised pandas operations instead of a Python loop over rows. But notice what did not change: Catalyst still cannot see inside your function. A bigger tray is not a window.</p>
+<p>Finally, <code>toPandas</code> and <code>toArrow</code> carry the finished goods into your office — the driver — all of them, into memory. Right for a small summary; also the easiest way here to break a working job, because the driver is one process with one memory limit.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the order of preference</b><p>Try built-in functions first, because Catalyst can see and optimise them. Reach for a pandas UDF when the logic genuinely needs Python but works column by column. Use a scalar Python UDF when the logic is row-shaped and cannot be expressed the other ways. Treat <code>toPandas</code> and <code>toArrow</code> as collecting results onto the driver, with a size check first. This ordering is course advice; the mechanisms underneath it are documented and run-verified below.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Built-in function</b><p>A <strong>built-in function</strong> is a function supplied by Spark SQL itself — for example <code>round</code>, <code>coalesce</code>, <code>upper</code>, <code>trim</code> or <code>when</code> — used inside a DataFrame expression. Because Spark defines it, Catalyst knows its meaning: its argument and return types, how it treats nulls, and which rewrites may move, simplify or eliminate it. A query built only from built-ins and column references stays inside the JVM plan; the Code section's built-in version shows a <code>Project</code> node and no Python node at all (observed).</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Scalar Python user-defined function (UDF)</b><p>A <strong>scalar Python UDF</strong> is a Python function registered with Spark through <code>@udf</code> together with a declared return type, so that it can be called in a DataFrame expression like a built-in. At run time Spark passes it the argument values of <strong>one row at a time</strong> and takes back <strong>one value per row</strong>. Catalyst sees only the declared signature — argument types and return type — not the function body. That invisibility is what <strong>opacity</strong> means here, as introduced in Topic 1.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Apache Arrow transfer</b><p><strong>Apache Arrow</strong> is a columnar data format used here as the transfer format between the JVM and Python. Instead of packing values row by row, a batch of rows travels as columns. In Spark 4.3.0, <code>spark.sql.execution.arrow.pyspark.enabled</code> covers Arrow transfer for <code>toPandas</code> and for <code>createDataFrame</code> from pandas or NumPy data, and <code>spark.sql.execution.pythonUDF.arrow.enabled</code>, documented as <strong>true</strong>, enables Arrow transfer for regular Python UDFs that take at least one argument <span class="src">[S140]</span>; pandas UDFs keep Arrow transport regardless of it, as the Code section verifies. The maximum number of records in one Arrow batch is set by <code>spark.sql.execution.arrow.maxRecordsPerBatch</code>, documented as <strong>10000</strong> <span class="src">[S140]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>pandas UDF</b><p>A <strong>pandas UDF</strong> is a Python function registered with <code>@pandas_udf</code> and a declared return type, whose arguments and result are pandas objects rather than single values. In the <strong>Series-to-Series</strong> form it receives one pandas Series per argument column and must return a Series of the <strong>same length</strong> as its input. In the <strong>Series-to-scalar</strong> form it receives a Series — typically one group's values in an aggregation — and returns a <strong>single scalar</strong>. Data crosses between JVM and Python in Arrow batches in both forms (observed plan markers in the Code section).</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>toPandas, createDataFrame and toArrow</b><p><code>toPandas()</code> collects a Spark DataFrame's rows to the driver and returns them as a pandas DataFrame. <code>spark.createDataFrame(pandas_df)</code> goes the other way, turning a pandas DataFrame already on the driver into a distributed Spark DataFrame; Arrow covers both directions when <code>spark.sql.execution.arrow.pyspark.enabled</code> is on <span class="src">[S140]</span>. <code>toArrow()</code> collects the rows to the driver as an Arrow table instead of a pandas DataFrame (observed in the Code section). All three move data through driver memory; none of them is a distributed operation.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The running example</b><p>For an order with amount $A$ and discount percentage $P$, the net amount is $\text{net} = \text{round}(A \times (1 - P/100), 2)$. Here $A$ is the <code>amount</code> column, $P$ is <code>discount_pct</code>, and the rounding is to <strong>2</strong> decimal places. Two null rules complete the definition, and every implementation in this topic must obey both: if $A$ is null, the result is null; if $P$ is null, it is treated as <strong>0</strong>, so the result is $A$ itself. The formula is course arithmetic on imagined data; the work of the topic is showing that three different mechanisms can be made to honour exactly the same rules.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: same answer, different visibility</b><p>All three implementations of <code>net</code> return identical rows, nulls included (run-verified). What differs is what Catalyst can see and where the work runs: built-ins inside the JVM plan, a scalar UDF as an opaque per-row Python call, a pandas UDF as an opaque per-batch Python call. Correctness is necessary but not sufficient — the extension point you choose decides what the optimiser can still do for you.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the three extension points side by side, with the driver transfers underneath. Read it top to bottom in order of preference: built-ins never leave the JVM; a scalar UDF crosses to a Python worker row by row; a pandas UDF crosses in Arrow column batches. The bottom strip is a different kind of move entirely — whole results landing on the driver.</p>
+<figure class="figure"><img src="/preview/spark/m9/arrow-udf-paths.svg" alt="Diagram of three ways to compute one column in PySpark. Top panel, built-in functions, the first choice: a DataFrame expression round(amount times (1 minus pct/100), 2) goes to Catalyst, which sees inside it so rewrites, pruning and code generation apply, and the work stays in the JVM with no Python worker. Middle panel, scalar Python UDF, an opaque black box: the JVM executor, whose plan marker is ArrowEvalPython under the default Arrow UDF transfer setting and BatchEvalPython only when that setting is off and the function is re-registered, sends values row by row to a Python worker running your function one row at a time, values come back, and Catalyst knows only the type, not the meaning. Bottom panel, pandas UDF with Arrow column batches: the JVM executor, whose plan marker is ArrowEvalPython, sends Arrow batches to a Python worker where pandas Series go in and a Series comes out, Arrow batches return, and the function is still opaque because a batch is not visible logic. A strip underneath warns that toPandas and toArrow bring the whole result to the driver so size must be checked first, while createDataFrame from a pandas DataFrame goes the other way, turning driver data into a distributed DataFrame." loading="lazy"><figcaption>Notice that the middle and bottom panels differ in the shape of the crossing — row by row versus column batches — but share the same right-hand box: Catalyst cannot see the logic either way. That shared box is the most important thing in the picture. <em>Original diagram made for this course.</em></figcaption></figure>
+<p>The scalar panel's marker deserves one careful sentence, which the Code section verifies: with Arrow transfer for Python UDFs enabled — <code>spark.sql.execution.pythonUDF.arrow.enabled</code> is documented as <strong>true</strong> <span class="src">[S140] and</span> observed <code>true</code> in the Code section's session — even the scalar UDF's plan node is named <code>ArrowEvalPython</code>, as the diagram labels it, because its rows also travel in Arrow batches. The scalar function's <em>logic</em> still runs one row at a time inside Python; only the transport is batched. Switching that setting off and re-registering the scalar function produces the non-Arrow <code>BatchEvalPython</code> marker instead — the transfer form is bound when the UDF is registered, observed in the Code section — while a pandas UDF re-registered with the setting off stays <code>ArrowEvalPython</code>, because the setting governs regular Python UDFs, not pandas UDFs (run-verified in the Code section). Learning to read both markers, and to know which configuration decides between them, is part of the topic.</p></div><div class="page" hidden><h3>Built-in functions first</h3>
+<p>Spark SQL's built-in library is large, and the first skill here is refusing to write Python until you have checked it: arithmetic, rounding, string cleaning, dates, <code>when</code> conditionals, <code>coalesce</code> null handling. If a transformation can be stated as an expression over columns using built-ins, that expression is the implementation.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: a UDF that re-implements a built-in</b><p>Wrapping <code>round</code>, <code>upper</code> or a simple conditional in a Python UDF buys nothing and costs visibility: Catalyst could have rewritten the built-in, and now it sees only a black box with a declared return type. Before registering any UDF, write down which built-ins you checked and why they could not express the logic. If that sentence is hard to write, the UDF is probably unnecessary.</p></div></div><div class="page" hidden><h3>Scalar Python UDFs and opacity</h3>
+<p>A scalar UDF is the most direct extension point: an ordinary Python function, decorated with <code>@udf</code> and a declared return type, called with column names or column expressions. In the Code section, <code>net_scalar(amount, discount_pct)</code> mirrors the formula exactly, including both null rules written out by hand: a null amount returns <code>None</code>, and a null discount is replaced with <code>0.0</code>. Its output rows are identical to the built-in version's, nulls included (run-verified). That identity is the point of the exercise — and it had to be <em>engineered</em>, rule by rule, where the built-in version got the same behaviour from defined semantics.</p>
+<p>Opacity is the price. Catalyst knows <code>net_scalar</code> takes two doubles and returns a double, because you declared so. It does not know the function is pure arithmetic, that it returns null exactly when the amount is null, or that filtering on <code>net</code> could be rewritten as filtering on <code>amount</code>. Topic 1 established what that costs in general; here you can see it in a plan. The scalar version's physical plan contains a Python evaluation node — <code>ArrowEvalPython</code> with Arrow transfer on (observed), <code>BatchEvalPython</code> with it off and the function re-registered (observed in the Code section) — sitting between the scan and the projection, a stage boundary the optimiser plans around rather than through.</p>
+<p>Nulls deserve special attention because they change representation at the border. Inside Spark, a missing double is a SQL null. Inside your scalar Python function, it arrives as <code>None</code> — run-verified in the Code section, where a deliberately unguarded UDF computing <code>x + 1</code> fails with a <code>TypeError</code> naming <code>NoneType</code> when it meets the null amount. There is no automatic skipping: your function <em>will</em> be called with <code>None</code> for null inputs, and deciding what that means is your job. Every scalar UDF therefore needs an explicit null policy, stated in code and covered by a test row, exactly as the running example's two rules are.</p>
+<p>The declared return type is a promise Spark enforces at run time, not a hint. The Code section registers a UDF declared as returning <code>DoubleType</code> that actually returns the string <code>"oops"</code>, and the job fails in the Python worker with an Arrow conversion error (run-verified; the output is trimmed to the exception type and keyword checks, because full worker tracebacks contain machine-specific paths). Note when this failure happens: not at definition, not at planning, but when an action runs and rows actually flow. A UDF can sit in a DataFrame definition looking perfectly healthy and only fail on <code>collect</code>. That laziness is normal Spark behaviour from earlier modules, but with UDFs the gap between writing the bug and seeing it is wider, which is why the topic insists on small test actions immediately after defining a UDF.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the scalar UDF contract</b><p>You declare the return type; Spark enforces it at run time. Nulls arrive as <code>None</code> and your function must handle them. Catalyst sees the signature and nothing else, so no rewrite crosses the function. If any part of that contract surprises you in production, the surprise was available here, in four rows, for free.</p></div></div><div class="page" hidden><h3>Arrow transfer between JVM and Python</h3>
+<p>Every Python extension point in this topic needs data to cross between two runtimes: the JVM, where Spark's engine runs, and Python worker processes, where your functions run. Arrow is the format for that crossing. Rather than serialising values one row at a time in a private format, a batch of rows is packed column by column in a layout both sides understand, so a whole column of doubles travels as a column of doubles, with nulls marked in the batch rather than encoded as special values. The Code section does not measure this crossing and neither should you from four rows; what it verifies is the configuration that controls it and the plan markers that reveal it.</p>
+<p>Three configuration keys carry the documented facts. <code>spark.sql.execution.arrow.pyspark.enabled</code> covers Arrow transfer for <code>toPandas</code> and for <code>createDataFrame</code> from pandas or NumPy data — with one documented exception, an array-of-timestamp type that Arrow transfer does not support <span class="src">[S140]</span>. <code>spark.sql.execution.pythonUDF.arrow.enabled</code> enables Arrow transfer for regular Python UDFs, is documented as <strong>true</strong>, and applies to functions taking at least one argument <span class="src">[S140]</span>; pandas UDFs are not governed by it and keep their Arrow markers with the setting off, run-verified in the Code section. <code>spark.sql.execution.arrow.maxRecordsPerBatch</code> caps how many records travel in one Arrow batch, documented as <strong>10000</strong> <span class="src">[S140]</span>. A fallback setting also exists for the <code>toPandas</code>/<code>createDataFrame</code> path, observed <code>true</code> in the Code section's session; its role, by name and documentation context, is to fall back when Arrow transfer cannot be used <span class="src">[S140]</span>. The Code section reads all four keys from the live session and prints them, so documented values and observed values can be compared line by line.</p>
+<p>The plan markers make the configuration visible. With <code>pythonUDF.arrow.enabled</code> at its observed <code>true</code>, both the scalar UDF and the pandas UDF show <code>ArrowEvalPython</code> nodes (observed). The Code section then sets that key to <code>false</code> at run time, re-registers the scalar function — reusing the old registration keeps the old marker, observed — and shows the marker change to the non-Arrow <code>BatchEvalPython</code> form, before restoring the setting (run-verified). Two reading skills matter here. First, searching plan text for the bare substring <code>EvalPython</code> matches inside both <code>ArrowEvalPython</code> and <code>BatchEvalPython</code>, so check full marker names, as the Code section does. Second, the numbers after node names and the <code>#</code> ids on attributes vary between runs, so markers are reported as booleans — present or absent — never as memorised plan text.</p>
+<p>Batch size is the one knob this topic turns: at the documented <strong>10000</strong> <span class="src">[S140],</span> a pandas UDF receives Series in chunks of at most that many rows, so it must be correct for any batch length, including a short final batch. The Code section sets the cap to <strong>2</strong>, re-runs the pandas version over four rows with identical results, and restores <strong>10000</strong> (run-verified) — proving results must not depend on batch boundaries, without claiming which cap is faster.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: Arrow changes the shape of nulls</b><p>A SQL null double becomes <code>None</code> in a scalar UDF, <code>NaN</code> in a pandas float Series, and <code>None</code> again in an Arrow table's Python rows — all three observed in the Code section. Code that checks <code>x is None</code> inside a pandas UDF, or <code>pd.isna</code> inside a scalar UDF, is checking for the wrong representation and will silently misbehave. State the null policy per extension point, in the representation that point actually uses.</p></div></div><div class="page" hidden><h3>pandas UDFs: Series to Series and Series to scalar</h3>
+<p>A pandas UDF keeps your logic in Python but changes its shape from row-at-a-time to column-at-a-time. In the Series-to-Series form, each argument column arrives as a pandas Series, your function computes with vectorised pandas operations, and the returned Series becomes the new column. The Code section's <code>net_pandas</code> is three operations — fill missing discounts with <code>0.0</code>, apply the formula to the whole Series at once, round — and its output matches the other two implementations exactly, including the null <code>net</code> for order <strong>3</strong>, because arithmetic on a <code>NaN</code> amount stays <code>NaN</code> and converts back to a SQL null (run-verified). Notice the null policy is expressed in pandas terms here: <code>fillna(0.0)</code> for the discount rule, and natural <code>NaN</code> propagation for the amount rule. Same policy, different representation, as the warning above insists.</p>
+<p>The contract has one hard edge: length. A Series-to-Series UDF must return exactly as many values as it received, in the same order, because Spark aligns the returned Series positionally with the input rows. Return a shorter Series and the job fails in the worker (run-verified in the Code section with a deliberately truncated return, output trimmed to exception type and keyword checks). This failure is a feature: the alternative would be silently misaligned columns. But it also means operations that filter, drop or deduplicate inside a Series-to-Series UDF are almost always bugs — the function's job is to transform values, not to change how many rows there are. Row-count changes belong in DataFrame operations Catalyst can see, such as <code>filter</code>, before or after the UDF.</p>
+<p>The Series-to-scalar form serves aggregation. Registered the same way but returning a single value, it receives one group's values as a Series and returns one scalar for the group. The Code section averages <code>net</code> by region with a pandas UDF that drops <code>NaN</code> values before taking the mean, producing <strong>90.0</strong> for north — order <strong>3</strong>'s null excluded, leaving order <strong>1</strong> alone — and <strong>55.0</strong> for south, the mean of <strong>50.0</strong> and <strong>60.0</strong> (run-verified). Its plan shows an <code>ArrowAggregatePython</code> node (observed), distinct from the <code>ArrowEvalPython</code> of the row-wise form — with one reading caution the Code section demonstrates: because that aggregate sits on <code>pandas_version</code>, whose <code>net</code> column was itself computed by a row-wise pandas UDF, the plan shows <strong>both</strong> markers, <code>ArrowAggregatePython</code> for the aggregate and <code>ArrowEvalPython</code> for the row-wise UDF underneath it. The same aggregate over the built-in <code>net</code> column shows <code>ArrowAggregatePython</code> alone (run-verified). Two Python markers can mean two Python steps, not one step with two names.</p>
+<p>The null decision is again explicit and again yours, and pandas makes it easy to leave invisible. A plain <code>Series.mean()</code> <strong>skips <code>NaN</code> by default</strong> — <code>skipna=True</code> is the default — so <code>net.mean()</code> and <code>net.dropna().mean()</code> both give north <strong>90.0</strong> here (run-verified); writing <code>dropna()</code> states the policy instead of inheriting it silently. The silent failures are the other choices: <code>mean(skipna=False)</code> propagates the <code>NaN</code>, which collects back as a SQL null for north with no error raised, and treating null as zero — <code>fillna(0.0).mean()</code>, or <code>sum()</code> divided by the full group count — quietly reports <strong>45.0</strong> for north, half the real mean of the values present (all run-verified in the Code section). Dropping nulls before averaging matches how SQL aggregates treat nulls, but nothing forced that choice, and only a test group containing a null can tell the policies apart.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: shape decides the UDF form</b><p>Row-shaped logic that cannot be built from built-ins points to a scalar UDF. Column-shaped logic points to a Series-to-Series pandas UDF, with length preserved exactly. Group-shaped logic points to a Series-to-scalar pandas UDF inside an aggregation, with an explicit null policy. All three are opaque; choosing among them is choosing the shape of the crossing, not escaping opacity.</p></div></div><div class="page" hidden><h3>toPandas, createDataFrame and toArrow</h3>
+<p>The three transfers in this subtopic move data between the distributed world and the driver, and the first thing to internalise is that they are not query operations. <code>toPandas()</code> runs the query, collects every resulting row into driver memory, and hands you a pandas DataFrame. <code>toArrow()</code> does the same collection and hands you an Arrow table. <code>spark.createDataFrame(pandas_df)</code> takes a pandas DataFrame that already exists on the driver and distributes it as a Spark DataFrame. Arrow transfer covers <code>toPandas</code> and <code>createDataFrame</code> from pandas when <code>spark.sql.execution.arrow.pyspark.enabled</code> is on <span class="src">[S140],</span> which the Code section observes as <code>true</code> in its session.</p>
+<p>The Code section runs the full round trip on the built-in version of the orders. <code>toPandas</code> returns a pandas DataFrame whose columns and dtypes are printed and checked: integer <code>id</code>, object <code>region</code>, float <code>amount</code>, <code>discount_pct</code> and <code>net</code> (run-verified). The nulls have changed representation, as warned earlier: the missing discount and amount appear as <code>NaN</code> in the pandas records, because a float column has no separate null marker. <code>createDataFrame</code> on that pandas frame rebuilds a Spark DataFrame whose schema prints as <code>struct&lt;id:bigint,region:string,amount:double,discount_pct:double,net:double&gt;</code> and whose ordered rows compare equal to the original (run-verified) — the <code>NaN</code> values convert back to SQL nulls on the return leg. <code>toArrow</code> returns an Arrow table of <strong>4</strong> rows with the same column names, and its Python rows show the nulls as <code>None</code> (run-verified). Three representations of the same four orders, each honest about its own type system.</p>
+<p>The size lesson is sharper. Everything <code>toPandas</code> or <code>toArrow</code> returns lives in one process's memory, under the Module 8 guard rail: <code>spark.driver.maxResultSize</code> defaults to <strong>1g</strong> and jobs abort when collected results exceed it <span class="src">[S140]</span>. Course advice: aggregate or filter down while still distributed, estimate the rows, and write large results to storage. <code>toPandas</code> on a small deliberate summary is a good pattern; on a raw fact table it is an incident with a delay fuse.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: toPandas is a collect with a friendly name</b><p><code>toPandas()</code> and <code>toArrow()</code> gather the entire result onto the driver, under the <strong>1g</strong> default <code>spark.driver.maxResultSize</code> guard rail <span class="src">[S140]</span>. The friendliness of the name hides the collect. Estimate the result size first, shrink it with aggregation or filtering while it is still distributed, and only then bring it home.</p></div></div><div class="page" hidden><h3>Choosing an extension point safely</h3>
+<p>Everything in this topic now assembles into a decision procedure. Work down the list and stop at the first rung that fits. <strong>Rung one: built-ins.</strong> Can the logic be an expression over columns using Spark's own functions? Then write that, and let Catalyst see it. <strong>Rung two: pandas UDF.</strong> Does the logic need Python but work column by column, or group by group for an aggregate? Then a Series-to-Series or Series-to-scalar pandas UDF, with length and null policies stated. <strong>Rung three: scalar UDF.</strong> Is the logic irreducibly row-shaped Python? Then a scalar UDF, small, pure and total, with <code>None</code> handled. <strong>Off the ladder entirely: driver transfers.</strong> <code>toPandas</code>, <code>toArrow</code> and <code>createDataFrame</code> from pandas are for moving small, deliberate results across the driver boundary, never for computing at scale.</p>
+<p>Safety at each rung is a short checklist, every item demonstrated in the Code section. Declare the return type you actually return and run a small action immediately, because type failures surface at run time. State the null policy in your extension point's representation and include a null in the test data. Preserve Series-to-Series length exactly. Read back the Arrow configuration you depend on <span class="src">[S140]</span>. Check plan markers as booleans. Prove equivalence by assertion when you refactor, as the project below does.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Built-ins</th>
+<th>Scalar UDF</th>
+<th>pandas UDF</th>
+<th>toPandas / toArrow</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Where does logic run?</td>
+<td>JVM plan</td>
+<td>Python worker, row by row</td>
+<td>Python worker, Arrow batches</td>
+<td>Driver, after collection</td>
+</tr>
+<tr>
+<td>Catalyst sees logic?</td>
+<td>Yes</td>
+<td>No — signature only</td>
+<td>No — signature only</td>
+<td>Not a query operation</td>
+</tr>
+<tr>
+<td>Null representation</td>
+<td>SQL null</td>
+<td><code>None</code></td>
+<td><code>NaN</code> in float Series</td>
+<td><code>NaN</code> (pandas) / <code>None</code> (Arrow rows)</td>
+</tr>
+<tr>
+<td>Plan marker (observed)</td>
+<td><code>Project</code>, no Python node</td>
+<td><code>ArrowEvalPython</code>, or <code>BatchEvalPython</code> with Arrow UDF transfer off and re-registration</td>
+<td><code>ArrowEvalPython</code> row-wise; <code>ArrowAggregatePython</code> for aggregates, plus <code>ArrowEvalPython</code> too when the aggregated column came from a row-wise pandas UDF</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Main risk</td>
+<td>Not finding the function</td>
+<td>Opacity, unhandled <code>None</code>, wrong return type</td>
+<td>Opacity, wrong length, batch assumptions</td>
+<td>Driver memory; <strong>1g</strong> default result limit <span class="src">[S140]</span></td>
+</tr>
+</tbody>
+</table></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The same net amount, three ways (imagined data, run-verified code)</b><p>Imagine the four orders from the running example. The built-in expression, the scalar UDF and the pandas UDF each produce <code>net</code> values <strong>90.0</strong>, <strong>50.0</strong>, null and <strong>60.0</strong> for orders <strong>1</strong> to <strong>4</strong> (run-verified). Order <strong>2</strong> tests the missing-discount rule, order <strong>3</strong> tests the missing-amount rule, and all three mechanisms honour both — the built-in by defined semantics, the UDFs because the rules were written into them by hand. The plans differ where the results do not: no Python node for built-ins, <code>ArrowEvalPython</code> for both UDFs under the observed configuration.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Averaging with a Series-to-scalar UDF (imagined data, run-verified code)</b><p>Imagine averaging <code>net</code> by region where one region contains a null. A Series-to-scalar pandas UDF that drops <code>NaN</code> before averaging returns <strong>90.0</strong> for north and <strong>55.0</strong> for south (run-verified), matching SQL's habit of ignoring nulls in aggregates. A plain <code>mean()</code> returns the same <strong>90.0</strong>, because pandas skips <code>NaN</code> by default — the policy is present but invisible until someone writes <code>mean(skipna=False)</code>, which returns a SQL null for north with no error raised, or <code>fillna(0.0).mean()</code>, which silently reports <strong>45.0</strong> (run-verified). The example's lesson is that aggregate UDFs need the null policy written out and null test rows even more than row-wise ones, because the wrong policy produces a plausible number, or a quiet null, instead of a failure.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The round trip that changes nulls (imagined data, run-verified code)</b><p>Imagine sending the orders to pandas for inspection and back. In pandas, the missing discount and amount are <code>NaN</code> in float columns; after <code>createDataFrame</code> rebuilds the Spark DataFrame, the schema is <code>struct&lt;id:bigint,region:string,amount:double,discount_pct:double,net:double&gt;</code> and the ordered rows equal the original, nulls restored (run-verified). Via <code>toArrow</code> instead, the table's Python rows show those same nulls as <code>None</code> (run-verified). Nothing was lost — but only because the checks were run; each representation had to be verified, not assumed.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Choosing under pressure (imagined)</b><p>Imagine a deadline and a request to "just write a UDF" that upper-cases and trims a product code, strips non-alphanumeric characters, and buckets orders into value tiers. The built-in rung covers all of it: <code>upper</code>, <code>trim</code> and <code>regexp_replace</code> for the code, <code>when</code>/<code>otherwise</code> for the tiers — the Code section's practice examples run exactly these. Writing the UDF anyway would trade Catalyst visibility for nothing. The disciplined answer under pressure is the same as without it: built-ins first, and a UDF only with a written reason the built-ins could not do it.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank computing fee amounts with a formula full of conditionals and rounding rules. The team first expresses it with built-ins so Catalyst can push filters and prune columns around it, and reserves a pandas UDF for one genuinely column-shaped statistical adjustment that needs a Python library.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital analytics team normalising messy department codes in encounter data. String built-ins handle the trimming, casing and pattern replacement inside the plan, so the cleaning logic stays visible to the optimiser and to auditors reading the query.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer's campaign team scoring customers with a Python model that works on whole columns of features. A Series-to-Series pandas UDF carries the scoring, with length preserved and a null policy for missing features stated in pandas terms.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university course teaching extension points exactly as this topic does: one function written three ways, results asserted equal, plan markers read as booleans, errors provoked deliberately and trimmed honestly. Students learn that opacity is a cost they choose, that nulls change representation at every border, and that <code>toPandas</code> is a collect.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: industry (imagined)</b><p>Imagine a manufacturer aggregating sensor readings by plant, where one plant's feed intermittently reports missing values. A Series-to-scalar pandas UDF computes a per-plant summary with an explicit decision about missing readings, tested with a group that contains them, because the wrong null policy would silently shift the summary.</p></div>
+<p>Illustrative uses, not claims about named organisations: choose the most visible extension point that fits the shape of the logic, state null policies per representation, and collect to the driver only what is small on purpose.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order: run them top to bottom in one file or notebook session. The student setup is the pinned install from earlier modules, <code>pip install "pyspark[connect,ml]==4.3.0" "pandas&lt;3"</code>, because PySpark 4.3.0 does not yet fully support pandas <strong>3.0.0</strong> or later <span class="src">[S138]</span>. Every table read is ordered before display, so row order is guaranteed rather than incidental. Plan inspection prints marker booleans only, because attribute and plan ids vary between runs. The orders are imagined teaching data, and no block times anything: comparisons are of results and plan shape, never of speed.</p></div><div class="page" hidden><h3>Session and Arrow configuration</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>import pandas as pd
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.functions import pandas_udf, udf
+from pyspark.sql.types import DoubleType
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;arrow-pandas-udfs&quot;)
+         .config(&quot;spark.driver.memory&quot;, &quot;640m&quot;)
+         .config(&quot;spark.ui.enabled&quot;, &quot;false&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;2&quot;)
+         .getOrCreate())
+spark.sparkContext.setLogLevel(&quot;ERROR&quot;)
+print(&quot;Spark version:&quot;, spark.version)
+for key in [&quot;spark.sql.execution.arrow.pyspark.enabled&quot;,
+            &quot;spark.sql.execution.arrow.pyspark.fallback.enabled&quot;,
+            &quot;spark.sql.execution.pythonUDF.arrow.enabled&quot;,
+            &quot;spark.sql.execution.arrow.maxRecordsPerBatch&quot;]:
+    print(key, &quot;=&quot;, spark.conf.get(key))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Spark version: 4.3.0
+spark.sql.execution.arrow.pyspark.enabled = true
+spark.sql.execution.arrow.pyspark.fallback.enabled = true
+spark.sql.execution.pythonUDF.arrow.enabled = true
+spark.sql.execution.arrow.maxRecordsPerBatch = 10000</pre>
+<p>Line by line: the builder asks for <code>local[1]</code>, names the application, sets driver memory to <code>640m</code>, disables the UI and sets shuffle partitions to <strong>2</strong>. The loop then reads the effective Arrow configuration back from the live session instead of assuming it. Compare with the documentation: <code>spark.sql.execution.arrow.pyspark.enabled</code> covers <code>toPandas</code> and <code>createDataFrame</code> from pandas <span class="src">[S140]</span>; <code>spark.sql.execution.pythonUDF.arrow.enabled</code> is documented as <strong>true</strong> <span class="src">[S140]</span>; <code>spark.sql.execution.arrow.maxRecordsPerBatch</code> is documented as <strong>10000</strong> <span class="src">[S140]</span>. The values printed are the observed values in this session, including the fallback setting. Reading configuration back is a habit from Module 8: precedence decides what won, and the printout is the evidence.</p></div><div class="page" hidden><h3>The running example with built-in functions</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>orders = spark.createDataFrame(
+    [(1, &quot;north&quot;, 100.0, 10.0),
+     (2, &quot;south&quot;, 50.0, None),
+     (3, &quot;north&quot;, None, 20.0),
+     (4, &quot;south&quot;, 80.0, 25.0)],
+    [&quot;id&quot;, &quot;region&quot;, &quot;amount&quot;, &quot;discount_pct&quot;])
+
+net_builtin = F.round(
+    F.col(&quot;amount&quot;)
+    * (1 - F.coalesce(F.col(&quot;discount_pct&quot;), F.lit(0.0)) / 100), 2)
+built_in = orders.withColumn(&quot;net&quot;, net_builtin)
+for row in built_in.orderBy(&quot;id&quot;).collect():
+    print(row)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Row(id=1, region=&#x27;north&#x27;, amount=100.0, discount_pct=10.0, net=90.0)
+Row(id=2, region=&#x27;south&#x27;, amount=50.0, discount_pct=None, net=50.0)
+Row(id=3, region=&#x27;north&#x27;, amount=None, discount_pct=20.0, net=None)
+Row(id=4, region=&#x27;south&#x27;, amount=80.0, discount_pct=25.0, net=60.0)</pre>
+<p>Line by line: <code>F.coalesce</code> states the missing-discount rule, <code>F.round</code> rounds to <strong>2</strong> places, and the null amount propagates to a null <code>net</code>. Values are <strong>90.0</strong>, <strong>50.0</strong>, <code>None</code>, <strong>60.0</strong> — the reference answer both UDF versions must match.</p></div><div class="page" hidden><h3>The same column as a scalar Python UDF</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>@udf(returnType=DoubleType())
+def net_scalar(amount, discount_pct):
+    if amount is None:
+        return None
+    pct = 0.0 if discount_pct is None else discount_pct
+    return round(amount * (1 - pct / 100), 2)
+
+scalar = orders.withColumn(
+    &quot;net&quot;, net_scalar(&quot;amount&quot;, &quot;discount_pct&quot;))
+for row in scalar.orderBy(&quot;id&quot;).collect():
+    print(row)
+print(&quot;matches built-in:&quot;,
+      scalar.orderBy(&quot;id&quot;).collect()
+      == built_in.orderBy(&quot;id&quot;).collect())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Row(id=1, region=&#x27;north&#x27;, amount=100.0, discount_pct=10.0, net=90.0)
+Row(id=2, region=&#x27;south&#x27;, amount=50.0, discount_pct=None, net=50.0)
+Row(id=3, region=&#x27;north&#x27;, amount=None, discount_pct=20.0, net=None)
+Row(id=4, region=&#x27;south&#x27;, amount=80.0, discount_pct=25.0, net=60.0)
+matches built-in: True</pre>
+<p>Line by line: <code>@udf</code> registers the function with a declared return type, and the body writes both null rules by hand, because SQL nulls arrive as Python <code>None</code>. The final boolean proves the rows match the built-in version.</p></div><div class="page" hidden><h3>The same column as a pandas UDF, Series to Series</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>@pandas_udf(DoubleType())
+def net_pandas(amount: pd.Series,
+               discount_pct: pd.Series) -&gt; pd.Series:
+    pct = discount_pct.fillna(0.0)
+    return (amount * (1 - pct / 100)).round(2)
+
+pandas_version = orders.withColumn(
+    &quot;net&quot;, net_pandas(&quot;amount&quot;, &quot;discount_pct&quot;))
+for row in pandas_version.orderBy(&quot;id&quot;).collect():
+    print(row)
+print(&quot;matches built-in:&quot;,
+      pandas_version.orderBy(&quot;id&quot;).collect()
+      == built_in.orderBy(&quot;id&quot;).collect())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Row(id=1, region=&#x27;north&#x27;, amount=100.0, discount_pct=10.0, net=90.0)
+Row(id=2, region=&#x27;south&#x27;, amount=50.0, discount_pct=None, net=50.0)
+Row(id=3, region=&#x27;north&#x27;, amount=None, discount_pct=20.0, net=None)
+Row(id=4, region=&#x27;south&#x27;, amount=80.0, discount_pct=25.0, net=60.0)
+matches built-in: True</pre>
+<p>Line by line: each argument arrives as a pandas Series, <code>fillna(0.0)</code> states the missing-discount rule in pandas terms, the formula applies to the whole Series, and a <code>NaN</code> amount converts back to a SQL null. Length is preserved and rows match the reference.</p></div><div class="page" hidden><h3>Reading plan markers honestly</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>def markers(df):
+    plan = df._jdf.queryExecution().executedPlan().toString()
+    return {
+        &quot;Project&quot;: &quot;Project&quot; in plan,
+        &quot;ArrowEvalPython&quot;: &quot;ArrowEvalPython&quot; in plan,
+        &quot;BatchEvalPython&quot;: &quot;BatchEvalPython&quot; in plan,
+        &quot;ArrowAggregatePython&quot;: &quot;ArrowAggregatePython&quot; in plan,
+    }
+
+print(&quot;built-in:&quot;, markers(built_in))
+print(&quot;scalar:  &quot;, markers(scalar))
+print(&quot;pandas:  &quot;, markers(pandas_version))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>built-in: {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: False, &#x27;BatchEvalPython&#x27;: False, &#x27;ArrowAggregatePython&#x27;: False}
+scalar:   {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: True, &#x27;BatchEvalPython&#x27;: False, &#x27;ArrowAggregatePython&#x27;: False}
+pandas:   {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: True, &#x27;BatchEvalPython&#x27;: False, &#x27;ArrowAggregatePython&#x27;: False}</pre>
+<p>Line by line: the helper reads the executed plan as text and reports which markers are present, as booleans, because the ids inside plan text vary between runs and are not answers. Full marker names are checked, because the bare substring <code>EvalPython</code> occurs inside both <code>ArrowEvalPython</code> and <code>BatchEvalPython</code> — the substring trap from the theory section, handled in code. Read the output as the topic in miniature: the built-in plan is a <code>Project</code> with no Python node; both UDF plans contain <code>ArrowEvalPython</code> under the observed configuration, because Arrow transfer for Python UDFs is on <span class="src">[S140]</span>. Opacity now has a visible signature.</p></div><div class="page" hidden><h3>Switching Arrow transfer for Python UDFs off and on</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(
+    &quot;spark.sql.execution.pythonUDF.arrow.enabled&quot;, &quot;false&quot;)
+
+@udf(returnType=DoubleType())
+def net_scalar_no_arrow(amount, discount_pct):
+    if amount is None:
+        return None
+    pct = 0.0 if discount_pct is None else discount_pct
+    return round(amount * (1 - pct / 100), 2)
+
+scalar_no_arrow = orders.withColumn(
+    &quot;net&quot;, net_scalar_no_arrow(&quot;amount&quot;, &quot;discount_pct&quot;))
+print(&quot;scalar, Arrow UDF transfer off:&quot;,
+      markers(scalar_no_arrow))
+
+@pandas_udf(DoubleType())
+def net_pandas_no_arrow(amount: pd.Series,
+                        discount_pct: pd.Series) -&gt; pd.Series:
+    pct = discount_pct.fillna(0.0)
+    return (amount * (1 - pct / 100)).round(2)
+
+pandas_no_arrow = orders.withColumn(
+    &quot;net&quot;, net_pandas_no_arrow(&quot;amount&quot;, &quot;discount_pct&quot;))
+print(&quot;pandas, Arrow UDF transfer off:&quot;,
+      markers(pandas_no_arrow))
+print(&quot;rows still match:&quot;,
+      scalar_no_arrow.orderBy(&quot;id&quot;).collect()
+      == built_in.orderBy(&quot;id&quot;).collect())
+spark.conf.set(
+    &quot;spark.sql.execution.pythonUDF.arrow.enabled&quot;, &quot;true&quot;)
+print(&quot;restored:&quot;,
+      spark.conf.get(
+          &quot;spark.sql.execution.pythonUDF.arrow.enabled&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>scalar, Arrow UDF transfer off: {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: False, &#x27;BatchEvalPython&#x27;: True, &#x27;ArrowAggregatePython&#x27;: False}
+pandas, Arrow UDF transfer off: {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: True, &#x27;BatchEvalPython&#x27;: False, &#x27;ArrowAggregatePython&#x27;: False}
+rows still match: True
+restored: true</pre>
+<p>Line by line: the documented key <span class="src">[S140]</span> is set to <code>false</code> at run time and the function is re-registered, because the transfer form is bound at registration — reusing the earlier registration keeps the Arrow marker, observed while preparing this topic. The scalar Python node changes form: <code>BatchEvalPython</code> appears and <code>ArrowEvalPython</code> disappears, while the rows still match the reference exactly. The pandas UDF, re-registered under the same switched-off setting, keeps <code>ArrowEvalPython</code> — the setting governs regular Python UDFs taking at least one argument <span class="src">[S140],</span> not pandas UDFs, whose Arrow transport is part of their form. That pairing is the lesson: transport configuration changes plan shape, not answers, and any configuration change should be verified both ways, markers and results, before it is trusted. The setting is restored to <code>true</code> immediately, and read back to prove it.</p></div><div class="page" hidden><h3>Series to scalar: a pandas aggregate UDF</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>@pandas_udf(DoubleType())
+def mean_net(net: pd.Series) -&gt; float:
+    return float(net.dropna().mean())
+
+@pandas_udf(DoubleType())
+def mean_plain(net: pd.Series) -&gt; float:
+    return float(net.mean())
+
+@pandas_udf(DoubleType())
+def mean_no_skip(net: pd.Series) -&gt; float:
+    return float(net.mean(skipna=False))
+
+@pandas_udf(DoubleType())
+def mean_fill_zero(net: pd.Series) -&gt; float:
+    return float(net.fillna(0.0).mean())
+
+by_region = (pandas_version.groupBy(&quot;region&quot;)
+             .agg(mean_net(&quot;net&quot;).alias(&quot;mean_net&quot;))
+             .orderBy(&quot;region&quot;))
+for row in by_region.collect():
+    print(row)
+print(&quot;aggregate markers:&quot;, markers(by_region))
+for label, mean_fn in [(&quot;plain mean:&quot;, mean_plain),
+                       (&quot;skipna=False:&quot;, mean_no_skip),
+                       (&quot;fillna(0) mean:&quot;, mean_fill_zero)]:
+    rows = (pandas_version.groupBy(&quot;region&quot;)
+            .agg(mean_fn(&quot;net&quot;).alias(&quot;m&quot;))
+            .orderBy(&quot;region&quot;).collect())
+    print(label, [(row.region, row.m) for row in rows])
+built_in_region = (built_in.groupBy(&quot;region&quot;)
+                   .agg(mean_net(&quot;net&quot;).alias(&quot;mean_net&quot;)))
+print(&quot;aggregate on built-in base markers:&quot;,
+      markers(built_in_region))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Row(region=&#x27;north&#x27;, mean_net=90.0)
+Row(region=&#x27;south&#x27;, mean_net=55.0)
+aggregate markers: {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: True, &#x27;BatchEvalPython&#x27;: False, &#x27;ArrowAggregatePython&#x27;: True}
+plain mean: [(&#x27;north&#x27;, 90.0), (&#x27;south&#x27;, 55.0)]
+skipna=False: [(&#x27;north&#x27;, None), (&#x27;south&#x27;, 55.0)]
+fillna(0) mean: [(&#x27;north&#x27;, 45.0), (&#x27;south&#x27;, 55.0)]
+aggregate on built-in base markers: {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: False, &#x27;BatchEvalPython&#x27;: False, &#x27;ArrowAggregatePython&#x27;: True}</pre>
+<p>Line by line: the same <code>@pandas_udf</code> registration, but each function returns a single <code>float</code>, so Spark treats it as an aggregate: each region's <code>net</code> values arrive as one Series and the mean comes back as one scalar per group. In <code>mean_net</code>, <code>dropna()</code> states the null policy — exclude missing values, as SQL aggregates do — and north averages <strong>90.0</strong>, its null excluded, while south averages <strong>55.0</strong> from <strong>50.0</strong> and <strong>60.0</strong>. The three variants then expose the policies pandas would otherwise hide. Plain <code>mean()</code> also gives north <strong>90.0</strong>, because pandas skips <code>NaN</code> by default (<code>skipna=True</code>); removing <code>dropna()</code> changes nothing here, which is exactly why the policy should be written out rather than inherited. <code>mean(skipna=False)</code> propagates the <code>NaN</code> and north collects as a SQL null, <code>None</code>, with no error raised. <code>fillna(0.0).mean()</code> treats the missing value as zero and silently halves north to <strong>45.0</strong> — the same distortion as dividing <code>sum()</code> by the full group count. Aggregate null policies fail silently in both directions, which is why the test data contains a null inside a group.</p>
+<p>Read the two marker lines together. On <code>pandas_version</code> both <code>ArrowAggregatePython</code> and <code>ArrowEvalPython</code> appear, because the aggregated <code>net</code> column was itself computed by the row-wise pandas UDF underneath the aggregate. On the built-in base, the same aggregate shows <code>ArrowAggregatePython</code> alone. The aggregate marker identifies the aggregate step; an <code>ArrowEvalPython</code> beside it identifies a separate row-wise Python step feeding it, not a second name for the aggregate.</p></div><div class="page" hidden><h3>Errors: unhandled null, wrong type, wrong length</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>@udf(returnType=DoubleType())
+def unguarded(x):
+    return x + 1
+
+@udf(returnType=DoubleType())
+def wrong_type(x):
+    return &quot;oops&quot;
+
+@pandas_udf(DoubleType())
+def wrong_length(amount: pd.Series) -&gt; pd.Series:
+    return amount.iloc[:1]
+
+def report(label, df):
+    try:
+        df.collect()
+        print(label, &quot;unexpectedly succeeded&quot;)
+    except Exception as error:
+        text = str(error)
+        print(label, type(error).__name__,
+              &quot;| TypeError:&quot;, &quot;TypeError&quot; in text,
+              &quot;| NoneType:&quot;, &quot;NoneType&quot; in text,
+              &quot;| ArrowInvalid:&quot;, &quot;ArrowInvalid&quot; in text,
+              &quot;| RESULT_ROWS_MISMATCH:&quot;,
+              &quot;RESULT_ROWS_MISMATCH&quot; in text)
+
+report(&quot;unguarded null:  &quot;, orders.select(unguarded(&quot;amount&quot;)))
+report(&quot;wrong return type:&quot;, orders.select(wrong_type(&quot;amount&quot;)))
+report(&quot;wrong length:    &quot;,
+       orders.select(wrong_length(&quot;amount&quot;)))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>unguarded null:   PythonException | TypeError: True | NoneType: True | ArrowInvalid: False | RESULT_ROWS_MISMATCH: False
+wrong return type: PythonException | TypeError: False | NoneType: False | ArrowInvalid: True | RESULT_ROWS_MISMATCH: False
+wrong length:     PythonException | TypeError: False | NoneType: False | ArrowInvalid: False | RESULT_ROWS_MISMATCH: True</pre>
+<p>Line by line: three deliberate failures, each caught and trimmed to the exception type plus keyword checks, because full Python-worker tracebacks contain machine-specific paths and line numbers that teach nothing. The unguarded UDF meets the null amount as <code>None</code> and fails with a <code>TypeError</code> naming <code>NoneType</code> — proof that scalar UDFs are called with <code>None</code> and must handle it. The wrong-type UDF breaks its declared <code>DoubleType</code> promise and fails during Arrow conversion in the worker. The wrong-length pandas UDF returns one value for a batch of inputs and fails with a <code>RESULT_ROWS_MISMATCH</code> error rather than misaligning the column. All three failures happen at <code>collect</code>, not at definition: defining a broken UDF looks exactly like defining a correct one, so a small action immediately after definition is not optional.</p></div><div class="page" hidden><h3>toPandas, createDataFrame and toArrow round trip</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>pdf = built_in.orderBy(&quot;id&quot;).toPandas()
+print(&quot;pandas type:&quot;, type(pdf).__name__)
+print(&quot;columns:&quot;, list(pdf.columns))
+print(&quot;dtypes:&quot;, pdf.dtypes.astype(str).tolist())
+for record in pdf.to_dict(&quot;records&quot;):
+    print(record)
+
+back = spark.createDataFrame(pdf)
+print(&quot;schema back in Spark:&quot;, back.schema.simpleString())
+print(&quot;round trip matches:&quot;,
+      back.orderBy(&quot;id&quot;).collect()
+      == built_in.orderBy(&quot;id&quot;).collect())
+
+table = built_in.orderBy(&quot;id&quot;).toArrow()
+print(&quot;arrow type:&quot;, type(table).__name__,
+      &quot;| rows:&quot;, table.num_rows,
+      &quot;| columns:&quot;, table.column_names)
+for record in table.to_pylist():
+    print(record)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>pandas type: DataFrame
+columns: [&#x27;id&#x27;, &#x27;region&#x27;, &#x27;amount&#x27;, &#x27;discount_pct&#x27;, &#x27;net&#x27;]
+dtypes: [&#x27;int64&#x27;, &#x27;object&#x27;, &#x27;float64&#x27;, &#x27;float64&#x27;, &#x27;float64&#x27;]
+{&#x27;id&#x27;: 1, &#x27;region&#x27;: &#x27;north&#x27;, &#x27;amount&#x27;: 100.0, &#x27;discount_pct&#x27;: 10.0, &#x27;net&#x27;: 90.0}
+{&#x27;id&#x27;: 2, &#x27;region&#x27;: &#x27;south&#x27;, &#x27;amount&#x27;: 50.0, &#x27;discount_pct&#x27;: nan, &#x27;net&#x27;: 50.0}
+{&#x27;id&#x27;: 3, &#x27;region&#x27;: &#x27;north&#x27;, &#x27;amount&#x27;: nan, &#x27;discount_pct&#x27;: 20.0, &#x27;net&#x27;: nan}
+{&#x27;id&#x27;: 4, &#x27;region&#x27;: &#x27;south&#x27;, &#x27;amount&#x27;: 80.0, &#x27;discount_pct&#x27;: 25.0, &#x27;net&#x27;: 60.0}
+schema back in Spark: struct&lt;id:bigint,region:string,amount:double,discount_pct:double,net:double&gt;
+round trip matches: True
+arrow type: Table | rows: 4 | columns: [&#x27;id&#x27;, &#x27;region&#x27;, &#x27;amount&#x27;, &#x27;discount_pct&#x27;, &#x27;net&#x27;]
+{&#x27;id&#x27;: 1, &#x27;region&#x27;: &#x27;north&#x27;, &#x27;amount&#x27;: 100.0, &#x27;discount_pct&#x27;: 10.0, &#x27;net&#x27;: 90.0}
+{&#x27;id&#x27;: 2, &#x27;region&#x27;: &#x27;south&#x27;, &#x27;amount&#x27;: 50.0, &#x27;discount_pct&#x27;: None, &#x27;net&#x27;: 50.0}
+{&#x27;id&#x27;: 3, &#x27;region&#x27;: &#x27;north&#x27;, &#x27;amount&#x27;: None, &#x27;discount_pct&#x27;: 20.0, &#x27;net&#x27;: None}
+{&#x27;id&#x27;: 4, &#x27;region&#x27;: &#x27;south&#x27;, &#x27;amount&#x27;: 80.0, &#x27;discount_pct&#x27;: 25.0, &#x27;net&#x27;: 60.0}</pre>
+<p>Line by line: <code>toPandas</code> collects the four rows to the driver as a pandas DataFrame — Arrow-covered transfer, per the configuration read earlier <span class="src">[S140]</span> — and the prints check its columns and dtypes before trusting it. The records show the nulls as <code>nan</code>, the float column's representation. <code>createDataFrame</code> distributes that pandas frame back into Spark; the schema prints in Spark types and the ordered rows match the original, <code>nan</code> having converted back to SQL null. <code>toArrow</code> collects instead into an Arrow table of <strong>4</strong> rows, whose Python records show the nulls as <code>None</code>. Three representations, each verified. On real data, the size question comes before all of this: these transfers collect everything, under the <strong>1g</strong> default <code>spark.driver.maxResultSize</code> guard rail <span class="src">[S140]</span>.</p></div><div class="page" hidden><h3>Batch size: results must not depend on it</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.conf.set(
+    &quot;spark.sql.execution.arrow.maxRecordsPerBatch&quot;, &quot;2&quot;)
+print(&quot;batch cap now:&quot;,
+      spark.conf.get(
+          &quot;spark.sql.execution.arrow.maxRecordsPerBatch&quot;))
+print(&quot;pandas rows with cap 2 match:&quot;,
+      pandas_version.orderBy(&quot;id&quot;).collect()
+      == built_in.orderBy(&quot;id&quot;).collect())
+spark.conf.set(
+    &quot;spark.sql.execution.arrow.maxRecordsPerBatch&quot;, &quot;10000&quot;)
+print(&quot;batch cap restored:&quot;,
+      spark.conf.get(
+          &quot;spark.sql.execution.arrow.maxRecordsPerBatch&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>batch cap now: 2
+pandas rows with cap 2 match: True
+batch cap restored: 10000</pre>
+<p>Line by line: lowering the documented batch cap <span class="src">[S140]</span> from <strong>10000</strong> to <strong>2</strong> changes batching, not results — the contract a pandas UDF must honour for any batch length. The cap is restored and read back. Nothing here says which cap is faster.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<p>The parameters that matter in this topic are few and mostly documented. <code>spark.sql.execution.arrow.pyspark.enabled</code> governs Arrow transfer for <code>toPandas</code> and <code>createDataFrame</code> from pandas or NumPy, with the array-of-timestamp exception <span class="src">[S140]</span>; observed <code>true</code> in this session. <code>spark.sql.execution.pythonUDF.arrow.enabled</code> governs Arrow transfer for regular Python UDFs taking at least one argument, documented as <strong>true</strong> <span class="src">[S140]</span>; turning it off and re-registering changed the scalar plan marker to <code>BatchEvalPython</code> while a re-registered pandas UDF stayed <code>ArrowEvalPython</code>, and results changed in neither case. <code>spark.sql.execution.arrow.maxRecordsPerBatch</code> caps records per Arrow batch, documented as <strong>10000</strong> <span class="src">[S140]</span>; lowering it to <strong>2</strong> changed batching, not results. The fallback key for the pandas transfer path was observed <code>true</code>. On the code side, the parameters are the declared return type in <code>@udf</code> and <code>@pandas_udf</code> — enforced at run time, as the error block showed — and, for Series-to-Series functions, the implicit length parameter: output length must equal input length, exactly. Course advice: leave the Arrow defaults at their documented values unless a measured, tested reason says otherwise, and read effective values back after any change.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: clean a product code with built-ins only — trim, upper-case, strip non-alphanumeric characters.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>codes = spark.createDataFrame(
+    [(1, &quot; ab-123 &quot;), (2, &quot;xy_99&quot;), (3, None)],
+    [&quot;id&quot;, &quot;code&quot;])
+cleaned = codes.withColumn(
+    &quot;clean&quot;,
+    F.regexp_replace(F.upper(F.trim(F.col(&quot;code&quot;))),
+                     &quot;[^A-Z0-9]&quot;, &quot;&quot;))
+for row in cleaned.orderBy(&quot;id&quot;).collect():
+    print(row)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Row(id=1, code=&#x27; ab-123 &#x27;, clean=&#x27;AB123&#x27;)
+Row(id=2, code=&#x27;xy_99&#x27;, clean=&#x27;XY99&#x27;)
+Row(id=3, code=None, clean=None)</pre>
+<p>Practice 2: bucket orders into value tiers with <code>when</code>/<code>otherwise</code> instead of a conditional UDF. Note the null amount falls to the final <code>otherwise</code>, a policy stated in the expression where a reader can see it.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>tiered = built_in.withColumn(
+    &quot;tier&quot;,
+    F.when(F.col(&quot;net&quot;) &gt;= 90, &quot;high&quot;)
+     .when(F.col(&quot;net&quot;) &gt;= 55, &quot;medium&quot;)
+     .when(F.col(&quot;net&quot;).isNotNull(), &quot;low&quot;)
+     .otherwise(&quot;unknown&quot;))
+for row in tiered.orderBy(&quot;id&quot;).select(&quot;id&quot;, &quot;net&quot;, &quot;tier&quot;).collect():
+    print(row)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Row(id=1, net=90.0, tier=&#x27;high&#x27;)
+Row(id=2, net=50.0, tier=&#x27;low&#x27;)
+Row(id=3, net=None, tier=&#x27;unknown&#x27;)
+Row(id=4, net=60.0, tier=&#x27;medium&#x27;)</pre>
+<p>Practice 3: cap amounts with a Series-to-Series pandas UDF, preserving length and letting <code>NaN</code> pass through, next to the built-in <code>least</code> cap you could have used instead. The two look interchangeable and are not: on the null amount, <code>clip</code> returns null while <code>least(amount, 60.0)</code> returns <strong>60.0</strong>, because <code>least</code> returns the smallest non-null argument (run-verified below). That null row is the lesson — a built-in is preferred in production for visibility, but only after its null semantics are checked against the policy you actually want; swapping mechanisms without a null test row silently changes answers.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>@pandas_udf(DoubleType())
+def cap_at_60(amount: pd.Series) -&gt; pd.Series:
+    return amount.clip(upper=60.0)
+
+capped = (orders.withColumn(&quot;capped&quot;, cap_at_60(&quot;amount&quot;))
+          .withColumn(&quot;least_cap&quot;,
+                      F.least(F.col(&quot;amount&quot;), F.lit(60.0))))
+for row in capped.orderBy(&quot;id&quot;).select(
+        &quot;id&quot;, &quot;amount&quot;, &quot;capped&quot;, &quot;least_cap&quot;).collect():
+    print(row)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Row(id=1, amount=100.0, capped=60.0, least_cap=60.0)
+Row(id=2, amount=50.0, capped=50.0, least_cap=50.0)
+Row(id=3, amount=None, capped=None, least_cap=60.0)
+Row(id=4, amount=80.0, capped=60.0, least_cap=60.0)</pre></div><div class="page" hidden><h3>Small topic project: rewrite one UDF three ways</h3>
+<p>This module's small topic project lives here. <strong>Task.</strong> Take a function you might plausibly write as a UDF — the worked model below uses this topic's <code>net</code> calculation; for your own submission choose a different one, such as a shipping fee from weight and zone, or a grade band from a score — and implement it three ways: built-in functions only, a scalar Python UDF, and a Series-to-Series pandas UDF. Your test data must include at least one null in each argument position, and your null policy must be written down before the code. <strong>Deliverable.</strong> The three implementations, an equality check proving identical ordered rows across all three, plan-marker booleans for each version, and a short honest comparison: what Catalyst can see in each version, where nulls change representation, which version you would ship and why. <strong>Marking guide.</strong> Identical results including nulls, <strong>40%</strong>; correct marker reading without memorised ids, <strong>20%</strong>; explicit null policy per representation, <strong>20%</strong>; justified shipping choice with no timing claim from small local data, <strong>20%</strong>. A submission that claims one version is faster because it "felt quicker" on a handful of rows fails the honesty criterion outright: measure properly on representative data, or do not claim speed at all.</p>
+<p>The worked model is the code you have already run, gathered into one comparison. It re-asserts equality across the three versions, prints their markers side by side, and states the shipping decision in the output itself, so the comparison is part of the artefact rather than a comment about it.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>versions = [(&quot;built-in&quot;, built_in),
+            (&quot;scalar UDF&quot;, scalar),
+            (&quot;pandas UDF&quot;, pandas_version)]
+reference = built_in.orderBy(&quot;id&quot;).collect()
+for name, df in versions:
+    print(name,
+          &quot;| rows match reference:&quot;,
+          df.orderBy(&quot;id&quot;).collect() == reference,
+          &quot;| markers:&quot;, markers(df))
+print(&quot;ship: built-in version - Catalyst sees the logic;&quot;)
+print(&quot;UDF versions kept only if built-ins cannot express it.&quot;)
+print(&quot;no timing claim: four local rows cannot support one.&quot;)
+spark.stop()
+print(&quot;session stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>built-in | rows match reference: True | markers: {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: False, &#x27;BatchEvalPython&#x27;: False, &#x27;ArrowAggregatePython&#x27;: False}
+scalar UDF | rows match reference: True | markers: {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: True, &#x27;BatchEvalPython&#x27;: False, &#x27;ArrowAggregatePython&#x27;: False}
+pandas UDF | rows match reference: True | markers: {&#x27;Project&#x27;: True, &#x27;ArrowEvalPython&#x27;: True, &#x27;BatchEvalPython&#x27;: False, &#x27;ArrowAggregatePython&#x27;: False}
+ship: built-in version - Catalyst sees the logic;
+UDF versions kept only if built-ins cannot express it.
+no timing claim: four local rows cannot support one.
+session stopped</pre>
+<p>Read the comparison honestly: results identical including nulls, proved by assertion; plans differing in mechanism, not answers; nulls handled per representation; the built-in version shipped because it is the only one Catalyst can optimise. That is the whole topic in one small project.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: reaching for a UDF before checking built-ins</b><p>The most common mistake in this topic is also the first one the ladder exists to prevent. A Python UDF for arithmetic, string cleaning or conditional logic trades Catalyst visibility for nothing, and the trade is invisible in the output — the rows look identical. Check the built-in library first, and write down why it could not express the logic before registering any UDF.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: forgetting that nulls arrive as None or NaN</b><p>A scalar UDF will be called with <code>None</code> for null inputs, and an unguarded arithmetic body fails with a <code>TypeError</code> at run time (run-verified). A pandas UDF sees <code>NaN</code> in float Series instead, where the failure mode is quieter: plain <code>mean()</code> skips <code>NaN</code> by default, so the policy is invisible until <code>mean(skipna=False)</code> returns a SQL null for the group, or <code>fillna(0.0)</code> before the mean silently shifts it — north <strong>45.0</strong> instead of <strong>90.0</strong> in this topic's data — with no error at all. State the null policy per representation and test it with null rows in every argument position.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: treating toPandas as a harmless peek</b><p><code>toPandas()</code> and <code>toArrow()</code> collect the entire result onto the driver, under the <strong>1g</strong> default <code>spark.driver.maxResultSize</code> limit <span class="src">[S140]</span>. Calling either on an unaggregated large table turns a healthy distributed job into a driver-memory failure after the expensive work has run. Shrink first, while the data is still distributed; collect only what is small on purpose.</p></div>
+<p>Also: declaring a return type the function does not actually return, which fails in the worker at action time rather than at definition (run-verified); returning a Series of the wrong length from a Series-to-Series pandas UDF, which fails rather than misaligning (run-verified); assuming a pandas UDF sees a whole partition or column, when it sees Arrow batches capped at the documented <strong>10000</strong> records by default <span class="src">[S140]</span>; searching plan text for the bare substring <code>EvalPython</code>, which matches inside both <code>ArrowEvalPython</code> and <code>BatchEvalPython</code>; memorising attribute or plan ids from one run's plan as if they were stable answers; changing Arrow configuration without reading the effective values back; and claiming a speed winner from a handful of local rows, which no honest measurement supports.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: the ladder</b><p>Built-in functions first, because Catalyst sees their meaning and can rewrite, prune and compile them. A pandas UDF when Python logic is column-shaped or group-shaped, carried in Arrow batches. A scalar Python UDF when logic is irreducibly row-shaped. <code>toPandas</code>, <code>toArrow</code> and <code>createDataFrame</code> from pandas are driver transfers for small, deliberate results, not computation at scale.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: contracts and configuration</b><p>Scalar UDFs receive nulls as <code>None</code>; pandas UDFs see <code>NaN</code> in float Series; Arrow table rows show <code>None</code> again. Declared return types are enforced at run time, Series-to-Series length must be preserved exactly, and aggregate null policies fail silently if unstated: pandas <code>mean()</code> skips <code>NaN</code> by default, <code>mean(skipna=False)</code> propagates it to a SQL null, and filling zero before averaging distorts the mean. Arrow transfer for <code>toPandas</code> and <code>createDataFrame</code> is covered by <code>spark.sql.execution.arrow.pyspark.enabled</code> <span class="src">[S140]</span>; <code>spark.sql.execution.pythonUDF.arrow.enabled</code> is documented as <strong>true</strong> <span class="src">[S140]</span>; <code>spark.sql.execution.arrow.maxRecordsPerBatch</code> is documented as <strong>10000</strong> <span class="src">[S140]</span>; <code>spark.driver.maxResultSize</code> defaults to <strong>1g</strong> <span class="src">[S140]</span>. Read effective values back, check plan markers as booleans, prove equivalence by assertion, and make no timing claim small local data cannot support.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p>Short question 1. A colleague writes a scalar Python UDF that upper-cases and trims a product code. Give two reasons this is the wrong extension point, and state what you would write instead.</p>
+<details class="written"><summary></summary><p>First, built-in functions already express the logic — <code>upper</code> and <code>trim</code>, with <code>regexp_replace</code> if characters must also be stripped — so the UDF re-implements the library. Second, the UDF is opaque: Catalyst sees only its declared signature and cannot rewrite, prune or compile through it, whereas the built-in expression stays visible in the plan with no Python node (observed). The replacement is the built-in expression itself, with null behaviour inherited from the functions' defined semantics instead of hand-written <code>None</code> handling.</p></details>
+<p>Short question 2. In a session where <code>spark.sql.execution.pythonUDF.arrow.enabled</code> is <code>true</code>, a scalar UDF's plan contains <code>ArrowEvalPython</code>. A student concludes the function therefore runs column-at-a-time like a pandas UDF. Correct the conclusion, citing the configuration.</p>
+<details class="written"><summary></summary><p>The marker describes transport, not logic shape. <code>spark.sql.execution.pythonUDF.arrow.enabled</code>, documented as <strong>true</strong> <span class="src">[S140],</span> enables Arrow batch transfer for regular Python UDFs taking at least one argument, including scalar ones, while pandas UDFs keep <code>ArrowEvalPython</code> with the setting off; the scalar function still receives one row's values at a time and returns one value. Switching the key off and re-registering the function changes the marker to the non-Arrow <code>BatchEvalPython</code> form while results stay identical (run-verified). Column-at-a-time logic is the pandas UDF's Series-to-Series shape, a different contract with a length-preservation requirement.</p></details>
+<p>Short question 3. A Series-to-scalar pandas UDF averages a column by group with <code>mean(skipna=False)</code>. One group's values are <strong>90.0</strong> and null. What does it return, what would plain <code>mean()</code> return, why is no error raised either way, and what is the fix?</p>
+<details class="written"><summary></summary><p>With <code>skipna=False</code> it returns a SQL null for that group: the null arrives as <code>NaN</code> in the float Series, <code>skipna=False</code> propagates that <code>NaN</code> through the mean instead of skipping it, and the <code>NaN</code> result collects back as null (run-verified). Plain <code>mean()</code> returns <strong>90.0</strong>, because pandas skips <code>NaN</code> by default — so removing <code>dropna()</code> from a mean changes nothing, and the policy stays invisible until someone changes it. No error is raised either way because nothing in the contract was broken: the declared return type is still a double, and both <strong>90.0</strong> and a null are legitimate doubles. The fix is an explicit null policy in pandas terms — <code>dropna()</code> before the mean, stating the skip instead of inheriting it, matching SQL aggregate behaviour — plus a test group containing a null, since the wrong policy produces a plausible-looking result, a quiet null, or, with <code>fillna(0.0)</code>, a distorted <strong>45.0</strong>, instead of a failure.</p></details>
+<p><strong>Long question.</strong> A team computes a net amount after discount in PySpark. Their current implementation is a scalar Python UDF. It works, but nobody can say what happens with null discounts, the plan has never been inspected, and a dashboard job ends with <code>toPandas()</code> on the full unaggregated result, which has started failing as data grows. Redesign the computation: choose an extension point and justify it, state the null policy in every representation involved, say how you would verify the redesign computes the same answer, how you would read the plan, what configuration you would check and its documented values, and how the dashboard job should be fixed. State explicitly which claims are documented, which are run-verified in this topic, and where you are giving course advice. Make no timing claim.</p>
+<details class="written"><summary></summary><p>First try built-ins: <code>round(amount * (1 - coalesce(discount_pct, 0) / 100), 2)</code> expresses the whole calculation, so Catalyst sees the logic, rewrites apply, and the plan is a <code>Project</code> with no Python node (run-verified). The null policy is stated once and holds everywhere: null amount gives null net, null discount counts as <strong>0</strong>. If some part genuinely needed Python, the fallback is a Series-to-Series pandas UDF for column-shaped logic — nulls as <code>NaN</code>, <code>fillna(0.0)</code> for the discount rule, length preserved exactly — or a scalar UDF for row-shaped logic, nulls as <code>None</code> handled explicitly; both are opaque, showing <code>ArrowEvalPython</code> under the observed configuration. Verification: test data with a null in each argument position, ordered rows asserted identical across old and new implementations, and a small action run immediately after any UDF definition because return-type and length failures surface at run time in the worker (run-verified). Plan reading: full-marker-name booleans — never the bare substring <code>EvalPython</code>, which matches inside both Python markers — and no reliance on attribute or plan ids, which vary. Configuration to check and read back: <code>spark.sql.execution.arrow.pyspark.enabled</code>, covering <code>toPandas</code> and <code>createDataFrame</code> from pandas <span class="src">[S140]</span>; <code>spark.sql.execution.pythonUDF.arrow.enabled</code>, documented <strong>true</strong> <span class="src">[S140]</span>; <code>spark.sql.execution.arrow.maxRecordsPerBatch</code>, documented <strong>10000</strong> <span class="src">[S140]</span>. The dashboard job is fixed by aggregating or filtering while the data is still distributed and collecting only the small summary, because <code>toPandas</code> gathers the whole result onto the driver under the <strong>1g</strong> default <code>spark.driver.maxResultSize</code> guard rail <span class="src">[S140]</span>. Documented: the Arrow configuration keys, their coverage and values, and the result-size default <span class="src">[S140],</span> plus the pinned setup with pandas below <strong>3</strong> for Spark <strong>4.3.0</strong> <span class="src">[S138]</span>. Run-verified: identical rows across the three implementations, the plan markers and their change when Arrow UDF transfer is switched off, null representations (<code>None</code>, <code>NaN</code>, <code>None</code> again), the three error shapes, and the round trip. Course advice: the ladder itself — built-ins first, pandas for column shape, scalar for row shape, driver transfers only for small deliberate results — and the refusal to claim speed from small local runs; measurement belongs on representative data, in Module 10's territory.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S138</b> PySpark 4.3.0 package metadata and pandas-version warning, observed in the installed 4.3.0 package and this course's runs, 2026-12-29. Supports: the pyspark[connect] extra requires pandas&gt;=2.2.0 (no upper bound), pyarrow, grpcio, grpcio-status, googleapis-common-protos, zstandard and numpy; pyspark[ml] requires numpy. With pandas 3.1.2 installed, assertDataFrameEqual failed in this course's environment (pandas-on-Spark DateOffset import error) and PySpark warns it does not yet fully support pandas &gt;= 3.0.0 and recommends pandas &lt; 3.0.0 for now. Course setup therefore pins pip install "pyspark[connect,ml]==4.3.0" "pandas&lt;3" (pandas 2.3.3 installed and.</li><li><b>S139</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark (re-read in full for Module 9; earlier partial. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li><li><b>S140</b> Configuration, Spark 4.3.0 Documentation, Apache Spark (re-read targeted sections for Module 9; earlier. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/configuration.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

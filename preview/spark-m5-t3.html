@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Shuffle: when data must move · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/spark-m5-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn why some Spark operations can be done partition by partition where the data already sits, while others force rows to move across the cluster before the operation can finish. You will learn the names for those two shapes — <strong>narrow dependencies</strong> and <strong>wide dependencies</strong> — what a <strong>shuffle</strong> is and why it is expensive, which familiar operations from Modules 3 and 4 shuffle, how to recognise a shuffle in an <code>explain</code> plan as an <strong>Exchange</strong> node, what <code>spark.sql.shuffle.partitions</code> controls, and how to reduce shuffle cost without changing your results. You will finish able to look at a chain of DataFrame operations and predict, before running it, where the stage boundaries from Topic 2 will fall.</p>
+<p>You need Topic 2 — jobs, stages, tasks, the DAG, <code>explain</code> — because a shuffle splits one stage from the next, plus Module 3 <code>groupBy</code>/<code>agg</code> and <code>distinct</code> and Module 4 joins, windows and <code>orderBy</code>, whose plans we inspect. Join strategies, skew, salting, partition tuning, file layout and Adaptive Query Execution (AQE) are Module 6, named here only for recognition.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a company with offices in several cities, and imagine every office keeps its own pile of order slips. The slips were not sorted when they arrived: each office's pile holds a mixture of customers. Now headquarters asks two different questions.</p>
+<p>The first question is: "On every slip, add a tax column equal to a tenth of the amount, and throw away slips under 50." Each office can do this alone, on its own pile, without phoning anyone. A slip's tax depends only on that slip. No slip needs to meet any other slip. Work like this is cheap to spread across machines, because the data never has to move.</p>
+<p>The second question is: "For each customer, what is the total of all their orders?" Now no office can answer alone. Ayesha's slips might be in two piles, in two cities. Before anyone can add up Ayesha's total, every slip with Ayesha's customer ID must be brought to the same place — or at least, partial totals for Ayesha must be brought together. The slips, or summaries of them, have to travel. That travelling, done so that rows sharing a key end up together, is the shuffle.</p>
+<p>The analogy stops in two places. Offices move paper; Spark moves data between <strong>executors</strong>, the processes that run computations and store data <span class="src">[S6], and</span> the guide calls the shuffle expensive, involving disk I/O, serialisation and network I/O <span class="src">[S5]</span>. And Spark need not ship every slip: for a sum, each partition can partial-total what it holds and send only summaries. Movement is reduced, not eliminated — what still must move, and why, is the whole topic.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Shuffle</b><p>A <strong>shuffle</strong> is Spark's mechanism for redistributing data across partitions so that rows are grouped differently across partitions, typically so that rows with the same key end up in the same partition <span class="src">[S5]</span>. It is an expensive operation because it involves disk I/O, data serialisation and network I/O <span class="src">[S5]</span>. In a DataFrame physical plan, a shuffle appears as an <strong>Exchange</strong> node (observed in the <code>explain</code> output run for this topic).</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Narrow and wide dependencies</b><p>A <strong>dependency</strong> describes which input partitions an output partition needs. It is <strong>narrow</strong> when each output partition depends on a bounded, small set of input partitions — in the common case, exactly one — so the work can be pipelined partition by partition with no data movement between machines. It is <strong>wide</strong> when an output partition may depend on all input partitions, so rows must be redistributed across the cluster before the operation can complete. This narrow/wide distinction is the one drawn in the original RDD paper <span class="src">[S30]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Co-location</b><p>Rows are <strong>co-located</strong> when all rows that an operation must consider together — for example, all rows with the same <code>customer_id</code>, or the matching rows from both sides of a join — are present in the same partition, so one task can finish that part of the work without asking other partitions for more rows.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Counting shuffle traffic in the worst case</b><p>If a shuffle has $M$ map tasks writing shuffle output and $R$ reduce tasks reading it, then in the worst case every map task can send data to every reduce task: up to $M \times R$ map-to-reduce flows. Here $M$ is the number of partitions before the shuffle and $R$ is the number of partitions after it. This is why a shuffle is called <strong>all-to-all</strong> movement from map tasks to reduce tasks <span class="src">[S67]</span>: no pair of tasks can be assumed not to communicate.</p></div>
+<p>The map/reduce words are the guide's framing: map tasks organise and write shuffle data, reduce tasks read it <span class="src">[S5]</span>. Topic 2 called the work either side of a shuffle two stages; this topic is what happens between them.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below contrasts the two dependency shapes on the same three input partitions. Notice that the narrow panel's arrows never cross — each output partition is fed by exactly one input — while in the wide panel every output can be fed by every input, and the dashed line marks the shuffle boundary the rows must cross to be re-grouped by key.</p>
+<figure class="figure"><img src="/preview/spark/m5/narrow-vs-wide-dependencies.svg" alt="Diagram with two panels of three input partitions each. Narrow dependency: filter, select and withColumn draw straight arrows from each input partition to one output partition, labelled each output needs one input only, no shuffle. Wide dependency: groupBy, shuffle join and distinct draw crossing arrows from every input to every output across a dashed shuffle boundary, labelled each output may need every input." loading="lazy"><figcaption>Caption: Notice that narrow work stays inside a partition, while wide work must first bring rows with the same key together across a shuffle boundary, which appears as an Exchange node in an explain plan. Original diagram made for this course.</figcaption></figure>
+<p>The running example is imagined and small. Orders: 101 for customer 1 amount 120, 102 for customer 1 amount 80, 103 for customer 2 amount 200, 104 for customer 9 amount 50, 105 for customer 3 amount 70, 106 for customer 2 amount 30. Customers: 1 Ayesha, 2 Bilal, 3 Chen. Customer 9 has an order but no customer row. The Code section runs exactly these rows, with <code>spark.sql.shuffle.partitions</code> set to <strong>4</strong> so that plans and partition counts are small enough to read; the documented default is <strong>200</strong> <span class="src">[S68],</span> a number we return to below.</p></div><div class="page" hidden><h3>Why some operations need data co-located</h3>
+<p>Ask of any operation: "to produce one output row, or to finish one output partition, which input rows must be looked at together?" If the answer is "only the row itself", the operation never needs co-location. Computing <code>amount * 0.1</code>, testing <code>amount &gt;= 50</code>, keeping two columns and dropping the rest — each output row is a function of one input row. Wherever that row currently lives, the work can be done there.</p>
+<p>If the answer is "all rows with this key", co-location is unavoidable. A total per customer is not a function of one row; it is a function of the set of rows sharing a <code>customer_id</code>, and that set is initially scattered. The same holds for finding the distinct customer IDs (you cannot declare an ID's first occurrence until you know no other partition holds it — or, equivalently, all copies must meet so duplicates can be discarded), for matching orders to customers in a join (an order row and its customer row start in unrelated partitions), for ranking orders within each customer with a window function (row numbers are assigned within the customer's whole set of orders), and for sorting all orders by amount (the smallest amount overall could be hiding in any partition, so ranges of amounts must be gathered together in order).</p>
+<p>Co-location is needed for the <em>key</em>, not necessarily for every row in full. For <code>groupBy("customer_id").agg(sum("amount"))</code> the plan shows a partial <code>HashAggregate</code> before the Exchange: each partition combines its rows into partial sums, and only those cross — the partial-aggregation idea the Spark authors contrast with shipping every value <span class="src">[S67]</span>. The shuffle shrinks but does not vanish: partial sums for customer 1 from different partitions must still meet. Nor does needing co-location always mean moving rows: if an earlier shuffle already grouped rows by the same key, the planner may insert no new Exchange — the <code>ENSURE_REQUIREMENTS</code> label on each Exchange is that check made visible. So "which operations shuffle" states what an operation <em>can</em> require; the plan is the authority, every time.</p></div><div class="page" hidden><h3>Narrow dependencies: partition to partition</h3>
+<p>A narrow dependency computes each output partition from one input partition (union: one from each input, still without redistribution). The RDD paper notes such work can be pipelined and a lost partition recomputed from its parent alone <span class="src">[S30]</span>. Operationally: no rows move between executors, no stage boundary, operations fuse into the running stage.</p>
+<p>The everyday narrow operations are the row-at-a-time ones from Modules 2 and 3: <code>filter</code>, <code>select</code>, <code>withColumn</code>, <code>withColumnRenamed</code>, <code>drop</code>, and expressions built from columns of the same row. <code>filter</code> can only shrink a partition; <code>select</code> can only narrow its columns; <code>withColumn</code> adds a computed column row by row. None of them looks at a second row, so none of them can require two rows to meet. The Code section runs all three chained together and the physical plan contains no Exchange at all — just <code>Project</code> over <code>Filter</code> over the scan. That absence is the signature to learn: <strong>no Exchange, no shuffle</strong>.</p>
+<p>Narrow describes the dependency, not the cost: a heavy expression is still heavy, it just pays no data-movement cost. And some row-shaped calls are secretly wide — <code>distinct</code> must compare rows across partitions, a window's <code>partitionBy</code> demands co-location — so judge by which rows must be looked at together, not by the API shape.</p>
+<p>Union: in this run <code>orders.union(orders)</code> showed a <code>Union</code> node, no Exchange, <strong>2</strong> partitions and <strong>12</strong> rows — inputs concatenated. That is an observation, not a promise; a later <code>groupBy</code> shuffles there (Practice 6). Likewise <code>coalesce(2)</code> after grouping showed a <code>Coalesce</code> node and no new Exchange, merging partitions rather than redistributing by key — yet the RDD guide lists <code>coalesce</code> among operations that <em>can</em> shuffle in the RDD API <span class="src">[S5]</span>. Memorise "read the plan"; tuning with <code>coalesce</code>/<code>repartition</code> is Module 6.</p></div><div class="page" hidden><h3>Wide dependencies and the all-to-all shuffle</h3>
+<p>A wide dependency means an output partition may need rows from every input partition. The mechanism that satisfies it is the shuffle: map tasks on the input side hash or range-partition their rows by the key, write the pieces to shuffle files on disk, and reduce tasks on the output side fetch the pieces addressed to them <span class="src">[S5]</span>. The Spark authors call shuffle all-to-all movement from map tasks to reduce tasks and describe it as the largest networking challenge in the system <span class="src">[S67]</span> — a useful calibration. This is not a minor overhead to be waved away; at scale it is often the dominant cost of a job, which is why the official guide lists the operations that can trigger it and warns about its price <span class="src">[S5]</span>.</p>
+<p>Three costs stack up, all named in the guide: disk I/O, serialisation and network I/O <span class="src">[S5]</span>. Rows become bytes, are written to files, sent to whichever executor owns the destination partition, and read back; data structures that do not fit in memory <strong>spill</strong> to disk <span class="src">[S5]</span>. A shuffle is also a synchronisation point — a key cannot finish until every map task's piece for it arrives — so one overloaded task holds up the stage. Skew, where one key dwarfs the others, is the extreme form; it is named here and taught in Module 6.</p>
+<p>Shuffle output lives in files on the map tasks' local disks, which reduce tasks fetch <span class="src">[S5]</span>. A lost executor therefore loses its shuffle files too, and the map work must be redone — where lineage-based recovery <span class="src">[S30]</span> earns its keep.</p>
+<p>What does a shuffle do to row order? Nothing you may rely on. The guide is explicit that shuffle output ordering is not guaranteed unless you sort <span class="src">[S5]</span> — after a <code>groupBy</code>, rows arrive in whatever order the reduce tasks produced them. That is why every <code>show</code> in this topic's Code section is preceded by an <code>orderBy</code>, exactly as in earlier modules: the <code>orderBy</code> is not decoration, it is the only thing making the displayed order a promise. Note the irony, which the plans make visible: guaranteeing order with <code>orderBy</code> itself costs a shuffle, by range partitioning.</p></div><div class="page" hidden><h3>Which operations shuffle</h3>
+<p>The official RDD guide names the families that can trigger a shuffle: repartitioning operations such as <code>repartition</code> and <code>coalesce</code>, <code>ByKey</code> operations such as <code>groupByKey</code> and <code>reduceByKey</code>, and join operations such as <code>cogroup</code> and <code>join</code> <span class="src">[S5]</span>. Those are RDD-API names. For the DataFrame operations you have actually been taught, this topic verified each one by running it on PySpark 4.3.0 and reading its physical plan for an Exchange node. The table is that observation, stated carefully: these operations <strong>can</strong> shuffle, and did in these runs, with adaptive execution switched off so the printed plan is the plan that runs (see the Code section for why).</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Operation (as taught)</th>
+<th>Exchange in this topic's run</th>
+<th>Partitioning shown in the plan</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>filter</code>, <code>select</code>, <code>withColumn</code> chain</td>
+<td>none</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>groupBy("customer_id").agg(sum, count)</code></td>
+<td>yes, <strong>1</strong></td>
+<td><code>hashpartitioning(customer_id, 4)</code></td>
+</tr>
+<tr>
+<td><code>customers.join(orders, on="customer_id")</code></td>
+<td>yes, <strong>2</strong>, one per side</td>
+<td><code>hashpartitioning(customer_id, 4)</code> on both sides</td>
+</tr>
+<tr>
+<td><code>select("customer_id").distinct()</code></td>
+<td>yes, <strong>1</strong></td>
+<td><code>hashpartitioning(customer_id, 4)</code></td>
+</tr>
+<tr>
+<td><code>orderBy("amount", "order_id")</code></td>
+<td>yes, <strong>1</strong></td>
+<td><code>rangepartitioning(amount, order_id, 4)</code></td>
+</tr>
+<tr>
+<td>window <code>row_number()</code> over <code>partitionBy("customer_id")</code></td>
+<td>yes, <strong>1</strong></td>
+<td><code>hashpartitioning(customer_id, 4)</code>, then a sort</td>
+</tr>
+<tr>
+<td><code>union</code></td>
+<td>none in this run</td>
+<td>partitions concatenated</td>
+</tr>
+<tr>
+<td><code>coalesce(2)</code> after a <code>groupBy</code></td>
+<td>no new Exchange in this run</td>
+<td><code>Coalesce</code> node merging partitions</td>
+</tr>
+<tr>
+<td>global <code>agg(sum("amount"))</code>, no <code>groupBy</code></td>
+<td>yes, <strong>1</strong></td>
+<td><code>SinglePartition</code> — everything to one partition</td>
+</tr>
+<tr>
+<td><code>orderBy(...).limit(2)</code></td>
+<td>none in this run</td>
+<td><code>TakeOrderedAndProject</code> node</td>
+</tr>
+</tbody>
+</table></div>
+<p>Read the table by mechanism. <code>groupBy</code>, <code>distinct</code>, the window and the join need equal keys together, so they hash-partition; <code>orderBy</code> needs ordered ranges, so it range-partitions; a global aggregate has one group, so everything meets in a single partition (Practice 2); <code>orderBy</code> with a small <code>limit</code> did not shuffle, taking top rows per partition instead (Practice 4). "Can shuffle" is the honest phrase: meaning creates the requirement, planner and existing partitioning decide whether an Exchange is inserted.</p>
+<p>The join caveat: our join shuffled both sides as a <code>SortMergeJoin</code>, but if one side is small enough Spark may <strong>broadcast</strong> it — copy it to every executor — and avoid shuffling the large side. <code>spark.sql.autoBroadcastJoinThreshold</code> governs that choice; its default is <strong>10 MB</strong> <span class="src">[S68]</span>. Strategy choice is Module 6. Hold both facts: a join <em>can</em> shuffle both sides, and broadcast <em>may</em> avoid it, so the plan is the authority.</p>
+<p>Counting Exchanges is the practical skill: each is a stage boundary (Topic 2), so their number tells you how many times data is redistributed. A filter–groupBy–join–orderBy chain typically shows three shuffles, unless one shuffle's partitioning already satisfies the next requirement, such as grouping then joining on <code>customer_id</code>. Predict, then verify with <code>explain</code>.</p></div><div class="page" hidden><h3>Shuffle partitions and spark.sql.shuffle.partitions</h3>
+<p>Every Exchange in the plans above carries a number: <code>hashpartitioning(customer_id, 4)</code>. That <strong>4</strong> is the number of partitions the shuffle produces — the number of reduce tasks that will read shuffle output and continue the computation. It comes from the configuration <code>spark.sql.shuffle.partitions</code>, documented as the number of partitions to use when shuffling data for joins or aggregations, with a default of <strong>200</strong> <span class="src">[S68]</span>.</p>
+<p>The Code section sets it to <strong>4</strong> for this topic, then changes it to <strong>2</strong> and <strong>8</strong> and shows the grouped result's partition count following the setting exactly: <strong>2</strong>, <strong>4</strong>, <strong>8</strong>, with identical grouped totals in every case. That experiment teaches the essential point: <code>spark.sql.shuffle.partitions</code> changes how the work after a shuffle is divided, not what the answer is. The totals per customer are the same at 2, 4 or 8 partitions; only the parallelism and the per-task share of the data change.</p>
+<p>The default matters because <strong>200</strong> is fixed without knowledge of your data: shuffling a tiny table creates mostly empty partitions that still cost scheduling and file handling; shuffling an enormous one into 200 partitions may overload each reduce task and invite spills <span class="src">[S5]</span>. Correctness is unaffected either way. Recognising the mismatch is this topic's job; choosing production values and adaptive adjustment is Module 6. Here the setting is small and explicit so every plan is reproducible.</p>
+<p>The number in an Exchange is the partition count <em>after</em> that shuffle and the input count for what follows; a second shuffle re-divides again. Unexpectedly many partitions usually trace back to an Exchange with a large <code>spark.sql.shuffle.partitions</code>.</p></div><div class="page" hidden><h3>Reducing shuffle cost without changing results</h3>
+<p>Everything in this subtopic is course advice — habits that follow from the mechanism above — not a source's benchmark claim, and no speedups are promised or quantified. The principle is one sentence: <strong>shuffle less data, fewer times, and only when the meaning requires it.</strong> Each habit below is that principle applied, and each is safe only where it preserves the question being asked.</p>
+<p><strong>Filter and select before the shuffle, not after.</strong> Removed rows never cross the Exchange; dropped columns are never serialised or sent. The Code section filters to amounts of at least 50 before grouping — <strong>5</strong> of <strong>6</strong> rows — and customer 2's total drops from 230 to 200 because the 30 order is excluded <em>by the question</em>. Filtering early is free only when the filter belongs to the intended result or removes rows later steps would discard anyway; otherwise it is a different, wrong query.</p>
+<p><strong>Aggregate before joining, where the semantics allow.</strong> For name beside per-customer total, group orders to one row per customer first, then join; the join shuffles one row per customer instead of one per order. Practice 5 shows both shapes agreeing. Valid only when the join merely attaches attributes to totals — not when order-level detail is needed or aggregation would lose customers a left join must keep.</p>
+<p><strong>Do not pay for distinct or orderBy you do not need.</strong> Each is a shuffle: <code>distinct</code> on already-unique data and sorting before a step that ignores order buy Exchanges for nothing. Sort at the end, where order is consumed; a small <code>limit</code> after <code>orderBy</code> may avoid the full sort shuffle (Practice 4). Likewise check whether grouping then joining on the same key is already co-located before assuming a second Exchange.</p>
+<p><strong>Let partial aggregation help you.</strong> The partial <code>HashAggregate</code> before the Exchange shrinks what crosses, best for sums, counts, minima and maxima that combine cleanly. You benefit by expressing aggregation as <code>groupBy</code>/<code>agg</code> Spark understands, rather than forcing every row to travel — the authors' contrast between partial aggregation per node and shipping all values <span class="src">[S67]</span>.</p>
+<p>What this topic deliberately does not teach: fixing skew, salting keys, choosing broadcast versus shuffle joins, tuning <code>spark.sql.shuffle.partitions</code> for production, <code>repartition</code>/<code>coalesce</code> strategy, file layout, and AQE. Each is named so you can recognise the vocabulary in plans and documentation; each is Module 6, where it can be taught with the partitioning knowledge it depends on.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Totals per customer, worked by hand (imagined)</b><p>Imagine the 6 imagined orders scattered so customer 1's orders (120 and 80) sit in different partitions, as do customer 2's (200 and 30). No single partition can state either total. Partial sums cross the shuffle — 120 and 80 for customer 1, 200 and 30 for customer 2, 70 for customer 3, 50 for customer 9 — and the reduce side adds what meets: <strong>200, 230, 70 and 50</strong>. The shuffle moved partial sums, not necessarily whole rows, but it could not be avoided.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: A narrow chain that never shuffles (imagined)</b><p>Imagine adding a tax column and discarding small orders from a billion-row table. Each row's tax and survival depend only on that row, so every partition does its own share where the data sits. The plan shows <code>Project</code> over <code>Filter</code> over the scan and no Exchange. The job still runs many tasks; it simply never pays disk, serialisation and network costs to move rows between executors <span class="src">[S5]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Sorting is a shuffle too (imagined)</b><p>Imagine asking for all orders sorted by amount. The smallest amount could be in any partition, so Spark range-partitions by amount: low amounts are sent to early partitions, high amounts to later ones, and each partition sorts its range. The plan's Exchange says <code>rangepartitioning</code>, not <code>hashpartitioning</code>, because order, not just co-location, is the requirement. Sorting only to display the top 2 may avoid that full shuffle, as Practice 4 observed.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: The global total (imagined)</b><p>Imagine one grand total of all amounts: <strong>550</strong> on the imagined orders. There is one group, so every partial sum must meet in a single partition — the plan shows <code>Exchange SinglePartition</code> and the result has <strong>1</strong> partition. It is the extreme of co-location: correct, unavoidable for that question, and a reminder that a single reduce task can become the bottleneck a whole stage waits for.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance (imagined)</b><p>Imagine a bank totalling transactions per account each night. The grouping by account ID shuffles, so the team filters to the settlement date and selects only account and amount columns before grouping, keeping cancelled transactions out of the Exchange entirely. The totals are unchanged; less data crosses the network.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical (imagined)</b><p>Imagine a hospital counting appointments per patient to find frequent attenders. Patient rows are scattered across partitions, so the count needs co-location by patient ID. Aggregating appointments to one row per patient before joining patient names means the join shuffles one row per patient, not one per appointment.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing (imagined)</b><p>Imagine a retailer ranking each customer's orders by amount with a window function to find their largest purchase. The window's <code>partitionBy</code> on customer ID shuffles orders so each customer's rows meet and can be ranked. A separate report that only needs per-customer totals uses <code>groupBy</code> instead and never pays for ranking it does not display.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: tech industry (imagined)</b><p>Imagine a platform team whose event pipeline joins clicks to a user table and then sorts the result for a dashboard extract. Reading the plan, they count three Exchanges — join, grouping, sort — and remove a <code>distinct</code> that duplicated a uniqueness guarantee already enforced upstream, deleting one whole shuffle without changing any output row.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education (imagined)</b><p>Imagine a university analysing sign-ups per course across campuses. Course IDs repeat across partitions, so distinct course lists and per-course counts both shuffle. The analysts set <code>spark.sql.shuffle.partitions</code> explicitly for their small teaching cluster instead of accepting the default <strong>200</strong> <span class="src">[S68],</span> so plans they read in class match the partitions they see.</p></div>
+<p>These are illustrative uses, not claims about named organisations. The pattern is constant: identify which operations need co-location, count the Exchanges in the plan, and shrink what crosses each one without changing the question.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.</p><h3>Setting up: small shuffle partitions, adaptive execution off</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.window import Window
+
+spark = (SparkSession.builder
+         .master(&quot;local[1]&quot;)
+         .appName(&quot;shuffle-when-data-must-move&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+         .config(&quot;spark.sql.adaptive.enabled&quot;, &quot;false&quot;)
+         .getOrCreate())
+
+print(&quot;shuffle.partitions:&quot;,
+      spark.conf.get(&quot;spark.sql.shuffle.partitions&quot;))
+print(&quot;autoBroadcastJoinThreshold:&quot;,
+      spark.conf.get(&quot;spark.sql.autoBroadcastJoinThreshold&quot;))
+
+orders = spark.createDataFrame(
+    [(101, 1, 120), (102, 1, 80), (103, 2, 200),
+     (104, 9, 50), (105, 3, 70), (106, 2, 30)],
+    [&quot;order_id&quot;, &quot;customer_id&quot;, &quot;amount&quot;])
+customers = spark.createDataFrame(
+    [(1, &quot;Ayesha&quot;), (2, &quot;Bilal&quot;), (3, &quot;Chen&quot;)],
+    [&quot;customer_id&quot;, &quot;name&quot;])
+orders.orderBy(&quot;order_id&quot;).show()
+customers.orderBy(&quot;customer_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shuffle.partitions: 4
+autoBroadcastJoinThreshold: 10485760b
++--------+-----------+------+
+|order_id|customer_id|amount|
++--------+-----------+------+
+|     101|          1|   120|
+|     102|          1|    80|
+|     103|          2|   200|
+|     104|          9|    50|
+|     105|          3|    70|
+|     106|          2|    30|
++--------+-----------+------+
+
++-----------+------+
+|customer_id|  name|
++-----------+------+
+|          1|Ayesha|
+|          2| Bilal|
+|          3|  Chen|
++-----------+------+</pre>
+<p>All code in this section was run on Spark 4.3.0 in local mode, and the outputs are the real outputs of those runs. The blocks form one program in order: run them top to bottom in one file or notebook session. Every <code>show</code> is preceded by an <code>orderBy</code>, so displayed order is guaranteed rather than shuffle luck <span class="src">[S5]</span>. Plans are shown in full; the <code>plan_id</code> numbers and the <code>#</code> numbers after column names will differ in your run and carry no meaning for this topic — read the node names, above all <code>Exchange</code>.</p>
+<p>Two configurations are deliberate. <code>spark.sql.shuffle.partitions</code> is <strong>4</strong>, below the default <strong>200</strong> <span class="src">[S68],</span> so plans stay readable. <code>spark.sql.adaptive.enabled</code> is <code>false</code>: adaptive query execution (AQE, Module 6) can revise plans and coalesce shuffle partitions at run time, so switching it off makes the printed plan the executed plan; in a default session you may see an <code>AdaptiveSparkPlan</code> wrapper instead. The prints read the configuration back — <strong>4</strong>, and <code>10485760b</code>, which is the <strong>10 MB</strong> broadcast threshold default in bytes <span class="src">[S68]</span>. Inputs: <strong>6</strong> orders, <strong>3</strong> customers, customer 9 in orders only.</p></div><div class="page" hidden><h3>A narrow chain: filter, select, withColumn — no Exchange</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>narrow = (orders
+          .filter(F.col(&quot;amount&quot;) &gt;= 50)
+          .select(&quot;customer_id&quot;, &quot;amount&quot;)
+          .withColumn(&quot;tax&quot;, F.col(&quot;amount&quot;) * 0.1))
+narrow.explain()
+print(&quot;narrow partitions:&quot;, narrow.rdd.getNumPartitions())
+narrow.orderBy(&quot;customer_id&quot;, &quot;amount&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(1) Project [customer_id#1L, amount#2L, (cast(amount#2L as double) * 0.1) AS tax#22]
++- *(1) Filter (isnotnull(amount#2L) AND (amount#2L &gt;= 50))
+   +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
+narrow partitions: 1
++-----------+------+----+
+|customer_id|amount| tax|
++-----------+------+----+
+|          1|    80| 8.0|
+|          1|   120|12.0|
+|          2|   200|20.0|
+|          3|    70| 7.0|
+|          9|    50| 5.0|
++-----------+------+----+</pre>
+<p>Predict before reading the output: filtering, selecting and computing a tax column each look at one row at a time, so the plan should contain no Exchange. It does not. The plan is <code>Project</code> (the select and the new column) over <code>Filter</code> over the scan of the input, and the result has <strong>1</strong> partition because the tiny input started as one partition and nothing redistributed it. The five surviving rows are the orders of at least 50, with tax a tenth of amount. This is the signature of narrow work: operations fuse into one stage and no row moves between executors.</p></div><div class="page" hidden><h3>groupBy: one Exchange, partial sums before it</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>totals = (orders.groupBy(&quot;customer_id&quot;)
+          .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;),
+               F.count(&quot;*&quot;).alias(&quot;orders_n&quot;)))
+totals.explain()
+print(&quot;totals partitions:&quot;, totals.rdd.getNumPartitions())
+totals.orderBy(&quot;customer_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(2) HashAggregate(keys=[customer_id#1L], functions=[sum(amount#2L), count(1)])
++- Exchange hashpartitioning(customer_id#1L, 4), ENSURE_REQUIREMENTS, [plan_id=63]
+   +- *(1) HashAggregate(keys=[customer_id#1L], functions=[partial_sum(amount#2L), partial_count(1)])
+      +- *(1) Project [customer_id#1L, amount#2L]
+         +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
+totals partitions: 4
++-----------+-----+--------+
+|customer_id|total|orders_n|
++-----------+-----+--------+
+|          1|  200|       2|
+|          2|  230|       2|
+|          3|   70|       1|
+|          9|   50|       1|
++-----------+-----+--------+</pre>
+<p>Grouping by <code>customer_id</code> needs every customer's rows together, so predict one Exchange. The plan shows exactly one: <code>Exchange hashpartitioning(customer_id, 4)</code>, the <strong>4</strong> coming from <code>spark.sql.shuffle.partitions</code>. Read the plan bottom-up. The scan feeds a <code>Project</code> keeping only <code>customer_id</code> and <code>amount</code>; a first <code>HashAggregate</code> computes <code>partial_sum</code> and <code>partial_count</code> within each input partition; the Exchange redistributes those partial results by customer; a final <code>HashAggregate</code> above it combines partials into <code>total</code> and <code>orders_n</code>. The result has <strong>4</strong> partitions, and the totals — customer 1: <strong>200</strong> over <strong>2</strong> orders, customer 2: <strong>230</strong> over <strong>2</strong>, customer 3: <strong>70</strong>, customer 9: <strong>50</strong> — are displayed sorted by the explicit <code>orderBy</code>, not by any order the shuffle promised.</p></div><div class="page" hidden><h3>A join: an Exchange under each side</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>joined = customers.join(orders, on=&quot;customer_id&quot;, how=&quot;inner&quot;)
+joined.explain()
+print(&quot;joined partitions:&quot;, joined.rdd.getNumPartitions())
+joined.orderBy(&quot;customer_id&quot;, &quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(5) Project [customer_id#3L, name#4, order_id#0L, amount#2L]
++- *(5) SortMergeJoin [customer_id#3L], [customer_id#1L], Inner
+   :- *(2) Sort [customer_id#3L ASC NULLS FIRST], false, 0
+   :  +- Exchange hashpartitioning(customer_id#3L, 4), ENSURE_REQUIREMENTS, [plan_id=144]
+   :     +- *(1) Filter isnotnull(customer_id#3L)
+   :        +- *(1) Scan ExistingRDD[customer_id#3L,name#4]
+   +- *(4) Sort [customer_id#1L ASC NULLS FIRST], false, 0
+      +- Exchange hashpartitioning(customer_id#1L, 4), ENSURE_REQUIREMENTS, [plan_id=150]
+         +- *(3) Filter isnotnull(customer_id#1L)
+            +- *(3) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
+joined partitions: 4
++-----------+------+--------+------+
+|customer_id|  name|order_id|amount|
++-----------+------+--------+------+
+|          1|Ayesha|     101|   120|
+|          1|Ayesha|     102|    80|
+|          2| Bilal|     103|   200|
+|          2| Bilal|     106|    30|
+|          3|  Chen|     105|    70|
++-----------+------+--------+------+</pre>
+<p>A join must bring matching rows together, so predict an Exchange under each input. The plan shows <code>SortMergeJoin</code> with a <code>Sort</code> and <code>Exchange hashpartitioning(customer_id, 4)</code> under each side: both sides are hash-partitioned by the join key, so matching rows land in the same partition pair, and the sorts let the merge walk in key order. <code>Filter isnotnull(customer_id)</code> discards null keys before shuffling, since null never matches under equality (Module 4). Result: <strong>4</strong> partitions, <strong>5</strong> rows, customer 9's order gone as an inner join requires. Caveat: a small side may instead be broadcast under the <strong>10 MB</strong> threshold <span class="src">[S68]</span>; strategy choice is Module 6, and here the plan shows a shuffle join.</p></div><div class="page" hidden><h3>distinct and orderBy: hash partitioning versus range partitioning</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>buyers = orders.select(&quot;customer_id&quot;).distinct()
+buyers.explain()
+buyers.orderBy(&quot;customer_id&quot;).show()
+ranked_orders = orders.orderBy(&quot;amount&quot;, &quot;order_id&quot;)
+ranked_orders.explain()
+ranked_orders.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(2) HashAggregate(keys=[customer_id#1L], functions=[])
++- Exchange hashpartitioning(customer_id#1L, 4), ENSURE_REQUIREMENTS, [plan_id=255]
+   +- *(1) HashAggregate(keys=[customer_id#1L], functions=[])
+      +- *(1) Project [customer_id#1L]
+         +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
++-----------+
+|customer_id|
++-----------+
+|          1|
+|          2|
+|          3|
+|          9|
++-----------+
+
+== Physical Plan ==
+*(2) Sort [amount#2L ASC NULLS FIRST, order_id#0L ASC NULLS FIRST], true, 0
++- Exchange rangepartitioning(amount#2L ASC NULLS FIRST, order_id#0L ASC NULLS FIRST, 4), ENSURE_REQUIREMENTS, [plan_id=315]
+   +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
++--------+-----------+------+
+|order_id|customer_id|amount|
++--------+-----------+------+
+|     106|          2|    30|
+|     104|          9|    50|
+|     105|          3|    70|
+|     102|          1|    80|
+|     101|          1|   120|
+|     103|          2|   200|
++--------+-----------+------+</pre>
+<p>Both operations shuffle, for different reasons, and the plan names the difference. <code>distinct</code> on <code>customer_id</code> must bring equal IDs together to discard duplicates, so it hash-partitions: <code>Exchange hashpartitioning(customer_id, 4)</code>, with a partial <code>HashAggregate</code> below it discarding duplicates within each partition first, exactly as <code>groupBy</code> partially aggregated. The four distinct IDs are 1, 2, 3 and 9. <code>orderBy("amount", "order_id")</code> must gather ranges of amounts in order, so it range-partitions: <code>Exchange rangepartitioning(amount, order_id, 4)</code>, with a final <code>Sort</code> above it. The second sort key, <code>order_id</code>, makes the order fully deterministic when amounts tie. Same cost family, different partitioning rule: hash for equality of keys, range for order.</p></div><div class="page" hidden><h3>A window function shuffles by its partitionBy key</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>windowed = orders.withColumn(
+    &quot;rn&quot;, F.row_number().over(
+        Window.partitionBy(&quot;customer_id&quot;)
+              .orderBy(&quot;amount&quot;, &quot;order_id&quot;)))
+windowed.explain()
+windowed.orderBy(&quot;customer_id&quot;, &quot;rn&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+Window [row_number() windowspecdefinition(customer_id#1L, amount#2L ASC NULLS FIRST, order_id#0L ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rn#83], [customer_id#1L], [amount#2L ASC NULLS FIRST, order_id#0L ASC NULLS FIRST]
++- *(2) Sort [customer_id#1L ASC NULLS FIRST, amount#2L ASC NULLS FIRST, order_id#0L ASC NULLS FIRST], false, 0
+   +- Exchange hashpartitioning(customer_id#1L, 4), ENSURE_REQUIREMENTS, [plan_id=343]
+      +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
++--------+-----------+------+---+
+|order_id|customer_id|amount| rn|
++--------+-----------+------+---+
+|     102|          1|    80|  1|
+|     101|          1|   120|  2|
+|     106|          2|    30|  1|
+|     103|          2|   200|  2|
+|     105|          3|    70|  1|
+|     104|          9|    50|  1|
++--------+-----------+------+---+</pre>
+<p><code>row_number()</code> over <code>partitionBy("customer_id")</code> looks like a <code>withColumn</code>, but numbering each customer's orders requires that customer's whole set of orders together. The plan confirms it: <code>Exchange hashpartitioning(customer_id, 4)</code>, then a <code>Sort</code> by customer and amount, then the <code>Window</code> node assigning row numbers. Customer 2's cheaper order 106 (30) is ranked 1 and order 103 (200) ranked 2; customer 1's 80 ranks before 120. Whenever you write <code>partitionBy</code> in a window, read it as a shuffle requirement on that key unless the data is already partitioned that way.</p></div><div class="page" hidden><h3>union and coalesce: read the plan, do not guess</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>doubled = orders.union(orders)
+doubled.explain()
+print(&quot;union rows:&quot;, doubled.count(),
+      &quot;union partitions:&quot;, doubled.rdd.getNumPartitions())
+fewer = totals.coalesce(2)
+fewer.explain()
+print(&quot;coalesce partitions:&quot;, fewer.rdd.getNumPartitions())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(1) Union
+:- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
++- *(1) Scan ExistingRDD[order_id#98L,customer_id#99L,amount#100L]
+
+
+union rows: 12 union partitions: 2
+== Physical Plan ==
+Coalesce 2
++- *(2) HashAggregate(keys=[customer_id#1L], functions=[sum(amount#2L), count(1)])
+   +- Exchange hashpartitioning(customer_id#1L, 4), ENSURE_REQUIREMENTS, [plan_id=459]
+      +- *(1) HashAggregate(keys=[customer_id#1L], functions=[partial_sum(amount#2L), partial_count(1)])
+         +- *(1) Project [customer_id#1L, amount#2L]
+            +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
+coalesce partitions: 2</pre>
+<p>Neither operation added an Exchange in this run. <code>union</code> shows a <code>Union</code> node over two scans, <strong>12</strong> rows in <strong>2</strong> partitions — the partitions of the two inputs concatenated, rows unmoved. <code>coalesce(2)</code> on the grouped totals shows a <code>Coalesce</code> node above the existing <code>groupBy</code> Exchange, merging the <strong>4</strong> grouped partitions down to <strong>2</strong> without redistributing rows by key. State both findings as observations, not laws: the RDD guide lists <code>coalesce</code> among operations that can trigger a shuffle in the RDD API <span class="src">[S5], and</span> a union followed by a <code>groupBy</code> shuffles at the <code>groupBy</code>, as Practice 6 shows. The habit is to check the plan for Exchange rather than recite which names shuffle.</p></div><div class="page" hidden><h3>Changing spark.sql.shuffle.partitions changes partitions, not answers</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>for n in [&quot;2&quot;, &quot;4&quot;, &quot;8&quot;]:
+    spark.conf.set(&quot;spark.sql.shuffle.partitions&quot;, n)
+    grouped = (orders.groupBy(&quot;customer_id&quot;)
+               .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+    print(&quot;shuffle.partitions&quot;, n,
+          &quot;-&gt; result partitions&quot;, grouped.rdd.getNumPartitions())
+grouped.explain()
+grouped.orderBy(&quot;customer_id&quot;).show()
+spark.conf.set(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>shuffle.partitions 2 -&gt; result partitions 2
+shuffle.partitions 4 -&gt; result partitions 4
+shuffle.partitions 8 -&gt; result partitions 8
+== Physical Plan ==
+*(2) HashAggregate(keys=[customer_id#1L], functions=[sum(amount#2L)])
++- Exchange hashpartitioning(customer_id#1L, 8), ENSURE_REQUIREMENTS, [plan_id=556]
+   +- *(1) HashAggregate(keys=[customer_id#1L], functions=[partial_sum(amount#2L)])
+      +- *(1) Project [customer_id#1L, amount#2L]
+         +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
++-----------+-----+
+|customer_id|total|
++-----------+-----+
+|          1|  200|
+|          2|  230|
+|          3|   70|
+|          9|   50|
++-----------+-----+</pre>
+<p>The loop sets <code>spark.sql.shuffle.partitions</code> to <strong>2</strong>, <strong>4</strong> and <strong>8</strong> in turn and groups each time. The result partition count follows the setting exactly — <strong>2</strong>, <strong>4</strong>, <strong>8</strong> — read from <code>grouped.rdd.getNumPartitions()</code>, and the final plan shows <code>hashpartitioning(customer_id, 8)</code> because 8 was the last value set. The grouped totals are identical to the earlier run: 200, 230, 70, 50. That identity is the lesson. The setting divides post-shuffle work among more or fewer reduce tasks; it never changes what the correct answer is. The block ends by restoring <strong>4</strong> so later blocks match the plans already read. What value a real workload should use — against the default <strong>200</strong> <span class="src">[S68]</span> — is Module 6.</p></div><div class="page" hidden><h3>Reducing what crosses the shuffle</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>big_totals = (orders
+              .filter(F.col(&quot;amount&quot;) &gt;= 50)
+              .select(&quot;customer_id&quot;, &quot;amount&quot;)
+              .groupBy(&quot;customer_id&quot;)
+              .agg(F.sum(&quot;amount&quot;).alias(&quot;big_total&quot;)))
+print(&quot;rows kept by early filter:&quot;,
+      orders.filter(F.col(&quot;amount&quot;) &gt;= 50).count(),
+      &quot;of&quot;, orders.count())
+big_totals.orderBy(&quot;customer_id&quot;).show()
+totals_first = (customers
+                .join(totals, on=&quot;customer_id&quot;, how=&quot;left&quot;)
+                .select(&quot;customer_id&quot;, &quot;name&quot;, &quot;total&quot;))
+totals_first.orderBy(&quot;customer_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rows kept by early filter: 5 of 6
++-----------+---------+
+|customer_id|big_total|
++-----------+---------+
+|          1|      200|
+|          2|      200|
+|          3|       70|
+|          9|       50|
++-----------+---------+
+
++-----------+------+-----+
+|customer_id|  name|total|
++-----------+------+-----+
+|          1|Ayesha|  200|
+|          2| Bilal|  230|
+|          3|  Chen|   70|
++-----------+------+-----+</pre>
+<p>Two habits, run. Filter and select before grouping: <strong>5</strong> of <strong>6</strong> rows cross the shuffle, only <code>customer_id</code> and <code>amount</code> are serialised, and customer 2's big-order total is <strong>200</strong> because the 30 order is outside the question. Aggregate before joining: <code>totals</code> holds one row per customer, so the join shuffles customer-level rows, and the left join keeps all three named customers. Practice 5 shows the join-first shape agreeing, the semantic check that licenses the cheaper shape.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>What changes as it rises or falls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spark.sql.shuffle.partitions</code></td>
+<td>Number of partitions a shuffle produces for joins and aggregations <span class="src">[S68]</span></td>
+<td><strong>200</strong> <span class="src">[S68]</span></td>
+<td>Higher: more, smaller reduce tasks and more parallelism, but more task and file overhead, and empty partitions on small data. Lower: fewer, larger tasks, less overhead, but each task holds more data and may spill <span class="src">[S5]</span>. Results never change, as Block 8 showed at <strong>2</strong>, <strong>4</strong> and <strong>8</strong>.</td>
+</tr>
+<tr>
+<td><code>spark.sql.autoBroadcastJoinThreshold</code></td>
+<td>Size below which a join side may be broadcast instead of shuffled <span class="src">[S68]</span></td>
+<td><strong>10 MB</strong> <span class="src">[S68]</span> (printed as <code>10485760b</code> in Block 1)</td>
+<td>Higher: more joins may broadcast, avoiding a shuffle of the other side but copying more data to every executor. Lower: fewer broadcasts, more shuffle joins. Strategy choice is Module 6; here, only recognise the threshold and check the plan.</td>
+</tr>
+<tr>
+<td><code>spark.sql.adaptive.enabled</code></td>
+<td>Adaptive query execution, which can revise plans and coalesce shuffle partitions at run time</td>
+<td>on in a default session (observed: <code>AdaptiveSparkPlan</code> in plans); set <code>false</code> in this topic's code</td>
+<td>On: printed plans may show <code>AdaptiveSparkPlan</code> and <code>AQEShuffleRead</code>, and executed partition counts may be coalesced below the configured value. Off: the printed plan is the executed plan, which is why this topic's code sets it off. AQE itself is Module 6.</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Predict each answer — Exchange or not, partition count, row count — before reading the output. Every block was run; outputs are verbatim.</p>
+<p>Practice 1: grouping by two keys. Predict the Exchange line before running — which columns appear in the hash partitioning?</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>by_customer_amount = (orders.groupBy(&quot;customer_id&quot;, &quot;amount&quot;)
+                      .agg(F.count(&quot;*&quot;).alias(&quot;n&quot;)))
+by_customer_amount.explain()
+by_customer_amount.orderBy(&quot;customer_id&quot;, &quot;amount&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(2) HashAggregate(keys=[customer_id#1L, amount#2L], functions=[count(1)])
++- Exchange hashpartitioning(customer_id#1L, amount#2L, 4), ENSURE_REQUIREMENTS, [plan_id=808]
+   +- *(1) HashAggregate(keys=[customer_id#1L, amount#2L], functions=[partial_count(1)])
+      +- *(1) Project [customer_id#1L, amount#2L]
+         +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
++-----------+------+---+
+|customer_id|amount|  n|
++-----------+------+---+
+|          1|    80|  1|
+|          1|   120|  1|
+|          2|    30|  1|
+|          2|   200|  1|
+|          3|    70|  1|
+|          9|    50|  1|
++-----------+------+---+</pre>
+<p>The Exchange hash-partitions by both keys, <code>hashpartitioning(customer_id, amount, 4)</code>: rows must meet only when both values agree. Every (customer, amount) pair is unique in the imagined data, so each group counts <strong>1</strong>. Adding a grouping key changes what must be co-located, not whether a shuffle happens.</p>
+<p>Practice 2: a global aggregate with no groupBy. Predict the partition count of the result.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>grand = orders.agg(F.sum(&quot;amount&quot;).alias(&quot;grand_total&quot;))
+grand.explain()
+print(&quot;grand partitions:&quot;, grand.rdd.getNumPartitions())
+grand.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(2) HashAggregate(keys=[], functions=[sum(amount#2L)])
++- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=875]
+   +- *(1) HashAggregate(keys=[], functions=[partial_sum(amount#2L)])
+      +- *(1) Project [amount#2L]
+         +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
+grand partitions: 1
++-----------+
+|grand_total|
++-----------+
+|        550|
++-----------+</pre>
+<p>One group means one destination: <code>Exchange SinglePartition</code>, result partitions <strong>1</strong>, grand total <strong>550</strong>. Partial sums still cross the shuffle, but every one of them lands in the same partition, whose single task finishes the aggregation while other executors idle. Correct and unavoidable for that question; worth noticing whenever a global aggregate sits in a large job.</p>
+<p>Practice 3: distinct on one column versus distinct on whole rows. Predict both counts.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>print(&quot;distinct customer_id rows:&quot;,
+      orders.select(&quot;customer_id&quot;).distinct().count())
+print(&quot;distinct whole rows:&quot;, orders.distinct().count())
+orders.distinct().orderBy(&quot;order_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>distinct customer_id rows: 4
+distinct whole rows: 6
++--------+-----------+------+
+|order_id|customer_id|amount|
++--------+-----------+------+
+|     101|          1|   120|
+|     102|          1|    80|
+|     103|          2|   200|
+|     104|          9|    50|
+|     105|          3|    70|
+|     106|          2|    30|
++--------+-----------+------+</pre>
+<p>Distinct customer IDs: <strong>4</strong>. Distinct whole rows: <strong>6</strong>, because every order row differs. Both forms shuffle — duplicates can only be recognised where equal rows meet — but they answer different questions, and the cheaper-looking one is not a substitute for the other. Choose by meaning; then, if the result feeds a count of customers, the one-column form also shuffles narrower rows.</p>
+<p>Practice 4: the top 2 orders by amount. Predict whether the plan contains an Exchange.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>top2 = orders.orderBy(F.col(&quot;amount&quot;).desc(), &quot;order_id&quot;).limit(2)
+top2.explain()
+top2.show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+TakeOrderedAndProject(limit=2, orderBy=[amount#2L DESC NULLS LAST,order_id#0L ASC NULLS FIRST], output=[order_id#0L,customer_id#1L,amount#2L])
++- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
++--------+-----------+------+
+|order_id|customer_id|amount|
++--------+-----------+------+
+|     103|          2|   200|
+|     101|          1|   120|
++--------+-----------+------+</pre>
+<p>No Exchange in this run. The plan is a single <code>TakeOrderedAndProject</code> node with <code>limit=2</code>: Spark can take each partition's top rows and merge the shortlists, without range-partitioning the whole table. The top orders are 103 (200) and 101 (120), with <code>order_id</code> breaking any tie deterministically. Contrast Block 5, where the full <code>orderBy</code> did shuffle: asking for all rows sorted and asking for the first few are different requirements.</p>
+<p>Practice 5: join first, then group, versus group first, then join. Predict whether the two results agree, and which shape shuffles fewer rows into the join.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>joined_first = (customers.join(orders, on=&quot;customer_id&quot;, how=&quot;left&quot;)
+                .groupBy(&quot;customer_id&quot;, &quot;name&quot;)
+                .agg(F.sum(&quot;amount&quot;).alias(&quot;total&quot;)))
+joined_first.orderBy(&quot;customer_id&quot;).show()
+totals_first.orderBy(&quot;customer_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>+-----------+------+-----+
+|customer_id|  name|total|
++-----------+------+-----+
+|          1|Ayesha|  200|
+|          2| Bilal|  230|
+|          3|  Chen|   70|
++-----------+------+-----+
+
++-----------+------+-----+
+|customer_id|  name|total|
++-----------+------+-----+
+|          1|Ayesha|  200|
+|          2| Bilal|  230|
+|          3|  Chen|   70|
++-----------+------+-----+</pre>
+<p>The results agree exactly on the imagined data — Ayesha 200, Bilal 230, Chen 70 — which is the check that licenses the cheaper shape. Grouping first sends one row per customer into the join; joining first sends one row per order. The agreement holds because the report needs only per-customer totals with names attached; a report needing order-level detail could not use the grouped-first shape.</p>
+<p>Practice 6: union, then groupBy. The union alone had no Exchange; predict where the Exchange appears now.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>union_grouped = (orders.union(orders)
+                 .groupBy(&quot;customer_id&quot;)
+                 .agg(F.sum(&quot;amount&quot;).alias(&quot;double_total&quot;)))
+union_grouped.explain()
+union_grouped.orderBy(&quot;customer_id&quot;).show()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(2) HashAggregate(keys=[customer_id#1L], functions=[sum(amount#2L)])
++- Exchange hashpartitioning(customer_id#1L, 4), ENSURE_REQUIREMENTS, [plan_id=1253]
+   +- *(1) HashAggregate(keys=[customer_id#1L], functions=[partial_sum(amount#2L)])
+      +- *(1) Union
+         :- *(1) Project [customer_id#1L, amount#2L]
+         :  +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+         +- *(1) Project [customer_id#272L, amount#273L]
+            +- *(1) Scan ExistingRDD[order_id#271L,customer_id#272L,amount#273L]
+
+
++-----------+------------+
+|customer_id|double_total|
++-----------+------------+
+|          1|         400|
+|          2|         460|
+|          3|         140|
+|          9|         100|
++-----------+------------+</pre>
+<p>The Exchange sits above the <code>Union</code> node: <code>hashpartitioning(customer_id, 4)</code> redistributes the unioned rows so each customer's doubled orders meet. Totals double — 400, 460, 140, 100 — confirming both copies were grouped. A narrow operation does not protect later wide operations; each requirement is satisfied where it arises.</p>
+<p>Practice 7: dropDuplicates on customer_id. Predict the plan shape and the row count — and say what you cannot predict.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>deduped = orders.dropDuplicates([&quot;customer_id&quot;])
+deduped.explain()
+print(&quot;one row per customer_id, count:&quot;, deduped.count())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>== Physical Plan ==
+*(2) HashAggregate(keys=[customer_id#1L], functions=[first(order_id#0L, false), first(amount#2L, false)])
++- Exchange hashpartitioning(customer_id#1L, 4), ENSURE_REQUIREMENTS, [plan_id=1340]
+   +- *(1) HashAggregate(keys=[customer_id#1L], functions=[partial_first(order_id#0L, false), partial_first(amount#2L, false)])
+      +- *(1) Scan ExistingRDD[order_id#0L,customer_id#1L,amount#2L]
+
+
+one row per customer_id, count: 4</pre>
+<p>The plan shuffles like <code>distinct</code>, hash-partitioning by <code>customer_id</code>, and the count is <strong>4</strong>, one row per customer. What you cannot predict is <em>which</em> order row survives for customers 1 and 2: <code>first(...)</code> in the plan takes whichever row the shuffle delivers, and shuffle order is not guaranteed <span class="src">[S5]</span>. If the surviving row matters, state the choice explicitly with a window ranking instead of accepting an arbitrary survivor.</p></div><div class="page" hidden><h3>A common error: a non-numeric shuffle-partitions value</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>try:
+    spark.conf.set(&quot;spark.sql.shuffle.partitions&quot;, &quot;four&quot;)
+except Exception as e:
+    print(type(e).__name__)
+print(&quot;still:&quot;, spark.conf.get(&quot;spark.sql.shuffle.partitions&quot;))
+spark.conf.set(&quot;spark.sql.shuffle.partitions&quot;, &quot;4&quot;)
+print(&quot;restored:&quot;, spark.conf.get(&quot;spark.sql.shuffle.partitions&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>IllegalArgumentException
+still: 4
+restored: 4</pre>
+<p>Setting <code>spark.sql.shuffle.partitions</code> to the word <code>four</code> raises <code>IllegalArgumentException</code> immediately, and the previous value <strong>4</strong> remains in force, as the second print confirms. Configuration values are strings at the API surface but are validated against their expected type. The fix is to pass a numeric string such as <code>"8"</code>, as Block 8 does. A related trap is setting the value after building a DataFrame and expecting the already-built plan to change: the setting is read when a shuffle is planned, so set it before the action whose plan you are inspecting, and verify with <code>explain</code>.</p>
+<p>Finally, stop the session, as in earlier modules:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>PySpark code to read, or to run on your own computer</div><pre>spark.stop()
+print(&quot;stopped&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stopped</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Assuming an operation shuffles, or does not, from its name.</strong> <code>distinct</code> looks like a filter and shuffles; <code>union</code> looked risky and did not shuffle in this run; <code>orderBy</code> shuffled, but <code>orderBy</code> with <code>limit(2)</code> did not. The plan's Exchange nodes are the authority.</li>
+<li><strong>Expecting order after a shuffle.</strong> Shuffle output order is not guaranteed <span class="src">[S5]</span>. A <code>groupBy</code> result displayed without <code>orderBy</code> may list groups in any order, and <code>dropDuplicates</code> may keep any row per key. Sort explicitly, with a tie-breaker, wherever order or the surviving row matters.</li>
+<li><strong>Leaving <code>spark.sql.shuffle.partitions</code> at 200 for tiny data.</strong> The default is <strong>200</strong> <span class="src">[S68]</span> regardless of data size, so small shuffles create many near-empty partitions. Set it deliberately in experiments; production tuning is Module 6.</li>
+<li><strong>Filtering or selecting after the shuffle.</strong> Rows and columns removed after an Exchange have already been serialised, written and sent <span class="src">[S5]</span>. Where the semantics allow, filter and select before the wide operation.</li>
+<li><strong>Joining at order level when the report is per customer.</strong> Aggregating first shuffles one row per customer into the join instead of one per order — but only swap the shapes after checking they give the same result, as Practice 5 does.</li>
+<li><strong>Paying for <code>distinct</code> or <code>orderBy</code> nobody needs.</strong> Each is a shuffle. Distinct "just in case" and sorting before a grouping that ignores order buy Exchanges for nothing.</li>
+<li><strong>Reading a default-session plan as the executed plan.</strong> With adaptive execution on, plans may show <code>AdaptiveSparkPlan</code> and coalesced shuffle reads, and partition counts may differ from the configured value. This topic's code switches it off for readability; AQE is Module 6.</li>
+<li><strong>Treating broadcast as guaranteed for small tables.</strong> A join side may be broadcast under the <strong>10 MB</strong> threshold <span class="src">[S68],</span> avoiding a shuffle of the other side — or the plan may shuffle both sides, as this topic's join did. Check the plan; strategy choice is Module 6.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>The expensive errors are silent: an unnecessary shuffle still returns the right answer, just slower, and an assumed row order still looks plausible until the run where it changes. Count the Exchanges in every non-trivial plan, and make every displayed order an explicit <code>orderBy</code>.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: narrow, wide and the shuffle</b><ul>
+<li>A <strong>narrow</strong> dependency computes each output partition from one input partition — <code>filter</code>, <code>select</code>, <code>withColumn</code> — with no data movement and no Exchange <span class="src">[S30]</span>.</li>
+<li>A <strong>wide</strong> dependency may need every input partition for each output, so rows are redistributed by key in a <strong>shuffle</strong>: all-to-all movement from map tasks to reduce tasks <span class="src">[S67],</span> involving disk I/O, serialisation and network I/O, with spills to disk when memory runs out <span class="src">[S5]</span>.</li>
+<li>Wide operations verified by Exchange in this topic's runs: <code>groupBy</code>/<code>agg</code>, joins (both sides), <code>distinct</code>, <code>orderBy</code>, window <code>partitionBy</code>, and global aggregation into a single partition. <code>union</code>, <code>coalesce</code> after grouping, and <code>orderBy</code> with a small <code>limit</code> showed no new Exchange in these runs.</li>
+<li>Hash partitioning co-locates equal keys; range partitioning co-locates ordered ranges for sorting. Partial aggregation before the Exchange shrinks what crosses it.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: partitions and reducing cost</b><ul>
+<li><code>spark.sql.shuffle.partitions</code> sets how many partitions a shuffle produces; default <strong>200</strong> <span class="src">[S68]</span>. Changing it (<strong>2</strong>, <strong>4</strong>, <strong>8</strong> in the code) changes parallelism, never results.</li>
+<li>A broadcast join may avoid shuffling one side when it is under the <strong>10 MB</strong> <code>spark.sql.autoBroadcastJoinThreshold</code> default <span class="src">[S68]</span>; choosing strategies is Module 6.</li>
+<li>Reduce cost without changing results: filter and select before shuffling, aggregate before joining where semantics allow, and skip unneeded <code>distinct</code> and <code>orderBy</code>. Course advice from the mechanism, with no promised speedup.</li>
+<li>Shuffle output order is not guaranteed <span class="src">[S5]</span>; sort explicitly. Skew, salting, AQE, repartition/coalesce tuning and file layout are Module 6.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Classify each operation as narrow or wide and justify in one sentence each: <code>filter</code>, <code>groupBy("customer_id").agg(sum("amount"))</code>, <code>withColumn</code> computing tax, <code>distinct</code>, a window <code>row_number()</code> partitioned by customer.
+</summary><p><code>filter</code> and the tax <code>withColumn</code> are narrow: each output row depends on one input row, so each output partition needs one input partition <span class="src">[S30]</span>. <code>groupBy</code> is wide: a customer's total needs all rows with that <code>customer_id</code>, initially scattered, so partial sums must be redistributed by key. <code>distinct</code> is wide: equal rows must meet before duplicates can be discarded. The window is wide: numbering within a customer needs that customer's whole set of orders co-located, which the plan shows as hash partitioning by <code>customer_id</code> before the <code>Window</code> node.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A plan shows <code>Exchange hashpartitioning(customer_id, 4)</code> under a <code>HashAggregate</code>, and below the Exchange a second <code>HashAggregate</code> computing <code>partial_sum</code>. Explain both aggregates and the number 4.
+</summary><p>The lower aggregate partially sums each input partition's rows per customer, shrinking what must cross the shuffle. The Exchange redistributes those partial sums so all partials for one <code>customer_id</code> land in one partition; the upper aggregate combines them into final totals. The <strong>4</strong> is the number of partitions the shuffle produces, from <code>spark.sql.shuffle.partitions</code>, set to 4 in this topic's code against a documented default of <strong>200</strong> <span class="src">[S68]</span>. Changing it changes parallelism, not totals.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A colleague sorts a result with <code>orderBy</code> immediately before a <code>groupBy</code> on a different key, "so the grouping is tidy", and adds <code>distinct</code> before the grouping "just in case". Identify the waste and the risk in removing each.
+</summary><p>Both additions are shuffles: <code>orderBy</code> range-partitions and <code>distinct</code> hash-partitions, each paying disk, serialisation and network costs <span class="src">[S5]</span>. The sort's order is destroyed by the grouping shuffle anyway, and shuffle output order is not guaranteed <span class="src">[S5],</span> so removing the sort changes nothing the grouping can observe. The <code>distinct</code> is removable only if rows are already unique by construction or duplicates do not affect the aggregation; if duplicate rows legitimately contribute to a sum, removing it changes results. Remove by semantic argument, verified by comparing outputs, not by habit.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A report pipeline filters orders to the current month, joins orders to customers, groups by customer to total amounts, sorts by total descending, and displays the top 10. Its plan shows three Exchanges. Explain where each Exchange most likely comes from, which operations in the pipeline are narrow, how you would restructure the pipeline to shuffle less without changing the displayed result, what you must check before accepting the restructure, and what role <code>spark.sql.shuffle.partitions</code> and the broadcast threshold play. Name what you would not attempt without Module 6 knowledge.
+</summary><p>The month filter is narrow and should stay first, so excluded rows never shuffle; any <code>select</code> of needed columns is likewise narrow. The three Exchanges most likely come from the join (hash-partitioning both sides by <code>customer_id</code>, unless a side is broadcast), the <code>groupBy</code> (hash-partitioning joined rows by customer), and the final <code>orderBy</code> on total (range-partitioning) — although a top-10 limit may replace the full sort shuffle with a take-ordered plan, as Practice 4 observed, so the plan must be read rather than assumed. The restructure aggregates filtered orders to one row per customer before joining customer names, so the join shuffles customer-level rows instead of order-level rows, and keeps the sort and limit last. Before accepting it, verify semantic equivalence: the report needs per-customer totals only, customers with no orders this month are treated the same way in both shapes (inner versus left join preserved), and outputs match on test data. <code>spark.sql.shuffle.partitions</code>, default <strong>200</strong> <span class="src">[S68],</span> sets the partition count each shuffle produces and affects parallelism and spill risk <span class="src">[S5],</span> not results. If the customers table is under the <strong>10 MB</strong> broadcast threshold default <span class="src">[S68],</span> Spark may broadcast it and avoid shuffling the orders side; confirming or forcing that is join-strategy work. Skew handling, salting, AQE, partition-count tuning and file layout are Module 6 and should be named, not improvised.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S5</b> RDD Programming Guide, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html">Open the source</a></li><li><b>S6</b> Cluster Mode Overview, Apache Spark 4.3.0 documentation.. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/cluster-overview.html">Open the source</a></li><li><b>S30</b> Matei Zaharia, Mosharaf Chowdhury, Tathagata Das, Ankur Dave, Justin Ma, Murphy McCauley, Michael J. Franklin, Scott Shenker and Ion Stoica (University of California, Berkeley), "Resilient Distributed Datasets: A Fault-Tolerant Abstraction for In-Memory Cluster Computing", 9th USENIX Symposium on Networked Systems Design and Implementation (NSDI '12), 2012. Venue page. <a target="_blank" rel="noopener" href="https://www.usenix.org/conference/nsdi12/technical-sessions/presentation/zaharia">Open the source</a></li><li><b>S67</b> Michael Armbrust, Tathagata Das, Aaron Davidson, Ali Ghodsi, Andrew Or, Josh Rosen, Ion Stoica, Patrick Wendell, Reynold Xin and Matei Zaharia (Databricks Inc.; Zaharia also MIT CSAIL), "Scaling Spark in the Real World: Performance and Usability", Proceedings of the VLDB Endowment, Vol. 8, No. 12, 2015 (articles in the volume invited to present at the 41st International Conference on Very Large Data Bases, 31 August-4 September 2015, Kohala Coast, Hawaii). Author PDF copy. <a target="_blank" rel="noopener" href="https://people.csail.mit.edu/matei/papers/2015/vldb_spark.pdf">Open the source</a></li><li><b>S68</b> Performance Tuning, Spark 4.3.0 Documentation, Apache Spark. <a target="_blank" rel="noopener" href="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>
