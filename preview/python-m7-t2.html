@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Async in practice: structure, timeouts, cancellation and queues · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m7-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>Topic 1 gave you coroutines, <code>await</code>, tasks and the event loop. This topic asks who waits for whom, what happens when one part fails, how long it may take, and how tasks hand work to each other. <code>asyncio</code> is a library for concurrent <code>async</code>/<code>await</code> code, often a good fit for I/O-bound and structured network code, with APIs to run coroutines concurrently and distribute tasks via queues <span class="src">[S107]</span>.</p>
+<p>You will use <strong><code>asyncio.TaskGroup</code></strong> for structured concurrency that cannot leak tasks, <strong><code>asyncio.gather</code></strong> for collecting results in input order, <strong><code>asyncio.timeout</code></strong> and <strong><code>asyncio.wait_for</code></strong> to bound waiting, <strong>cancellation</strong> with cleanup that re-raises, <strong><code>asyncio.Queue</code></strong> for producer and consumer tasks, and <strong><code>asyncio.to_thread</code></strong> for blocking calls that would otherwise freeze the loop <span class="src">[S108][S110]</span>.</p>
+<p>You need Topic 1 and Modules 1 to 6, including Module 6's waiting-versus-computing distinction and the GIL. Boundaries: web frameworks, databases and packaging are Module 8; internals are Module 9; measuring performance is Topic 3, so this topic makes <strong>no timing or speedup claims</strong>. Finishing order is not promised, so programs collect results into a defined order before printing.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a supervisor who sends three assistants to fetch files and stays at the door until every one returns. If one reports a disaster, the supervisor recalls the others, waits while they tidy up, then reports it. That is a <strong>TaskGroup</strong>: a block that owns its tasks and does not finish until they all finish <span class="src">[S108]</span>.</p>
+<p>Now imagine the same supervisor setting a deadline: "if this is not back in ten minutes, abandon it and tell me." That is a <strong>timeout</strong>. Abandoning is not magic, though. The assistant is told to stop, which in <code>asyncio</code> means a <code>CancelledError</code> appears inside their work at the point where they were waiting. They still get to close files and release resources on the way out, in <code>finally</code> blocks, before the cancellation completes <span class="src">[S108]</span>. <strong>Cancellation is a request, not a kill switch.</strong></p>
+<p>Finally, imagine a tray between a person producing documents and a person processing them. If the tray holds at most <strong>2</strong> documents, the producer must pause when it is full instead of piling up work without limit. That pause is <strong>backpressure</strong>, and the tray is an <code>asyncio.Queue</code> with a positive <code>maxsize</code> <span class="src">[S110]</span>.</p>
+<p>The analogy stops in one place: the event loop runs <strong>one Task at a time</strong> in its thread <span class="src">[S111]</span>. Tasks take turns only when one suspends at an <code>await</code>; the final subtopic shows what happens when code refuses to take turns.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: own every task</b><p>Every task you start should have an owner that waits for it, collects its result or failure, and cancels it if the plan changes. TaskGroup makes that ownership automatic <span class="src">[S108]</span>. A task nobody awaits is a failure nobody sees and work that may be abandoned half-done.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Structured concurrency and TaskGroup</b><p><strong>Structured concurrency</strong> means concurrent tasks are started inside a defined scope, and that scope does not exit until every task inside it has finished. <code>asyncio.TaskGroup</code>, added in Python <strong>3.11</strong>, is an <strong>async context manager</strong>: tasks are created with its <code>create_task</code> method inside <code>async with</code>, and on exit it awaits all of them. If one task fails, the remaining tasks are cancelled, and the failures are raised combined in an <strong><code>ExceptionGroup</code></strong> <span class="src">[S108]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>gather and result order</b><p><code>asyncio.gather</code> runs awaitables concurrently and returns their results <strong>in input order</strong>, whatever the finishing order. With <code>return_exceptions=False</code>, the default, the first exception propagates immediately and the other awaitables are <strong>not</strong> cancelled. With <code>return_exceptions=True</code>, exceptions are aggregated as results in the returned list. Cancelling the <code>gather</code> itself cancels its submitted awaitables <span class="src">[S108]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Timeout</b><p>A <strong>timeout</strong> bounds how long an operation may wait. <code>asyncio.timeout</code>, added in Python <strong>3.11</strong>, is an async context manager that cancels the current task when its deadline passes and converts that cancellation into the built-in <strong><code>TimeoutError</code></strong>, caught outside the block. <code>asyncio.wait_for</code> wraps one awaitable, cancels it on timeout, waits for the actual cancellation to complete, and then raises <code>TimeoutError</code>, so the total wait may exceed the timeout <span class="src">[S108]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Cancellation</b><p><strong>Cancellation</strong> is a request for a task to stop. <code>CancelledError</code> is raised inside the coroutine at its suspension point, so <code>finally</code> blocks and context managers run their cleanup as it propagates. Suppressing <code>CancelledError</code> without re-raising it is discouraged because it breaks machinery such as timeouts and TaskGroup <span class="src">[S108]</span>. <code>asyncio.shield</code> protects an inner awaitable from outer cancellation, while the awaiting caller still receives <code>CancelledError</code> <span class="src">[S108]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>asyncio.Queue</b><p><code>asyncio.Queue</code> is a <strong>FIFO</strong> (first in, first out) queue designed for <code>asyncio</code> code; it is <strong>not thread-safe</strong>. With <code>maxsize &lt;= 0</code> it is unbounded; with a positive <code>maxsize</code>, <code>await put()</code> waits until a slot frees. <code>task_done()</code> must be called once per retrieved item for <code>await join()</code> to unblock, and calling it too many times raises <code>ValueError</code>. Queue methods have no timeout parameter, so timeouts wrap them with <code>wait_for</code> or <code>asyncio.timeout</code> <span class="src">[S110]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Blocking the event loop</b><p>Code <strong>blocks the event loop</strong> when it runs for a long time without suspending at an <code>await</code>, because the loop runs one Task at a time and no other Task can advance meanwhile <span class="src">[S111]</span>. Directly called blocking CPU-bound or I/O-bound code delays all Tasks, so it belongs in an executor, in <code>asyncio.to_thread</code>, or in a process pool <span class="src">[S111]</span>. <code>to_thread</code> runs a blocking I/O-bound function in a separate thread, and due to the GIL it typically only helps I/O-bound work <span class="src">[S108]</span>.</p></div>
+<p>The diagram shows the two organising shapes of this topic. Notice that the TaskGroup on the left waits for cleanup before reporting failure, and the bounded queue on the right makes a fast producer wait instead of running ahead without limit.</p>
+<figure class="figure"><img src="/preview/python/m7/async-in-practice.svg" alt="Diagram in two panels: on the left, an async with TaskGroup block containing three tasks, one done, one raising ValueError, and one cancelled with its finally block cleaning up, after which the group raises an ExceptionGroup; on the right, a producer awaiting put and a consumer awaiting get around an asyncio.Queue with maxsize 2 holding two items and showing full, with task_done called once per item so join returns" loading="lazy"><figcaption>Caption: Notice that neither shape lets work escape unnoticed: the group owns its tasks until all have finished or been cancelled, and the queue bounds how far the producer can run ahead of the consumer. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>TaskGroup: structured concurrency that cannot leak tasks</h3>
+<p>Topic 1's <code>create_task</code> schedules a coroutine and returns a task immediately, but nothing forces you to await it, keep a reference, or notice its exception; the loop keeps only weak references, so an unreferenced task may be garbage-collected mid-execution <span class="src">[S108]</span>. TaskGroup removes that freedom: inside <code>async with asyncio.TaskGroup() as tg:</code>, tasks created with <code>tg.create_task(...)</code> are all awaited before the block exits <span class="src">[S108]</span>. Their scope is visible in the indentation — hence structured.</p>
+<p>Results are collected from the task objects after the block, because by then every task is done. Keep the task objects in a list, in the order you created them, and print their results in that order — a defined order chosen by you, not by finishing times:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def fetch(name, delay):
+    await asyncio.sleep(delay)
+    return f&quot;{name} ready&quot;
+
+async def main():
+    async with asyncio.TaskGroup() as tg:
+        catalogue = tg.create_task(fetch(&quot;catalogue&quot;, 0.03))
+        prices = tg.create_task(fetch(&quot;prices&quot;, 0.01))
+    print([catalogue.result(), prices.result()])
+    print(catalogue.done(), prices.done())
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;catalogue ready&#x27;, &#x27;prices ready&#x27;]
+True True</pre>
+<p><code>prices</code> finished first, yet the list is catalogue then prices: your order, not finishing order. After the block both tasks report <code>done()</code> as <code>True</code>; the program never moves on while a child still runs.</p>
+<p>Failure is where the structure earns its keep. When one task in the group raises, the group <strong>cancels the remaining tasks</strong>, waits for them to finish cancelling — running their <code>finally</code> cleanup — and then raises the failures combined in an <code>ExceptionGroup</code> <span class="src">[S108]</span>. No sibling is left running against a plan that has already failed, and no sibling's cleanup is skipped. The Code section runs this in full; here, note the shape of the handling. An <code>ExceptionGroup</code> can hold several exceptions at once, so it is handled with <code>except*</code>, which matches the exceptions inside the group by type:</p>
+<p>The handling shape is <code>except* ValueError as group:</code> around the <code>async with</code> block, with <code>group.exceptions</code> holding the matched failures; the runnable version, with exact output, is in the Code section. At the basic level: <code>except* ValueError</code> catches a group containing <code>ValueError</code>s, and <code>group.exceptions</code> holds them.</p>
+<p>Group tasks that form one job with one fate. Tasks with independent fates need the next subtopic's arrangement.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the block is the boundary</b><p>Inside <code>async with asyncio.TaskGroup()</code>, every created task is owned. Exit means all finished; failure means siblings cancelled, cleanup awaited, and failures raised together as an <code>ExceptionGroup</code> <span class="src">[S108]</span>. If you cannot point to the block that owns a task, the task can leak.</p></div></div><div class="page" hidden><h3>gather: collecting results and handling failures</h3>
+<p><code>asyncio.gather</code> takes several awaitables, runs them concurrently, and returns a list of results <strong>in input order</strong> <span class="src">[S108]</span>. It is the direct analogue of <code>Executor.map</code> from Module 6: submit in one order, receive in that order, whatever the finishing order was. Where TaskGroup is about ownership, <code>gather</code> is about collection: one expression that waits for everything and hands you the list.</p>
+<p>The interesting decisions are about failure, and <code>gather</code> offers exactly two behaviours. With the default, <code>return_exceptions=False</code>, the first exception propagates immediately to the awaiting code — and, crucially, the other awaitables are <strong>not cancelled</strong> <span class="src">[S108]</span>. They keep running, but <code>gather</code> is no longer collecting them, so unless you kept references to them as tasks, their results and any further failures go unobserved. With <code>return_exceptions=True</code>, nothing propagates: each position in the result list holds either a value or the exception object that awaitable raised, in input order <span class="src">[S108]</span>. You then inspect every position yourself.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def job(name, delay, fail=False):
+    await asyncio.sleep(delay)
+    if fail:
+        raise ValueError(f&quot;{name} failed&quot;)
+    return name
+
+async def main():
+    results = await asyncio.gather(
+        job(&quot;zebra&quot;, 0.03),
+        job(&quot;apple&quot;, 0.01, fail=True),
+        job(&quot;mango&quot;, 0.02),
+        return_exceptions=True,
+    )
+    print([type(item).__name__ if isinstance(item, Exception) else item
+           for item in results])
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;zebra&#x27;, &#x27;ValueError&#x27;, &#x27;mango&#x27;]</pre>
+<p>Read the list position by position: <code>zebra</code> succeeded, <code>apple</code>'s slot holds a <code>ValueError</code> object, <code>mango</code> succeeded. The order is input order even though <code>apple</code> finished first and <code>zebra</code> last. Printing type names rather than the exception objects keeps the output exact and readable. In real code you would loop over the results with their names, record successes, and report failures by name, so one failure neither discards the successes nor hides.</p>
+<p>Choose by what one failure means. If any failure dooms the job, <code>return_exceptions=False</code> fails fast, but siblings keep running uncollected — the leak TaskGroup prevents. If partial success is useful, <code>return_exceptions=True</code> keeps everything and makes you handle each slot; forgetting to check for exception objects is the classic bug.</p>
+<p>One more behaviour completes the picture: cancelling the <code>gather</code> itself cancels its submitted awaitables <span class="src">[S108]</span>. So a <code>gather</code> wrapped in a timeout, as in the next subtopic, does stop its children when the deadline passes. The asymmetry is worth memorising: failure of a child does not cancel its siblings under <code>gather</code>, but cancellation of the parent cancels them all.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: gather does not clean up after a failure</b><p>With <code>return_exceptions=False</code>, the first exception propagates immediately and the other awaitables are not cancelled <span class="src">[S108]</span>. They run on, unobserved. If siblings should stop when one fails, use TaskGroup, which cancels the remaining tasks and waits for their cleanup <span class="src">[S108]</span>. If siblings should finish and every outcome matters, use <code>return_exceptions=True</code> and inspect every slot.</p></div>
+<p>The contrast: TaskGroup gives ownership and automatic sibling cancellation; <code>gather</code> gives a tidy list, but failure handling is yours in both modes <span class="src">[S108]</span>. Prefer TaskGroup for one shared fate, <code>gather</code> for the ordered list or per-slot exceptions.</p></div><div class="page" hidden><h3>Timeouts with asyncio.timeout and wait_for</h3>
+<p>Waiting without a bound is how programs hang: a service that never answers, a queue that never fills, a task that never finishes. A <strong>timeout</strong> turns "wait forever" into "wait this long, then give up in an orderly way". <code>asyncio</code> provides two tools, and both work by cancelling the waiting task and converting that cancellation into <code>TimeoutError</code> <span class="src">[S108]</span>.</p>
+<p><code>asyncio.timeout</code>, added in Python <strong>3.11</strong>, is an async context manager. Everything awaited inside <code>async with asyncio.timeout(seconds):</code> shares one deadline. When the deadline passes, the current task is cancelled; the block converts that into the built-in <code>TimeoutError</code>, which you catch <strong>outside</strong> the block <span class="src">[S108]</span>. Catching outside is not a style choice: inside the block, what you would see is the cancellation itself, and interfering with it would break the conversion.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def slow():
+    await asyncio.sleep(1)
+    return &quot;late&quot;
+
+async def main():
+    try:
+        async with asyncio.timeout(0.01):
+            await slow()
+    except TimeoutError:
+        print(&quot;TimeoutError caught outside the block&quot;)
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>TimeoutError caught outside the block</pre>
+<p>The margins are deliberate: a <strong>1</strong> second sleep against a <strong>0.01</strong> second deadline cannot flip between runs, and the cancelled sleep is not waited out. Because <code>timeout</code> guards a block, its deadline bounds a whole phase — several awaits, a TaskGroup, a pipeline — not each await inside it.</p>
+<p><code>asyncio.wait_for</code> is the older, narrower tool: it wraps <strong>one</strong> awaitable with a timeout. On expiry it cancels the awaitable, <strong>waits for the actual cancellation to complete</strong>, and then raises <code>TimeoutError</code> <span class="src">[S108]</span>. That waiting has a consequence worth stating in exams: if the cancelled code takes time to clean up, the total wait may exceed the timeout you set <span class="src">[S108]</span>. The timeout bounds when cancellation starts, not when the dust settles. The same is true in spirit for <code>asyncio.timeout</code>: cleanup in <code>finally</code> blocks still runs, and the block exits only after it.</p>
+<p>Use <code>asyncio.timeout</code> to guard a block, <code>wait_for</code> to wrap one awaitable; both raise <code>TimeoutError</code>. Neither retries or chooses a fallback — that decision is your program's, after catching it.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: a timeout is cancellation plus conversion</b><p>Both tools cancel the waiting task at the deadline and present the result as <code>TimeoutError</code> <span class="src">[S108]</span>. Cleanup still runs, so total time can exceed the deadline. Catch <code>TimeoutError</code> outside the <code>timeout</code> block, and decide deliberately what happens next.</p></div></div><div class="page" hidden><h3>Cancellation: requesting, cleaning up and re-raising</h3>
+<p>Timeouts and TaskGroup both rely on cancellation, so it is worth understanding directly. Calling <code>task.cancel()</code> does not stop the task instantly, and it cannot interrupt code that is running. It arranges for <code>CancelledError</code> to be raised inside the coroutine at its next suspension point — typically the <code>await</code> it is currently waiting on <span class="src">[S108]</span>. Until the task next suspends or resumes, nothing happens. Cancellation is a <strong>request</strong> delivered at a well-defined point, which is what makes orderly cleanup possible.</p>
+<p>As <code>CancelledError</code> propagates out of the coroutine, <code>finally</code> blocks run and context managers exit, exactly as with any other exception <span class="src">[S108]</span>. That is where files close, locks release, and "this job did not finish" gets recorded. The task then ends in the cancelled state, and awaiting it raises <code>CancelledError</code> in the awaiter, so the cancellation is visible to whoever owned the task:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    cleaned = []
+
+    async def worker():
+        try:
+            await asyncio.sleep(1)
+        finally:
+            cleaned.append(&quot;cleaned up&quot;)
+
+    task = asyncio.create_task(worker())
+    await asyncio.sleep(0.01)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        print(&quot;cancelled&quot;)
+    print(cleaned, task.cancelled())
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>cancelled
+[&#x27;cleaned up&#x27;] True</pre>
+<p>The worker was sleeping for <strong>1</strong> second; cancellation interrupted that sleep after about <strong>0.01</strong> seconds, the <code>finally</code> block recorded its cleanup, and <code>task.cancelled()</code> confirms the final state. Notice the awaiter had to catch <code>CancelledError</code> too. Code that awaits a task it cancelled should expect that, and code that is itself being cancelled should let <code>CancelledError</code> continue propagating after its own cleanup.</p>
+<p>That last point is the rule students break most: <strong>do not suppress <code>CancelledError</code></strong>. Catching it to log or clean up is fine, but then re-raise it. Swallowing it — catching it and returning a normal value — is discouraged because it breaks the machinery built on cancellation: a timeout whose cancellation is swallowed reports success, and a TaskGroup whose child swallows cancellation believes the child finished normally <span class="src">[S108]</span>. The Code section runs a stubborn coroutine that ignores its timeout in exactly this way. If you catch <code>CancelledError</code>, the pattern is cleanup, then <code>raise</code>.</p>
+<p>Sometimes one piece of work genuinely must finish even if its waiter is cancelled: saving a record, completing a payment step, releasing something in a way that must not be interrupted. <code>asyncio.shield</code> protects an inner awaitable from outer cancellation, while the awaiting caller still receives <code>CancelledError</code> <span class="src">[S108]</span>. The caller stops waiting, but the inner work continues, and whoever kept a reference to it can await its result later. Shielding is a deliberate exception, not a default: every shielded operation is work that outlives its waiter's cancellation, so something must still own it and collect its outcome. The Code section shows the pattern with the inner task kept and awaited after the waiter is cancelled.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: catching CancelledError and carrying on</b><p>Suppressing <code>CancelledError</code> without re-raising breaks timeouts and TaskGroup <span class="src">[S108]</span>: the deadline passes, the code shrugs, and the program reports success for work that was supposed to stop. Clean up in <code>finally</code>, or catch, record, and re-raise. Use <code>shield</code> only for the specific inner work that must complete, and keep an owner for it.</p></div></div><div class="page" hidden><h3>Producer and consumer with asyncio.Queue</h3>
+<p>Many programs produce work in one task and consume it in another, at different rates. <code>asyncio.Queue</code> is the hand-off point: a FIFO queue for <code>asyncio</code> code, <strong>not thread-safe</strong>, belonging to tasks on one event loop <span class="src">[S110]</span>. No lock is needed, because only one task runs at a time and the queue's methods suspend cleanly at <code>await</code> <span class="src">[S111]</span>.</p>
+<p>The producer calls <code>await queue.put(item)</code>; the consumer calls <code>await queue.get()</code>. With the default <code>maxsize=0</code>, and generally <code>maxsize &lt;= 0</code>, the queue is <strong>unbounded</strong>: <code>put</code> never waits, and a fast producer can pile up unlimited items in memory while a slow consumer falls behind <span class="src">[S110]</span>. With a positive <code>maxsize</code>, the queue is bounded: once it holds that many items, <code>await put()</code> waits until the consumer takes one and a slot frees <span class="src">[S110]</span>. That waiting is <strong>backpressure</strong> — the producer is slowed to the consumer's pace, memory stays bounded, and the pressure is visible in the design instead of in a crash. Choosing <code>maxsize</code> is choosing how much slack the system may hold: small values keep memory tight and couple the tasks closely; large values absorb bursts at memory cost.</p>
+<p>Completion needs bookkeeping. Each <code>get</code> must eventually be matched by exactly one <code>task_done()</code> call, made when the item has actually been processed, not merely received. <code>await queue.join()</code> then waits until every item put into the queue has been marked done <span class="src">[S110]</span>. Calling <code>task_done()</code> more times than there were items raises <code>ValueError</code> <span class="src">[S110]</span>; calling it too few times leaves <code>join()</code> waiting forever, which is why a timeout around the whole pipeline is cheap insurance. Put producer and consumer in a TaskGroup so a failure in either cancels the other instead of leaving it waiting on a queue nobody will service:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    queue = asyncio.Queue(maxsize=2)
+    done = []
+
+    async def producer():
+        for item in [&quot;a&quot;, &quot;b&quot;, &quot;c&quot;]:
+            await queue.put(item)
+
+    async def consumer():
+        for _ in range(3):
+            item = await queue.get()
+            done.append(item.upper())
+            queue.task_done()
+
+    async with asyncio.TaskGroup() as tg:
+        tg.create_task(producer())
+        tg.create_task(consumer())
+    await queue.join()
+    print(done, queue.empty())
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;A&#x27;, &#x27;B&#x27;, &#x27;C&#x27;] True</pre>
+<p>The queue holds at most <strong>2</strong> items, so putting the third waits until the consumer takes the first; the consumer processes in FIFO order, so <code>done</code> is <code>['A', 'B', 'C']</code> on every run — an order forced by the queue, not by timing. <code>join()</code> returns immediately here because every item was already marked done, and <code>queue.empty()</code> confirms nothing is left. In a longer-lived pipeline, <code>join()</code> is how a supervisor knows the backlog has drained before shutting down or reporting.</p>
+<p>Queue methods have <strong>no timeout parameter</strong> <span class="src">[S110]</span>; wrap a <code>get</code> or <code>put</code> in <code>wait_for</code> or <code>asyncio.timeout</code> to bound it <span class="src">[S110]</span>. Two relatives: <code>asyncio.PriorityQueue</code> retrieves the lowest-valued entry first, and <code>asyncio.LifoQueue</code> the most recent first, like a stack <span class="src">[S110]</span>. Both share the same <code>task_done</code> and <code>join</code> discipline, and the Code section runs both.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: bound the queue, mark every item</b><p>A positive <code>maxsize</code> turns an unbounded pile-up into backpressure: <code>await put()</code> waits for a free slot <span class="src">[S110]</span>. Call <code>task_done()</code> exactly once per item retrieved, after processing it, so <code>await join()</code> can return; too many calls raise <code>ValueError</code>, too few hang the join <span class="src">[S110]</span>.</p></div></div><div class="page" hidden><h3>Blocking traps: time.sleep, CPU work and asyncio.to_thread</h3>
+<p>The loop runs <strong>one Task at a time</strong> in its thread; suspension happens at <code>await</code> <span class="src">[S111]</span>. A task that waits properly suspends and lets others advance. A task calling blocking code directly delays <strong>all</strong> Tasks, because the loop cannot switch away from code that never suspends <span class="src">[S111]</span>.</p>
+<p>The classic trap is <code>time.sleep</code> inside a coroutine. It looks like waiting, but it is blocking: the thread sleeps, the loop sleeps with it, and every other task freezes for the duration. <code>asyncio.sleep</code> is the async wait that suspends only the current task <span class="src">[S108]</span>. The same trap wears other clothes: a synchronous file or network call from a blocking library, a long pure-Python calculation, a heavy loop over a large list. All of them run to completion before any other task gets a turn, so timeouts cannot fire on time, queues cannot drain, and cancellation cannot be delivered, because delivery happens at suspension points <span class="src">[S108][S111]</span>. The program is not deadlocked; it is simply deaf until the blocking call returns.</p>
+<p>The remedy depends on what is blocking. For a blocking <strong>I/O-bound</strong> function — a synchronous library call that mostly waits — <code>asyncio.to_thread</code> runs it in a separate thread so it does not block the event loop, and you <code>await</code> its result like any other awaitable <span class="src">[S108]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+import time
+
+def blocking_read(name):
+    time.sleep(0.03)
+    return f&quot;{name} read&quot;
+
+async def main():
+    print(await asyncio.to_thread(blocking_read, &quot;report&quot;))
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>report read</pre>
+<p>Here <code>time.sleep</code> is legitimate because it runs in the worker thread, simulating a blocking read, while the event loop thread stays free to run other tasks. Pass the function and its arguments separately — <code>to_thread(blocking_read, "report")</code>, not <code>to_thread(blocking_read("report"))</code>, which would call the function immediately in the loop thread, the same mistake as <code>Thread(target=worker())</code> in Module 6.</p>
+<p>For blocking <strong>CPU-bound</strong> work, a thread does not help: due to the GIL, <code>to_thread</code> typically only helps I/O-bound functions <span class="src">[S108], and</span> a Python calculation in a thread still competes for the one interpreter. CPU-bound pieces belong in a <strong>process pool</strong>, as in Module 6, so separate interpreters compute in parallel <span class="src">[S111]</span>. The classification from Module 6 still decides: waiting goes to threads or async, computing goes to processes, and mixing them up wastes the machinery.</p>
+<p>Debug mode (<code>debug=True</code>, <code>PYTHONASYNCIODEBUG=1</code>, or development mode) logs never-awaited coroutines, wrong-thread API use, and callbacks taking over <strong>100 milliseconds</strong> <span class="src">[S111]</span> — a blocking trap announcing itself.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: one blocking call freezes every task</b><p>Directly called blocking CPU-bound or I/O-bound code delays all Tasks, because the loop runs one Task at a time <span class="src">[S111]</span>. <code>time.sleep</code> in a coroutine, a synchronous network call, or a long calculation all freeze timeouts, queues and cancellation too. Use <code>asyncio.sleep</code> to wait, <code>to_thread</code> for blocking I/O-bound calls, and a process pool for CPU-bound work <span class="src">[S108][S111]</span>.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: One page, three services, one fate (imagined)</b><p>Imagine building a page from catalogue, prices and stock services, where the page is useless without all three. A TaskGroup starts the three fetches; if prices fails, the group cancels the others, awaits their cleanup, and raises an <code>ExceptionGroup</code> the handler turns into an error page <span class="src">[S108]</span>. No fetch is left running for a page nobody will see, and no failure is silently dropped. The Code section runs this shape with simulated waits.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: A report that tolerates a missing section (imagined)</b><p>Imagine a weekly report with independent sections, where showing four sections and marking the fifth unavailable beats showing nothing. <code>gather</code> with <code>return_exceptions=True</code> collects every outcome in input order; the report renders values and flags the exception slots by name <span class="src">[S108]</span>. The discipline is inspecting every slot: an unchecked exception object stored as data would corrupt the report later and far from the cause.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A bounded pipeline with a deadline (imagined)</b><p>Imagine records being read by a producer task and written by a consumer, with <code>asyncio.Queue(maxsize=2)</code> between them so the reader cannot run unboundedly ahead <span class="src">[S110]</span>. Both tasks live in a TaskGroup inside an <code>asyncio.timeout</code> block: if the writer stalls, the deadline cancels the pipeline, cleanup runs, and <code>TimeoutError</code> is caught outside for a decision — retry, or report the batch as incomplete <span class="src">[S108]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: The legacy blocking call (imagined)</b><p>Imagine an async program that must call an older synchronous library function which waits on a device. Called directly, it would freeze every task for its whole duration <span class="src">[S111]</span>. Wrapped in <code>asyncio.to_thread</code>, the wait happens in a separate thread while the loop keeps serving other tasks, and the result is awaited normally <span class="src">[S108]</span>. If the function were heavy Python computation instead, a thread would not help under the GIL, and a process pool would be the answer.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Imagined illustrations, not claims about named organisations.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education (imagined)</b><p>Imagine gathering measurements from several instruments for one experiment run, where a partial set would mislead the analysis. A TaskGroup owns the collection tasks, a timeout bounds the whole run, and any failure cancels the rest and is reported as a group, so the dataset is either complete or honestly absent <span class="src">[S108]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry (imagined)</b><p>Imagine a service assembling a response from independent internal services, degrading gracefully when one is down. <code>gather</code> with <code>return_exceptions=True</code> returns every outcome in request order, the response includes what arrived, and the failed section is marked rather than failing the whole page <span class="src">[S108]</span>. Each wait also carries a deadline, so a hung dependency becomes a marked section instead of a hung request.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance (imagined)</b><p>Imagine processing payment instructions through a producer and consumer pipeline, with a bounded queue so a burst of instructions applies backpressure instead of exhausting memory <span class="src">[S110]</span>. Each instruction is marked <code>task_done()</code> only after it is fully processed, <code>join()</code> confirms the batch has drained, and a shielded final write completes even if the requesting task is cancelled <span class="src">[S108][S110]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical (imagined)</b><p>Imagine importing appointments from several clinic systems, each import mostly waiting. Tasks run under a TaskGroup with a timeout per batch; a system that stalls is cancelled and reported, its cleanup runs, and no records are invented for it. Results are collected by name in a defined order so staff see exactly which clinic failed.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing (imagined)</b><p>Imagine generating campaign summaries where a blocking legacy reporting call must be reused inside an async program. <code>asyncio.to_thread</code> moves that I/O-bound wait off the event loop so other campaigns keep progressing <span class="src">[S108][S111]</span>. Heavy text computation, by contrast, goes to a process pool, because threads cannot parallelise Python calculation under the GIL.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code is shown with its real output. Run it on your own computer with Python 3.12, as the lesson explains.</p><p>All code was run on Python 3.12.3, twice, with identical output. Sleeps are small, with wide margins where a timeout must win; no elapsed times or speedup claims.</p>
+<p>First, Example 1's failure shape: one task fails, its sibling is cancelled and cleans up, and <code>except*</code> handles the group <span class="src">[S108]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    events = []
+
+    async def fail():
+        await asyncio.sleep(0.01)
+        raise ValueError(&quot;prices unavailable&quot;)
+
+    async def sibling():
+        try:
+            await asyncio.sleep(1)
+            return &quot;sibling finished&quot;
+        finally:
+            events.append(&quot;sibling cleaned up&quot;)
+
+    try:
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(fail())
+            tg.create_task(sibling())
+    except* ValueError as group:
+        print(type(group).__name__)
+        print(sorted(str(error) for error in group.exceptions))
+    print(sorted(events))
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ExceptionGroup
+[&#x27;prices unavailable&#x27;]
+[&#x27;sibling cleaned up&#x27;]</pre>
+<p>The sibling never returns its value: the first failure cancelled it, its <code>finally</code> ran, and only then did the group raise. Printing the type name and sorted messages keeps the output exact, with no memory addresses.</p>
+<p>Second, <code>gather</code> with the default <code>return_exceptions=False</code>: the failure propagates, but the sibling is <strong>not</strong> cancelled <span class="src">[S108]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    finished = []
+
+    async def fail():
+        await asyncio.sleep(0.01)
+        raise ValueError(&quot;first failure&quot;)
+
+    async def slow():
+        await asyncio.sleep(0.05)
+        finished.append(&quot;slow finished&quot;)
+        return &quot;slow result&quot;
+
+    slow_task = asyncio.create_task(slow())
+    try:
+        await asyncio.gather(fail(), slow_task)
+    except ValueError as error:
+        print(&quot;gather raised:&quot;, error)
+    print(&quot;slow done at raise:&quot;, slow_task.done())
+    print(await slow_task)
+    print(finished)
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>gather raised: first failure
+slow done at raise: False
+slow result
+[&#x27;slow finished&#x27;]</pre>
+<p>Keeping <code>slow_task</code> as a named task is what lets this program collect it afterwards. Without that reference, it would run on unobserved — the leak TaskGroup exists to prevent.</p>
+<p>Third, <code>gather</code> with <code>return_exceptions=True</code>, keeping successes and failures in input order <span class="src">[S108]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def job(name, delay):
+    await asyncio.sleep(delay)
+    if name == &quot;broken&quot;:
+        raise ValueError(&quot;broken failed&quot;)
+    return name.upper()
+
+async def main():
+    results = await asyncio.gather(
+        job(&quot;zebra&quot;, 0.03), job(&quot;broken&quot;, 0.01), job(&quot;mango&quot;, 0.02),
+        return_exceptions=True,
+    )
+    print([f&quot;{type(item).__name__}: {item}&quot; if isinstance(item, Exception)
+           else item for item in results])
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;ZEBRA&#x27;, &#x27;ValueError: broken failed&#x27;, &#x27;MANGO&#x27;]</pre>
+<p>Fourth, <code>asyncio.timeout</code> succeeding and expiring, with <code>TimeoutError</code> caught outside the block <span class="src">[S108]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def fetch(delay):
+    await asyncio.sleep(delay)
+    return &quot;data&quot;
+
+async def main():
+    async with asyncio.timeout(0.1):
+        print(await fetch(0.01))
+    try:
+        async with asyncio.timeout(0.01):
+            print(await fetch(1))
+    except TimeoutError:
+        print(&quot;timed out&quot;)
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>data
+timed out</pre>
+<p>Fifth, <code>wait_for</code> on one awaitable: success returns the value; expiry cancels, waits for cleanup, and raises <code>TimeoutError</code> <span class="src">[S108]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    cleaned = []
+
+    async def slow():
+        try:
+            await asyncio.sleep(1)
+        finally:
+            cleaned.append(&quot;cleanup ran&quot;)
+
+    print(await asyncio.wait_for(asyncio.sleep(0.01, result=&quot;quick&quot;), timeout=0.1))
+    try:
+        await asyncio.wait_for(slow(), timeout=0.01)
+    except TimeoutError:
+        print(&quot;wait_for timed out&quot;)
+    print(cleaned)
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>quick
+wait_for timed out
+[&#x27;cleanup ran&#x27;]</pre>
+<p>Sixth, <code>shield</code>: the waiter is cancelled, the inner work is protected and still collected by its owner <span class="src">[S108]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    async def important():
+        await asyncio.sleep(0.05)
+        return &quot;saved&quot;
+
+    inner = asyncio.create_task(important())
+
+    async def waiter():
+        return await asyncio.shield(inner)
+
+    outer = asyncio.create_task(waiter())
+    await asyncio.sleep(0.01)
+    outer.cancel()
+    try:
+        await outer
+    except asyncio.CancelledError:
+        print(&quot;waiter cancelled&quot;)
+    print(&quot;inner done then:&quot;, inner.done())
+    print(await inner)
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>waiter cancelled
+inner done then: False
+saved</pre>
+<p>Seventh, the anti-pattern: swallowing <code>CancelledError</code> defeats the timeout, which then reports a normal value <span class="src">[S108]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def stubborn():
+    try:
+        await asyncio.sleep(1)
+        return &quot;finished normally&quot;
+    except asyncio.CancelledError:
+        return &quot;ignored cancellation&quot;
+
+async def main():
+    print(await asyncio.wait_for(stubborn(), timeout=0.01))
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ignored cancellation</pre>
+<p>No <code>TimeoutError</code> appears, because the cancellation was suppressed instead of re-raised. This is why the rule is cleanup, then <code>raise</code>.</p>
+<p>Eighth, bounded-queue backpressure: with <code>maxsize=2</code>, the third <code>put</code> waits until a <code>get</code> frees a slot <span class="src">[S110]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    queue = asyncio.Queue(maxsize=2)
+    await queue.put(&quot;first&quot;)
+    await queue.put(&quot;second&quot;)
+    print(queue.qsize(), queue.full())
+    putter = asyncio.create_task(queue.put(&quot;third&quot;))
+    await asyncio.sleep(0.01)
+    print(&quot;third put done:&quot;, putter.done())
+    print(await queue.get())
+    await putter
+    print(queue.qsize(), [await queue.get(), await queue.get()])
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>2 True
+third put done: False
+first
+2 [&#x27;second&#x27;, &#x27;third&#x27;]</pre>
+<p>Ninth, <code>task_done</code> and <code>join</code>, including the <code>ValueError</code> for calling <code>task_done</code> too many times <span class="src">[S110]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    queue = asyncio.Queue()
+    await queue.put(&quot;job&quot;)
+    item = await queue.get()
+    print(item)
+    queue.task_done()
+    await queue.join()
+    print(&quot;join returned&quot;)
+    try:
+        queue.task_done()
+    except ValueError as error:
+        print(type(error).__name__, str(error))
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>job
+join returned
+ValueError task_done() called too many times</pre>
+<p>Tenth, <code>PriorityQueue</code> (lowest value first) and <code>LifoQueue</code> (most recent first) <span class="src">[S110]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    priority = asyncio.PriorityQueue()
+    for value, name in [(2, &quot;normal&quot;), (1, &quot;urgent&quot;), (3, &quot;later&quot;)]:
+        await priority.put((value, name))
+    print([(await priority.get())[1] for _ in range(3)])
+
+    lifo = asyncio.LifoQueue()
+    for name in [&quot;first&quot;, &quot;second&quot;, &quot;third&quot;]:
+        await lifo.put(name)
+    print([await lifo.get() for _ in range(3)])
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;urgent&#x27;, &#x27;normal&#x27;, &#x27;later&#x27;]
+[&#x27;third&#x27;, &#x27;second&#x27;, &#x27;first&#x27;]</pre>
+<p>Eleventh, <code>to_thread</code> beside an ordinary task, collected by <code>gather</code> in input order <span class="src">[S108]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+import time
+
+def blocking(name):
+    time.sleep(0.03)
+    return f&quot;{name} done&quot;
+
+async def ticker():
+    await asyncio.sleep(0.01)
+    return &quot;ticker ran&quot;
+
+async def main():
+    print(await asyncio.gather(asyncio.to_thread(blocking, &quot;file&quot;), ticker()))
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;file done&#x27;, &#x27;ticker ran&#x27;]</pre>
+<p>The blocking sleep runs in a thread, so the loop remains free for the ticker; the printed order is <code>gather</code>'s input order, not a timing claim.</p>
+<p>Twelfth, the pieces combined: producer, bounded queue and consumer in a TaskGroup under one deadline <span class="src">[S108][S110]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    queue = asyncio.Queue(maxsize=2)
+    results = []
+
+    async def producer():
+        for number in [1, 2, 3]:
+            await queue.put(number)
+
+    async def consumer():
+        for _ in range(3):
+            number = await queue.get()
+            results.append(number * number)
+            queue.task_done()
+
+    async with asyncio.timeout(0.5):
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(producer())
+            tg.create_task(consumer())
+        await queue.join()
+    print(results)
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[1, 4, 9]</pre>
+<p>FIFO order forces <code>[1, 4, 9]</code>; the deadline bounds the whole pipeline, and the group owns both tasks.</p>
+<p>The choices in this topic, and what changing each one does:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Options</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Task ownership</td>
+<td>TaskGroup, bare <code>create_task</code></td>
+<td>Group: exit waits, failure cancels siblings, <code>ExceptionGroup</code> <span class="src">[S108]</span>. Bare: leaks and unobserved failures possible</td>
+</tr>
+<tr>
+<td>Collecting</td>
+<td><code>gather</code> default, <code>return_exceptions=True</code></td>
+<td>Default: first exception propagates, siblings not cancelled. True: exceptions as results in input order <span class="src">[S108]</span></td>
+</tr>
+<tr>
+<td>Deadline</td>
+<td><code>asyncio.timeout</code>, <code>wait_for</code>, none</td>
+<td>Block deadline or single-awaitable deadline, both <code>TimeoutError</code> after cancellation; none risks hanging <span class="src">[S108]</span></td>
+</tr>
+<tr>
+<td>On cancellation</td>
+<td>Cleanup and re-raise, swallow, <code>shield</code></td>
+<td>Re-raise keeps machinery working; swallowing breaks it; shield protects specific inner work <span class="src">[S108]</span></td>
+</tr>
+<tr>
+<td>Queue bound</td>
+<td>Positive <code>maxsize</code>, unbounded</td>
+<td>Bounded: backpressure via waiting <code>put</code>. Unbounded: producer can pile up items <span class="src">[S110]</span></td>
+</tr>
+<tr>
+<td>Blocking call</td>
+<td>Direct, <code>to_thread</code>, process pool</td>
+<td>Direct freezes all tasks <span class="src">[S111]</span>; <code>to_thread</code> for blocking I/O; process pool for CPU work <span class="src">[S108]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, each checked against the programs above:</p>
+<ul>
+<li>Awaiting a task nobody owns, or not awaiting it at all: failures surface late or never; unretrieved task exceptions are logged at garbage collection <span class="src">[S111]</span>.</li>
+<li>Expecting <code>gather</code> to cancel siblings on failure: it does not, unless the <code>gather</code> itself is cancelled <span class="src">[S108]</span>.</li>
+<li>Catching <code>TimeoutError</code> inside the <code>timeout</code> block, or swallowing <code>CancelledError</code>: both break the conversion and the deadline <span class="src">[S108]</span>.</li>
+<li>Forgetting <code>task_done()</code>, so <code>join()</code> hangs; or calling it extra times, raising <code>ValueError</code> <span class="src">[S110]</span>.</li>
+<li><code>time.sleep</code> or a synchronous call inside a coroutine: every task freezes until it returns <span class="src">[S111]</span>.</li>
+<li>Passing a called function, <code>to_thread(blocking("file"))</code>: it runs immediately in the loop thread; pass function and arguments separately.</li>
+</ul>
+<p>Practice examples. Try each before reading its checked answer; every answer was run on Python 3.12.3.</p>
+<ol>
+<li>A TaskGroup creates tasks returning <strong>10</strong>, <strong>20</strong>, <strong>30</strong> after sleeps of <strong>0.03</strong>, <strong>0.01</strong>, <strong>0.02</strong>; print their results in creation order. (Checked answer: <code>[10, 20, 30]</code>; order is yours, not finishing order <span class="src">[S108]</span>.)</li>
+<li><code>gather</code> a job returning <code>"OK"</code> and one raising <code>ValueError</code>, with <code>return_exceptions=True</code>; print values and exception type names. (Checked answer: <code>['OK', 'ValueError']</code> <span class="src">[S108]</span>.)</li>
+<li>Await <code>asyncio.sleep(1)</code> inside <code>asyncio.timeout(0.01)</code>, catching outside. (Checked answer: <code>TimeoutError</code> <span class="src">[S108]</span>.)</li>
+<li>Put <code>"a"</code> in <code>Queue(maxsize=1)</code>, print <code>full()</code>, get the item, call <code>task_done()</code>, await <code>join()</code>. (Checked answer: <code>True a</code>, then join returns <span class="src">[S110]</span>.)</li>
+<li>A worker catches <code>CancelledError</code>, records <code>"cancel seen"</code>, and re-raises; cancel it and print the record and <code>cancelled()</code>. (Checked answer: <code>['cancel seen'] True</code> <span class="src">[S108]</span>.)</li>
+<li>Put <code>(2, "b")</code> then <code>(1, "a")</code> in a <code>PriorityQueue</code>; print the name from the first <code>get</code>. (Checked answer: <code>a</code>, lowest value first <span class="src">[S110]</span>.)</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: tasks without an owner</b><p>A task nobody awaits can fail unnoticed, run past the point where its result mattered, or be garbage-collected mid-execution, since the loop keeps only weak references <span class="src">[S108]</span>. Give every task an owner: a TaskGroup, or a variable you definitely await. Unretrieved task exceptions are logged at garbage collection <span class="src">[S111]</span> — treat that log as a bug report, not noise.</p></div>
+<ul>
+<li><strong>Expecting <code>gather</code> to stop siblings.</strong> On failure it propagates immediately and leaves the others running <span class="src">[S108]</span>; use TaskGroup for shared fate.</li>
+<li><strong>Unchecked exception slots.</strong> With <code>return_exceptions=True</code>, inspect every result before treating it as data <span class="src">[S108]</span>.</li>
+<li><strong>Swallowing <code>CancelledError</code>.</strong> Cleanup then re-raise, or timeouts and TaskGroup silently report success <span class="src">[S108]</span>.</li>
+<li><strong>Catching <code>TimeoutError</code> inside the block.</strong> It is converted for catching outside <code>asyncio.timeout</code> <span class="src">[S108]</span>.</li>
+<li><strong>Unbounded queues.</strong> A fast producer piles up items without limit; a positive <code>maxsize</code> gives backpressure <span class="src">[S110]</span>.</li>
+<li><strong><code>task_done</code> mismatch.</strong> Too few calls hang <code>join()</code>; too many raise <code>ValueError</code> <span class="src">[S110]</span>.</li>
+<li><strong>Blocking the loop.</strong> <code>time.sleep</code>, synchronous calls and long calculations freeze every task <span class="src">[S111]</span>; use <code>asyncio.sleep</code>, <code>to_thread</code>, or a process pool <span class="src">[S108]</span>.</li>
+<li><strong>Threads for CPU work.</strong> Under the GIL, <code>to_thread</code> typically only helps I/O-bound functions <span class="src">[S108]</span>.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: TaskGroup and gather</b><ul>
+<li><strong>TaskGroup</strong> (Python <strong>3.11</strong>) is an async context manager that awaits all its tasks on exit; the first failure cancels the remaining tasks, cleanup is awaited, and failures arrive combined in an <code>ExceptionGroup</code>, handled with <code>except*</code> <span class="src">[S108]</span>.</li>
+<li><strong><code>gather</code></strong> returns results in input order. Default: first exception propagates immediately, siblings <strong>not</strong> cancelled. <code>return_exceptions=True</code>: exceptions are results. Cancelling <code>gather</code> cancels its submitted awaitables <span class="src">[S108]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: timeouts and cancellation</b><ul>
+<li><strong><code>asyncio.timeout</code></strong> (Python <strong>3.11</strong>) bounds a block; <strong><code>wait_for</code></strong> bounds one awaitable. Both cancel at the deadline and raise built-in <code>TimeoutError</code>; cleanup can make the total wait exceed the deadline <span class="src">[S108]</span>.</li>
+<li><strong>Cancellation is a request</strong>: <code>CancelledError</code> arrives at the suspension point, <code>finally</code> blocks clean up, and it must be re-raised, not swallowed <span class="src">[S108]</span>. <code>shield</code> protects inner work while the waiter is still cancelled <span class="src">[S108]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: queues and blocking traps</b><ul>
+<li><strong><code>asyncio.Queue</code></strong> is FIFO and not thread-safe. Positive <code>maxsize</code> gives backpressure through waiting <code>put</code>; <code>maxsize &lt;= 0</code> is unbounded. <code>task_done()</code> once per item lets <code>join()</code> return; extra calls raise <code>ValueError</code>. No timeout parameter — wrap with <code>wait_for</code> or <code>timeout</code> <span class="src">[S110]</span>.</li>
+<li><code>PriorityQueue</code> takes the lowest-valued entry first; <code>LifoQueue</code> the most recent first <span class="src">[S110]</span>.</li>
+<li>The loop runs <strong>one Task at a time</strong>; blocking code delays all Tasks <span class="src">[S111]</span>. <code>to_thread</code> suits blocking I/O-bound calls, a process pool suits CPU-bound work <span class="src">[S108][S111]</span>. Debug mode logs never-awaited coroutines and callbacks over <strong>100 milliseconds</strong> <span class="src">[S111]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Three fetches form one job; if one fails the others are useless. Choose TaskGroup or <code>gather</code>, and state what happens to the siblings and how failure is reported.
+</summary><p>TaskGroup. Exit awaits all tasks; the first failure cancels the remaining tasks, their cleanup is awaited, and failures are raised combined in an <code>ExceptionGroup</code>, handled with <code>except*</code> <span class="src">[S108]</span>. Under <code>gather</code>'s default the exception would propagate while siblings kept running uncollected <span class="src">[S108]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A coroutine catches <code>CancelledError</code> and returns <code>"done"</code>. It is awaited under <code>asyncio.wait_for</code> with a short timeout. What happens, and why is the pattern discouraged?
+</summary><p>The timeout cancels the coroutine, but it suppresses the cancellation and returns normally, so <code>wait_for</code> returns <code>"done"</code> and no <code>TimeoutError</code> is raised. Suppressing <code>CancelledError</code> without re-raising breaks timeout and TaskGroup machinery <span class="src">[S108]</span>. Cleanup should run in <code>finally</code>, or the error should be caught, recorded, and re-raised.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A producer outruns its consumer and memory grows. State the queue change that fixes this, the mechanism, and the bookkeeping <code>join()</code> requires.
+</summary><p>Give <code>asyncio.Queue</code> a positive <code>maxsize</code>; once full, <code>await put()</code> waits for a free slot, applying backpressure instead of piling up items as an unbounded queue (<code>maxsize &lt;= 0</code>) would <span class="src">[S110]</span>. The consumer calls <code>task_done()</code> exactly once per item after processing it; <code>await join()</code> unblocks when all are marked, and extra <code>task_done()</code> calls raise <code>ValueError</code> <span class="src">[S110]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A program reads records with one task, processes them with another, and must finish the whole batch within a deadline. One processing step calls a blocking I/O-bound library function, and a final save must complete even if the requesting task is cancelled. Design the program: name the structure owning the tasks, how records pass between them and how runaway production is prevented, how the deadline is applied and caught, where the blocking call runs and why, how the save is protected, and what happens on failure or timeout.
+</summary><p>Put producer and consumer in an <code>asyncio.TaskGroup</code> inside <code>async with asyncio.timeout(...)</code>, so the group owns both tasks and the deadline bounds the whole batch <span class="src">[S108]</span>. Records pass through <code>asyncio.Queue(maxsize=...)</code> with a positive bound: <code>await put()</code> waits when full, giving backpressure, and the consumer calls <code>task_done()</code> once per processed record so <code>await join()</code> confirms the batch drained <span class="src">[S110]</span>. On expiry the current task is cancelled and <code>TimeoutError</code> is caught outside the block for a retry-or-report decision <span class="src">[S108]</span>. The blocking I/O-bound call runs via <code>asyncio.to_thread</code>, keeping the loop free for other tasks; a thread suits it because it mostly waits, whereas CPU-bound work would need a process pool under the GIL <span class="src">[S108][S111]</span>. The final save is wrapped in <code>asyncio.shield</code> with its task kept and awaited by an owner, so cancelling the waiter does not cancel the save <span class="src">[S108]</span>. If either task fails, the group cancels the other, awaits cleanup in <code>finally</code> blocks, and raises an <code>ExceptionGroup</code> handled with <code>except*</code>; <code>CancelledError</code> is never swallowed, so timeout and group machinery keep working <span class="src">[S108]</span>.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S107</b> "asyncio — Asynchronous I/O", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/asyncio.html">Open the source</a></li><li><b>S108</b> "Coroutines and Tasks", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/asyncio-task.html">Open the source</a></li><li><b>S110</b> "Queues", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/asyncio-queue.html">Open the source</a></li><li><b>S111</b> "Developing with asyncio", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/asyncio-dev.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Extending and embedding boundaries: ctypes, C extensions and subprocess isolation · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m9-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>Earlier modules kept you inside Python, even when Python itself was doing hard work for you. Module 6 introduced processes and the <strong>global interpreter lock (GIL)</strong>, Module 7 taught you to profile before optimising, and Module 8 covered packaging and security. This topic asks what happens when Python alone is not the whole program: a vendor supplies only a C library, a calculation is still too slow after profiling, a tool already exists as a separate executable, or another program wants to run Python inside itself.</p>
+<p>You will choose between <strong>four ways across the boundary</strong>: pure Python, <code>ctypes</code>, a <strong>C extension</strong>, or a <strong>subprocess</strong> <span class="src">[S177][S178][S179]</span>. You will use <code>ctypes</code> types and buffers without loading a library, see how <code>argtypes</code> and <code>restype</code> guard one library call <span class="src">[S177],</span> read a C fragment using <code>Python.h</code> and <code>PyArg_ParseTuple</code> and explain <strong>reference ownership</strong> without compiling it <span class="src">[S179],</span> describe <strong>embedding</strong> at concept level, and run child processes with <code>subprocess.run</code>, a <strong>timeout</strong> and <code>shell=False</code> <span class="src">[S178]</span>.</p>
+<p>This Section 5 topic assumes Modules 1–8 — exceptions and testing, classes, concurrency, profiling, security — and this module's earlier topics on references and reference counting, which a C extension manipulates directly.</p>
+<p>Three honesty rules govern the topic: <strong>no C code is compiled</strong> and no embedding host is built or run; any live library call is <strong>guarded and platform-labelled</strong>, never an exam answer; runnable code prints only deterministic facts, never addresses or timings.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a workshop where your team speaks one language and keeps its tools on labelled shelves. Most jobs should stay in the workshop: the tools are safe, mistakes are reported clearly, and anyone on the team can pick the work up. That is <strong>pure Python</strong>. It is slower for some jobs, but it is the easiest option to test, move to another machine and debug.</p>
+<p>Now imagine four ways to get outside help. Telephone a specialist and spell out exactly what each number means: spell one wrong and they may damage work in your own workshop, because the line reaches straight into it. That is <code>ctypes</code>, calling a shared library in the same process <span class="src">[S177]</span>. Hire them to bolt a custom machine to your floor: fast and tool-like, but you build and maintain it and must hand back every borrowed part. That is a <strong>C extension</strong> <span class="src">[S179]</span>. Send the job to a separate building on a form, with copies of materials: if it burns down, yours does not, but you pay in copying and waiting. That is a <strong>subprocess</strong> <span class="src">[S178]</span>. Or another firm builds your workshop inside its factory and its managers decide when you work: <strong>embedding</strong>, where the host owns the interpreter.</p>
+<p>Where the analogy stops: a telephone line cannot rewrite your notes, but native code in your process can overwrite memory, including the interpreter's, and crash Python <span class="src">[S177]</span>. A subprocess cannot see your Python objects at all — everything becomes bytes, text or files. And a C extension can create new object types and call system calls, which pure Python cannot <span class="src">[S179]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the boundary is about failure, not just speed</b><p>The first question is not "which is fastest?" but "<strong>who can crash whom, and who owns what?</strong>" Pure Python, <code>ctypes</code> and C extensions share one process and one fate. A subprocess shares neither memory nor fate, but pays for copying and conversion. Embedding changes who is in charge.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Native boundary</b><p>The <strong>native boundary</strong> is the point where Python code stops executing as Python and instead calls compiled code, or hands work to another process, or is itself run by a host program. Crossing it changes three things at once: how data is represented, who owns memory and references, and how failures appear — as Python exceptions, as crashes, or as a child process exit code.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>ctypes</b><p><strong><code>ctypes</code></strong> is a foreign function library for Python: it provides C-compatible data types and lets Python call functions in DLLs or shared libraries, wrapping them in pure Python <span class="src">[S177]</span>. The call happens <strong>in the same process</strong>, so a wrong declaration can crash Python rather than raise an exception <span class="src">[S177]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>C extension module</b><p>A <strong>C extension module</strong> is compiled C (or C++) code that Python imports as a module. It includes the Python/C API through <code>Python.h</code>, can implement new built-in object types and call C library functions and system calls <span class="src">[S179]</span>. The C extension interface is <strong>CPython-specific</strong> and does not work on other Python implementations <span class="src">[S179]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Embedding</b><p><strong>Embedding</strong> means a host program, written in another language, initialises the Python interpreter inside itself and runs Python code under its own control. The host owns start-up, shutdown and the main loop; Python is a guest, not the program. In this course embedding is <strong>concept only</strong>: no host is built or run.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Subprocess isolation</b><p><strong>Subprocess isolation</strong> means running work in a separate operating-system process, started with <code>subprocess</code>, which can connect to the child's input, output and error pipes and obtain its return code <span class="src">[S178]</span>. The child has its own memory, so its crash, hang or excessive memory use can be contained — by a timeout, for example — without crashing the parent <span class="src">[S178]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Ownership</b><p><strong>Ownership</strong> is the rule for who must release a resource. In <code>ctypes</code>, it decides who allocates and frees a buffer a C function writes into. In a C extension, it decides who must decrement a reference count: an <strong>owned reference</strong> must be cleaned up with <code>Py_DECREF</code> or <code>Py_XDECREF</code>, including on error paths <span class="src">[S179]</span>. Most boundary bugs are ownership bugs wearing a disguise.</p></div>
+<p>Notice in the diagram that three routes share one process and one fate, the subprocess sits outside, and embedding reverses who is in charge.</p>
+<figure class="figure"><img src="/preview/python/m9/native-boundary-choices.svg" alt="Diagram of four ways across the native boundary plus embedding. Inside one box labelled one process, shared memory, shared fate: pure Python with no native call, exceptions not segfaults, most portable, try this first; ctypes calling a shared library from Python code with argtypes and restype, where wrong types can crash or corrupt the interpreter; and a C extension, a compiled module using Python.h and the Python/C API where you own every reference count, CPython-specific and built per platform. Outside that box, in a separate process, subprocess with run and shell=False, where a timeout kills the child only and data crosses as arguments, pipes or files with no shared Python objects. Below, embedding reverses control: a host program initialises the Python interpreter and runs Python code inside the host, concept only in this course with no host program built or run" loading="lazy"><figcaption>Caption: Notice that only the subprocess box sits outside the shared-fate boundary, so only it can fail or hang without taking the parent with it; embedding is not a faster route but a reversal of control. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Four ways across the boundary: pure Python, ctypes, C extension, subprocess</h3>
+<p>Start from the option that crosses nothing. <strong>Pure Python</strong> keeps every value a Python object and every error an exception. Module 7's discipline applies first: profile, fix the algorithm, cache, and only then conclude Python itself is the limit. Many "we need C" problems are really "we need a set instead of a list scan" problems.</p>
+<p>Choose <strong><code>ctypes</code></strong> to call an existing C library without compiling <span class="src">[S177]</span>: declare arguments and result in Python, and <code>ctypes</code> converts at call time. The price is safety — it trusts your declarations, there are enough ways to crash Python with it, and <code>faulthandler</code> helps debug crashes <span class="src">[S177]</span>; names and functions differ by platform <span class="src">[S177]</span>. Choose a <strong>C extension</strong> for deep integration: new built-in-like types, system calls, or a proven hot loop with Python objects both sides <span class="src">[S179]</span>. It costs most: compile per platform and version, maintain every reference count, CPython only, whereas <code>ctypes</code> is the more portable library route <span class="src">[S179]</span>. Choose a <strong>subprocess</strong> when work is already a program, might crash or hang, is untrusted, or faces a deadline <span class="src">[S178]</span>: no shared objects, but failure becomes data — return code, captured error, <code>TimeoutExpired</code> <span class="src">[S178]</span>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Pure Python</th>
+<th><code>ctypes</code></th>
+<th>C extension</th>
+<th>Subprocess</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Same process?</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Compile step?</td>
+<td>No</td>
+<td>No</td>
+<td>Yes, per platform</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Can crash interpreter?</td>
+<td>No</td>
+<td>Yes <span class="src">[S177]</span></td>
+<td>Yes</td>
+<td>No, child only</td>
+</tr>
+<tr>
+<td>Shares Python objects?</td>
+<td>Yes</td>
+<td>No, C types</td>
+<td>Yes, via C API <span class="src">[S179]</span></td>
+<td>No, bytes/text/files</td>
+</tr>
+<tr>
+<td>Typical reason</td>
+<td>Default</td>
+<td>Existing C library</td>
+<td>New type, hot loop</td>
+<td>Isolation, existing tool</td>
+</tr>
+<tr>
+<td>Main cost</td>
+<td>Speed ceiling</td>
+<td>Unsafe declarations</td>
+<td>Build, ownership</td>
+<td>Copying, start-up</td>
+</tr>
+</tbody>
+</table></div>
+<p>Decision order follows the table left to right. Can pure Python do it after profiling? Stop. Does a program exist, or must work be isolatable or time-limited? Subprocess. Does a C library provide exactly the function, with a small stable interface? <code>ctypes</code>, carefully declared. Only when none fit is a C extension worth its costs.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: faster is not a reason by itself</b><p>Crossing trades Python's safety for something specific: access, integration or isolation. If you cannot name that something, with profile evidence or a missing capability, stay in pure Python.</p></div></div><div class="page" hidden><h3>ctypes data types without loading a library</h3>
+<p>Learn the data half first: no library loaded, no foreign code, so it is safe. <code>ctypes</code> provides C-compatible types — <code>c_int</code>, <code>c_double</code>, <code>c_char_p</code> (C string pointer), <code>c_void_p</code> (generic pointer) and more <span class="src">[S177]</span> — each storing a value as C would, accessed via <code>.value</code>. Only <code>None</code>, integers, <code>bytes</code> and strings pass directly to C; the rest need these wrappers <span class="src">[S177],</span> which are also the vocabulary for declaring a function.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import ctypes
+
+count = ctypes.c_int(41)
+count.value += 1
+ratio = ctypes.c_double(2.5)
+label = ctypes.c_char_p(b&quot;ready&quot;)
+
+print(count.value)
+print(ratio.value)
+print(label.value)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>42
+2.5
+b&#x27;ready&#x27;</pre>
+<p><code>c_int(41)</code> creates a C <code>int</code>; <code>count.value += 1</code> stores <strong>42</strong> back. <code>c_double(2.5).value</code> converts back to a Python <code>float</code>; <code>c_char_p(b"ready").value</code> reads the bytes back. Addresses are never printed: they differ every run and teach nothing. Values and relationships are the deterministic facts.</p>
+<p>Second, <strong>mutable memory</strong>: C often writes into caller memory, and immutable <code>bytes</code>/<code>str</code> must never be passed there <span class="src">[S177]</span>. <code>create_string_buffer</code> reserves exactly the requested bytes (zero-filled if only a size is given) <span class="src">[S177]</span>; <code>.value</code> reads to the first zero byte, <code>.raw</code> gives all bytes, and <code>sizeof(buffer) == requested size</code> is assertable anywhere. Third, <code>ctypes.Structure</code> mirrors a C <code>struct</code> via <code>_fields_</code> name/type pairs in order, accessed as attributes — no guessing offsets, but order and types must match C exactly or the wrong bytes are read and written.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: types are declarations you can test safely</b><p><code>c_int</code>, <code>c_double</code>, <code>c_char_p</code>, <code>create_string_buffer</code> and <code>Structure</code> declare C-shaped data <span class="src">[S177]</span>. Practising them loads no library, so mistakes are still Python exceptions. Danger begins only when a declared function is called.</p></div></div><div class="page" hidden><h3>Calling a C library safely: argtypes, restype and ownership</h3>
+<p>Loading diverges by platform: Linux typically needs a file name with extension, such as <code>CDLL("libc.so.6")</code>; Windows <code>cdll.msvcrt</code> is outdated and native Python is preferred <span class="src">[S177]</span>. Real-library examples are therefore <strong>platform-labelled</strong>, not examinable in detail; the safety discipline is the transferable skill. <strong>Declare <code>argtypes</code></strong> (one type per argument; always for variadic functions <span class="src">[S177]</span>), <strong>declare <code>restype</code></strong> (the true return type, not a guess: undeclared, ctypes assumes <code>c_int</code>, and <code>restype = None</code> declares <code>void</code>), and <strong>respect ownership</strong> (who allocates, sizes, frees, and how long buffers live; C-written buffers are mutable, worst-case sized, kept referenced <span class="src">[S177]</span>).</p>
+<p>Wrong declarations are not caught: <code>ctypes</code> passes the wrong bits for C to use faithfully — crash, or silent corruption surfacing later <span class="src">[S177]</span>. The Code section's guarded <code>strlen</code> call (found via <code>find_library</code>, called only if found, boolean output) remains a one-platform demonstration. Ownership failures are subtler: free C-allocated pointers exactly once with the matching function, and keep Python objects alive while C holds pointers to them. <code>ctypes</code> checks none of this; encode the library documentation's answers in your wrapper.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: never pass immutable bytes where C writes</b><p>Passing <code>bytes</code> or <code>str</code> where C modifies its argument corrupts immutable objects or crashes <span class="src">[S177]</span>. Allocate a <code>create_string_buffer</code> of known size, pass that, read <code>.value</code> or <code>.raw</code> afterwards.</p></div></div><div class="page" hidden><h3>C extension modules: Python.h, PyArg_ParseTuple and reference ownership</h3>
+<p>A C extension compiles C against the <strong>Python/C API</strong> (<code>Python.h</code>) and imports it as a module; extensions can implement new built-in types and call C libraries and system calls, but the interface is CPython-specific <span class="src">[S179]</span>. Each function receives <code>self</code> and <code>args</code> (the argument tuple) and first checks and converts arguments with <code>PyArg_ParseTuple</code> — tuple, format string, pointers to C variables <span class="src">[S179]</span>. Failure sets an exception and the function returns <code>NULL</code> (<code>-1</code> for integer-returning functions): how C reports errors to Python <span class="src">[S179]</span>.</p>
+<p>The fragment below is <strong>not compiled in this course</strong>: a complete extension also needs a method table, a module initialisation function and a build per platform. Nothing here was built or run, and no output is claimed.</p>
+<pre>/* Fragment only: NOT compiled in this course. */
+#include &lt;Python.h&gt;
+
+static PyObject *add_one(PyObject *self, PyObject *args)
+{
+    long value;
+    if (!PyArg_ParseTuple(args, &quot;l&quot;, &amp;value)) {
+        return NULL;              /* exception already set */
+    }
+    return PyLong_FromLong(value + 1);
+}</pre>
+<p><code>PyArg_ParseTuple(args, "l", &amp;value)</code> asks for one argument convertible to a C <code>long</code> (format <code>"l"</code>) and stores it through <code>&amp;value</code> <span class="src">[S179]</span>. Pass a string and parsing fails, an exception is set, and <code>NULL</code> propagates it instead of crashing <span class="src">[S179]</span>. <code>self</code> is unused, normal for a module-level function. <code>PyLong_FromLong(value + 1)</code> creates a new Python integer <span class="src">[S179]</span>.</p>
+<p><strong>Reference ownership</strong>: <code>PyLong_FromLong</code> returns a <strong>new reference</strong> the receiver owns and will decrement, so returning it transfers ownership. <code>Py_None</code> is shared, so returning it needs <code>Py_INCREF(Py_None)</code> or <code>Py_RETURN_NONE</code> first <span class="src">[S179]</span>; forget, and Python decrements a count never incremented. The mirror error leaks owned references not cleaned up with <code>Py_DECREF</code>/<code>Py_XDECREF</code>, especially on error paths <span class="src">[S179]</span>. Every <code>PyObject *</code> thus asks: new reference to release or pass on, or borrowed reference to neither release nor keep? Errors leak slowly or free in-use objects and crash later, far from the cause — with per-platform compilation, the extension route's true price.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: NULL means "exception set", ownership means "count carefully"</b><p>Returning <code>NULL</code> (or <code>-1</code>) signals failure with an exception set, as after failed <code>PyArg_ParseTuple</code> <span class="src">[S179]</span>. Every object created or received must be returned, stored, or released with <code>Py_DECREF</code>/<code>Py_XDECREF</code> — on error paths too <span class="src">[S179]</span>.</p></div></div><div class="page" hidden><h3>Embedding Python in another program</h3>
+<p>Mirror images: extending makes Python the program with C as a module; <strong>embedding</strong> puts another program in charge — the host initialises the interpreter, decides when Python runs, supplies data, collects results and shuts it down, as in a game engine scripting levels or an app with Python plug-ins. Consequences: <strong>lifecycle</strong> (process, main loop, output) is the host's; <strong>errors</strong> must be checked by the host after each run, not assumed to end the program; <strong>state and threading</strong> are host choices, so embedded code behaves as a guest.</p>
+<p>Here embedding is <strong>concept only, not built or run</strong>: sources cover the extending chapter's opening, and beyond that only "the host initialises the interpreter" is claimed <span class="src">[S179]</span>. A real example needs a compiler, host and platform linking, none set up here. Running Python via subprocess is <strong>not</strong> embedding — the child has its own interpreter and memory — while embedding shares the host's process and fate. Without wanting shared fate, host-starts-Python-as-child is the pragmatic middle ground.</p></div><div class="page" hidden><h3>Subprocess isolation: run, timeouts and shell=False</h3>
+<p><code>subprocess</code> spawns processes, connects to their pipes and obtains return codes; <code>run</code> starts the child, waits and returns a <code>CompletedProcess</code> <span class="src">[S178]</span>. <strong>Argument list, not a string</strong>: <code>[sys.executable, "-c", "..."]</code> makes each item one argument, a sequence is preferred and <code>shell=False</code> is the default <span class="src">[S178],</span> so <code>x;y</code> is inert data, whereas <code>shell=True</code> parsing enables <strong>shell injection</strong> from unsanitised input <span class="src">[S178]</span>. <strong><code>capture_output=True</code></strong> collects stdout/stderr instead of inheriting the terminal and <strong><code>text=True</code></strong> decodes them as strings <span class="src">[S178],</span> making output assertable in tests. <strong><code>timeout</code></strong> kills and waits for an overrunning child, raising <code>TimeoutExpired</code> in the surviving parent; <strong><code>check=True</code></strong> raises <code>CalledProcessError</code> on non-zero exit instead of leaving <code>returncode</code> uninspected <span class="src">[S178]</span>. <code>sys.executable</code> guarantees the same Python everywhere. Isolation costs start-up and serialisation and is no security sandbox — a child can still write files — but it is a bulkhead against crashes and hangs.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: list form, shell=False, timeout, check</b><p>The safe pattern is a <strong>list of arguments</strong>, <strong><code>shell=False</code></strong> (the default), <code>capture_output=True</code>, <code>text=True</code>, a <strong><code>timeout</code></strong> so a hung child is killed and <code>TimeoutExpired</code> raised in the parent, and <strong><code>check=True</code></strong> so non-zero exits raise <code>CalledProcessError</code> <span class="src">[S178]</span>.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p>Each example is imagined; the boundary reasoning is the point.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1 (imagined): the report that did not need C</b><p>Imagine a stock-reporting script that takes <strong>40 seconds</strong> over a night's orders. A colleague proposes rewriting the matching loop as a C extension. Profiling first, as Module 7 taught, shows the time is not in arithmetic but in scanning a list of seen order numbers for every new order. Replacing the list with a set removes the repeated scans, and the imagined report finishes in under a second of matching time. No boundary was crossed, no build step added, and the tests never changed. The lesson is the decision order: pure Python, after measurement, is the default winner.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2 (imagined): the vendor library with no Python package</b><p>Imagine a laboratory instrument whose vendor supplies only a C shared library and a header listing six functions: no Python package, no source. A <code>ctypes</code> wrapper fits: declare <code>argtypes</code> and <code>restype</code> from the header, allocate <code>create_string_buffer</code> memory where functions write readings, and expose Python functions returning floats and raising on error codes. It is written defensively, because a wrong declaration crashes the controlling program rather than raising <span class="src">[S177], and</span> ownership — which buffers the team allocates, which pointers it must free and how — is pinned down from vendor documentation.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3 (imagined): the untrusted converter that hangs</b><p>Imagine a document service that converts uploaded files with an external command-line tool. Some uploads make the tool loop forever; a few make it crash. Running the tool in-process is not even possible — it is a separate program — and <code>subprocess.run</code> with a list of arguments, <code>shell=False</code>, <code>capture_output=True</code>, <code>text=True</code>, <code>timeout=10</code> and <code>check=True</code> turns each failure into data: a <code>TimeoutExpired</code> for the hang, with the child killed <span class="src">[S178],</span> a <code>CalledProcessError</code> for the crash, and captured error text for the log. The uploaded file name travels as one list item, so a name containing spaces or a semicolon cannot inject a second command <span class="src">[S178]</span>. The service stays up; only the offending conversion fails.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4 (imagined): the game that embeds Python</b><p>Imagine a C++ game engine whose designers script levels in Python. The engine embeds Python: initialises the interpreter at start-up, runs scripts when a level loads, checks for exceptions so a broken script reports an error instead of ending the game, and shuts down at exit. Designers get a friendly language; the engine keeps the frame loop and process. Concept only here — no host is built — but direction of control is the examinable idea.</p></div>
+<p>Each choice was driven by a constraint — hotspot, existing library, untrusted tool, host control — not a preference for speed. State the constraint in one sentence and the route usually chooses itself.</p></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>General patterns by domain, not claims about named organisations.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: technology and platform tools</b><p>Platform tools constantly run other programs: compilers, formatters, cloud tools, container runtimes. The subprocess pattern — list, <code>shell=False</code>, captured output, timeout, <code>check=True</code> <span class="src">[S178]</span> — drives them from Python with failures visible and names inert. C-only platform libraries are reached by a thin <code>ctypes</code> wrapper or a maintained C extension, depending on integration and safety budget <span class="src">[S177][S179]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance and risk systems</b><p>Financial code often depends on long-lived C or C++ pricing and risk libraries that no one will rewrite in Python. Teams either call them through <code>ctypes</code> with strictly declared signatures <span class="src">[S177],</span> or wrap them in a C extension when Python objects must flow across the boundary in volume <span class="src">[S179]</span>. The ownership discipline is not academic here: a corrupted buffer or a leaked reference in a long-running pricing service becomes wrong numbers or a slow memory death, so wrappers are kept narrow, reviewed, and tested against known values.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical and laboratory systems</b><p>Laboratory and medical devices frequently ship with C libraries and no Python support, as in the imagined instrument above. <code>ctypes</code> wrappers let Python orchestrate experiments and record results, provided declarations match the vendor header exactly and buffers are sized and owned correctly <span class="src">[S177]</span>. Where a device driver or analysis tool can hang, running it as a subprocess with a timeout contains the failure to one measurement instead of the whole session <span class="src">[S178]</span>. In regulated settings the audit trail matters too: captured output and exit codes give a record of exactly what ran.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business, marketing and media pipelines</b><p>Media and marketing pipelines chain external tools — image converters, video encoders, document renderers — over large batches of files with untrusted names. Subprocess isolation fits naturally: each file is one child process, a corrupt file fails alone, timeouts stop pathological inputs, and <code>shell=False</code> list arguments mean a file name full of spaces or punctuation is data, not a command <span class="src">[S178]</span>. Pure Python coordinates the batch, because the heavy work is already inside the tools.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education</b><p>Research meets the boundary when a simulation library, solver or instrument SDK exists only in C: prototype in pure Python, profile, bridge with <code>ctypes</code> <span class="src">[S177], and</span> invest in a C extension only if the collaboration will maintain it across platforms <span class="src">[S179]</span>. Teaching tools show embedding from the user's side: a host running Python inside itself while students write guest code.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code is shown with its real output. Run it on your own computer with Python 3.12, as the lesson explains.</p><p>All Python below was run on Python 3.12.3. The <code>ctypes</code> type, buffer and structure code loads no library. The one library call is guarded and platform-labelled, and prints only booleans. The C fragment in How it works is not compiled, and embedding is not built or run; neither has output here.</p></div><div class="page" hidden><h3>Program 1: ctypes buffers and a Structure, no library loaded</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import ctypes
+
+buffer = ctypes.create_string_buffer(b&quot;hello&quot;, 16)
+print(buffer.value)
+print(buffer.raw[:5])
+print(len(buffer.raw))
+print(ctypes.sizeof(buffer) == 16)
+
+buffer.value = b&quot;hi&quot;
+print(buffer.value)
+print(buffer.raw[:3])
+
+empty = ctypes.create_string_buffer(8)
+print(empty.value)
+print(ctypes.sizeof(empty) == 8)
+
+
+class Point(ctypes.Structure):
+    _fields_ = [(&quot;x&quot;, ctypes.c_int), (&quot;y&quot;, ctypes.c_int)]
+
+
+point = Point(3, 4)
+print(point.x, point.y)
+print(point.x ** 2 + point.y ** 2)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>b&#x27;hello&#x27;
+b&#x27;hello&#x27;
+16
+True
+b&#x27;hi&#x27;
+b&#x27;hi\x00&#x27;
+b&#x27;&#x27;
+True
+3 4
+25</pre>
+<p><code>create_string_buffer(b"hello", 16)</code> reserves <strong>16 bytes</strong> of mutable memory <span class="src">[S177]</span>. <code>.value</code> reads to the first zero byte (<code>b'hello'</code>); <code>.raw</code> is all <strong>16</strong> bytes, zeros included; <code>sizeof(buffer) == 16</code> asserts the size relationship. Assigning <code>b"hi"</code> writes bytes plus a terminating zero, shown by <code>raw[:3]</code> — this mutability is why buffers, not immutable <code>bytes</code>, go where C writes <span class="src">[S177]</span>. <code>create_string_buffer(8)</code> is <strong>8 bytes</strong> zero-filled, so <code>.value</code> is empty. <code>Point</code> declares <code>_fields_</code> in C order; <code>Point(3, 4)</code> fills them and <code>3 ** 2 + 4 ** 2</code> is <strong>25</strong>. No library loaded, no foreign code ran.</p></div><div class="page" hidden><h3>Program 2: one guarded, platform-labelled library call</h3>
+<p>This ran successfully on the Linux verification machine. Names and functions differ by operating system <span class="src">[S177],</span> hence the guard; details are <strong>not an exam answer</strong>. The examinable content is declaration discipline: <code>argtypes</code> and <code>restype</code> set before calling (undeclared <code>restype</code> assumes <code>c_int</code>; <code>restype = None</code> means <code>void</code>), immutable bytes passed only because <code>strlen</code> reads, never writes.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import ctypes
+import ctypes.util
+
+name = ctypes.util.find_library(&quot;c&quot;)
+if name is None:
+    print(&quot;C library not found on this platform&quot;)
+else:
+    libc = ctypes.CDLL(name)
+    libc.strlen.argtypes = [ctypes.c_char_p]
+    libc.strlen.restype = ctypes.c_size_t
+    print(libc.strlen(b&quot;hello&quot;) == 5)
+    print(libc.strlen(b&quot;&quot;) == 0)</pre></div>
+<p>Output (on the Linux verification machine):</p>
+<pre>True
+True</pre>
+<p><code>find_library("c")</code> asks the platform for the file name rather than hard-coding one <span class="src">[S177]</span>; <code>CDLL(name)</code> loads it into this process — shared fate from here. <code>argtypes</code> declares one C-string pointer, <code>restype</code> the return type, and only then is <code>strlen</code> called, results compared with <strong>5</strong> and <strong>0</strong> for deterministic booleans. Wrong <code>argtypes</code> or <code>restype</code> can crash Python or corrupt memory <span class="src">[S177]</span>; never pass immutable <code>bytes</code> where C writes <span class="src">[S177]</span>; <code>faulthandler</code> is the documented crash-debugging aid <span class="src">[S177]</span>.</p></div><div class="page" hidden><h3>Program 3: subprocess run with captured output</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import subprocess
+import sys
+
+result = subprocess.run(
+    [sys.executable, &quot;-c&quot;, &quot;print(&#x27;child says&#x27;, 6 * 7)&quot;],
+    capture_output=True,
+    text=True,
+    timeout=5,
+    check=True,
+)
+print(result.stdout.strip())
+print(result.returncode)
+print(result.stderr == &quot;&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>child says 42
+0
+True</pre>
+<p><code>run</code> spawns the child, waits, and returns a <code>CompletedProcess</code> <span class="src">[S178]</span>. The list is interpreter, <code>-c</code>, child code as one argument; <code>shell=False</code> (default) means no shell interprets anything <span class="src">[S178]</span>. <code>capture_output</code> collects streams, <code>text</code> decodes them, <code>timeout=5</code> bounds the wait, <code>check=True</code> raises on non-zero exit <span class="src">[S178]</span>. Output shows the child's line, <code>returncode</code> <strong>0</strong>, and empty stderr.</p></div><div class="page" hidden><h3>Program 4: arguments are data, and input crosses as text</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import subprocess
+import sys
+
+result = subprocess.run(
+    [
+        sys.executable,
+        &quot;-c&quot;,
+        &quot;import sys; print(sys.argv[1]); print(sys.argv[2])&quot;,
+        &quot;a b&quot;,
+        &quot;x;y&quot;,
+    ],
+    capture_output=True,
+    text=True,
+    timeout=5,
+    check=True,
+)
+print(result.stdout, end=&quot;&quot;)
+print(&quot;returncode&quot;, result.returncode)
+
+fed = subprocess.run(
+    [sys.executable, &quot;-c&quot;, &quot;import sys; print(sys.stdin.read().strip().upper())&quot;],
+    input=&quot;abc\n&quot;,
+    capture_output=True,
+    text=True,
+    timeout=5,
+    check=True,
+)
+print(fed.stdout.strip())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>a b
+x;y
+returncode 0
+ABC</pre>
+<p><code>"a b"</code> and <code>"x;y"</code> arrive exactly as <code>sys.argv[1]</code> and <code>[2]</code>: inert data under <code>shell=False</code>, whereas the semicolon would separate commands in a <code>shell=True</code> string — the injection risk <span class="src">[S178]</span>. The second call feeds <code>input="abc\n"</code> to the child's stdin and reads back <code>ABC</code>. Arguments, input, output, error, return code: the whole conversation.</p></div><div class="page" hidden><h3>Program 5: check and timeout turn failure into exceptions</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import subprocess
+import sys
+
+try:
+    subprocess.run(
+        [sys.executable, &quot;-c&quot;, &quot;import sys; sys.exit(3)&quot;],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+except subprocess.CalledProcessError as error:
+    print(&quot;non-zero exit:&quot;, error.returncode)
+
+try:
+    subprocess.run(
+        [sys.executable, &quot;-c&quot;, &quot;import time; time.sleep(5)&quot;],
+        capture_output=True,
+        text=True,
+        timeout=0.5,
+    )
+except subprocess.TimeoutExpired as error:
+    print(&quot;timed out after&quot;, error.timeout, &quot;seconds&quot;)
+
+print(&quot;parent still running&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>non-zero exit: 3
+timed out after 0.5 seconds
+parent still running</pre>
+<p>The child exits <strong>3</strong>, so <code>check=True</code> raises <code>CalledProcessError</code> carrying <code>error.returncode</code> <span class="src">[S178]</span>. The sleeping child exceeds <code>timeout=0.5</code>, is killed and waited for, and <code>TimeoutExpired</code> records the limit in the parent <span class="src">[S178]</span>. The final line is the topic in miniature: the parent survives, where an in-process hang or crash would take the interpreter too.</p></div><div class="page" hidden><h3>Parameters and defaults</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Where</th>
+<th>Default</th>
+<th>Meaning, and what changing it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>init</code> / size</td>
+<td><code>create_string_buffer(init, size=None)</code></td>
+<td><code>size=None</code></td>
+<td>With bytes and a size, reserves exactly <code>size</code> mutable bytes; with only a size, reserves that many zero-filled bytes <span class="src">[S177]</span>. A larger size is the only protection against C writing past the end.</td>
+</tr>
+<tr>
+<td><code>argtypes</code></td>
+<td><code>ctypes</code> function</td>
+<td><code>None</code> (undeclared)</td>
+<td>List of argument types checked and converted before the call. Leaving it undeclared removes checking; always declare it, especially for variadic functions <span class="src">[S177]</span>.</td>
+</tr>
+<tr>
+<td><code>restype</code></td>
+<td><code>ctypes</code> function</td>
+<td><code>c_int</code> (assumed)</td>
+<td>The C return type, used to convert the result. Left undeclared, ctypes assumes the function returns a C <code>int</code>, so a pointer or <code>double</code> result is misread and can crash or corrupt. Setting <code>restype = None</code> declares a <code>void</code> function, whose call returns <code>None</code>; use it only when C truly returns nothing <span class="src">[S177]</span>.</td>
+</tr>
+<tr>
+<td><code>args</code></td>
+<td><code>subprocess.run(args, ...)</code></td>
+<td>required</td>
+<td>The command, preferably a sequence of arguments; each item is one argument under <code>shell=False</code> <span class="src">[S178]</span>.</td>
+</tr>
+<tr>
+<td><code>capture_output</code></td>
+<td><code>subprocess.run</code></td>
+<td><code>False</code></td>
+<td><code>True</code> collects stdout and stderr into the result instead of inheriting the terminal <span class="src">[S178]</span>.</td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td><code>subprocess.run</code></td>
+<td><code>None</code> (bytes mode)</td>
+<td><code>True</code> decodes output, error and <code>input</code> as text strings instead of bytes <span class="src">[S178]</span>.</td>
+</tr>
+<tr>
+<td><code>input</code></td>
+<td><code>subprocess.run</code></td>
+<td><code>None</code></td>
+<td>Data fed to the child's standard input; text when <code>text=True</code>, bytes otherwise.</td>
+</tr>
+<tr>
+<td><code>timeout</code></td>
+<td><code>subprocess.run</code></td>
+<td><code>None</code> (wait forever)</td>
+<td>Seconds allowed; on expiry the child is killed and waited for and <code>TimeoutExpired</code> is raised <span class="src">[S178]</span>. Smaller values contain hangs sooner but risk killing slow legitimate work.</td>
+</tr>
+<tr>
+<td><code>check</code></td>
+<td><code>subprocess.run</code></td>
+<td><code>False</code></td>
+<td><code>True</code> raises <code>CalledProcessError</code> on a non-zero exit <span class="src">[S178]</span>. <code>False</code> leaves the code in <code>returncode</code> for you to inspect — and to forget.</td>
+</tr>
+<tr>
+<td><code>shell</code></td>
+<td><code>subprocess.run</code></td>
+<td><code>False</code></td>
+<td><code>True</code> runs the command through a shell, with injection risk from unsanitised input <span class="src">[S178]</span>. Keep <code>False</code> and pass a list.</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Common errors in this code, and fixes</h3>
+<p>A <code>ctypes</code> crash without traceback usually means a declaration lied: re-check the header, <code>argtypes</code>, <code>restype</code>, buffer sizes and ownership <span class="src">[S177]</span>. <code>FileNotFoundError</code> from <code>run</code> means the first list item was not found; <code>sys.executable</code> removes the commonest cause. Bytes instead of text means <code>text=True</code> was omitted; a hanging parent means <code>timeout</code> stayed <code>None</code>; terminal-only success often relied on shell pipes or wildcards that <code>shell=False</code> deliberately omits — express those in Python.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1: buffer relationships.</strong> Predict, then run.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import ctypes
+
+buffer = ctypes.create_string_buffer(b&quot;abc&quot;, 10)
+print(buffer.value, len(buffer.raw), ctypes.sizeof(buffer) == 10)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>b&#x27;abc&#x27; 10 True</pre>
+<p><strong>Practice 2: a Structure that computes.</strong> Add a second structure and use its fields.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import ctypes
+
+
+class Rectangle(ctypes.Structure):
+    _fields_ = [(&quot;width&quot;, ctypes.c_int), (&quot;height&quot;, ctypes.c_int)]
+
+
+rectangle = Rectangle(6, 7)
+print(rectangle.width * rectangle.height)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>42</pre>
+<p><strong>Practice 3: safe arguments under shell=False.</strong> Show that a hostile-looking argument stays data.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import subprocess
+import sys
+
+result = subprocess.run(
+    [sys.executable, &quot;-c&quot;, &quot;import sys; print(sys.argv[1])&quot;, &quot;a; rm -rf /&quot;],
+    capture_output=True,
+    text=True,
+    timeout=5,
+    check=True,
+)
+print(result.stdout.strip())
+print(result.returncode)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>a; rm -rf /
+0</pre>
+<p>The string is printed, not executed, because no shell ever sees it <span class="src">[S178]</span>.</p>
+<p><strong>Practice 4: encode the decision order.</strong> This pure-Python helper is this course's wording of the decision order from How it works; it chooses nothing by itself, but it makes the reasoning testable.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def choose_boundary(pure_python_ok, tool_exists, library_exists, needs_new_type):
+    if pure_python_ok:
+        return &quot;pure Python&quot;
+    if tool_exists:
+        return &quot;subprocess&quot;
+    if needs_new_type:
+        return &quot;C extension&quot;
+    if library_exists:
+        return &quot;ctypes&quot;
+    return &quot;pure Python, then profile again&quot;
+
+
+print(choose_boundary(True, False, False, False))
+print(choose_boundary(False, True, False, False))
+print(choose_boundary(False, False, True, False))
+print(choose_boundary(False, False, False, True))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>pure Python
+subprocess
+ctypes
+C extension</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: reaching for C before profiling</b><p>A C extension or <code>ctypes</code> call chosen without profile evidence usually speeds up innocent code while adding build, portability and crash risk. Measure first (Module 7), fix the algorithm, and cross the boundary only for a named constraint: access, integration or isolation.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: undeclared or wrong argtypes and restype</b><p>Calling a C function without declaring <code>argtypes</code> and <code>restype</code>, or declaring them wrongly, does not raise — it passes the wrong bits, and the result can be a crash or silent memory corruption <span class="src">[S177]</span>. Remember the defaults: undeclared <code>argtypes</code> is <code>None</code> (no checking), undeclared <code>restype</code> assumes <code>c_int</code>, and setting <code>restype = None</code> declares a <code>void</code> function whose call returns <code>None</code>. Variadic functions must always have <code>argtypes</code> declared <span class="src">[S177]</span>. Declare first, call second.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: immutable bytes where C writes, and undersized buffers</b><p><code>bytes</code> and <code>str</code> must not be passed where C modifies memory <span class="src">[S177]</span>. Use <code>create_string_buffer</code> sized for the worst case, keep it referenced until the call returns, and know who frees anything C allocates. Ownership left vague becomes a leak, a double free or a dangling pointer.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: reference-count errors in a C extension</b><p>Returning <code>Py_None</code> without <code>Py_INCREF</code> or <code>Py_RETURN_NONE</code>, leaking owned references on error paths, or releasing a borrowed reference all corrupt counts that Python trusts <span class="src">[S179]</span>. The failure appears later and elsewhere. Every <code>PyObject *</code> needs an ownership answer, on every path, including the <code>NULL</code>-returning ones <span class="src">[S179]</span>.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: shell=True with unsanitised input</b><p>Building a command string for <code>shell=True</code> from user, file or network data invites shell injection: punctuation in the data becomes syntax <span class="src">[S178]</span>. Pass a list of arguments with <code>shell=False</code>, the default, so each value is inert data <span class="src">[S178]</span>.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: forgetting timeout, check, or the return code</b><p>Without <code>timeout</code>, a hung child hangs the parent; without <code>check=True</code> or an explicit <code>returncode</code> test, a failed child looks like success <span class="src">[S178]</span>. Set a deadline, and make non-zero exits impossible to ignore.</p></div>
+<p>Two quieter confusions complete the list. First, assuming a library name or function that worked on one operating system works everywhere: loading differs by platform, and examples must be guarded and labelled <span class="src">[S177]</span>. Second, calling a subprocess "embedding": a child process has its own interpreter and memory, while embedding shares a process with a host that owns the lifecycle. The failure behaviour is opposite, so the words must not be swapped.</p></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the decision order</b><p>Pure Python after profiling first; then a subprocess for existing tools and isolation; then <code>ctypes</code> for an existing C library with a small stable interface; then a C extension for new types and deep integration <span class="src">[S177][S178][S179]</span>. Embedding is the reversed case: a host owns the interpreter.</p></div>
+<ul>
+<li><code>ctypes</code> provides C-compatible types and calls shared-library functions in the same process; wrong declarations can crash Python <span class="src">[S177]</span>.</li>
+<li>Practise <code>c_int</code>, <code>c_double</code>, <code>c_char_p</code>, <code>create_string_buffer</code> and <code>Structure</code> without loading a library: declarations are safe, calls are where danger starts <span class="src">[S177]</span>.</li>
+<li>Before any library call, declare <code>argtypes</code> and <code>restype</code>, allocate mutable buffers of known size, and settle ownership: who allocates, who frees, how long pointers live <span class="src">[S177]</span>.</li>
+<li>Never pass immutable <code>bytes</code> or <code>str</code> where C writes <span class="src">[S177]</span>.</li>
+<li>A C extension includes <code>Python.h</code>, parses arguments with <code>PyArg_ParseTuple</code>, returns <code>NULL</code> with an exception set on failure, and owns every reference count it touches <span class="src">[S179]</span>. It is CPython-specific and compiled per platform <span class="src">[S179]</span>. No C code is compiled in this course.</li>
+<li>Embedding means a host program initialises the interpreter and owns start-up, errors and shutdown. Concept only here; no host is built or run.</li>
+<li><code>subprocess.run</code> with a list of arguments, <code>shell=False</code>, <code>capture_output=True</code>, <code>text=True</code>, a <code>timeout</code> and <code>check=True</code> turns crashes and hangs into exceptions in a surviving parent <span class="src">[S178]</span>.</li>
+<li>Library names and functions differ by operating system; guarded, platform-labelled examples are demonstrations, not exam answers <span class="src">[S177]</span>.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><h3>Short questions</h3>
+<p><strong>Question 1.</strong> A team needs one function from a vendor's C shared library. They propose calling it with <code>ctypes</code> without setting <code>argtypes</code> or <code>restype</code>, because a quick test "worked". Explain why this is unsafe and what they must do instead.</p>
+<details class="written"><summary></summary><p><code>ctypes</code> trusts the declarations it is given: without <code>argtypes</code> arguments pass unchecked, and without <code>restype</code> the result is converted as if it were a C <code>int</code> (the <code>c_int</code> default; <code>restype = None</code> would declare <code>void</code>), so neither conversion is reliable for the real signature; the call may pass the wrong bits and crash Python or corrupt memory silently, since the call happens in the same process <span class="src">[S177]</span>. A test that worked once proves little, because corruption can surface later. They must read the library header, declare <code>argtypes</code> for every argument (always, for variadic functions) and the true <code>restype</code>, allocate mutable buffers with <code>create_string_buffer</code> for anything C writes into, never pass immutable <code>bytes</code> there, and settle ownership of every allocation before calling <span class="src">[S177]</span>.</p></details>
+<p><strong>Question 2.</strong> In a C extension, a function must return <code>None</code> on one path and report a bad argument on another. State exactly what it should return in each case, and why.</p>
+<details class="written"><summary></summary><p>For <code>None</code>, it must return a new reference: increment the count with <code>Py_INCREF(Py_None)</code> and return <code>Py_None</code>, or use <code>Py_RETURN_NONE</code>, because the caller will later decrement the count of whatever it receives <span class="src">[S179]</span>. For a bad argument, <code>PyArg_ParseTuple</code> sets an exception when parsing fails, and the function returns <code>NULL</code> to signal that failure to Python <span class="src">[S179]</span>. Returning <code>Py_None</code> without the increment would let Python free <code>None</code> while it is still in use; returning anything other than <code>NULL</code> after a failed parse would hide the exception.</p></details>
+<p><strong>Question 3.</strong> A program runs an external converter on user-supplied file names using <code>subprocess.run(f"convert {name}", shell=True)</code>. Identify the vulnerability and rewrite the call safely, including protection against a converter that hangs and one that fails.</p>
+<details class="written"><summary></summary><p>With <code>shell=True</code>, the file name is parsed by a shell, so punctuation in an unsanitised name — a semicolon, for example — injects extra commands: shell injection <span class="src">[S178]</span>. The safe form passes a list, <code>subprocess.run(["convert", name], shell=False, capture_output=True, text=True, timeout=10, check=True)</code>, so the name is one inert argument <span class="src">[S178]</span>. The <code>timeout</code> kills a hung child and raises <code>TimeoutExpired</code> in the parent, and <code>check=True</code> raises <code>CalledProcessError</code> on a non-zero exit, so neither failure is silent <span class="src">[S178]</span>.</p></details></div><div class="page" hidden><h3>Long question</h3>
+<p><strong>Question 4.</strong> A research group has a Python application with three problems. (a) A data-cleaning step is slow. (b) A simulation library exists only as a C shared library with a documented header. (c) A file-format converter, supplied as an executable, sometimes crashes or hangs on malformed inputs. A colleague proposes solving all three with one C extension. Evaluate that proposal, recommend a route for each problem using the decision order from this topic, and discuss failure behaviour and ownership for each recommendation. State also how embedding differs from all three routes.</p>
+<details class="written"><summary></summary><p>The proposal ignores that the problems have different constraints, and a C extension is the most expensive route: compiled per platform, CPython-specific, manual reference ownership on every path <span class="src">[S179]</span>. It is the last resort, not the default.</p></details>
+<p>For (a), profile first and fix the algorithm or data structure indicted; only a measured hotspot surviving algorithmic fixes justifies crossing at all. Failure behaviour stays ideal — exceptions, tests, portability — and ownership remains Python's problem.</p>
+<p>For (b), the documented library makes <code>ctypes</code> the proportionate bridge, calling it without compiling <span class="src">[S177]</span>. Declare <code>argtypes</code> and <code>restype</code> for every function, allocate <code>create_string_buffer</code> where C writes, never pass immutable <code>bytes</code> there, and document who frees each allocation <span class="src">[S177]</span>. State the shared-fate risk plainly: a wrong declaration can crash or corrupt, so the wrapper stays narrow, is tested against known values, and guards platform library names <span class="src">[S177]</span>. An extension is justified only for new object types or high-volume object exchange <span class="src">[S179]</span>.</p>
+<p>For (c), an existing program that crashes or hangs fits subprocess isolation: list arguments, <code>shell=False</code>, <code>capture_output=True</code>, <code>text=True</code>, <code>timeout</code>, <code>check=True</code> <span class="src">[S178]</span>. Crash becomes <code>CalledProcessError</code> with captured error; hang is killed and raises <code>TimeoutExpired</code>; the parent survives both, and malformed names cannot inject shell commands <span class="src">[S178]</span>. Costs are start-up and serialisation; isolation contains crashes and hangs, not all harm to the wider system.</p>
+<p>Embedding differs in direction: in all three routes Python reaches outward, while a host initialises the interpreter inside itself, owns start-up, errors and shutdown, and runs Python as a guest in its process. Nothing here asks for that reversal, and in this course it is concept only, no host built or run. A strong answer rejects the uniform proposal and names each price: none for pure Python, declaration and buffer ownership under shared fate for <code>ctypes</code>, reference ownership plus compilation for an extension, serialisation for a surviving parent via subprocess.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S177</b> "ctypes — A foreign function library for Python", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/ctypes.html">Open the source</a></li><li><b>S178</b> "subprocess — Subprocess management", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/subprocess.html">Open the source</a></li><li><b>S179</b> "1. Extending Python with C or C++", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/extending/extending.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

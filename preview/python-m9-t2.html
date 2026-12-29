@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Memory and garbage collection: references, cycles and __slots__ · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m9-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>Earlier modules taught you to create objects, share them between functions, cache results and build classes with attributes. This topic asks what happens underneath: when two names point at one object, when an object nobody uses is actually reclaimed, why some unreachable objects survive until a second mechanism finds them, and how a class can give up its flexible attribute dictionary in exchange for a fixed, smaller layout.</p>
+<p>You will learn to separate <strong>identity</strong> (which object it is) from <strong>equality</strong> (whether two objects have equal value), and to use <code>is</code> and <code>==</code> for the right question. You will see how CPython's <strong>reference counting</strong> reclaims most objects promptly, why <strong>reference cycles</strong> defeat counting alone, and how the <strong>cyclic garbage collector</strong> in the <code>gc</code> module supplements it <span class="src">[S172]</span>. You will use <strong>weak references</strong>, which observe an object without keeping it alive, to build caches that let go <span class="src">[S173]</span>. You will declare <strong><code>__slots__</code></strong> to fix a class's attributes and remove its per-instance dictionary <span class="src">[S174]</span>. Finally, you will measure memory honestly with <code>sys.getsizeof</code>, reporting relationships rather than byte counts that belong to one machine and one version <span class="src">[S175]</span>.</p>
+<p>This is a Section 5 Mastery topic. It assumes Module 5 classes, attributes and special methods, Module 6 containers and caching ideas, and Module 7's profiling habit of measuring before optimising. Python is pinned to <strong>3.12</strong> for this course, and every program here was run on Python 3.12.3. Where behaviour is a CPython implementation detail rather than a language promise, the text says so plainly, because an expert knows which facts travel to another implementation and which stay at home.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: two mechanisms, one promise withheld</b><p>CPython reclaims most objects by <strong>reference counting</strong>, and a <strong>cyclic collector</strong> handles unreachable cycles that counting cannot <span class="src">[S172][S174]</span>. Python the language promises neither prompt reclamation nor any particular timing: an implementation may postpone or omit collection of unreachable objects <span class="src">[S174]</span>.</p></div></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a library where every book carries a card listing who currently holds a claim on it: a reading desk, a shelf list, another book's appendix. When a claim is handed back, the card is crossed out. The moment the last claim disappears, staff can take the book away for recycling. That is reference counting: each object knows how many references point at it, and reaching zero means nobody can reach it any more.</p>
+<p>Now imagine two books that cite each other in their appendices, and nobody else mentions either. Each book's card still shows one claim — from the other book — so neither count reaches zero, even though no reader can find them. They sit in a corner forever unless someone periodically walks the shelves looking for groups of books that only point at each other. That walk is the cyclic garbage collector <span class="src">[S172]</span>.</p>
+<p>A <strong>weak reference</strong> is a sticky note saying "the atlas was on desk 4". The note does not count as a claim, so it never stops recycling; when you follow the note, the atlas is either still there or gone, and you must handle both. A cache built from sticky notes can offer you a large object if it happens to survive, without being the reason it survives <span class="src">[S173]</span>.</p>
+<p>Finally, imagine two kinds of form. A normal instance is a folder: you can slip in a new labelled sheet at any time, but the folder and its index take space. A slotted instance is a printed form with exactly two boxes, <code>x</code> and <code>y</code>: no index, no extra sheets, less space per form — and a firm refusal if you try to write in a third box <span class="src">[S174]</span>.</p>
+<p>Where does the analogy stop? Books are physical and unique in a way objects are not: Python may reuse a reclaimed object's memory for a new object, small integers and some strings may be shared behind your back, and "the last claim disappears" is a CPython habit, not a language guarantee <span class="src">[S174]</span>. The library also suggests someone decides; in CPython the counting is automatic and constant, happening on every assignment, argument pass and container change.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: del deletes a name, not an object</b><p><code>del name</code> removes one reference. If another name, container or attribute still points at the object, it lives on unchanged. Objects are never explicitly destroyed in Python; unreachable objects may be garbage-collected <span class="src">[S174]</span>.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Object, identity, type and value</b><p>Every Python <strong>object</strong> has an <strong>identity</strong>, a <strong>type</strong> and a <strong>value</strong> <span class="src">[S174]</span>. Identity says which object it is and never changes during its lifetime; type says what kind of object it is; value is its content, which for mutable objects can change. Two objects can have equal values and different identities.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Reference and alias</b><p>A <strong>reference</strong> is a way of reaching an object: a name, a container item, an instance attribute, a frame's local variable. Assignment binds a name to an object; it does not copy the object. When two references reach the same object they are <strong>aliases</strong> of each other, and a mutation through one alias is visible through the other.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Identity test and equality test</b><p><code>a is b</code> is true exactly when <code>a</code> and <code>b</code> are references to the <strong>same object</strong>. <code>a == b</code> asks whether their <strong>values</strong> are equal, by the type's equality rules. Identity usually implies equality, but not for every value: with <code>x = float('nan')</code>, run-verified on Python 3.12.3, <code>x is x</code> is <code>True</code> while <code>x == x</code> is <code>False</code>, because NaN is unequal to everything, including itself. Equality does not imply identity. <code>id(obj)</code> returns an integer unique among simultaneously live objects; in CPython it is the object's memory address, an implementation detail <span class="src">[S174]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Reference counting</b><p><strong>Reference counting</strong> is CPython's primary reclamation mechanism: each object counts the references to it, and when the count falls to zero the object is deallocated <span class="src">[S174]</span>. It is a CPython implementation detail, not a Python language guarantee; other implementations may collect differently, and CPython itself may delay finalisation of some objects.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Reference cycle and cyclic garbage collection</b><p>A <strong>reference cycle</strong> is a group of objects that reference each other in a loop, so each member's reference count stays above zero even when nothing outside the group can reach it. The <strong>cyclic garbage collector</strong> supplements reference counting by periodically finding such unreachable groups and reclaiming them <span class="src">[S172]</span>. It can be disabled if a program creates no cycles <span class="src">[S172]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Weak reference</b><p>A <strong>weak reference</strong> points at an object, its <strong>referent</strong>, without keeping it alive. Calling the weak reference returns the referent if it still exists, or <code>None</code> if it has been reclaimed <span class="src">[S173]</span>. Weak references suit caches and mappings holding large objects that should vanish when nothing strong needs them <span class="src">[S173]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b><strong>slots</strong></b><p>Declaring <strong><code>__slots__</code></strong> in a class lists the instance attributes instances may have. Space is reserved for exactly those attributes, no per-instance <code>__dict__</code> or <code>__weakref__</code> is created automatically, and assigning an unlisted attribute raises <code>AttributeError</code> <span class="src">[S174]</span>. The space saved can be significant when many instances exist <span class="src">[S174]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Shallow size</b><p><code>sys.getsizeof(obj)</code> returns the size of the object itself, in bytes, by calling its <code>__sizeof__</code> method and adding garbage-collector overhead where the object is collector-managed <span class="src">[S175]</span>. It is <strong>shallow</strong>: objects referenced by <code>obj</code> are not counted. Exact byte values are implementation-specific and are not portable promises.</p></div>
+<p>The diagram below gathers the topic into three pictures: names pointing at objects, a cycle nobody can reach, and fixed slots in place of an instance dictionary. Study it before the detail, and return to it when the words blur.</p>
+<figure class="figure"><img src="/preview/python/m9/references-cycles-slots.svg" alt="Diagram in three panels. First, the names first and alias both point to one list object containing 1 and 2, while the name separate points to a different list object also containing 1 and 2, so first is alias is True, first is separate is False, and first equals separate is True. Second, two Node objects labelled left and right point at each other through their partner attributes, no name reaches either, and gc.collect reclaims both. Third, a normal instance stores x and y in a __dict__ and allows new attributes, while a slotted instance has fixed slot x holding 3 and slot y holding 4, no instance __dict__, and assigning point.z raises AttributeError" loading="lazy"><figcaption>Caption: Notice that the two lists in the first panel are equal but not identical, that the cycle in the second panel keeps both counts above zero without any outside name, and that slots trade flexibility for a fixed layout. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Objects, identity and references</h3>
+<p>Everything you manipulate in Python is an object: integers, strings, lists, functions, classes, modules <span class="src">[S174]</span>. A name is not a box containing a value; it is a label bound to an object. Assignment, argument passing, returning, and storing into a container all bind another reference to the same object rather than copying it. Copying happens only when you ask for it, with <code>list(x)</code>, <code>x.copy()</code>, slicing, or the <code>copy</code> module from earlier work.</p>
+<p>Identity is the right tool for a short list of questions. Is this the sentinel object I planted? Is this value <code>None</code>? Is this the very object the cache returned earlier? For those, <code>is</code> is exact and fast, and <code>x is None</code> is the idiomatic test. Equality is the right tool for values: numbers, strings, lists, records. Using <code>is</code> for values is a trap, because CPython may share some objects — small integers, some interned strings — and not others, depending on how they were created and on the version. <code>1000 is 1000</code> may be true in one context and false in another; the language makes no promise either way. An expert never writes code whose correctness depends on that coin toss, and never prints <code>id()</code> values as evidence, because addresses change from run to run. This topic therefore demonstrates identity only through <code>is</code> booleans, which are stable and meaningful. An object is <strong>reachable</strong> if a chain of references leads to it from a live frame, module globals or another reachable container; unreachable objects may be reclaimed whenever the implementation chooses <span class="src">[S174]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: is asks which, == asks what</b><p>Use <strong><code>is</code></strong> for identity — <code>None</code>, sentinels, "the same object?" — and <strong><code>==</code></strong> for value. Equal objects need not be identical, and sharing of small integers or strings is an implementation detail you must not depend on <span class="src">[S174]</span>.</p></div></div><div class="page" hidden><h3>Reference counting in CPython</h3>
+<p>CPython attaches a count to every object. Binding a name, storing into a list, passing an argument: each adds a reference and increments the count. Rebinding a name, deleting it, removing a container item, returning from a function: each drops a reference and decrements it. When the count reaches zero, CPython deallocates the object immediately, running its type's deallocation, which in turn drops references to objects it contained — so a tree of objects can cascade away in one assignment.</p>
+<p>You can observe the count with <code>sys.getrefcount</code>, but only honestly as a relationship. The call itself passes the object as an argument, creating a temporary reference, so the returned number is always at least one more than the count you might naively expect. Absolute values also include references held by the interpreter, caches and internals that you cannot see. What you can assert, and what the Code section asserts, is a relationship: adding one alias increases the count by exactly <strong>1</strong>, and deleting the alias returns it to its previous value. That relationship was verified on Python 3.12.3 for this topic; the absolute numbers are CPython detail and are deliberately never printed.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: getrefcount includes its own argument</b><p><code>sys.getrefcount(obj)</code> counts the temporary reference created by passing <code>obj</code> to the function. Report <strong>differences</strong> between two calls made the same way, never an absolute count as if it were a language fact.</p></div></div><div class="page" hidden><h3>Cycles and the cyclic garbage collector</h3>
+<p>A cycle forms whenever objects reference each other in a loop: a parent node listing children that point back to the parent, two partners pointing at each other, an object whose attribute is a bound method of itself, a frame caught in a traceback. While any outside reference reaches the group, all is well. The trouble starts when the last outside reference goes away: each member still holds a reference to another member, so every count stays above zero, and reference counting alone would keep the group forever. It is unreachable, but no count says so.</p>
+<p>The <code>gc</code> module's collector exists for exactly this case. It supplements reference counting rather than replacing it, and the documentation notes it can be disabled if a program creates no reference cycles, saving the overhead <span class="src">[S172]</span>. The collector tracks container-like objects — those that can participate in cycles — and periodically examines them for groups that are reachable only from within themselves. Such groups are unreachable garbage and are reclaimed, which drops their internal references and lets ordinary deallocation finish the job. Atomic types such as integers generally are not tracked, because they cannot reference other objects and so cannot form cycles; containers and user objects generally are, with type-specific optimisations <span class="src">[S172]</span>.</p>
+<p>To avoid examining everything constantly, the collector sorts tracked objects into <strong>three generations</strong> by how many collections they have survived. New objects start in generation <strong>0</strong>; survivors are promoted toward generation <strong>2</strong>, the oldest. Collections are triggered by <strong>thresholds</strong> based on allocations minus deallocations since the last collection, so a program that allocates many containers collects more often than one that does not <span class="src">[S172]</span>. Young generations are collected frequently and cheaply, on the observation that most objects die young; a full collection of all generations happens rarely. You rarely need to tune this, but you should recognise the shape: it is the same generational idea used by many language runtimes, applied only to the cyclic residue that counting cannot handle.</p>
+<p><code>gc.collect()</code> forces a collection now. Its parameter is the generation: <code>gc.collect(generation=2)</code> is the default and runs a full collection, returning the number of unreachable objects found <span class="src">[S172]</span>. Collecting generation <strong>0</strong> examines only the youngest objects and is cheaper; collecting generation <strong>2</strong> examines everything tracked. Since Python 3.4 (PEP 442), cycles containing <code>__del__</code> methods are finalised and reclaimed rather than parked in <code>gc.garbage</code>, which should mostly stay empty <span class="src">[S172]</span>; even so, explicit cleanup beats <code>__del__</code>. In this topic the return value is never printed as an exact count, because unrelated unreachable objects elsewhere in the interpreter can join the tally; instead, a weak reference witnesses whether the specific cycle survived.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: counting for the common case, tracing for cycles</b><p><strong>Reference counting</strong> reclaims acyclic objects promptly. The <strong>cyclic collector</strong> periodically finds unreachable groups whose members keep each other's counts above zero <span class="src">[S172]</span>. Neither is a language-level timing guarantee <span class="src">[S174]</span>.</p></div></div><div class="page" hidden><h3>Weak references and caches that let go</h3>
+<p>A normal reference is <strong>strong</strong>: it keeps its object alive. That is usually what you want, and it is exactly wrong for a cache. A cache that strongly holds every large object it has ever computed is not a cache; it is a leak with good intentions, growing until the process is killed. A <strong>weak reference</strong> breaks the dilemma: it lets you find the object again if something else is keeping it alive, without being a reason it stays alive <span class="src">[S173]</span>.</p>
+<p>Calling a weak reference returns the referent or <code>None</code>, and you must always handle <code>None</code>, because the object may have been reclaimed between storing the reference and using it <span class="src">[S173]</span>. The pattern is: look in the cache, get a weak reference, call it, and if the result is <code>None</code>, recompute. An optional callback runs when the referent dies, which suits unregistering observers and cleaning up registries. The related <code>weakref.finalize</code> registers cleanup to run when an object is collected, with the warning that the cleanup function and its arguments must not themselves hold strong references to the object, or it will never die <span class="src">[S173]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: a cache that lets go</b><p>Imagine a cache of parsed documents. With strong references, every document ever parsed stays in memory. With a <code>WeakValueDictionary</code>, a document stays only while some part of the program is actually using it; the cache entry removes itself when the last user lets go <span class="src">[S173]</span>.</p></div></div><div class="page" hidden><h3><strong>slots</strong>: fixed attributes without an instance dict</h3>
+<p>A normal instance stores its attributes in a per-instance dictionary, <code>__dict__</code>. That dictionary is why you can attach a brand-new attribute to an object at any moment, and why two instances of one class can carry different attribute sets. Flexibility costs space: every instance pays for the dictionary structure as well as the values. When a program creates very many small instances of one class — points, readings, records, graph nodes — that overhead multiplies, and the data model notes the space saved by avoiding it can be significant <span class="src">[S174]</span>.</p>
+<p>Declaring <code>__slots__</code> as a tuple of names in the class body changes the layout. Space is reserved in each instance for exactly the named attributes, accessed through class-level descriptors, and no instance <code>__dict__</code> or <code>__weakref__</code> is created automatically <span class="src">[S174]</span>. Assigning an attribute that is not listed raises <code>AttributeError</code>, which turns a whole class of typo bugs — <code>point.colour</code> set, <code>point.color</code> read, silently different attributes — into an immediate, loud failure. For data-like classes with a known shape, that strictness is often worth as much as the space.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: slots are all-or-nothing per class</b><p>If a subclass forgets <code>__slots__</code>, its instances regain a <code>__dict__</code> <span class="src">[S174] and</span> become weak-referenceable again, while base-class instances stay slotted. If you need weak references to slotted (base-class) instances, list <code>'__weakref__'</code> explicitly in that class <span class="src">[S173]</span>. Check <code>hasattr(obj, "__dict__")</code> in tests when the layout matters.</p></div></div><div class="page" hidden><h3>Measuring memory honestly with sys.getsizeof</h3>
+<p>Memory claims are where otherwise careful programmers start inventing numbers. <code>sys.getsizeof(obj)</code> returns the size in bytes of the object itself, by calling its <code>__sizeof__</code> method and adding garbage-collector overhead if the object is managed by the collector <span class="src">[S175]</span>. Three qualifications turn that sentence into honest measurement.</p>
+<p>First, the size is <strong>shallow</strong>. A list of one huge string and a list of one tiny string report the same shallow size, because the list holds a reference either way; the string's bytes belong to the string. To estimate a structure's true footprint you must walk it, summing each reachable object once — being careful not to double-count shared objects — and even then you have an estimate, because allocator behaviour, fragmentation and interpreter internals sit outside the sum. Second, exact byte values are implementation-specific: they differ between CPython versions, builds and platforms, and other Python implementations differ again. The sources for this module record the rule explicitly: sizes observed on Python 3.12.3 on this machine are labelled as such, never as portable guarantees. Third, comparisons must compare like with like. A slotted instance measured alone against a normal instance measured alone can mislead, because the normal instance's attribute dictionary is a separate object that shallow measurement excludes; the honest comparison adds the dictionary: slotted instance versus normal instance plus its <code>__dict__</code>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: report relationships, not byte promises</b><p><code>sys.getsizeof</code> is <strong>shallow</strong> and <strong>implementation-specific</strong> <span class="src">[S175]</span>. Add referenced structures such as <code>__dict__</code> before comparing, and publish the comparison, not a byte count your reader's machine may not reproduce.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p>Four imagined examples follow. They are made up for teaching, as labelled, and each isolates one mechanism from How it works.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: the shared shopping list</b><p>Imagine two parts of a program, a basket view and a checkout view, both holding a reference to one list of items. Adding an item through the basket view appears in checkout, because there is one list and two aliases. If checkout needed its own list, it had to copy explicitly.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: the folder tree that points both ways</b><p>Imagine a folder object listing its files, and each file object pointing back to its folder so it can report its full path. Deleting the last name for the folder does not free anything by counting alone: folder and files keep each other's counts above zero. The cyclic collector reclaims the whole unreachable tree <span class="src">[S172]</span>.</p></div>
+<p>This shape — parent to children, child to parent — is natural and often the right design; cycles are not a code smell by themselves. The lesson is about timing and cleanup. If those file objects held open operating-system handles and relied on <code>__del__</code> to close them, closure would wait for a collection, whenever that happens, instead of happening at a known line. The expert design keeps the cycle for navigation, if it earns its place, and closes handles explicitly with context managers <span class="src">[S174]</span>. Alternatively, the child's back-reference can be weak, breaking the cycle so counting alone reclaims promptly, at the cost of handling a parent that may have gone.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: the thumbnail cache</b><p>Imagine a photo program caching decoded thumbnails by filename in a <code>WeakValueDictionary</code>. While a thumbnail is on screen, the screen's strong reference keeps it alive and the cache finds it instantly. When the user moves on and the screen drops it, the cache entry removes itself and the memory returns <span class="src">[S173]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: a million sensor readings</b><p>Imagine a program holding a very large number of reading objects, each with a timestamp, a value and a sensor identifier, and nothing else, ever. Declaring those three names in <code>__slots__</code> removes each instance's dictionary, so the saving per instance multiplies across the whole collection, and a typo'd attribute assignment fails loudly instead of creating a fourth field <span class="src">[S174]</span>.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>The five uses below are plausible patterns from the team's domains, described generically. They are not stories about named companies, and no statistics are claimed for them.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: long-running services</b><p>A service process that runs for weeks cannot leak a little memory per request. Teams audit caches and registries for strong references that should be weak, and treat unbounded growth as a defect. Weak-value caches let expensive parsed or decoded objects live exactly as long as some request needs them <span class="src">[S173]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance records</b><p>A risk or pricing program may hold large numbers of small, fixed-shape records — positions, quotes, orders — while it computes. Slotted or slotted-dataclass records keep each instance lean and reject stray attributes, which matters when the collection, not any single record, dominates memory <span class="src">[S174]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical imaging metadata</b><p>Imaging work involves large decoded images and small metadata records describing them. A weak cache of decoded images, keyed by study or series identifier, lets the viewer reuse an image still on screen without pinning every image ever opened in memory <span class="src">[S173]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business event pipelines</b><p>A marketing or product-analytics pipeline may process streams of event records with a fixed set of fields. Slotted event objects reduce per-event overhead when many events are buffered, and their fixed shape documents the schema in the class itself <span class="src">[S174]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research graphs and simulations</b><p>Research code builds graphs — molecules, networks, scene trees — whose nodes reference each other in cycles by design. The cyclic collector reclaims a discarded graph as a group <span class="src">[S172], and</span> weak references let auxiliary indexes observe nodes without extending their lives <span class="src">[S173]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Every program below is complete, deterministic and was run on Python 3.12.3. Identity is shown through <code>is</code> booleans, never <code>id()</code> values. Reference counts appear only as relationships. Sizes appear only as comparisons. Where an error is the lesson, it is caught and printed, so every program exits cleanly.</p></div><div class="page" hidden><h3>Identity, aliasing and equality</h3>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="9" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">first = [1, 2]
+alias = first
+separate = [1, 2]
+print(first is alias)
+print(first is separate)
+print(first == separate)
+alias.append(3)
+print(first)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True
+False
+True
+[1, 2, 3]</pre>
+<p><code>alias = first</code> binds a second name to the same list, while <code>separate</code> builds an equal second list; appending through <code>alias</code> therefore changes what <code>first</code> shows.</p></div><div class="page" hidden><h3>Reference counting as a relationship</h3>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="15" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sys
+
+
+class Box:
+    pass
+
+
+box = Box()
+before = sys.getrefcount(box)
+alias = box
+after = sys.getrefcount(box)
+print(after - before)
+del alias
+print(sys.getrefcount(box) == before)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1
+True</pre>
+<p>This is a CPython detail, labelled as such <span class="src">[S174]</span>. Both <code>getrefcount</code> calls include the temporary reference created by passing <code>box</code> as an argument, so the temporary effect cancels in the difference. Adding one alias raises the count by exactly <strong>1</strong>; deleting the alias returns it to the earlier value. The absolute counts are not printed, because they include interpreter references you cannot see and are not a language promise.</p></div><div class="page" hidden><h3>A cycle survives del, then the collector reclaims it</h3>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="25" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import gc
+import weakref
+
+
+class Node:
+    def __init__(self, name):
+        self.name = name
+        self.partner = None
+
+
+gc.disable()
+try:
+    left = Node(&quot;left&quot;)
+    right = Node(&quot;right&quot;)
+    left.partner = right
+    right.partner = left
+    watch = weakref.ref(left)
+    del left, right
+    print(&quot;alive after del:&quot;, watch() is not None)
+    gc.collect()
+    print(&quot;alive after collect:&quot;, watch() is not None)
+finally:
+    gc.enable()
+print(&quot;collector enabled again:&quot;, gc.isenabled())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>alive after del: True
+alive after collect: False
+collector enabled again: True</pre>
+<p>With the collector disabled, deleting both names leaves the cycle alive; <code>gc.collect()</code> (default generation <strong>2</strong>) reclaims it <span class="src">[S172],</span> the weak reference then returns <code>None</code> <span class="src">[S173], and</span> <code>finally</code> restores the collector.</p></div><div class="page" hidden><h3>A weak-value cache that lets go</h3>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="17" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import gc
+import weakref
+
+
+class Document:
+    def __init__(self, title):
+        self.title = title
+
+
+cache = weakref.WeakValueDictionary()
+doc = Document(&quot;Field notes&quot;)
+cache[&quot;notes&quot;] = doc
+print(&quot;cached:&quot;, &quot;notes&quot; in cache, cache[&quot;notes&quot;].title)
+del doc
+gc.collect()
+print(&quot;cached after del:&quot;, &quot;notes&quot; in cache, len(cache))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>cached: True Field notes
+cached after del: False 0</pre>
+<p>While <code>doc</code> holds the only strong reference the cache finds the document; after <code>del doc</code> the weak entry is discarded automatically <span class="src">[S173]</span>.</p></div><div class="page" hidden><h3>Slots: fixed attributes, no dict, no weak reference by default</h3>
+<div class="ex lab" data-k="4" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="23" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import weakref
+
+
+class Point:
+    __slots__ = (&quot;x&quot;, &quot;y&quot;)
+
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+point = Point(3, 4)
+print(point.x, point.y)
+print(hasattr(point, &quot;__dict__&quot;))
+try:
+    point.z = 5
+except AttributeError as error:
+    print(&quot;AttributeError:&quot;, error)
+try:
+    weakref.ref(point)
+except TypeError as error:
+    print(&quot;TypeError:&quot;, error)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>3 4
+False
+AttributeError: &#x27;Point&#x27; object has no attribute &#x27;z&#x27;
+TypeError: cannot create weak reference to &#x27;Point&#x27; object</pre>
+<p>The declared attributes work, there is no instance <code>__dict__</code>, unlisted assignment raises <code>AttributeError</code> <span class="src">[S174], and</span> weak referencing raises <code>TypeError</code> without <code>'__weakref__'</code> <span class="src">[S173]</span>.</p></div><div class="page" hidden><h3>Measuring honestly with getsizeof</h3>
+<div class="ex lab" data-k="5"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="26" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sys
+
+
+class DictPoint:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+class SlotPoint:
+    __slots__ = (&quot;x&quot;, &quot;y&quot;)
+
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+normal = DictPoint(3, 4)
+slotted = SlotPoint(3, 4)
+dict_total = sys.getsizeof(normal) + sys.getsizeof(normal.__dict__)
+print(&quot;slotted smaller than instance plus dict:&quot;, sys.getsizeof(slotted) &lt; dict_total)
+big = [&quot;x&quot; * 1000]
+small = [&quot;x&quot;]
+print(&quot;lists same shallow size:&quot;, sys.getsizeof(big) == sys.getsizeof(small))
+print(&quot;strings differ:&quot;, sys.getsizeof(big[0]) &gt; sys.getsizeof(small[0]))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>slotted smaller than instance plus dict: True
+lists same shallow size: True
+strings differ: True</pre>
+<p>Note the honest comparison: slotted against normal instance <strong>plus its dictionary</strong>. Measured alone, the two instances reported the same shallow size on Python 3.12.3 here, because the dictionary is a separate object; and the two lists match although their strings differ, proving <code>getsizeof</code> excludes contents <span class="src">[S175]</span>. Re-run on your own setup before quoting the relationship.</p></div><div class="page" hidden><h3>Parameters that matter</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gc.collect(generation=...)</code></td>
+<td>Oldest generation to collect; <strong>0</strong>, <strong>1</strong> or <strong>2</strong></td>
+<td><strong>2</strong>, a full collection <span class="src">[S172]</span></td>
+<td>Lower values collect only younger objects: cheaper, but older cycles survive until a fuller collection. The return value counts unreachable objects found, including unrelated ones, so treat it as a tally, not a proof about your objects.</td>
+</tr>
+<tr>
+<td><code>gc.set_threshold(threshold0, threshold1, threshold2)</code></td>
+<td>Allocation-minus-deallocation thresholds that trigger collections of each generation <span class="src">[S172]</span></td>
+<td>Interpreter defaults; read them with <code>gc.get_threshold()</code></td>
+<td>Raising thresholds collects less often: less overhead, more unreachable cycles held meanwhile. Lowering collects more often: prompter reclamation, more overhead. Change only with measurements.</td>
+</tr>
+<tr>
+<td><code>gc.disable()</code> / <code>gc.enable()</code></td>
+<td>Turns automatic cyclic collection off or on</td>
+<td>Enabled</td>
+<td>Disabled, cycles accumulate until a manual <code>gc.collect()</code>. Justified only when a program provably creates no cycles <span class="src">[S172],</span> or briefly inside an experiment with restoration in <code>finally</code>.</td>
+</tr>
+<tr>
+<td><code>weakref.ref(obj, callback=None)</code></td>
+<td>Weak reference to <code>obj</code>, optionally calling <code>callback</code> when the referent dies</td>
+<td>No callback</td>
+<td>A callback suits unregistering observers. It receives the weak reference, not the dying object, and must not resurrect it. Calling the reference returns the referent or <code>None</code> <span class="src">[S173]</span>.</td>
+</tr>
+<tr>
+<td><code>__slots__</code> tuple</td>
+<td>The complete set of permitted instance attribute names</td>
+<td>Absent: instances get <code>__dict__</code> and <code>__weakref__</code></td>
+<td>Adding <code>'__weakref__'</code> restores weak-reference support; adding <code>'__dict__'</code> restores arbitrary attributes and surrenders the saving. A name that is also a class attribute raises <code>ValueError</code> at class creation <span class="src">[S174]</span>.</td>
+</tr>
+<tr>
+<td><code>sys.getsizeof(obj, default)</code></td>
+<td>Shallow size of <code>obj</code> in bytes; <code>default</code> is returned if the type provides no size</td>
+<td>No default: raises <code>TypeError</code> for such types</td>
+<td>The result is implementation-specific and excludes referenced objects <span class="src">[S175]</span>. Compare like with like, adding structures such as <code>__dict__</code>, and report the comparison.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, all real and all demonstrated or directly implied above: assigning an unlisted attribute to a slotted instance raises <code>AttributeError</code> <span class="src">[S174]</span>; weakly referencing a slotted instance without <code>'__weakref__'</code>, or a plain list, dict or string, raises <code>TypeError</code> <span class="src">[S173]</span>; declaring a slot name that is also a class variable raises <code>ValueError</code> when the class is created. Two quieter errors print nothing and hurt more: trusting <code>is</code> for value equality, which depends on implementation sharing, and trusting <code>del</code> or collector timing to close a resource, which the data model explicitly warns against <span class="src">[S174]</span>. A third is the strong-reference cache that grows forever while looking like an optimisation <span class="src">[S173]</span>.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Try each program before reading its output. All were run on Python 3.12.3.</p>
+<p>Practice 1: copying breaks aliasing but keeps equality.</p>
+<div class="ex lab" data-k="6"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="6" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">a = [1, 2]
+b = list(a)
+print(a is b, a == b)
+b.append(3)
+print(a, b)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>False True
+[1, 2] [1, 2, 3]</pre>
+<p>Practice 2: a <code>WeakSet</code> forgets members nobody else holds.</p>
+<div class="ex lab" data-k="7"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="17" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import gc
+import weakref
+
+
+class Tag:
+    def __init__(self, name):
+        self.name = name
+
+
+tags = weakref.WeakSet()
+tag = Tag(&quot;urgent&quot;)
+tags.add(tag)
+print(len(tags))
+del tag
+gc.collect()
+print(len(tags))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1
+0</pre>
+<p>Practice 3: listing <code>'__weakref__'</code> in slots restores weak references, still without a dictionary.</p>
+<div class="ex lab" data-k="8"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="13" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import weakref
+
+
+class Reading:
+    __slots__ = (&quot;value&quot;, &quot;__weakref__&quot;)
+
+    def __init__(self, value):
+        self.value = value
+
+
+reading = Reading(21)
+print(weakref.ref(reading)() is reading, hasattr(reading, &quot;__dict__&quot;))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True False</pre>
+<p>Practice 4: generations can be collected individually; thresholds come as a triple.</p>
+<div class="ex lab" data-k="9"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="4" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import gc
+
+print(gc.collect(0) &gt;= 0, gc.collect(2) &gt;= 0, len(gc.get_threshold()))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True True 3</pre>
+<p>The counts returned by <code>collect</code> are compared with zero rather than printed, because unrelated unreachable objects can join either tally <span class="src">[S172]</span>. The three thresholds correspond to the three generations <span class="src">[S172]</span>.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: the five traps of this topic</b><p>Identity used for equality, <code>del</code> trusted to destroy, collector timing trusted to close resources, strong caches that never let go, and byte counts quoted as universal facts. Each trap is a correct mechanism applied to the wrong question.</p></div>
+<ul>
+<li><strong>Using <code>is</code> for values.</strong> <code>name is "admin"</code> may appear to work through string sharing and fail elsewhere. Use <code>==</code> for value, <code>is</code> for identity and <code>None</code> <span class="src">[S174]</span>.</li>
+<li><strong>Expecting assignment to copy.</strong> <code>b = a</code> aliases. Copy explicitly with <code>list(a)</code>, <code>a.copy()</code> or the <code>copy</code> module when independence is required.</li>
+<li><strong>Believing <code>del</code> destroys.</strong> It removes one reference. Other aliases, containers and cycles keep the object alive <span class="src">[S174][S172]</span>.</li>
+<li><strong>Depending on prompt finalisation.</strong> CPython usually reclaims promptly; Python does not promise it. Close files and release resources explicitly <span class="src">[S174]</span>.</li>
+<li><strong>Building a strong-reference cache.</strong> It retains everything forever. Use weak values for large recomputable objects, or a bounded cache with an explicit limit <span class="src">[S173]</span>.</li>
+<li><strong>Forgetting <code>None</code> from a weak reference.</strong> The referent may be gone. Every call site must handle both outcomes <span class="src">[S173]</span>.</li>
+<li><strong>Slotting a class others must extend freely.</strong> Subclasses without <code>__slots__</code> regain a dictionary and weak-referenceability, and attached attributes break <span class="src">[S174]</span>. Slot fixed, numerous, data-like classes.</li>
+<li><strong>Quoting <code>getsizeof</code> bytes as facts.</strong> Sizes are shallow and implementation-specific. Add the dictionary, compare, and report the relationship <span class="src">[S175]</span>.</li>
+<li><strong>Tuning or disabling <code>gc</code> without evidence.</strong> Measure first; restore the collector after experiments; remember cycles accumulate while it is off <span class="src">[S172]</span>.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: identity and counting</b><ul>
+<li>Every object has <strong>identity, type and value</strong> <span class="src">[S174]</span>. Assignment binds another reference; it never copies.</li>
+<li><strong><code>is</code></strong> tests identity, <strong><code>==</code></strong> tests value. Sharing of small integers and some strings is an implementation detail.</li>
+<li>CPython <strong>reference counting</strong> reclaims an object when its count reaches zero <span class="src">[S174]</span>; observe it only as relationships, remembering the temporary argument reference in <code>sys.getrefcount</code>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: cycles and weak references</b><ul>
+<li>Unreachable <strong>cycles</strong> keep each other's counts above zero; the <strong>cyclic collector</strong> supplements counting and reclaims them, across <strong>three generations</strong> with allocation-based <strong>thresholds</strong> <span class="src">[S172]</span>.</li>
+<li><code>gc.collect()</code> defaults to generation <strong>2</strong>, a full collection <span class="src">[S172]</span>. Disable the collector only with proof of no cycles, and restore it after experiments.</li>
+<li>A <strong>weak reference</strong> does not keep its referent alive; calling it returns the object or <code>None</code> <span class="src">[S173]</span>. <code>WeakValueDictionary</code>, <code>WeakKeyDictionary</code> and <code>WeakSet</code> discard entries automatically <span class="src">[S173]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: slots and measurement</b><ul>
+<li><strong><code>__slots__</code></strong> fixes the attribute set, reserves space for exactly those attributes, and removes the instance <code>__dict__</code> and automatic <code>__weakref__</code> <span class="src">[S174]</span>. Unlisted assignment raises <code>AttributeError</code>; a subclass that omits <code>__slots__</code> regains both a <code>__dict__</code> and weak-referenceability, so subclasses must declare slots too.</li>
+<li><code>sys.getsizeof</code> is <strong>shallow</strong> and <strong>implementation-specific</strong> <span class="src">[S175]</span>. Compare slotted against instance plus dictionary, and report comparisons rather than byte promises.</li>
+<li>Python promises no reclamation timing <span class="src">[S174]</span>: close resources explicitly, whatever the collector does.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Explain the difference between <code>a is b</code> and <code>a == b</code>, give a case where the second is true and the first false, and state when each should be used.
+</summary><p><code>a is b</code> tests identity: both names reference the same object. <code>a == b</code> tests value equality by the type's rules <span class="src">[S174]</span>. Two separately built lists <code>[1, 2]</code> and <code>[1, 2]</code> are equal but not identical, so <code>==</code> is true and <code>is</code> is false. Use <code>is</code> for <code>None</code>, sentinels and genuine same-object questions; use <code>==</code> for values such as numbers, strings and collections. Never rely on <code>is</code> for values, because sharing of small integers and some strings is a CPython implementation detail that varies with how objects were created <span class="src">[S174]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Two objects reference only each other, and the last outside name for them is deleted. Why does reference counting not reclaim them, what does, and how would you prove reclamation in a test without printing addresses or counts?
+</summary><p>Each object holds a reference to the other, so both counts stay above zero although the pair is unreachable; counting alone cannot see that the only references come from inside the group. The cyclic garbage collector supplements counting by finding such unreachable groups and reclaiming them <span class="src">[S172]</span>. To prove it, keep only a weak reference to one member before deleting the strong names, then call <code>gc.collect()</code> — default generation <strong>2</strong>, a full collection <span class="src">[S172]</span> — and check that calling the weak reference returns <code>None</code> <span class="src">[S173]</span>. That witnesses this specific object's death without depending on addresses, absolute counts or the collector's return tally.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A class declares <code>__slots__ = ("x", "y")</code>. State three consequences for its instances, and one change that restores weak-reference support.
+</summary><p>Instances reserve space for exactly <code>x</code> and <code>y</code> and have no per-instance <code>__dict__</code>; assigning any other attribute, such as <code>point.z = 5</code>, raises <code>AttributeError</code>; and instances do not support weak references automatically, so <code>weakref.ref(point)</code> raises <code>TypeError</code> <span class="src">[S174][S173]</span>. Adding <code>'__weakref__'</code> to the slots tuple restores weak-reference support while keeping the fixed layout. A further consequence worth naming: a subclass that does not declare <code>__slots__</code> regains an instance dictionary and weak-referenceability, while base-class instances keep neither <span class="src">[S174][S173]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A long-running program processes documents. It caches parsed documents in a plain dictionary keyed by filename and grows until it is killed. Each document holds a list of section objects, and each section points back to its document. The team also creates very large numbers of small, fixed-shape record objects with three fields, and a colleague proposes quoting <code>sys.getsizeof</code> byte counts from their laptop in the design document to justify adding <code>__slots__</code>. Diagnose the growth, redesign the cache, discuss the document–section cycle and resource cleanup, evaluate the slots proposal including its costs, and say how memory should be measured and reported. State which claims are CPython details rather than Python guarantees.
+</summary><p>The cache is the leak: a plain dictionary holds strong references, so every parsed document lives for the life of the process regardless of use. A cache must not be the reason its contents survive. For large, recomputable documents, a <code>WeakValueDictionary</code> fits: entries are discarded when no strong reference remains, which is the documented primary use of weak references for caches and mappings holding large objects <span class="src">[S173]</span>. Every lookup must handle absence, because the document may have been reclaimed and must be parsed again. If documents are expensive to recompute and must be retained, the alternative is a bounded strong cache with an explicit size limit and eviction policy; what is not acceptable is unbounded strong retention. The document–section cycle is a natural shape — sections need their document — and is not itself a leak: while a document is reachable, all is well, and when the last outside reference goes, the cyclic collector finds the unreachable group that reference counting cannot reclaim, since members keep each other's counts above zero <span class="src">[S172]</span>. The danger is cleanup timing. If documents hold open files or connections and rely on <code>__del__</code> or collector timing to release them, release waits for a collection; Python objects are never explicitly destroyed, unreachable objects may be collected, and an implementation may postpone or omit collection, so resources must be closed explicitly with context managers <span class="src">[S174]</span>. Making the section's back-reference weak is an option that breaks the cycle and lets counting reclaim promptly in CPython, at the cost of handling a vanished document. For the records, <code>__slots__</code> with the three field names reserves space for exactly those attributes, removes each instance dictionary, and turns stray attribute assignment into an immediate <code>AttributeError</code>, which also catches field-name typos <span class="src">[S174]</span>; a slotted dataclass expresses the same shape. The costs: no attaching extra attributes, no weak references unless <code>'__weakref__'</code> is listed <span class="src">[S173],</span> subclasses must declare slots or regain a dictionary <span class="src">[S174], and</span> slot names cannot carry class-level defaults. Slots earn their place when instances are numerous and the shape is genuinely fixed, which the stated workload suggests. Measurement must be honest: <code>sys.getsizeof</code> is shallow, calling <code>__sizeof__</code> and adding collector overhead, and excludes referenced objects <span class="src">[S175],</span> so the colleague's raw byte counts are doubly unfit for a design document — they omit each normal instance's separate <code>__dict__</code>, and exact bytes are implementation-specific to that laptop's Python build. The honest comparison is slotted instance against normal instance plus its dictionary, reported as a relationship observed on a named version, then confirmed at program scale with allocation tracing or resident-size measurement under a realistic workload. Finally, the CPython details are reference counting itself, prompt deallocation when a count reaches zero, <code>id()</code> being a memory address, sharing of small integers and some strings, and every exact byte value <span class="src">[S174][S175]</span>. The portable facts are identity versus equality, reachability, weak references not keeping referents alive, entries vanishing from weak collections, the fixed-attribute contract of slots, and the absence of any timing guarantee <span class="src">[S172][S173][S174]</span>.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S172</b> "gc — Garbage Collector interface", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/gc.html">Open the source</a></li><li><b>S173</b> "weakref — Weak references", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/weakref.html">Open the source</a></li><li><b>S174</b> "3. Data model", Python Software Foundation, Python 3.12.0 documentation. Re-read for Module 9; new entry because [S63]'s recorded support covered only 3.1/3.3 special-method sections, and existing entries are never edited. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/reference/datamodel.html">Open the source</a></li><li><b>S175</b> "sys — System-specific parameters and functions", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/sys.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

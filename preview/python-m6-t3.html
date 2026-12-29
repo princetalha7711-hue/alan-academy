@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Working with APIs over HTTP · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m6-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>So far your programs have used data already on the computer. This topic reaches outside: you will ask another program — a service — for data, and send data to it, using <strong>HTTP</strong>, the protocol a web browser uses <span class="src">[S97],</span> through Python's standard library <span class="src">[S84]</span>.</p>
+<p>You will learn what an <strong>API</strong>, an HTTP <strong>request</strong> and a <strong>response</strong> are; how a <strong>URL</strong>, its <strong>query string</strong> and <strong>headers</strong> describe what you want; how to make a <strong>GET</strong> request with <code>urllib.request</code> and read <strong>JSON</strong> replies using Module 3 skills; how <strong>status codes</strong>, <code>HTTPError</code>, <code>URLError</code> and timeouts work; when retrying is sensible; how to send data with <strong>POST</strong>; and how to keep secret keys out of code <span class="src">[S97][S98][S99][S100][S84]</span>.</p>
+<p>You need Module 3 (JSON, dictionaries, lists), Module 4 (exceptions) and Module 5 (classes, <code>with</code>). Boundaries: you are a <strong>client</strong> of other people's APIs, not building a server or web framework (Module 8); no databases (Module 8), no asynchronous code (Module 7); a third-party library called <code>requests</code> exists but is not installed here — everything uses <code>urllib</code> <span class="src">[S84]</span>.</p>
+<p>One rule governs every program: <strong>none contacts a real external service</strong>. Each starts its own tiny local server on your computer, talks only to it, then shuts it down, so examples are safe and identical every run. The server runs alongside the client in a thread; threads are Topic 4, so treat those harness lines as "the server runs alongside" and focus on the client code.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a library enquiry desk. You do not search the storeroom yourself; you hand over a request slip: "Please fetch book 7." The librarian returns the book, or a note: "no such book", or "you may not borrow that". You never learn how the storeroom is organised. The slip and reply follow an agreed format, so anyone can use the desk.</p>
+<p>An <strong>API</strong> — application programming interface — is that desk for programs: a published <strong>contract</strong> stating which requests you may make, in what format, and what replies look like. Your program is the <strong>client</strong>, the one asking; the program holding the data and answering is the <strong>server</strong>. Followed over a network using HTTP, it is a web API, and the messages are HTTP requests and responses <span class="src">[S100][S97]</span>.</p>
+<p>A request says three things: what to do to which thing ("GET book 7", "POST a new book"); <strong>headers</strong>, details about the request itself ("answer as JSON", "here is my membership card"); and sometimes a <strong>body</strong>, the data being sent. A response mirrors it: a <strong>status code</strong> summarising the outcome ("200, here it is", "404, not found"), headers describing the reply, and usually a body, very often JSON text as in Module 3.</p>
+<p>The analogy stops in places. No librarian exercises judgement: the server follows its contract mechanically, so a malformed request gets a mechanical error. Each request must carry everything needed, including proof of identity, because the server does not remember your previous slip. And the network can fail — the slip lost, the reply too slow — which is why timeouts and error handling fill much of this topic.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: a contract, not a storeroom</b><p>An API is a contract between client and server: agreed requests in, agreed responses out. Your job is to build requests exactly as specified and cope with every reply — including "no", "not allowed", "too many requests" and silence.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>API, client and server</b><p>An <strong>API</strong> is a published contract describing what requests a program may make of another program and what responses it will receive <span class="src">[S100]</span>. The program asking is the <strong>client</strong>; the program holding the data and answering is the <strong>server</strong> <span class="src">[S97]</span>. Here the contract is followed over <strong>HTTP</strong> <span class="src">[S97]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>HTTP request</b><p>An <strong>HTTP request</strong> consists of a <strong>method</strong> and a <strong>path</strong> (the request line, such as <code>GET /books/7</code>), <strong>headers</strong> giving details about the request, and an optional <strong>body</strong> carrying data. <code>GET</code> retrieves; <code>POST</code> sends data, typically to create something <span class="src">[S97]</span>. In <code>urllib.request</code>, a <code>Request</code> defaults to <code>GET</code> when no data is supplied and <code>POST</code> when data is supplied, unless you state the method <span class="src">[S84]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>HTTP response and status code</b><p>An <strong>HTTP response</strong> consists of a <strong>status code</strong> (three digits summarising the outcome), <strong>headers</strong> describing the reply, and usually a <strong>body</strong>. Codes beginning <strong>2</strong> mean success, <strong>4</strong> mean the request was at fault, <strong>5</strong> mean the server failed <span class="src">[S97]</span>. A response from <code>urlopen</code> exposes <code>status</code> and <code>headers</code>, works as a context manager, and its body is read as bytes <span class="src">[S84]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>URL and query string</b><p>A <strong>URL</strong> addresses a resource: a <strong>scheme</strong> (<code>http</code> or <code>https</code>), a <strong>host</strong> (which computer), a <strong>path</strong> (which thing), and optionally a <strong>query string</strong> after <code>?</code> with named parameters such as <code>?limit=5</code>, separated by <code>&amp;</code>. Values containing spaces or <code>&amp;</code> must be <strong>percent-encoded</strong> <span class="src">[S98],</span> which <code>urllib.parse.urlencode</code> does for you <span class="src">[S99]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Safe, idempotent, and why it matters for retries</b><p>A method is <strong>safe</strong> if it only retrieves and changes nothing, as <code>GET</code> should <span class="src">[S97]</span>. It is <strong>idempotent</strong> if repeating the same request has the same effect as making it once <span class="src">[S97]</span>. <code>GET</code> is both, so retrying it is harmless. <code>POST</code> is generally neither: repeating it may create a second order, so it must not be retried blindly <span class="src">[S97]</span>.</p></div>
+<p>The diagram shows one complete exchange. Notice that request and response share a three-part shape — first line, headers, body — and that the JSON body is just text until your program parses it, as in Module 3.</p>
+<figure class="figure"><img src="/preview/python/m6/http-api-request-response.svg" alt="Diagram: a client box labelled your Python program using urllib.request sends a request labelled GET /books/7 with an Accept header and no body to a server box labelled the API service, which replies 200 OK with a Content-Type header and a JSON body containing a book with id 7. A note below shows POST /books carrying a JSON body and often receiving 201 Created" loading="lazy"><figcaption>Caption: Notice that the client only ever sends a request and waits; every reply, success or failure, comes back as status, headers and body. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>What an API, HTTP request and response are</h3>
+<p>Each exchange follows one rhythm: the client sends a request and waits; the server sends one response <span class="src">[S97]</span>. There is no ongoing conversation in the basic model — three books means three requests, each standing alone, including any header proving who you are.</p>
+<p>The <strong>request line</strong> carries method and path. The method is a verb: <code>GET</code> means "give me this", <code>POST</code> means "here is data; create or process something". Other methods (<code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>) are named in API documentation but not taught here. The path names the thing: <code>/books/7</code> is one book, <code>/books</code> the collection. Well-designed APIs use noun-like paths and let the method supply the verb.</p>
+<p><strong>Headers</strong> are name-and-value lines describing the message, not the data: <code>Accept</code> (format wanted back), <code>User-Agent</code> (which program is asking), <code>Content-Type</code> (format of a body being sent), <code>Authorization</code> (proof of identity). The <strong>body</strong> is the payload: a typical <code>GET</code> has none, a <code>POST</code> usually carries JSON text or form fields. The response mirrors this: status code, headers such as <code>Content-Type: application/json</code>, and a body with the data or an error explanation.</p>
+<p>Two consequences follow. The body is always <strong>bytes</strong> on the wire, so JSON travels as Python value → JSON text → bytes → network → bytes → JSON text → Python value, using <code>json.dumps</code> and <code>json.loads</code> from Module 3 at each end. And a response is not a promise: the server may answer with an error status, an unexpected shape, or not at all. Careful client code checks the status, checks the shape, and decides in advance what "no" and silence mean.</p>
+<p>The contract hides the server's internals: it can reorganise its database or move computers, and your client keeps working while requests are answered the same way — provided you keep your side, sending what the documentation says at a rate it allows.</p></div><div class="page" hidden><h3>URLs, query strings and headers</h3>
+<p>Each part of a URL has a job. In <code>https://library.example.org:8443/books/search?title=red+fox&amp;limit=5#top</code>: the <strong>scheme</strong> <code>https</code> names the protocol and, for <code>https</code>, an encrypted connection; the <strong>host</strong> <code>library.example.org</code> names the computer, with <code>:8443</code> a <strong>port</strong>, a numbered door, usually omitted for the standard door; the <strong>path</strong> <code>/books/search</code> names the resource; the <strong>query string</strong> carries parameters; the fragment after <code>#</code> is for the client and is not sent <span class="src">[S98]</span>.</p>
+<p>Query strings hide a trap. Parameters are <code>name=value</code> pairs joined by <code>&amp;</code>, so a value containing <code>&amp;</code> or spaces breaks the structure if pasted in raw: searching for <code>red fox &amp; friends</code> naively creates extra parameters and a mangled value. Never build a query string by concatenation. Build a dictionary and let <code>urllib.parse.urlencode</code> encode it; use <code>quote</code> for a single value going into a path, <code>urlparse</code> to split an address, and <code>parse_qs</code> to read a query string <span class="src">[S99]</span>. No network is involved here:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from urllib.parse import parse_qs, quote, urlencode, urlparse
+
+address = &quot;<a target="_blank" rel="noopener" href="https://library.example.org:8443/books/search?title=red+fox&amp;limit=5#top&quot">https://library.example.org:8443/books/search?title=red+fox&amp;limit=5#top&quot</a>;
+parts = urlparse(address)
+print(parts.scheme, parts.hostname, parts.port)
+print(parts.path)
+print(parts.query)
+query = urlencode({&quot;q&quot;: &quot;red fox &amp; friends&quot;, &quot;limit&quot;: 5})
+print(query)
+print(parse_qs(query))
+print(quote(&quot;red fox &amp; friends&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>https library.example.org 8443
+/books/search
+title=red+fox&amp;limit=5
+q=red+fox+%26+friends&amp;limit=5
+{&#x27;q&#x27;: [&#x27;red fox &amp; friends&#x27;], &#x27;limit&#x27;: [&#x27;5&#x27;]}
+red%20fox%20%26%20friends</pre>
+<p><code>urlencode</code> turned the space into <code>+</code> and the value's <code>&amp;</code> into <code>%26</code>, leaving only the real separator. <code>parse_qs</code> recovered the value exactly — in a list, because a name may repeat, and with <code>5</code> as text <code>"5"</code>, because everything in a URL is text until converted. <code>quote</code>, for path values, encodes spaces as <code>%20</code>; the <code>+</code> convention belongs to query strings.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: never paste user text into a URL by hand</b><p>Concatenating unencoded text into a URL silently corrupts searches and can smuggle extra parameters into a request. Always use <code>urlencode</code> for query strings and <code>quote</code> for path segments; the dictionary also documents exactly which parameters you send.</p></div>
+<p>Headers are set as a dictionary passed to <code>Request</code> <span class="src">[S84]</span>. <code>Accept: application/json</code> tells a multi-format service which reply you can parse. An honest <code>User-Agent</code> naming your program helps a service contact you instead of blocking you. <code>Content-Type</code> must match the body sent. Header names are case-insensitive <span class="src">[S97]</span>. Path and query string are visible wherever the URL is logged, while headers travel inside the message — so secrets belong in an <code>Authorization</code> header, never a query string.</p></div><div class="page" hidden><h3>Making a GET request with urllib and reading JSON</h3>
+<p>Two names do most of the work: <code>Request</code> describes what to send, <code>urlopen</code> sends it and returns the response <span class="src">[S84]</span>. A plain URL string works for the simplest requests, but <code>Request</code> is where headers, data and method go, so it is the habit to learn <span class="src">[S84]</span>.</p>
+<p>Understand the harness first. A handler class describes how the local server answers; <code>ThreadingHTTPServer</code> binds it to <code>127.0.0.1</code> (your own computer) on port <code>0</code>, meaning "any free port", so programs never clash. The server runs alongside in a thread (Topic 4), logging is silenced by overriding <code>log_message</code>, the port is never printed because it differs each run, and <code>finally</code> shuts the server down. In real work, delete the harness and point the same client code at the service's <code>https</code> address.</p>
+<p>This program fetches a book, then fetches one whose data has the wrong shape, checking before trusting either:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, urlopen
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        copies = &quot;three&quot; if self.path == &quot;/books/8&quot; else 3
+        payload = {&quot;id&quot;: 7, &quot;title&quot;: &quot;Tides&quot;, &quot;copies&quot;: copies}
+        body = json.dumps(payload).encode(&quot;utf-8&quot;)
+        self.send_response(200)
+        self.send_header(&quot;Content-Type&quot;, &quot;application/json&quot;)
+        self.send_header(&quot;Content-Length&quot;, str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server = ThreadingHTTPServer((&quot;127.0.0.1&quot;, 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f&quot;http://127.0.0.1:{server.server_address[1]}&quot;
+try:
+    for path in [&quot;/books/7&quot;, &quot;/books/8&quot;]:
+        request = Request(base + path,
+                          headers={&quot;Accept&quot;: &quot;application/json&quot;,
+                                   &quot;User-Agent&quot;: &quot;library-client/1.0&quot;})
+        with urlopen(request, timeout=5) as response:
+            print(path, &quot;status:&quot;, response.status,
+                  &quot;type:&quot;, response.headers.get_content_type())
+            raw = response.read()
+        book = json.loads(raw.decode(&quot;utf-8&quot;))
+        print(&quot;body was bytes, parsed as:&quot;, book)
+        try:
+            title, copies = book[&quot;title&quot;], book[&quot;copies&quot;]
+            if not isinstance(title, str) or not isinstance(copies, int):
+                raise TypeError(&quot;title must be text, copies a whole number&quot;)
+            print(title, &quot;has&quot;, copies, &quot;copies&quot;)
+        except (KeyError, TypeError) as error:
+            print(&quot;unexpected shape:&quot;, type(error).__name__, &quot;-&quot;, error)
+finally:
+    server.shutdown()
+    server.server_close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>/books/7 status: 200 type: application/json
+body was bytes, parsed as: {&#x27;id&#x27;: 7, &#x27;title&#x27;: &#x27;Tides&#x27;, &#x27;copies&#x27;: 3}
+Tides has 3 copies
+/books/8 status: 200 type: application/json
+body was bytes, parsed as: {&#x27;id&#x27;: 7, &#x27;title&#x27;: &#x27;Tides&#x27;, &#x27;copies&#x27;: &#x27;three&#x27;}
+unexpected shape: TypeError - title must be text, copies a whole number</pre>
+<p>Every client line is a habit. No <code>data</code> is supplied, so the method defaults to <code>GET</code> <span class="src">[S84]</span>. The <strong>timeout</strong>, in seconds, bounds blocking operations such as connecting and waiting, and must always be supplied — without one, a silent server can hang your program forever <span class="src">[S84]</span>. The response is read inside <code>with</code> (Module 5), so the connection closes promptly even on error <span class="src">[S84]</span>. <code>response.read()</code> returns <strong>bytes</strong>; decoding gives JSON text, and <code>json.loads</code> (Module 3) gives a dictionary.</p>
+<p>The second book proves why validation matters: status <strong>200</strong>, JSON parsed perfectly, data still wrong. Status, parseability and shape are three separate checks. Catching <code>KeyError</code> covers missing fields; <code>isinstance</code> checks cover wrong types — the run-time checking Topic 2 explained Python does not do from annotations alone. Data from a program you do not control is checked at the boundary, turning a confusing crash deep inside your program into a clear message. A fourth guard, catching <code>json.JSONDecodeError</code> when the body is not JSON at all, runs in the Code section.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the GET pattern</b><p><code>Request</code> with headers, <code>urlopen</code> <strong>always with a timeout</strong>, response read inside <code>with</code>, bytes decoded, JSON parsed, shape validated <span class="src">[S84]</span>. Data from another program must pass all three gates: status, parseability, shape.</p></div></div><div class="page" hidden><h3>Status codes, HTTPError and URLError</h3>
+<p>The status code's first digit is the headline: <strong>2xx</strong> success, <strong>4xx</strong> the request was at fault (fix it; resending unchanged fails again), <strong>5xx</strong> the server failed (retrying later may succeed) <span class="src">[S97]</span>. The codes you will meet most:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+<th>What the client should do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>200</strong></td>
+<td>OK</td>
+<td>Read and validate the body</td>
+</tr>
+<tr>
+<td><strong>201</strong></td>
+<td>Created, typically after <code>POST</code></td>
+<td>Read the new resource's details from the body</td>
+</tr>
+<tr>
+<td><strong>400</strong></td>
+<td>Bad Request: malformed</td>
+<td>Fix the request; do not retry unchanged</td>
+</tr>
+<tr>
+<td><strong>401</strong></td>
+<td>Unauthorized: credentials missing or wrong</td>
+<td>Supply or fix credentials</td>
+</tr>
+<tr>
+<td><strong>403</strong></td>
+<td>Forbidden: understood, not allowed</td>
+<td>Stop; retrying grants nothing</td>
+</tr>
+<tr>
+<td><strong>404</strong></td>
+<td>Not Found</td>
+<td>Check path or identifier; report it</td>
+</tr>
+<tr>
+<td><strong>429</strong></td>
+<td>Too Many Requests: over the rate limit</td>
+<td>Slow down and wait</td>
+</tr>
+<tr>
+<td><strong>500</strong></td>
+<td>Internal Server Error</td>
+<td>Retry later if safe; report it</td>
+</tr>
+<tr>
+<td><strong>503</strong></td>
+<td>Service Unavailable, temporarily</td>
+<td>Wait and retry, within limits</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>urllib</code> surprises beginners here: success codes return the response, but error codes <strong>raise</strong> <code>HTTPError</code> instead of returning <span class="src">[S84]</span>. It carries the status in <code>code</code>, and its body often holds a JSON explanation — always read it when debugging. A plain <code>URLError</code> means <strong>no response arrived at all</strong>: name not resolved, connection refused, network failure; its <code>reason</code> holds the underlying problem <span class="src">[S84]</span>. This program shows both — first a <strong>404</strong> from the local server, then, after shutdown, a request to the closed port. Only stable facts are printed, since system error wording varies between computers:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        body = json.dumps({&quot;error&quot;: &quot;no book with that id&quot;}).encode(&quot;utf-8&quot;)
+        self.send_response(404)
+        self.send_header(&quot;Content-Type&quot;, &quot;application/json&quot;)
+        self.send_header(&quot;Content-Length&quot;, str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server = ThreadingHTTPServer((&quot;127.0.0.1&quot;, 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f&quot;http://127.0.0.1:{server.server_address[1]}&quot;
+print(&quot;HTTPError is a URLError:&quot;, issubclass(HTTPError, URLError))
+try:
+    with urlopen(Request(base + &quot;/books/999&quot;), timeout=5) as response:
+        print(&quot;status:&quot;, response.status)
+except HTTPError as error:
+    print(&quot;HTTPError code:&quot;, error.code)
+    print(&quot;server said:&quot;, json.loads(error.read().decode(&quot;utf-8&quot;)))
+except URLError as error:
+    print(&quot;URLError:&quot;, type(error.reason).__name__)
+server.shutdown()
+server.server_close()
+try:
+    with urlopen(Request(base + &quot;/books/7&quot;), timeout=5) as response:
+        print(&quot;status:&quot;, response.status)
+except HTTPError as error:
+    print(&quot;HTTPError code:&quot;, error.code)
+except URLError as error:
+    print(&quot;no response at all:&quot;, type(error).__name__)
+    print(&quot;reason type:&quot;, type(error.reason).__name__)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>HTTPError is a URLError: True
+HTTPError code: 404
+server said: {&#x27;error&#x27;: &#x27;no book with that id&#x27;}
+no response at all: URLError
+reason type: ConnectionRefusedError</pre>
+<p>The first line proves the trap: <code>HTTPError</code> is a <strong>subclass</strong> of <code>URLError</code>, so Module 4's specific-before-general rule applies — <code>except HTTPError</code> first, or the general handler swallows every status and your per-code handling never runs. The distinction also drives action. <code>HTTPError</code> means the service is alive: fix the request for <strong>4xx</strong>, consider a later retry for <strong>5xx</strong>. <code>URLError</code> means you do not know whether the request arrived — harmless for a <code>GET</code>, but for a <code>POST</code> creating an order, "no answer" leaves you unsure whether the order exists.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: catch HTTPError before URLError</b><p>Because <code>HTTPError</code> is a subclass of <code>URLError</code>, writing <code>except URLError</code> first silently disables status-code handling. Specific exception first, general second — the Module 4 rule for every exception family.</p></div></div><div class="page" hidden><h3>Timeouts, retries and not hammering a service</h3>
+<p>Networks fail slowly too: a server may accept the connection and never answer. Without a <strong>timeout</strong>, <code>urlopen</code> can wait indefinitely, and a hung program tells you nothing <span class="src">[S84]</span>. Always pass <code>timeout=...</code> in seconds, chosen deliberately: a few seconds suits many interactive uses, longer for large downloads. What exception does a timeout raise? Run it rather than guess — this handler sleeps before answering and the client allows a twentieth of a second, printing only the exception type:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, urlopen
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        time.sleep(0.6)
+        body = b&#x27;{&quot;ok&quot;: true}&#x27;
+        try:
+            self.send_response(200)
+            self.send_header(&quot;Content-Type&quot;, &quot;application/json&quot;)
+            self.send_header(&quot;Content-Length&quot;, str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+server = ThreadingHTTPServer((&quot;127.0.0.1&quot;, 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f&quot;http://127.0.0.1:{server.server_address[1]}&quot;
+try:
+    try:
+        with urlopen(Request(base + &quot;/slow&quot;), timeout=0.05) as response:
+            print(&quot;status:&quot;, response.status)
+    except TimeoutError:
+        print(&quot;gave up waiting: TimeoutError&quot;)
+finally:
+    server.shutdown()
+    server.server_close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>gave up waiting: TimeoutError</pre>
+<p>Verified by running: a timed-out request raises <code>TimeoutError</code>. The handler guards its late reply, since the client has gone by then. Catch <code>TimeoutError</code> with <code>URLError</code> as a "no answer" outcome, and remember a timeout means <em>you</em> stopped waiting, not that the server stopped work — harmless for <code>GET</code>, serious for a <code>POST</code> that may still create something.</p>
+<p><strong>Retries</strong> are where good intentions cause damage, so follow rules. Retry only idempotent requests. Retry only temporary failures — timeout, <code>URLError</code>, <strong>429</strong>, <strong>500</strong>, <strong>503</strong> — never <strong>400</strong>, <strong>401</strong>, <strong>403</strong> or <strong>404</strong>, which fail identically until the request changes. Retry a <strong>limited</strong> number of times with growing waits (<strong>backoff</strong>, ideally with a little randomness so many clients do not retry in the same instant). A <strong>429</strong> explicitly says slow down; a <code>Retry-After</code> header may state how long, and honouring it is polite and usually required. Here the server fails <strong>503</strong> twice, then succeeds; waits are tiny so the example runs quickly, while real backoff is measured in seconds:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+attempts = {&quot;count&quot;: 0}
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        attempts[&quot;count&quot;] += 1
+        if attempts[&quot;count&quot;] &lt; 3:
+            code, payload = 503, {&quot;error&quot;: &quot;try again shortly&quot;}
+        else:
+            code, payload = 200, {&quot;id&quot;: 7, &quot;title&quot;: &quot;Tides&quot;}
+        body = json.dumps(payload).encode(&quot;utf-8&quot;)
+        self.send_response(code)
+        self.send_header(&quot;Content-Type&quot;, &quot;application/json&quot;)
+        self.send_header(&quot;Content-Length&quot;, str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server = ThreadingHTTPServer((&quot;127.0.0.1&quot;, 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f&quot;http://127.0.0.1:{server.server_address[1]}&quot;
+try:
+    wait = 0.01
+    for attempt in range(1, 4):
+        try:
+            with urlopen(Request(base + &quot;/books/7&quot;), timeout=5) as response:
+                book = json.loads(response.read().decode(&quot;utf-8&quot;))
+            print(&quot;attempt&quot;, attempt, &quot;succeeded:&quot;, book)
+            break
+        except HTTPError as error:
+            print(&quot;attempt&quot;, attempt, &quot;got HTTPError&quot;, error.code)
+            if error.code not in (429, 500, 503) or attempt == 3:
+                raise
+        except (URLError, TimeoutError) as error:
+            print(&quot;attempt&quot;, attempt, &quot;got&quot;, type(error).__name__)
+            if attempt == 3:
+                raise
+        time.sleep(wait)
+        wait *= 2
+finally:
+    server.shutdown()
+    server.server_close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>attempt 1 got HTTPError 503
+attempt 2 got HTTPError 503
+attempt 3 succeeded: {&#x27;id&#x27;: 7, &#x27;title&#x27;: &#x27;Tides&#x27;}</pre>
+<p>Note the shape: bounded loop, success breaks out, retryable failures sleep with doubling waits, and the final failure re-raises so the caller learns the truth instead of receiving a silent <code>None</code>. A <strong>404</strong> would propagate immediately — retrying treats temporary failure, it does not argue with a definite answer.</p>
+<p>Beyond retries lies citizenship. Services publish <strong>rate limits</strong>; exceeding them earns <strong>429</strong> or a blocked key. <strong>Caching</strong> unchanged answers is often the biggest saving. Read the <strong>terms of service</strong>: scraping against a site's terms, or hammering it, can get you blocked even if each request is technically possible.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: retry discipline</b><p>Always set a timeout <span class="src">[S84]</span>. Retry only idempotent requests, only after temporary failures, a limited number of times, with growing waits. Never retry a definite <strong>4xx</strong> unchanged, and never retry a <code>POST</code> blindly.</p></div></div><div class="page" hidden><h3>Sending data with POST and keeping secrets out of code</h3>
+<p>To create something, send a <code>POST</code> with a body, reversing the <code>GET</code> encoding: Python value → <code>json.dumps</code> text → <code>.encode("utf-8")</code> <strong>bytes</strong>, passed as <code>data</code> with <code>Content-Type: application/json</code> <span class="src">[S84]</span>. Data must be bytes-like; text raises <code>TypeError</code> <span class="src">[S84]</span>. Supplying data defaults the method to <code>POST</code>, but stating <code>method="POST"</code> is clearer <span class="src">[S84]</span>. Successful creation commonly answers <strong>201</strong> with the new resource, including any server-assigned identifier.</p>
+<p>The older <strong>form encoding</strong> — <code>urlencode(...).encode("utf-8")</code>, labelled <code>application/x-www-form-urlencoded</code> <span class="src">[S84]</span> — suits flat fields; JSON suits nested structure. The header must match the actual body, because the server parses by your label. Both kinds, to a server that reports what arrived:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode
+from urllib.request import Request, urlopen
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def reply(self, code, payload):
+        body = json.dumps(payload).encode(&quot;utf-8&quot;)
+        self.send_response(code)
+        self.send_header(&quot;Content-Type&quot;, &quot;application/json&quot;)
+        self.send_header(&quot;Content-Length&quot;, str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get(&quot;Content-Length&quot;, 0)))
+        if self.path == &quot;/books&quot;:
+            book = json.loads(raw.decode(&quot;utf-8&quot;))
+            self.reply(201, {&quot;created&quot;: True, &quot;id&quot;: 8, &quot;title&quot;: book[&quot;title&quot;],
+                             &quot;received_as&quot;: self.headers.get(&quot;Content-Type&quot;)})
+        else:
+            fields = parse_qs(raw.decode(&quot;utf-8&quot;))
+            self.reply(200, {&quot;received_as&quot;: self.headers.get(&quot;Content-Type&quot;),
+                             &quot;title&quot;: fields[&quot;title&quot;][0],
+                             &quot;copies&quot;: fields[&quot;copies&quot;][0]})
+
+server = ThreadingHTTPServer((&quot;127.0.0.1&quot;, 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f&quot;http://127.0.0.1:{server.server_address[1]}&quot;
+try:
+    payload = json.dumps({&quot;title&quot;: &quot;Harbour Lights&quot;, &quot;copies&quot;: 2}).encode(&quot;utf-8&quot;)
+    request = Request(base + &quot;/books&quot;, data=payload, method=&quot;POST&quot;,
+                      headers={&quot;Content-Type&quot;: &quot;application/json&quot;,
+                               &quot;Accept&quot;: &quot;application/json&quot;})
+    with urlopen(request, timeout=5) as response:
+        print(&quot;JSON POST status:&quot;, response.status)
+        print(json.loads(response.read().decode(&quot;utf-8&quot;)))
+    form = urlencode({&quot;title&quot;: &quot;Harbour Lights&quot;, &quot;copies&quot;: 2}).encode(&quot;utf-8&quot;)
+    request = Request(base + &quot;/form&quot;, data=form, method=&quot;POST&quot;,
+                      headers={&quot;Content-Type&quot;: &quot;application/x-www-form-urlencoded&quot;})
+    with urlopen(request, timeout=5) as response:
+        print(&quot;form POST status:&quot;, response.status)
+        print(json.loads(response.read().decode(&quot;utf-8&quot;)))
+finally:
+    server.shutdown()
+    server.server_close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>JSON POST status: 201
+{&#x27;created&#x27;: True, &#x27;id&#x27;: 8, &#x27;title&#x27;: &#x27;Harbour Lights&#x27;, &#x27;received_as&#x27;: &#x27;application/json&#x27;}
+form POST status: 200
+{&#x27;received_as&#x27;: &#x27;application/x-www-form-urlencoded&#x27;, &#x27;title&#x27;: &#x27;Harbour Lights&#x27;, &#x27;copies&#x27;: &#x27;2&#x27;}</pre>
+<p>The JSON <code>POST</code> answered <strong>201</strong> with server-assigned <code>id</code> <strong>8</strong> — data the client could not know beforehand, which is why response bodies matter after <code>POST</code> too. Form encoding shows its limit: <code>copies</code> arrived as text <code>"2"</code>, while JSON preserved the number. Send what the contract specifies, labelled honestly.</p>
+<p>Many APIs require a secret <strong>API key</strong>, sent in an <code>Authorization</code> header. The rule is absolute: <strong>never write a real secret into code</strong>. Code is copied, committed, pasted and screenshotted; a secret inside leaks with every copy, and deleting it later does not un-leak it. Read it at run time from an <strong>environment variable</strong>, a named value supplied by the system outside the code: <code>os.environ.get("LIBRARY_API_KEY")</code> returns the value or <code>None</code>. Check for <code>None</code> and fail clearly, naming the missing variable; never print or log a secret's value. The Code section runs this pattern against a local server demanding the header.</p>
+<p>Real services must be contacted over <strong><code>https</code></strong>, so headers and bodies, including your key, are encrypted in transit; plain <code>http</code> here is only for the local practice server. Send personal data — names, addresses, health or financial details — only when the task genuinely requires it and the service is entitled to it. If a key leaks, revoke and replace it at the service; deleting the line is not enough.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: secrets live outside code</b><p>Never hardcode an API key, commit one, print or log one, or put one in a URL where logs record it. Read it from an environment variable, send it in an <code>Authorization</code> header over <code>https</code>, and revoke it immediately if it leaks.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Looking up a book by search terms (imagined)</b><p>Imagine a catalogue API where <code>GET /books/search?q=...&amp;limit=...</code> returns a JSON list of matching books. The client builds the query with <code>urlencode</code>, so a search for <code>red fox &amp; friends</code> arrives intact, sets an <code>Accept</code> header, and validates that the reply really is a list of dictionaries before printing titles. The Code section runs this against a local server.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: A missing record is an answer, not a crash (imagined)</b><p>Imagine fetching order <strong>999</strong> from a shop API that has no such order. The service replies <strong>404</strong> with a JSON explanation, <code>urlopen</code> raises <code>HTTPError</code>, and the client prints "no such order" using <code>error.code</code> and the body. Nothing is retried: the answer was definite, and repeating the request would only ask the same question louder.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A flaky service and a patient client (imagined)</b><p>Imagine a weather API that occasionally answers <strong>503</strong> while restarting. Because the request is a safe <code>GET</code>, the client retries up to three attempts with doubling waits, then either succeeds or reports failure honestly. Had the request been a <code>POST</code> placing an order, the same patience would risk ordering twice, so it would not be retried blindly.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Adding a record with POST (imagined)</b><p>Imagine a reading-list API: the client <code>POST</code>s <code>{"title": "Harbour Lights", "copies": 2}</code> as JSON with the matching <code>Content-Type</code>, receives <strong>201</strong> and the new record's server-assigned <code>id</code>, and stores that <code>id</code> for later <code>GET</code> requests. The key proving who may add books travels in an <code>Authorization</code> header, read from an environment variable.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>The five uses below are imagined illustrations, not claims about named organisations.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education (imagined)</b><p>Imagine a student program fetching catalogue records from a library API for a project: query strings built with <code>urlencode</code>, results cached so repeated runs do not re-ask, and each record validated before analysis. If the service answers <strong>429</strong>, the program waits instead of hammering, because the rate limit is part of the contract.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry (imagined)</b><p>Imagine a phone app fed by its company's API: <code>GET</code> fetches content as JSON, <code>POST</code> submits forms, and every request has a timeout so a dead connection shows "try again" instead of spinning forever. Error bodies are logged for developers, without secrets.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance (imagined)</b><p>Imagine a budgeting tool reading account data from a bank's API with permission. Credentials stay in environment variables, requests use <code>https</code>, and a money-moving <code>POST</code> is never auto-retried after a timeout, because "no answer" might mean "payment made".</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical (imagined)</b><p>Imagine a clinic system fetching appointment slots from a scheduling API. Only the data needed for the task is requested and sent, personal details are never placed in URLs, and a <strong>403</strong> response stops the program with a clear message rather than triggering repeated attempts. Missing fields in a reply are reported, never invented.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing (imagined)</b><p>Imagine a shop checking stock levels through a supplier's API before promising delivery dates. The client caches answers for a few minutes, identifies itself with an honest <code>User-Agent</code>, and backs off on <strong>429</strong> or <strong>503</strong>. Orders are sent by <code>POST</code> once, and the <strong>201</strong> response's order identifier is recorded for tracking.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code is shown with its real output. Run it on your own computer with Python 3.12, as the lesson explains.</p><p>All code was run on Python 3.12.3 in a clean temporary folder; every Output block is real. Every program that makes HTTP requests starts its own local server on <code>127.0.0.1</code> and talks only to it; no external service is contacted.</p>
+<p>First, the search client from Example 1, combining a query string, headers, and validation of a list-shaped reply. The local server reads the query parameters and returns matching books, so you can see the encoded search text arrive correctly:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.request import Request, urlopen
+
+BOOKS = [{&quot;id&quot;: 7, &quot;title&quot;: &quot;Tides&quot;}, {&quot;id&quot;: 8, &quot;title&quot;: &quot;Red Fox &amp; Friends&quot;}]
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        params = parse_qs(urlparse(self.path).query)
+        term = params.get(&quot;q&quot;, [&quot;&quot;])[0].lower()
+        limit = int(params.get(&quot;limit&quot;, [&quot;10&quot;])[0])
+        found = [b for b in BOOKS if term in b[&quot;title&quot;].lower()][:limit]
+        body = json.dumps(found).encode(&quot;utf-8&quot;)
+        self.send_response(200)
+        self.send_header(&quot;Content-Type&quot;, &quot;application/json&quot;)
+        self.send_header(&quot;Content-Length&quot;, str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server = ThreadingHTTPServer((&quot;127.0.0.1&quot;, 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f&quot;http://127.0.0.1:{server.server_address[1]}&quot;
+try:
+    query = urlencode({&quot;q&quot;: &quot;red fox &amp; friends&quot;, &quot;limit&quot;: 5})
+    request = Request(base + &quot;/books/search?&quot; + query,
+                      headers={&quot;Accept&quot;: &quot;application/json&quot;,
+                               &quot;User-Agent&quot;: &quot;library-client/1.0&quot;})
+    with urlopen(request, timeout=5) as response:
+        results = json.loads(response.read().decode(&quot;utf-8&quot;))
+    if not isinstance(results, list):
+        raise TypeError(&quot;expected a list of books&quot;)
+    for book in results:
+        if not isinstance(book, dict) or not isinstance(book.get(&quot;title&quot;), str):
+            raise TypeError(&quot;each book must be an object with a text title&quot;)
+        print(book[&quot;id&quot;], &quot;-&quot;, book[&quot;title&quot;])
+    print(&quot;matches:&quot;, len(results))
+finally:
+    server.shutdown()
+    server.server_close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>8 - Red Fox &amp; Friends
+matches: 1</pre>
+<p>The search text contained spaces and an <code>&amp;</code>, yet one book matched: <code>urlencode</code> protected the value and the server's <code>parse_qs</code> recovered it. Note <code>book.get("title")</code>, returning <code>None</code> for a missing key so the <code>isinstance</code> check reports the shape problem in our own words. Validating a list means checking the outer type, then each element.</p>
+<p>Second, the secrets pattern. The local server demands an <code>Authorization</code> header and answers <strong>401</strong> without the right value. The harness sets a throwaway local value in the environment, standing in for how you would set a real key outside your program; the client code itself only reads it, checks it exists, and never prints it:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+# Harness only: a fake local value, as if set in your shell.
+# Real keys are set outside the program and never written in code.
+os.environ[&quot;LIBRARY_API_KEY&quot;] = &quot;local-demo-only&quot;
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        if self.headers.get(&quot;Authorization&quot;) != &quot;Bearer local-demo-only&quot;:
+            code, payload = 401, {&quot;error&quot;: &quot;missing or wrong key&quot;}
+        else:
+            code, payload = 200, {&quot;id&quot;: 7, &quot;title&quot;: &quot;Tides&quot;}
+        body = json.dumps(payload).encode(&quot;utf-8&quot;)
+        self.send_response(code)
+        self.send_header(&quot;Content-Type&quot;, &quot;application/json&quot;)
+        self.send_header(&quot;Content-Length&quot;, str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server = ThreadingHTTPServer((&quot;127.0.0.1&quot;, 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f&quot;http://127.0.0.1:{server.server_address[1]}&quot;
+try:
+    key = os.environ.get(&quot;LIBRARY_API_KEY&quot;)
+    if not key:
+        raise SystemExit(&quot;set the LIBRARY_API_KEY environment variable first&quot;)
+    print(&quot;key present:&quot;, bool(key), &quot;(value not printed)&quot;)
+    for label, headers in [(&quot;without key&quot;, {}),
+                           (&quot;with key&quot;, {&quot;Authorization&quot;: &quot;Bearer &quot; + key})]:
+        try:
+            with urlopen(Request(base + &quot;/books/7&quot;, headers=headers),
+                         timeout=5) as response:
+                print(label, &quot;-&gt;&quot;, response.status,
+                      json.loads(response.read().decode(&quot;utf-8&quot;)))
+        except HTTPError as error:
+            print(label, &quot;-&gt; HTTPError&quot;, error.code,
+                  json.loads(error.read().decode(&quot;utf-8&quot;)))
+finally:
+    server.shutdown()
+    server.server_close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>key present: True (value not printed)
+without key -&gt; HTTPError 401 {&#x27;error&#x27;: &#x27;missing or wrong key&#x27;}
+with key -&gt; 200 {&#x27;id&#x27;: 7, &#x27;title&#x27;: &#x27;Tides&#x27;}</pre>
+<p>In real work, set the variable in your shell, use the real <code>https</code> address, and delete the harness. The client shape — read from the environment, refuse to run without it, send in a header, never print — stays the same.</p>
+<p>The choices in this topic, and what changing each one does:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Options</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Method</td>
+<td><code>GET</code> or <code>POST</code></td>
+<td><code>GET</code> retrieves and is safe to retry; <code>POST</code> sends data and may create something, so blind retries can duplicate it</td>
+</tr>
+<tr>
+<td>Query building</td>
+<td><code>urlencode</code> on a dictionary, or string concatenation</td>
+<td><code>urlencode</code> encodes spaces and <code>&amp;</code> correctly; concatenation corrupts values containing them</td>
+</tr>
+<tr>
+<td>Timeout</td>
+<td>Always set, or omitted</td>
+<td>Set: failure is reported in bounded time <span class="src">[S84]</span>. Omitted: a silent server can hang the program forever</td>
+</tr>
+<tr>
+<td>Exception order</td>
+<td><code>HTTPError</code> before <code>URLError</code>, or reversed</td>
+<td>Correct order gives per-status handling; reversed order lets <code>URLError</code> swallow every <code>HTTPError</code></td>
+</tr>
+<tr>
+<td>Body format</td>
+<td>JSON or form encoding, with matching <code>Content-Type</code></td>
+<td>JSON preserves types and nesting; form fields are all text. A mismatched label invites rejection <span class="src">[S84]</span></td>
+</tr>
+<tr>
+<td>Secret storage</td>
+<td>Environment variable, or written in code</td>
+<td>Environment: code can be shared safely. In code: the secret leaks with every copy</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, each run on Python 3.12.3:</p>
+<ul>
+<li>Passing a bare path with no scheme to <code>urlopen</code> gives <code>ValueError: unknown url type: 'books'</code>. A URL needs its scheme, such as <code>https://</code>.</li>
+<li>Parsing a non-JSON body with <code>json.loads</code> gives <code>json.JSONDecodeError</code>. Check the status and <code>Content-Type</code> before assuming JSON, and catch the error.</li>
+<li>Trusting the shape blindly gives <code>KeyError</code> when a field is absent. Validate at the boundary, as this topic's programs do.</li>
+<li>Passing text instead of bytes as <code>data</code> gives <code>TypeError</code>, because request data must be bytes-like <span class="src">[S84]</span>. Encode JSON text with <code>.encode("utf-8")</code>.</li>
+<li>Catching <code>URLError</code> before <code>HTTPError</code> raises nothing at all — it silently disables status handling, which is why it is the most dangerous error here.</li>
+<li>Omitting <code>timeout</code> raises nothing either, until the day a server hangs and your program hangs with it <span class="src">[S84]</span>.</li>
+</ul>
+<p>The first three errors, run as one program (no network needed):</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import json
+from urllib.request import urlopen
+
+try:
+    urlopen(&quot;books&quot;, timeout=1)
+except ValueError as error:
+    print(type(error).__name__ + &quot;:&quot;, error)
+try:
+    json.loads(&quot;&lt;html&gt;not json&lt;/html&gt;&quot;)
+except json.JSONDecodeError as error:
+    print(type(error).__name__ + &quot;:&quot;, error)
+try:
+    book = {&quot;id&quot;: 7}
+    print(book[&quot;title&quot;])
+except KeyError as error:
+    print(type(error).__name__ + &quot;:&quot;, error)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>ValueError: unknown url type: &#x27;books&#x27;
+JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+KeyError: &#x27;title&#x27;</pre>
+<p>Practice examples. Try each before reading its checked answer; every answer was run on Python 3.12.3.</p>
+<ol>
+<li>Predict, then run: <code>from urllib.parse import urlencode; print(urlencode({"q": "a b", "page": 2}))</code>. (Checked answer: it prints <code>q=a+b&amp;page=2</code>; the space is encoded and the pairs are joined with <code>&amp;</code>.)</li>
+<li>Write a function <code>family(code)</code> returning <code>"success"</code> for <strong>2xx</strong>, <code>"client error"</code> for <strong>4xx</strong> and <code>"server error"</code> for <strong>5xx</strong>, and test it on <strong>201</strong>, <strong>404</strong> and <strong>503</strong>. (Checked answer: <code>success client error server error</code>, using <code>code // 100</code> to get the first digit.)</li>
+<li>Predict, then run: <code>import json; print(json.dumps({"copies": 2}).encode("utf-8"))</code>. (Checked answer: <code>b'{"copies": 2}'</code> — bytes, ready to pass as <code>data</code>, with the number preserved as a number.)</li>
+<li>Write code that builds headers for a JSON request using a key read from <code>os.environ.get("DEMO_KEY")</code>, printing only whether the key was present. (Checked answer: with the variable unset it prints <code>key present: False</code>, and the <code>Authorization</code> header is only built when a key exists.)</li>
+<li>Predict, then run: <code>from urllib.parse import parse_qs; print(parse_qs("limit=5&amp;limit=10"))</code>. (Checked answer: <code>{'limit': ['5', '10']}</code>; repeated names collect into a list of text values.)</li>
+<li>A client retries a <code>GET</code> up to <strong>3</strong> attempts and the server answers <strong>404</strong> first time. State how many requests are made and why. (Checked answer: <strong>1</strong> request; <strong>404</strong> is a definite client-side answer, not a temporary failure, so retrying unchanged cannot help.)</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: the request that waits forever</b><p>Omitting <code>timeout</code> is the quietest bug in this topic: everything works in testing, then one slow or silent server hangs your program indefinitely <span class="src">[S84]</span>. Every <code>urlopen</code> call gets a timeout, chosen deliberately. If you review only one habit from this topic, make it this one.</p></div>
+<ul>
+<li><strong>Building URLs by concatenation.</strong> Unencoded spaces and <code>&amp;</code> corrupt query strings. Use <code>urlencode</code> for parameters and <code>quote</code> for path values.</li>
+<li><strong>Catching <code>URLError</code> before <code>HTTPError</code>.</strong> The subclass is swallowed and status handling never runs. Specific exception first, always.</li>
+<li><strong>Trusting the reply's shape.</strong> A <strong>200</strong> with unexpected JSON is still a failure for your program. Check type, keys and value types at the boundary.</li>
+<li><strong>Retrying everything.</strong> Definite <strong>4xx</strong> answers and blind <code>POST</code> retries cause duplicates and wasted load. Retry only idempotent requests after temporary failures, with limits and backoff.</li>
+<li><strong>Mismatched <code>Content-Type</code>.</strong> JSON labelled as form data, or the reverse, invites rejection. The header must describe the body you actually sent <span class="src">[S84]</span>.</li>
+<li><strong>Secrets in code, URLs or logs.</strong> Keys belong in environment variables and <code>Authorization</code> headers, over <code>https</code>, and are never printed.</li>
+<li><strong>Hammering a service.</strong> Ignoring rate limits, <code>Retry-After</code> and terms of service earns <strong>429</strong> responses or a blocked key. Cache, slow down, and use the API as documented.</li>
+<li><strong>Forgetting <code>with</code> around the response.</strong> The context manager closes the connection promptly, even on error <span class="src">[S84]</span>.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>An <strong>API</strong> is a contract between a <strong>client</strong> and a <strong>server</strong> <span class="src">[S100][S97]</span>. Requests and responses share a shape: a first line (method and path, or status code), <strong>headers</strong>, and an optional <strong>body</strong> <span class="src">[S97]</span>.</li>
+<li>Build query strings with <code>urlencode</code> and path values with <code>quote</code>; never paste raw text into a URL. Everything in a URL is text until converted.</li>
+<li>The <code>GET</code> pattern: <code>Request</code> with headers, <code>urlopen</code> <strong>always with a timeout</strong>, response read inside <code>with</code>, bytes decoded, JSON parsed, shape validated <span class="src">[S84]</span>.</li>
+<li>Status families: <strong>2xx</strong> success, <strong>4xx</strong> fix the request, <strong>5xx</strong> the server failed. Know <strong>200</strong>, <strong>201</strong>, <strong>400</strong>, <strong>401</strong>, <strong>403</strong>, <strong>404</strong>, <strong>429</strong>, <strong>500</strong> and <strong>503</strong>.</li>
+<li>Error statuses raise <code>HTTPError</code> (read <code>error.code</code> and the body); no response at all raises <code>URLError</code>; waiting too long raises <code>TimeoutError</code> <span class="src">[S84]</span>. Catch <code>HTTPError</code> before <code>URLError</code>, because it is a subclass.</li>
+<li>Retry only idempotent requests after temporary failures, a limited number of times, with backoff. Respect rate limits, <code>Retry-After</code> and terms of service; cache instead of re-asking.</li>
+<li><code>POST</code> sends bytes: <code>json.dumps(...).encode("utf-8")</code> with <code>Content-Type: application/json</code>, commonly answered <strong>201</strong>; form encoding via <code>urlencode</code> is the flat, all-text alternative <span class="src">[S84]</span>.</li>
+<li>Secrets come from environment variables, travel in <code>Authorization</code> headers over <code>https</code> to real services, and are never hardcoded, printed or placed in URLs.</li>
+<li>Named only here: a third-party <code>requests</code> library exists but is not used; building servers and web frameworks is Module 8; asynchronous HTTP is Module 7.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Distinguish <code>HTTPError</code> from <code>URLError</code>, and explain why the order of <code>except</code> blocks matters.
+</summary><p><code>HTTPError</code> means the server answered with an error status such as <strong>404</strong>; it carries the status in <code>code</code> and usually an explanatory body you can read <span class="src">[S84]</span>. <code>URLError</code> means no HTTP response arrived at all — the connection failed or the name could not be resolved — and its <code>reason</code> holds the underlying problem <span class="src">[S84]</span>. <code>HTTPError</code> is a subclass of <code>URLError</code>, so <code>except URLError</code> written first would catch both and status-specific handling would never run; the specific exception must come first.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A program builds a search URL as <code>"https://api.example.org/search?q=" + term</code> where <code>term</code> is <code>"red fox &amp; friends"</code>. What goes wrong, and what is the correct approach?
+</summary><p>The spaces are invalid unencoded, and the <code>&amp;</code> inside the value is read as a parameter separator, so the server receives a truncated <code>q</code> plus a stray parameter — wrong results with no error. The correct approach is to build a dictionary, <code>{"q": term}</code>, and pass it through <code>urllib.parse.urlencode</code>, which encodes the spaces and turns the value's <code>&amp;</code> into <code>%26</code>, leaving only real separators. Values placed in a path use <code>quote</code> instead.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> Why must every <code>urlopen</code> call have a timeout, and why is retrying a timed-out <code>POST</code> riskier than retrying a timed-out <code>GET</code>?
+</summary><p>Without a timeout, a silent or very slow server can make the program wait indefinitely, indistinguishable from a crash <span class="src">[S84]</span>. A timeout means the client stopped waiting, not that the server stopped working. A <code>GET</code> is safe and idempotent, so repeating it changes nothing. A <code>POST</code> may already have created the order or payment before the reply was lost, so a blind retry can create a duplicate; it needs a check with the service, or a design that makes repeats harmless, before any retry.</p></details>
+<details class="written"><summary><strong>Long question.</strong> Design a client that fetches a book by identifier from a JSON API, prints its title and copy count, and behaves sensibly when: the book does not exist; the service is temporarily unavailable; the network fails; the reply is not the expected shape; and an API key is required. State the request construction, headers, timeout, exception handling order, retry policy and secret handling, justifying each choice.
+</summary><p>Build a <code>Request</code> with <code>Accept: application/json</code>, an honest <code>User-Agent</code>, and an <code>Authorization</code> header whose key comes from <code>os.environ.get</code>, refusing to run if it is unset, never printing it, over <code>https</code> <span class="src">[S84]</span>. Call <code>urlopen</code> with a timeout of a few seconds, read inside <code>with</code>, decode and parse with <code>json.loads</code> <span class="src">[S84]</span>. Validate the shape — dictionary, text <code>title</code>, whole-number <code>copies</code> — before printing, so a changed document gives a clear boundary message, not a <code>KeyError</code>. Catch <code>HTTPError</code> first: <strong>404</strong> reports "no such book" from <code>error.code</code> and the body, <strong>401</strong>/<strong>403</strong> report credentials or permission problems, and no definite <strong>4xx</strong> is retried. Catch <code>URLError</code> and <code>TimeoutError</code> next as "no answer". As <code>GET</code> is idempotent, temporary failures (<strong>429</strong>, <strong>500</strong>, <strong>503</strong>, timeouts, connection failures) may be retried a limited number of times with growing waits, honouring <code>Retry-After</code>; the final failure is reported, not hidden. Respect rate limits and terms, and cache unchanged data.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S84</b> "urllib.request - Extensible library for opening URLs", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/urllib.request.html">Open the source</a></li><li><b>S97</b> "RFC 9110: HTTP Semantics", Fielding, Nottingham and Reschke (eds.), Internet Engineering Task Force, June 2022. <a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc9110.html">Open the source</a></li><li><b>S98</b> "RFC 3986: Uniform Resource Identifier (URI): Generic Syntax", Berners-Lee, Fielding and Masinter, Internet Engineering Task Force, January 2005. <a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc3986.html">Open the source</a></li><li><b>S99</b> "urllib.parse - Parse URLs into components", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/urllib.parse.html">Open the source</a></li><li><b>S100</b> "Application Programming Interface (API)", NIST Computer Security Resource Center Glossary, National Institute of Standards and Technology. <a target="_blank" rel="noopener" href="https://csrc.nist.gov/glossary/term/application_programming_interface">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

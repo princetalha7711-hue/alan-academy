@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Metaprogramming: descriptors, class creation and dynamic attributes · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m9-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>Module 5 added properties, so you have seen one attribute that runs code when read or written. This topic explains the machinery underneath. <strong>Metaprogramming</strong> means writing code that shapes how other code behaves — here, code controlling attribute access and code running when a new class is created.</p>
+<p>You will learn how attribute lookup works and why a <strong>descriptor</strong> — an object stored on a class defining <code>__get__</code>, <code>__set__</code>, or <code>__delete__</code> — can intercept it <span class="src">[S174][S176]</span>. You will write a validating descriptor that learns its name through <code>__set_name__</code> <span class="src">[S176],</span> use <code>__getattr__</code> for dynamic attributes, see why <code>__getattribute__</code> easily recurses, react to subclass creation with <code>__init_subclass__</code> <span class="src">[S174], and</span> meet <strong>metaclasses</strong>, with <code>type</code> as the usual example. Metaclass behaviour beyond the class-creation opening in the pinned documentation is labelled run-verified on Python 3.12.3 <span class="src">[S174]</span>.</p>
+<p>This assumes Module 5 (classes, inheritance, properties, decorators), Module 9 Topics 1–2 (objects, identity, type, and the instance <code>__dict__</code>), and comfort with exceptions. Nothing here needs a third-party library. The goal is not to use these tools everywhere. It is the opposite: to understand them well enough that you can recognise when a framework is using them, debug the surprises they cause, and choose the simplest tool that does the job.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: power is not a reason</b><p>Every tool here can make code shorter for its author and harder for its reader. A descriptor hides code behind a plain-looking attribute; a metaclass changes what a <code>class</code> statement means. Use them when repetition pays for the hiding; otherwise prefer a property, a method, or an explicit call. The last subtopic gives a decision table.</p></div></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Think of an ordinary attribute as a labelled pigeonhole. Writing <code>obj.score = 40</code> puts 40 in the hole labelled <code>score</code> on that object, and reading <code>obj.score</code> takes it back out. Nothing checks the value, nothing converts it, and nothing else is told.</p>
+<p>Now imagine some pigeonholes have a clerk. Hand the clerk a value and it is checked before filing; ask for it and the clerk fetches it, perhaps transforming it. The clerk works for the whole class, serving every instance, but files each instance's value separately. That clerk is a descriptor. Descriptors customise attribute lookup, storage, and deletion <span class="src">[S176], and</span> Python uses them everywhere: functions, <code>classmethod</code>, <code>staticmethod</code>, <code>property</code>, and <code>cached_property</code> are implemented as descriptors <span class="src">[S176]</span>. Calling <code>obj.method()</code> relies on one binding the function to the instance.</p>
+<p>Two more clerks appear. One is consulted only when a pigeonhole does not exist: <code>__getattr__</code>, a fallback for missing attributes. The other inspects <em>every</em> request, including for pigeonholes that plainly exist: <code>__getattribute__</code>. That front-door clerk is where recursion traps live, because fetching something can itself require fetching something.</p>
+<p>Class creation has its own staff. When a <code>class</code> body finishes, something must turn the namespace into a class object: the class's <strong>metaclass</strong>, usually <code>type</code>. Along the way each descriptor is told its name through <code>__set_name__</code> <span class="src">[S176] and</span> the parent is told a subclass exists through <code>__init_subclass__</code> <span class="src">[S174]</span>. Those notifications solve most real problems without writing a metaclass.</p>
+<p>Where the analogy stops: a descriptor is ordinary code with exact rules, and its precedence over stored values is fixed. A data descriptor <strong>that defines <code>__get__</code></strong> beats the instance dictionary on a read; a non-data descriptor loses to it; and a descriptor with only <code>__set__</code> or <code>__delete__</code> has no <code>__get__</code> to call, so an instance entry wins the read and, with no instance entry, the descriptor itself is returned <span class="src">[S174]</span>. That qualified rule removes most of the mystery.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: one rule explains most surprises</b><p>If a class attribute is a <strong>data descriptor</strong> (it defines <code>__set__</code> or <code>__delete__</code>) <strong>and also defines <code>__get__</code></strong>, that <code>__get__</code> takes precedence over the instance dictionary on a read. If it is a <strong>non-data descriptor</strong> (only <code>__get__</code>), an entry in the instance dictionary takes precedence over it <span class="src">[S174]</span>. A <code>__set__</code>/<code>__delete__</code>-only descriptor controls writing or deletion but not reading: an instance entry wins the read, and with no instance entry the descriptor itself is returned. Methods are non-data descriptors, which is why assigning <code>obj.method = something</code> shadows the method for that instance. <code>property</code> is a data descriptor with <code>__get__</code>, which is why you cannot shadow it that way <span class="src">[S174]</span>.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Metaprogramming</b><p><strong>Metaprogramming</strong> is writing code that creates, modifies, or controls the behaviour of other code — in this topic, code that customises attribute access on instances and code that runs when classes themselves are created. This is the course's wording for the family of mechanisms described in <span class="src">[S174] and [S176]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Descriptor</b><p>A <strong>descriptor</strong> is an object that defines <code>__get__</code>, <code>__set__</code>, or <code>__delete__</code> and is stored as a class attribute, so that accessing that attribute on an instance or class invokes those methods instead of simply returning a stored value <span class="src">[S174][S176]</span>. <code>__get__(self, obj, objtype)</code> receives the descriptor itself, the instance being accessed (or <code>None</code> when accessed through the class), and the owner class <span class="src">[S176]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Data descriptor and non-data descriptor</b><p>A <strong>data descriptor</strong> defines <code>__set__</code> or <code>__delete__</code>, usually alongside <code>__get__</code>. Only when it defines <code>__get__</code> does it override entries in an instance's dictionary on a read; a <code>__set__</code>/<code>__delete__</code>-only descriptor has no <code>__get__</code>, so an instance entry wins the read and, absent one, the descriptor itself is returned. A <strong>non-data descriptor</strong> defines only <code>__get__</code>; entries in an instance's dictionary override it <span class="src">[S174]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b><strong>set_name</strong></b><p><code>__set_name__(owner, name)</code> is a method a descriptor may define. Python calls it at class creation time, once for each class attribute the descriptor is assigned to, so the descriptor learns the public name it was given and can derive a private storage name from it <span class="src">[S176]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b><strong>getattr</strong> and <strong>getattribute</strong></b><p><code>__getattribute__(self, name)</code> is called for <strong>every</strong> attribute access on an instance, whether the attribute exists or not. <code>__getattr__(self, name)</code> is called <strong>only when normal lookup has already failed</strong> — the attribute was not found through the type or the instance dictionary, or a descriptor raised <code>AttributeError</code>. If <code>__getattr__</code> cannot supply a value, it must raise <code>AttributeError</code> so that <code>hasattr</code> and default-value forms of <code>getattr</code> behave correctly. The distinction is run-verified on Python 3.12.3 and consistent with the attribute-access rules in <span class="src">[S174]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b><strong>init_subclass</strong></b><p><code>__init_subclass__</code> is a hook defined on a class and called on that class whenever a new class inherits from it. It is implicitly a class method, and it receives any keyword arguments written in the subclass's class header, such as <code>class CsvHandler(Handler, kind="csv")</code> <span class="src">[S174]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Metaclass</b><p>A <strong>metaclass</strong> is the class of a class: the object that creates class objects. For an ordinary class <code>C</code>, <code>type(C)</code> is <code>type</code>. A custom metaclass is a subclass of <code>type</code> whose <code>__new__</code> and <code>__init__</code> run when a class using it is created. Metaclass behaviour in this topic beyond the class-creation opening in <span class="src">[S174]</span> is run-verified on Python 3.12.3.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Attribute lookup precedence, in order</b><p>For <code>obj.attr</code>, normal lookup proceeds in this order <span class="src">[S174]</span>:</p>
+<ol>
+<li>A <strong>data descriptor</strong> named <code>attr</code> found on <code>type(obj)</code> (searching its class hierarchy) <strong>that defines <code>__get__</code></strong> — its <code>__get__</code> result wins.</li>
+<li>An entry <code>attr</code> in <code>obj.__dict__</code> — the stored instance value wins next, including over a <code>__set__</code>/<code>__delete__</code>-only descriptor, which has no <code>__get__</code> to call.</li>
+<li>A <strong>non-data descriptor</strong> or plain class attribute named <code>attr</code> on <code>type(obj)</code> — used only if the instance dictionary has no entry. A <code>__set__</code>/<code>__delete__</code>-only descriptor is itself returned at this point if no instance entry exists.</li>
+<li><code>__getattr__</code>, if the class defines it — called only after steps 1–3 fail, or when a data descriptor's <code>__get__</code> in step 1 raises <code>AttributeError</code>.</li>
+<li><code>AttributeError</code>, if nothing supplied a value.</li>
+</ol>
+<p>Here <code>obj</code> is the instance, <code>attr</code> is the attribute name being read, and <code>type(obj)</code> is the instance's class. <code>__getattribute__</code>, when overridden, wraps this whole sequence, because it is the method that performs it.</p></div>
+<p>The diagram shows both halves of the topic: reading an attribute, and creating a class. Notice <code>__getattr__</code> sits near the end of lookup — a fallback, not an interceptor — while <code>__getattribute__</code> wraps everything.</p>
+<figure class="figure"><img src="/preview/python/m9/descriptor-lookup-class-creation.svg" alt="Diagram in two parts. Top, reading obj.attr: a data descriptor with __get__ on the type first, then instance dictionary (which also beats a __set__/__delete__-only descriptor), then non-data descriptor or class attribute, then __getattr__ if lookup failed or that __get__ raised AttributeError, then AttributeError; __getattribute__ runs for every access. Bottom, creating a class: namespace, metaclass creates the class, descriptors receive __set_name__, parent receives __init_subclass__, metaclass __init__ finishes" loading="lazy"><figcaption>Caption: Notice the order in the top row — a data descriptor with <code>__get__</code> beats the instance dictionary, but a non-data descriptor, and a <code>__set__</code>/<code>__delete__</code>-only descriptor, lose to it on a read — and that in the bottom row the descriptor and parent notifications happen while the metaclass is creating the class, not afterwards. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Attribute lookup and descriptors</h3>
+<p>For <code>obj.attr</code>, Python searches the hierarchy of <code>type(obj)</code> for <code>attr</code>. A data descriptor found there <strong>that defines <code>__get__</code></strong> has that <code>__get__</code> called and wins over anything stored on the instance. Otherwise Python checks <code>obj.__dict__</code> — which also wins over a <code>__set__</code>/<code>__delete__</code>-only descriptor, since there is no <code>__get__</code> to call — then falls back to a plain class attribute or a non-data descriptor's <code>__get__</code>; a <code>__set__</code>/<code>__delete__</code>-only descriptor with no instance entry is returned as itself. If nothing produced a value, or a data descriptor's <code>__get__</code> raised <code>AttributeError</code>, <code>__getattr__</code> gets its chance, then <code>AttributeError</code> <span class="src">[S174]</span>.</p>
+<p>Writing matches. For <code>obj.attr = value</code>, a data descriptor's <code>__set__</code> receives the value and decides what to store where; otherwise Python writes into <code>obj.__dict__</code>. <code>del obj.attr</code> likewise calls <code>__delete__</code> if present. A descriptor with only <code>__get__</code> can compute on read but cannot stop assignment shadowing it, because assignment never consults it <span class="src">[S174]</span>.</p>
+<p>You depend on this daily. A function in a class body is a non-data descriptor <span class="src">[S174][S176]</span>: <code>obj.method</code> calls its <code>__get__</code> and returns a bound method, while <code>ClassName.method</code> passes <code>obj=None</code> and returns the plain function. Hence assigning <code>obj.method = lambda: "shadowed"</code> shadows the method for that instance. <code>classmethod</code> and <code>staticmethod</code> are wrappers changing what <code>__get__</code> binds <span class="src">[S176]</span>. <code>property</code> defines <code>__get__</code> alongside <code>__set__</code> and <code>__delete__</code>, making it a data descriptor that cannot be shadowed that way <span class="src">[S174]</span>.</p>
+<p>Two placement rules matter. A descriptor only takes effect stored as a <strong>class variable</strong>; in an instance it has no effect <span class="src">[S176]</span>. And accessed through the class, <code>__get__</code> receives <code>obj=None</code>; a well-behaved descriptor returns itself so tools can inspect its bounds and name. Both are demonstrated below.</p>
+<p>Managed attributes usually store data under a <strong>private name</strong>, such as <code>_target_celsius</code>, in the instance dictionary <span class="src">[S176]</span>. That stops regress: reading <code>obj.target_celsius</code> inside <code>__get__</code> would invoke the descriptor again, while <code>obj.__dict__["_target_celsius"]</code> goes straight to storage. Keeping a per-instance dictionary on the descriptor instead can keep instances alive longer than expected, so private-name storage is the safer default used here.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: a descriptor in an instance does nothing</b><p>Writing <code>obj.x = SomeDescriptor()</code> inside <code>__init__</code> or anywhere else on an instance does not install attribute interception. The descriptor must be a class variable to take effect; in an instance it has no effect <span class="src">[S176]</span>. Reading <code>obj.x</code> then returns the descriptor object itself, and assigning <code>obj.x = 999</code> silently replaces it, with no validation at all. If validation seems to be ignored, check where the descriptor was assigned before checking the descriptor's own code.</p></div></div><div class="page" hidden><h3>Writing a validating descriptor with <strong>set_name</strong></h3>
+<p>A property validates one attribute on one class. When the same validation is needed on several attributes or classes, copying it invites drift. A descriptor packages the rule once: bounds are constructor arguments and each attribute gets its own descriptor instance. What it cannot know at construction is the name it will be given in the class body. <code>__set_name__</code> supplies that: Python calls it at class creation so the descriptor learns its public name and derives a private storage name <span class="src">[S176]</span>.</p>
+<p>The pattern has four parts. <code>__init__</code> records configuration, here low and high bounds. <code>__set_name__(owner, name)</code> records the public name and derives <code>"_" + name</code>. <code>__get__</code> returns the descriptor itself when <code>obj</code> is <code>None</code>, otherwise the privately stored value. <code>__set__</code> checks type, then range, raises a clear error naming the attribute, and only then stores. Because <code>__set__</code> exists alongside <code>__get__</code>, this is a data descriptor whose <code>__get__</code> no instance entry can bypass on a read <span class="src">[S174]</span>.</p>
+<p>Details matter. Reject <code>bool</code> explicitly when you mean numbers, since <code>bool</code> subclasses <code>int</code> and <code>True</code> would pass a range check as 1. Put the attribute name, bounds, and offending value in the error. Raise <code>TypeError</code> for the wrong kind of value and <code>ValueError</code> for an unacceptable value of the right kind. Validate first, store second, so a failed assignment leaves the previous value untouched.</p>
+<p>Decide what reading an unset attribute does. If <code>__init__</code> always assigns through the descriptor, the private name always exists. If instances can exist without it, <code>__get__</code> should raise <code>AttributeError</code> with the public name, so <code>hasattr</code> returns <code>False</code> and <code>getattr(obj, name, default)</code> returns the default instead of leaking a <code>KeyError</code>.</p>
+<p>One descriptor instance serves every instance and subclass. That sharing is the point, but it means per-instance values must not be stored on the descriptor under a single attribute, or all instances share one value. Configuration belongs on the descriptor; data belongs on each instance. Practice 4 shows a deliberately shared counter to make this visible.</p></div><div class="page" hidden><h3><strong>getattr</strong> and <strong>getattribute</strong>: dynamic attributes safely</h3>
+<p>Some attributes cannot be listed in advance: settings from a configuration file, a wrapper forwarding to a wrapped object, a client turning names into endpoints. <code>__getattr__</code> is the safe tool: Python calls it only after normal lookup fails, so real attributes and descriptors behave normally and only missing names reach the fallback.</p>
+<p>Write <code>__getattr__</code> defensively. Look the name up in your fallback source; if absent there too, raise <code>AttributeError(name)</code>. Returning <code>None</code> for everything breaks <code>hasattr</code> and <code>getattr</code> with a default, and turns typos into silent <code>None</code> values. Refuse dunder names such as <code>__deepcopy__</code> unless you mean them: generic machinery probes for special methods, and inventing values for them confuses copying and pickling.</p>
+<p>There is a bootstrapping trap. Inside <code>__getattr__</code>, <code>self._overrides</code> is a normal lookup. If <code>_overrides</code> itself is missing — early in initialisation, or on an object created without <code>__init__</code> — that lookup calls <code>__getattr__("_overrides")</code>, which retries <code>self._overrides</code>, recursing to <code>RecursionError</code>. Guard private state with <code>object.__getattribute__(self, "_overrides")</code> or check <code>self.__dict__</code> directly.</p>
+<p><code>__getattribute__</code> is heavier: it intercepts <strong>every</strong> access — existing attributes, methods, private state. Legitimate uses include tracing, access control on a proxy, and lazy state materialisation. But it must delegate to <code>object.__getattribute__(self, name)</code>. Writing <code>return self.__dict__[name]</code> or <code>return getattr(self, name)</code> inside it performs an access on <code>self</code>, re-entering <code>__getattribute__</code> until <code>RecursionError</code>. The code below catches that trap, then shows correct delegation.</p>
+<p>Even correct <code>__getattribute__</code> runs on every access, slowing everything, and must not break descriptors or properties — delegating preserves them. If it raises <code>AttributeError</code>, Python then calls <code>__getattr__</code>, which may surprise. Prefer <code>__getattr__</code> unless you must see accesses that would have succeeded.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: fallback versus interception</b><p><code>__getattr__</code> answers the question "this attribute does not exist — can you supply it anyway?" and runs rarely. <code>__getattribute__</code> answers "someone is touching this object — inspect the request first" and runs always. Choose the fallback unless interception is the actual requirement, and when you do intercept, delegate with <code>object.__getattribute__(self, name)</code>.</p></div></div><div class="page" hidden><h3><strong>init_subclass</strong>: reacting when a subclass is created</h3>
+<p>Registration is a recurring need: a base class for handlers or plugins, and each subclass should announce itself so the program can find it by name. Announcing by hand works until someone forgets. <code>__init_subclass__</code> removes that step: define it on the parent, and Python calls it on the parent whenever a class inherits from that parent <span class="src">[S174]</span>.</p>
+<p>The hook is implicitly a class method, so its first argument is the new subclass, and it receives keyword arguments from the subclass header <span class="src">[S174]</span>: <code>class CsvHandler(Handler, kind="csv")</code> passes <code>kind="csv"</code>. The parent can register the subclass, attach the kind back onto it, reject duplicates, and raise <code>TypeError</code> at class-creation time — failing at import, not when the registry is first used.</p>
+<p>Two obligations. Always accept <code>**kwargs</code> and call <code>super().__init_subclass__(**kwargs)</code>, so every parent in a hierarchy sees the subclass. And remember the hook runs for subclasses, not for the defining class: <code>Handler</code> itself is not registered, which is usually right for an abstract base; register it explicitly if it should appear.</p>
+<p>Validation is the other main use: require a non-empty <code>title</code>, a <code>run</code> method, or a table name, and raise immediately if missing. That turns a documented convention into an enforced rule. Keep checks to what the parent genuinely needs, and consider skipping registration when the keyword is omitted, so intermediate abstract subclasses remain possible.</p>
+<p>Compared with a metaclass, <code>__init_subclass__</code> is deliberately limited: it is told about the subclass after the class exists and cannot change the namespace or instance creation. That limitation is its virtue — it covers registration and validation, most real needs, in ordinary syntax.</p></div><div class="page" hidden><h3>Metaclasses: type as the class of a class</h3>
+<p>Every object has a type, and classes are objects too. <code>type(42)</code> is <code>int</code>; <code>type(SomeClass)</code> is its metaclass, usually <code>type</code> itself. Calling <code>type("Greeter", (), {...})</code> creates a class dynamically — the same machinery a <code>class</code> statement uses (run-verified on Python 3.12.3). A custom metaclass subclasses <code>type</code>; its <code>__new__</code> receives the metaclass, name, bases, and namespace and returns the class, then <code>__init__</code> finishes it (run-verified on Python 3.12.3).</p>
+<p>A metaclass can do what <code>__init_subclass__</code> cannot: inspect or rewrite the namespace before the class exists, control instance creation via <code>__call__</code> on the metaclass, and give the class dynamic class-level attributes. It also applies to the class declaring it, not only subclasses.</p>
+<p>The costs are real. A metaclass is invisible at the point of use: <code>class EchoPlugin(Plugin)</code> looks ordinary, yet creation may validate, register, rewrite, or reject. Debugging crosses an extra layer. Worst are <strong>metaclass conflicts</strong>: inheriting from two bases with unrelated metaclasses raises <code>TypeError: metaclass conflict</code> at class-creation time (run-verified on Python 3.12.3), fixable only by a combined metaclass inheriting from both — one reason framework metaclasses are hard to combine.</p>
+<p>Class creation ties the topic together. The body runs, building a namespace. The metaclass creates the class; inside <code>type.__new__</code>, descriptors receive <code>__set_name__</code> and the parent's <code>__init_subclass__</code> runs. Then the metaclass's <code>__init__</code> runs (order run-verified on Python 3.12.3). That is why those hooks feel like metaclass features without requiring one.</p>
+<p>Use a metaclass when building a framework whose users write classes against your rules and the rules need namespace, instance-creation, or class-level control. For application code, or registration and validation alone, <code>__init_subclass__</code> is almost always better. Keep any metaclass small and document its effect on subclasses.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: metaclass conflicts</b><p>Inheriting from two classes with unrelated metaclasses raises <code>TypeError</code> when the combined class is defined, before any instance exists (run-verified on Python 3.12.3). The remedy is a new metaclass inheriting from both metaclasses, passed explicitly with <code>metaclass=...</code>. If you publish a base class with a custom metaclass, you are imposing that metaclass on every subclass and on every combination your users attempt — a strong reason to prefer <code>__init_subclass__</code> for public base classes.</p></div></div><div class="page" hidden><h3>Choosing the simplest tool: property, descriptor, decorator or metaclass</h3>
+<p>These tools overlap, so the skill is choosing by scope. Ask what the behaviour attaches to, and how widely it repeats.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Simplest tool</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Validate or compute <strong>one attribute on one class</strong></td>
+<td><code>property</code></td>
+<td>Local, explicit, no new machinery; it is already a data descriptor <span class="src">[S174]</span></td>
+</tr>
+<tr>
+<td>Same attribute rule on <strong>several attributes or classes</strong></td>
+<td>Descriptor</td>
+<td>Write the rule once, configure per attribute, learn names via <code>__set_name__</code> <span class="src">[S176]</span></td>
+</tr>
+<tr>
+<td>Supply <strong>missing attributes</strong> dynamically, or delegate to a wrapped object</td>
+<td><code>__getattr__</code></td>
+<td>Runs only when normal lookup fails; real attributes are untouched</td>
+</tr>
+<tr>
+<td>Inspect or control <strong>every attribute access</strong></td>
+<td><code>__getattribute__</code></td>
+<td>The only interception point for successful lookups; delegate to <code>object.__getattribute__</code></td>
+</tr>
+<tr>
+<td>Change what a <strong>function or class definition</strong> becomes, once, at definition time</td>
+<td>Decorator</td>
+<td>Explicit at the definition site; the reader sees it in the source</td>
+</tr>
+<tr>
+<td><strong>Register or validate subclasses</strong> as they are defined</td>
+<td><code>__init_subclass__</code></td>
+<td>Parent is notified automatically, with header keywords <span class="src">[S174]</span>; no metaclass imposed</td>
+</tr>
+<tr>
+<td>Control the <strong>class namespace, instance creation, or class-level behaviour</strong></td>
+<td>Metaclass</td>
+<td>The only tool that runs while the class is being created; accept conflict and readability costs</td>
+</tr>
+</tbody>
+</table></div>
+<p>A class decorator solves some registration problems visibly: <code>@register</code> receives the finished class and records or checks it, written where the class is defined. But it can be forgotten and does nothing for later subclasses. <code>__init_subclass__</code> trades visibility for automatic coverage. Choose by whether forgetting is a realistic failure.</p>
+<p>Worked by hand: every report type needs a unique name and a <code>render</code> method. A property or descriptor guards instance attributes, not class definitions, so neither helps. A decorator could register each report but can be forgotten. <code>__init_subclass__</code> on the <code>Report</code> base registers and validates every subclass automatically — exactly the need. A metaclass could too, but imposes itself on every report class for no gain.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: escalate only when the simpler tool fails</b><p>Property for one attribute, descriptor for a repeated attribute rule, <code>__getattr__</code> for missing attributes, decorator for a visible one-off transformation, <code>__init_subclass__</code> for subclass registration and validation, and a metaclass only when class creation itself must change. Each step up hides more behaviour from the reader, so each step needs a reason the step below could not provide.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p>The four examples below are imagined. They are labelled as imagined because they illustrate shapes of problems, not named products, and their numbers are invented for teaching.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1 (imagined): a field system for record classes</b><p>Imagine a record library where fields are declared as class attributes: a bounded score, a length-limited text, a date. Each field is a descriptor, so <code>record.score = 140</code> is rejected immediately, naming the attribute via <code>__set_name__</code>. At class creation, <code>__init_subclass__</code> collects the field descriptors into an ordered list for building a table definition or form. Descriptors guard instance data; the hook gathers declarations; no metaclass is needed.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2 (imagined): layered settings with a fallback</b><p>Imagine settings from three layers: code, a user configuration file, and defaults. A <code>Settings</code> object stores the first two and defines <code>__getattr__</code> to consult them in order, raising <code>AttributeError</code> for names in neither. <code>settings.page_size</code> returns the configured or default value; a misspelled <code>settings.page_szie</code> fails loudly. Because <code>__getattr__</code> runs only for missing names, real attributes cannot be shadowed by a configuration key.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3 (imagined): a plugin registry for file handlers</b><p>Imagine a data-import tool where each file format is a <code>Handler</code> subclass in its own module. With <code>__init_subclass__</code> accepting a <code>kind</code> keyword, each handler registers itself on import and format lookup is a dictionary read. Adding a format is one new class; there is no central list to edit. A duplicate <code>kind</code> raises at import time, in front of the developer who caused it.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4 (imagined): unit-aware quantities</b><p>Imagine a laboratory application where a measurement is stored in metres but may be assigned in centimetres through a separate attribute. Two descriptors share one private storage name: assigning through either converts and stores metres; reading through either converts back. It also shows the risk — two public attributes secretly sharing storage must be documented, or readers will treat them as independent.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: tech industry — framework field declarations</b><p>Web and data frameworks commonly let a class declare fields as class attributes, with descriptors validating and converting values on assignment <span class="src">[S176]</span>. The declaration reads like a schema, while the descriptor enforces it on every instance. This is the pattern from Example 1, used because the same field rules repeat across many classes.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance — guarded limits and rates</b><p>Imagine a risk system where an exposure limit or an interest rate must stay inside an approved range. A bounded descriptor rejects an out-of-range assignment at the moment it is made, with the attribute name in the error, instead of letting an invalid value reach a calculation. The guard is defined once and reused on every limit attribute.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: medical — device and record settings</b><p>Imagine software that records settings for a clinical device or a patient record, where some numeric fields have safe ranges. Validating descriptors enforce those ranges on every write, including writes from import code and tests, not only from the user interface. Validation at the attribute, rather than at one call site, is what makes the rule hard to bypass.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: business and marketing — campaign and report types</b><p>Imagine a marketing platform where each campaign or report type is a subclass that registers itself with a name. <code>__init_subclass__</code> keeps the registry complete as new types are added by different teams <span class="src">[S174], and</span> duplicate names fail when the code is imported, not when a campaign is launched.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and education — instrument and analysis plugins</b><p>Imagine a research group whose analysis tool loads instrument drivers or analysis steps as subclasses of a common base. Self-registration lets a new driver be added as one new class, and validation in <code>__init_subclass__</code> checks that it declares the methods the tool will call. Students meeting such a codebase need this topic to understand why defining a class is enough to make it appear in the tool.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All code in this section was run on Python 3.12.3, and every Output block is the real output. Run each block as its own script.</p></div><div class="page" hidden><h3>Data and non-data descriptors: who wins</h3>
+<p>This block demonstrates both precedence rules from the formula box. <code>NonData</code> defines only <code>__get__</code>; <code>Data</code> defines <code>__get__</code> and <code>__set__</code>, so it is a data descriptor <span class="src">[S174]</span>.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="26" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class NonData:
+    def __get__(self, obj, objtype=None):
+        return &quot;non-data descriptor value&quot;
+
+class Data:
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        return obj.__dict__.get(&quot;_guarded&quot;, &quot;data descriptor default&quot;)
+    def __set__(self, obj, value):
+        obj.__dict__[&quot;_guarded&quot;] = value
+
+class Demo:
+    plain = NonData()
+    guarded = Data()
+
+d = Demo()
+print(d.plain)
+d.__dict__[&quot;plain&quot;] = &quot;instance dict value&quot;
+print(d.plain)
+d.__dict__[&quot;guarded&quot;] = &quot;instance dict value&quot;
+print(d.guarded)
+d.guarded = &quot;set through descriptor&quot;
+print(d.guarded)
+print(d.__dict__)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>non-data descriptor value
+instance dict value
+data descriptor default
+set through descriptor
+{&#x27;plain&#x27;: &#x27;instance dict value&#x27;, &#x27;guarded&#x27;: &#x27;instance dict value&#x27;, &#x27;_guarded&#x27;: &#x27;set through descriptor&#x27;}</pre>
+<p>Before any instance entry exists, the non-data descriptor supplies the value. After <code>d.__dict__["plain"]</code> is set, the instance entry wins. The data descriptor, which defines <code>__get__</code> as well as <code>__set__</code>, is opposite: the <code>guarded</code> instance entry is ignored on a read <span class="src">[S174],</span> assignment runs <code>__set__</code> storing under <code>_guarded</code>, and the final dictionary shows the unread <code>guarded</code> entry still sitting there.</p></div><div class="page" hidden><h3>A validating descriptor with <strong>set_name</strong></h3>
+<p>This is an original example written for this topic: a greenhouse bay whose temperature and humidity settings must stay inside fixed ranges. One descriptor class guards both attributes, with different bounds, and learns each attribute's name through <code>__set_name__</code> <span class="src">[S176]</span>.</p>
+<div class="ex lab" data-k="1" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="48" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class BoundedReading:
+    &quot;&quot;&quot;A numeric setting that must stay inside a fixed range.&quot;&quot;&quot;
+    def __init__(self, low, high):
+        self.low = low
+        self.high = high
+    def __set_name__(self, owner, name):
+        self.public_name = name
+        self.private_name = &quot;_&quot; + name
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        return obj.__dict__[self.private_name]
+    def __set__(self, obj, value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError(f&quot;{self.public_name} must be a number, got {type(value).__name__}&quot;)
+        if not self.low &lt;= value &lt;= self.high:
+            raise ValueError(f&quot;{self.public_name} must be between {self.low} and {self.high}, got {value}&quot;)
+        obj.__dict__[self.private_name] = value
+
+class GreenhouseBay:
+    target_celsius = BoundedReading(12, 32)
+    humidity_percent = BoundedReading(35, 90)
+    def __init__(self, target_celsius, humidity_percent):
+        self.target_celsius = target_celsius
+        self.humidity_percent = humidity_percent
+
+bay = GreenhouseBay(21, 60)
+print(bay.target_celsius, bay.humidity_percent)
+bay.target_celsius = 24.5
+print(bay.target_celsius)
+print(bay.__dict__)
+print(type(GreenhouseBay.target_celsius).__name__, GreenhouseBay.target_celsius.public_name, GreenhouseBay.target_celsius.low, GreenhouseBay.target_celsius.high)
+for bad in (45, &quot;warm&quot;, True):
+    try:
+        bay.target_celsius = bad
+    except (TypeError, ValueError) as error:
+        print(type(error).__name__, error)
+print(bay.target_celsius)
+
+class Loose:
+    pass
+
+loose = Loose()
+loose.target_celsius = BoundedReading(12, 32)
+print(type(loose.target_celsius).__name__)
+loose.target_celsius = 999
+print(loose.target_celsius)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>21 60
+24.5
+{&#x27;_target_celsius&#x27;: 24.5, &#x27;_humidity_percent&#x27;: 60}
+BoundedReading target_celsius 12 32
+ValueError target_celsius must be between 12 and 32, got 45
+TypeError target_celsius must be a number, got str
+TypeError target_celsius must be a number, got bool
+24.5
+BoundedReading
+999</pre>
+<p>Key lines: <code>__set_name__</code> runs once per attribute, so the two instances record different names <span class="src">[S176]</span>. Returning the descriptor itself for <code>obj=None</code> lets <code>GreenhouseBay.target_celsius</code> be inspected. The <code>bool</code> check precedes the numeric check. Rejected assignments leave <code>24.5</code> in place. Widening the bounds accepts more; narrowing rejects previously valid values, so bounds are part of the class contract.</p>
+<p>The last lines show the placement rule from <span class="src">[S176]</span>: stored on the instance, the descriptor does nothing — reading returns the descriptor object itself, and assignment replaces it with <code>999</code> and no validation <span class="src">[S176]</span>.</p></div><div class="page" hidden><h3><strong>getattr</strong> fallback and the <strong>getattribute</strong> recursion trap</h3>
+<div class="ex lab" data-k="2" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="23" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class Settings:
+    defaults = {&quot;theme&quot;: &quot;light&quot;, &quot;page_size&quot;: 25}
+    def __init__(self, overrides=None):
+        self._overrides = dict(overrides or {})
+    def __getattr__(self, name):
+        try:
+            return self._overrides[name]
+        except KeyError:
+            pass
+        try:
+            return type(self).defaults[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+settings = Settings({&quot;theme&quot;: &quot;dark&quot;})
+print(settings.theme)
+print(settings.page_size)
+print(hasattr(settings, &quot;missing_option&quot;))
+try:
+    settings.missing_option
+except AttributeError as error:
+    print(&quot;AttributeError&quot;, error)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>dark
+25
+False
+AttributeError missing_option</pre>
+<p>Neither <code>theme</code> nor <code>page_size</code> is a real attribute, so normal lookup fails and <code>__getattr__</code> supplies both, overrides first. Raising <code>AttributeError(name)</code> for unknown names is what makes <code>hasattr</code> return <code>False</code>.</p>
+<p>Now the trap, caught safely, and the correct delegation:</p>
+<div class="ex lab" data-k="3" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="21" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class Broken:
+    def __init__(self):
+        object.__setattr__(self, &quot;value&quot;, 7)
+    def __getattribute__(self, name):
+        return self.__dict__[name]  # self.__dict__ re-enters __getattribute__
+
+try:
+    Broken().value
+except RecursionError:
+    print(&quot;RecursionError caught&quot;)
+
+class Traced:
+    def __init__(self, value):
+        self.value = value
+    def __getattribute__(self, name):
+        print(&quot;accessing&quot;, name)
+        return object.__getattribute__(self, name)
+
+traced = Traced(7)
+print(traced.value)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RecursionError caught
+accessing value
+7</pre>
+<p>In <code>Broken</code>, reading <code>self.__dict__</code> inside <code>__getattribute__</code> is itself an attribute access, so the method calls itself until Python raises <code>RecursionError</code>. In <code>Traced</code>, <code>object.__getattribute__(self, name)</code> performs the real lookup — descriptors, instance dictionary, class attributes, and the <code>__getattr__</code> fallback — without re-entering the override. Note that <code>Traced.__init__</code> assigns <code>self.value</code> normally; assignment uses <code>__setattr__</code>, not <code>__getattribute__</code>.</p></div><div class="page" hidden><h3><strong>init_subclass</strong> registry with a keyword argument</h3>
+<div class="ex lab" data-k="4" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="24" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class Handler:
+    registry = {}
+    def __init_subclass__(cls, kind=None, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if kind is not None:
+            if kind in Handler.registry:
+                raise TypeError(f&quot;duplicate handler kind: {kind}&quot;)
+            cls.kind = kind
+            Handler.registry[kind] = cls
+
+class CsvHandler(Handler, kind=&quot;csv&quot;):
+    pass
+
+class JsonHandler(Handler, kind=&quot;json&quot;):
+    pass
+
+print(sorted(Handler.registry))
+print(Handler.registry[&quot;csv&quot;].__name__, CsvHandler.kind)
+try:
+    class CsvAgain(Handler, kind=&quot;csv&quot;):
+        pass
+except TypeError as error:
+    print(type(error).__name__, error)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;csv&#x27;, &#x27;json&#x27;]
+CsvHandler csv
+TypeError duplicate handler kind: csv</pre>
+<p>The <code>kind</code> keyword in each class header is passed to <code>Handler.__init_subclass__</code> <span class="src">[S174]</span>. <code>super().__init_subclass__(**kwargs)</code> keeps the hook cooperative for other parents in a hierarchy. <code>Handler</code> itself is not registered, because the hook runs for subclasses. The duplicate fails while the class statement runs, not later.</p></div><div class="page" hidden><h3>Metaclass registry, validation, and dynamic type()</h3>
+<p>Metaclass behaviour in this block is run-verified on Python 3.12.3 <span class="src">[S174]</span>.</p>
+<div class="ex lab" data-k="5" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="29" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class PluginMeta(type):
+    registry = {}
+    def __new__(mcls, name, bases, namespace, **kwargs):
+        cls = super().__new__(mcls, name, bases, namespace, **kwargs)
+        if bases:
+            if &quot;run&quot; not in namespace:
+                raise TypeError(f&quot;{name} must define run()&quot;)
+            PluginMeta.registry[name] = cls
+        return cls
+
+class Plugin(metaclass=PluginMeta):
+    def run(self):
+        raise NotImplementedError
+
+class EchoPlugin(Plugin):
+    def run(self):
+        return &quot;echo&quot;
+
+print(type(Plugin).__name__)
+print(type(EchoPlugin).__name__)
+print(isinstance(EchoPlugin, PluginMeta))
+print(sorted(PluginMeta.registry))
+print(EchoPlugin().run())
+try:
+    class SilentPlugin(Plugin):
+        pass
+except TypeError as error:
+    print(type(error).__name__, error)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>PluginMeta
+PluginMeta
+True
+[&#x27;EchoPlugin&#x27;]
+echo
+TypeError SilentPlugin must define run()</pre>
+<p><code>type(Plugin)</code> and <code>type(EchoPlugin)</code> are both <code>PluginMeta</code>: the metaclass is inherited, and a class is an instance of its metaclass. Validation inspects the <code>namespace</code> before registration. The same registry could be written with <code>__init_subclass__</code>, more simply; the metaclass earns its place only for namespace or instance-creation control.</p>
+<p>Creating a class dynamically, and the conflict warning, also run-verified on Python 3.12.3:</p>
+<div class="ex lab" data-k="6" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="22" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def greet(self):
+    return f&quot;{self.greeting}, {self.name}&quot;
+
+Greeter = type(&quot;Greeter&quot;, (), {&quot;greeting&quot;: &quot;hello&quot;, &quot;name&quot;: &quot;Ada&quot;, &quot;greet&quot;: greet})
+greeter = Greeter()
+print(type(Greeter).__name__, type(greeter).__name__)
+print(greeter.greet())
+
+class MetaOne(type):
+    pass
+class MetaTwo(type):
+    pass
+class First(metaclass=MetaOne):
+    pass
+class Second(metaclass=MetaTwo):
+    pass
+try:
+    class Combined(First, Second):
+        pass
+except TypeError as error:
+    print(type(error).__name__, error)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>type Greeter
+hello, Ada
+TypeError metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases</pre>
+<p><code>type(name, bases, namespace)</code> builds a class exactly as a <code>class</code> statement does; <code>type(Greeter)</code> is <code>type</code>, and <code>type(greeter)</code> is <code>Greeter</code>. The conflict arises because neither <code>MetaOne</code> nor <code>MetaTwo</code> is a subclass of the other, so Python cannot choose a metaclass for <code>Combined</code>. Defining <code>class MetaBoth(MetaOne, MetaTwo)</code> and passing <code>metaclass=MetaBoth</code> resolves it.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: a transforming descriptor. Predict the output, then run it.</p>
+<div class="ex lab" data-k="7"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="20" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class Shouted:
+    def __set_name__(self, owner, name):
+        self.private_name = &quot;_&quot; + name
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        return obj.__dict__[self.private_name]
+    def __set__(self, obj, value):
+        obj.__dict__[self.private_name] = str(value).upper()
+
+class Notice:
+    headline = Shouted()
+    def __init__(self, headline):
+        self.headline = headline
+
+notice = Notice(&quot;doors open&quot;)
+print(notice.headline)
+notice.headline = &quot;last entry 9pm&quot;
+print(notice.headline, notice.__dict__)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>DOORS OPEN
+LAST ENTRY 9PM {&#x27;_headline&#x27;: &#x27;LAST ENTRY 9PM&#x27;}</pre>
+<p>Practice 2: delegation through <code>__getattr__</code>. Note that <code>len(wrapper)</code> would fail, because implicit special-method lookup goes to the type and bypasses <code>__getattr__</code>; only explicit attribute access delegates.</p>
+<div class="ex lab" data-k="8"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class Wrapper:
+    def __init__(self, wrapped):
+        self._wrapped = wrapped
+    def __getattr__(self, name):
+        return getattr(self._wrapped, name)
+
+wrapped_list = Wrapper([3, 1, 2])
+print(wrapped_list.count(1))
+print(len(wrapped_list._wrapped))
+print(hasattr(wrapped_list, &quot;sort&quot;))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1
+3
+True</pre>
+<p>Practice 3: required class attribute, enforced by <code>__init_subclass__</code>.</p>
+<div class="ex lab" data-k="9" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="16" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class Report:
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if not getattr(cls, &quot;title&quot;, None):
+            raise TypeError(f&quot;{cls.__name__} must set a non-empty title&quot;)
+
+class SalesReport(Report):
+    title = &quot;Sales&quot;
+
+print(SalesReport.title)
+try:
+    class EmptyReport(Report):
+        pass
+except TypeError as error:
+    print(type(error).__name__, error)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Sales
+TypeError EmptyReport must set a non-empty title</pre>
+<p>Practice 4: shared descriptor state. The counter lives on the descriptor, so it counts writes across all instances of the class — useful here, and a bug if you expected per-instance counts.</p>
+<div class="ex lab" data-k="10"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="23" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class Counted:
+    def __set_name__(self, owner, name):
+        self.private_name = &quot;_&quot; + name
+        self.writes = 0
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        return obj.__dict__[self.private_name]
+    def __set__(self, obj, value):
+        self.writes += 1
+        obj.__dict__[self.private_name] = value
+
+class Meter:
+    reading = Counted()
+    def __init__(self, reading):
+        self.reading = reading
+
+meter = Meter(10)
+meter.reading = 11
+meter.reading = 12
+print(meter.reading)
+print(Meter.reading.writes)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>12
+3</pre>
+<p>Common errors: <code>RecursionError</code> from <code>__getattribute__</code> or unguarded private state in <code>__getattr__</code> — delegate and guard. <code>AttributeError</code> naming a private name — read before assignment; assign in <code>__init__</code> or raise with the public name. Validation not running — descriptor stored on an instance, not the class <span class="src">[S176]</span>. Metaclass conflict — combine the metaclasses or remove one.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: storing the value on the descriptor</b><p>One descriptor instance serves every instance of the class. Storing <code>self.value = value</code> in <code>__set__</code> makes all instances share one value, so the last writer wins for everyone. Store data on the instance under the private name derived in <code>__set_name__</code> <span class="src">[S176]</span>; keep only configuration on the descriptor.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: forgetting class access</b><p>If <code>__get__</code> assumes <code>obj</code> is always an instance, then <code>ClassName.attribute</code> crashes or returns nonsense, and inspection tools break. Return the descriptor itself when <code>obj is None</code> <span class="src">[S176]</span>.</p></div>
+<ul>
+<li><strong>Expecting a non-data descriptor to block assignment.</strong> With only <code>__get__</code>, assignment writes to the instance dictionary and shadows the descriptor <span class="src">[S174]</span>. Add <code>__set__</code> (even one that raises) if assignment must be controlled.</li>
+<li><strong>Returning <code>None</code> from <code>__getattr__</code> for unknown names.</strong> This hides typos and breaks <code>hasattr</code>. Raise <code>AttributeError(name)</code>.</li>
+<li><strong>Touching <code>self.&lt;private&gt;</code> unguarded inside <code>__getattr__</code> or <code>__getattribute__</code>.</strong> If the private attribute is missing, the lookup recurses. Use <code>object.__getattribute__</code> or check <code>self.__dict__</code>.</li>
+<li><strong>Not calling <code>super().__init_subclass__(**kwargs)</code>.</strong> Other parents in the hierarchy never see the subclass, and unknown header keywords raise confusing errors <span class="src">[S174]</span>.</li>
+<li><strong>Reaching for a metaclass for registration.</strong> Registration and validation are <code>__init_subclass__</code> jobs <span class="src">[S174]</span>. A metaclass also imposes itself on every subclass and risks conflicts with other bases.</li>
+<li><strong>Assuming <code>__getattr__</code> supplies special methods.</strong> Implicit invocation of <code>__len__</code>, <code>__iter__</code>, and similar methods looks on the type, bypassing instance <code>__getattr__</code> delegation.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points to remember</b><ul>
+<li>A descriptor is a class attribute defining <code>__get__</code>, <code>__set__</code>, or <code>__delete__</code>; it customises attribute lookup, storage, and deletion <span class="src">[S174][S176]</span>.</li>
+<li>Data descriptors (with <code>__set__</code> or <code>__delete__</code>) beat the instance dictionary on a read only when they also define <code>__get__</code>; a <code>__set__</code>/<code>__delete__</code>-only descriptor loses the read to an instance entry and is itself returned when there is none. Non-data descriptors (only <code>__get__</code>) lose to the instance dictionary. Methods are non-data descriptors; <code>property</code> is a data descriptor with <code>__get__</code> <span class="src">[S174]</span>.</li>
+<li>A descriptor stored in an instance has no effect; it must be a class variable <span class="src">[S176]</span>.</li>
+<li><code>__set_name__(owner, name)</code> runs at class creation so a descriptor learns its public name and can derive a private storage name <span class="src">[S176]</span>. Return the descriptor itself when <code>__get__</code> receives <code>obj=None</code>.</li>
+<li><code>__getattr__</code> runs only after normal lookup fails and must raise <code>AttributeError</code> for names it cannot supply. <code>__getattribute__</code> runs for every access and must delegate to <code>object.__getattribute__(self, name)</code> to avoid recursion.</li>
+<li><code>__init_subclass__</code> is called on a parent whenever a subclass is created, receives class-header keyword arguments, and should call <code>super().__init_subclass__(**kwargs)</code> <span class="src">[S174]</span>.</li>
+<li>A metaclass is the class of a class; <code>type</code> is the usual one, <code>type(name, bases, namespace)</code> creates a class dynamically, and unrelated metaclasses in multiple bases cause a metaclass conflict (run-verified on Python 3.12.3).</li>
+<li>Choose the simplest tool: property, then descriptor, then decorator or <code>__init_subclass__</code>, then metaclass.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short question 1.</strong> A class defines <code>x</code> as a descriptor with only <code>__get__</code>. An instance <code>obj</code> has <code>x</code> in its <code>__dict__</code>. What does <code>obj.x</code> return, and why? What changes if the descriptor also defines <code>__set__</code>?</p>
+<details class="written"><summary></summary><p>The instance dictionary value is returned, because a descriptor with only <code>__get__</code> is a non-data descriptor and instance entries take precedence over non-data descriptors <span class="src">[S174]</span>. Adding <code>__set__</code> alongside the existing <code>__get__</code> makes it a data descriptor with <code>__get__</code>, which takes precedence over the instance dictionary, so <code>obj.x</code> returns whatever the descriptor's <code>__get__</code> returns and assignment runs <code>__set__</code> <span class="src">[S174]</span>. (A descriptor with <code>__set__</code> but no <code>__get__</code> would still lose the read to an instance entry.)</p></details>
+<p><strong>Short question 2.</strong> Explain the difference between <code>__getattr__</code> and <code>__getattribute__</code>, and state how an overriding <code>__getattribute__</code> should perform the real lookup.</p>
+<details class="written"><summary></summary><p><code>__getattribute__</code> is called for every attribute access on an instance, successful or not. <code>__getattr__</code> is called only when normal lookup has failed, as a fallback, and must raise <code>AttributeError</code> if it cannot supply the attribute. An overriding <code>__getattribute__</code> should delegate with <code>object.__getattribute__(self, name)</code>; accessing <code>self.__dict__</code> or using <code>getattr(self, name)</code> inside it re-enters <code>__getattribute__</code> and recurses until <code>RecursionError</code>.</p></details>
+<p><strong>Short question 3.</strong> Why does a validating descriptor need <code>__set_name__</code>, and what must its <code>__get__</code> do when accessed through the class?</p>
+<details class="written"><summary></summary><p>The descriptor is constructed before it is assigned to a class attribute, so it does not know its public name. Python calls <code>__set_name__(owner, name)</code> at class creation, letting the descriptor record the public name for error messages and derive a private storage name such as <code>"_" + name</code> <span class="src">[S176]</span>. When accessed through the class, <code>__get__</code> receives <code>obj=None</code> and should return the descriptor itself so it can be inspected <span class="src">[S176]</span>.</p></details>
+<p><strong>Long question.</strong> A team maintains a <code>Handler</code> base class. New file-format handlers are added as subclasses in separate modules, each must declare a unique <code>kind</code>, and each handler instance has a <code>timeout_seconds</code> attribute that must be a number between 1 and 300. A junior developer proposes a metaclass that registers handlers, validates <code>kind</code>, and validates <code>timeout_seconds</code>. Evaluate the proposal and design a simpler solution, naming the mechanism for each requirement and one risk of the metaclass approach.</p>
+<details class="written"><summary></summary><p>The metaclass could do all three jobs but is more machinery than any needs, and imposes itself on every handler subclass, risking conflict with another framework base. Registration and <code>kind</code> validation belong in <code>__init_subclass__</code>: Python calls it on the parent when a subclass is created, and the subclass declares <code>class CsvHandler(Handler, kind="csv")</code> <span class="src">[S174]</span>. The hook rejects duplicate kinds with <code>TypeError</code> at class-creation time, records the subclass, and calls <code>super().__init_subclass__(**kwargs)</code>. The <code>timeout_seconds</code> rule belongs in a validating descriptor bounded by 1 and 300, learning its name via <code>__set_name__</code> <span class="src">[S176],</span> rejecting booleans and non-numbers with <code>TypeError</code> and out-of-range values with <code>ValueError</code>, storing under <code>_timeout_seconds</code>, and returning itself on class access. Defining <code>__set__</code> alongside <code>__get__</code> makes it a data descriptor that cannot be bypassed via the instance dictionary on a read <span class="src">[S174]</span>. A property would be simpler if the rule never repeats; the descriptor is justified when it does. Nothing needs namespace rewriting or instance-creation control, so no metaclass is needed.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S174</b> "3. Data model", Python Software Foundation, Python 3.12.0 documentation. Re-read for Module 9; new entry because [S63]'s recorded support covered only 3.1/3.3 special-method sections, and existing entries are never edited. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/reference/datamodel.html">Open the source</a></li><li><b>S176</b> "Descriptor HowTo Guide", Raymond Hettinger, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/howto/descriptor.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

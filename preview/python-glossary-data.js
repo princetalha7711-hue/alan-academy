@@ -1,0 +1,2 @@
+const PY_SRC="", TESTS_PY="", STARTER="", SUBS=[], LMETA={"subs": [], "packages": [], "run": false, "tests": {}, "learn": "About 10 minutes. Every term the Python course defines, in alphabetical order, each with the module where it is taught.", "slug": "python-glossary", "title": "Python glossary", "course": "python", "deep": 1, "server": 1, "imgBase": "/preview/python/img/"};
+const BANKS={};

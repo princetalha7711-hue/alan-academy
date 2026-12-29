@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Async foundations: coroutines, await and the event loop · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m7-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>Module 6 ended with a named alternative: for many waiting tasks, <code>async</code>/<code>await</code> can hold them in progress in one thread, switching only at explicit points. This topic builds that machinery from the ground up. <strong>asyncio</strong> is Python's library for writing concurrent code with the <code>async</code>/<code>await</code> syntax, and it is often a good fit for <strong>I/O-bound</strong> code — code whose time goes on waiting rather than computing <span class="src">[S107]</span>. Everything here is about overlapping waits, never about making Python calculation itself run in parallel.</p>
+<p>You will learn what calling an <code>async def</code> function produces (a <strong>coroutine object</strong> that has not run), how <code>asyncio.run</code> starts an async program, and why plain <code>await</code> alone is <strong>sequential</strong> <span class="src">[S108][S109]</span>. Concurrency arrives when coroutines are wrapped in <strong>Tasks</strong> on the <strong>event loop</strong> — and every Task reference must be saved <span class="src">[S108]</span>. Finally, Module 5's patterns return as <strong>async generators</strong> (<code>async for</code>) and <strong>async context managers</strong> (<code>async with</code>) <span class="src">[S112]</span>.</p>
+<p>This assumes Modules 1–6, especially Module 5 Topic 4 (generators, context managers) and Module 6 Topic 4 (waiting versus computing, threads, processes, the GIL). Boundaries: <code>TaskGroup</code>, <code>gather</code>, timeouts, cancellation, queues and <code>asyncio.to_thread</code> are Topic 2, named only here; web frameworks, databases and packaging are Module 8; internals are Module 9.</p>
+<p>Module 6's habit still rules: programs <strong>collect results and print in a defined order</strong>, simulate waits with small <code>asyncio.sleep</code> delays, and never print elapsed times — one run's timing proves nothing.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Return to Module 6's clerk with three phone calls and long holds. Threads solved it by giving the clerk extra lines of execution sharing one office. Async solves it differently: one clerk, one desk, but a strict rule — whenever a call goes on hold, the clerk writes down exactly where that call stopped, puts it aside, and picks up another call that is ready to talk. Nobody interrupts mid-sentence. A call is set aside only at the moment it starts waiting, and it resumes exactly where it left off.</p>
+<p>In Python, each call is a <strong>coroutine</strong>: a piece of work that can pause at an <code>await</code> and later continue from that point. The clerk is the <strong>event loop</strong>: it runs one Task at a time in its thread, and while a Task is running, no other Task runs in that thread; suspension happens at <code>await</code> <span class="src">[S111]</span>. Wrapping a coroutine in a <strong>Task</strong> hands it to the clerk to schedule <span class="src">[S108]</span>. Writing <code>await</code> without creating a Task is like finishing one call completely before dialling the next — correct, but nothing overlaps.</p>
+<p>The analogy stops twice. The clerk never pre-empts: a Task that never awaits keeps the desk and delays every other Task, because blocking code called directly delays all Tasks <span class="src">[S111]</span>; Tasks switch only where you wrote <code>await</code>, unlike Module 6's threads. And shared notes can still go stale: read a value, await, then write from the old reading, and another Task may have changed it in between.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: async overlaps waiting, in one thread</b><p>asyncio writes concurrent code with <code>async</code>/<code>await</code> and fits I/O-bound work <span class="src">[S107]</span>. The event loop runs <strong>one Task at a time</strong> in its thread, switching at <code>await</code> <span class="src">[S111]</span>. There is no second thread and no parallel Python execution here — the gain is that waits overlap instead of adding up.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Coroutine function and coroutine object</b><p>A function defined with <code>async def</code> is a <strong>coroutine function</strong>. Calling it creates a <strong>coroutine object</strong> and does not run its body: the body runs only when the coroutine is awaited, passed to <code>asyncio.run()</code>, or wrapped in a Task <span class="src">[S108]</span>. Forgetting that distinction is the single most common beginner error in this topic.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Awaitable</b><p>An <strong>awaitable</strong> can be used with <code>await</code>: coroutines, Tasks and Futures, Futures being low-level and mainly for library code <span class="src">[S108]</span>. <code>await</code> suspends the current Task until the awaitable completes, then produces its result or raises its exception at the <code>await</code> point.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Event loop and asyncio.run</b><p>The <strong>event loop</strong> runs Tasks one at a time in its thread, resuming each when what it awaited is ready <span class="src">[S111]</span>. <code>asyncio.run(coro)</code> executes a coroutine and returns its result, managing the loop, finalizing asynchronous generators and closing the executor; it is the main entry point, ideally called <strong>once</strong>, and cannot be called while another loop runs in the same thread <span class="src">[S109]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Task</b><p>A <strong>Task</strong> wraps a coroutine and schedules it to run concurrently on the event loop; <code>asyncio.create_task(coro)</code> creates one. A reference to the Task must be saved, because the event loop keeps only <strong>weak references</strong> to Tasks and an unreferenced Task may be garbage-collected mid-execution <span class="src">[S108]</span>. Awaiting a Task gives its result, or re-raises its exception.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Suspension point</b><p>A <strong>suspension point</strong> is an <code>await</code> at which the current Task may pause and let the event loop run another Task. While a Task runs, no other Task runs in that thread, and suspension happens at <code>await</code> <span class="src">[S111]</span>. Between suspension points, a Task's code runs without interleaving from other Tasks in the same loop.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Async generator and async context manager</b><p>An <strong>async generator</strong> is an <code>async def</code> function containing <code>yield</code>, consumed with <code>async for</code>; <code>contextlib.aclosing</code> gives deterministic cleanup on early exit <span class="src">[S112]</span>. An <strong>async context manager</strong> is used with <code>async with</code>; <code>@asynccontextmanager</code> builds one from an async generator yielding exactly <strong>once</strong>, cleanup in <code>finally</code> <span class="src">[S112]</span>.</p></div>
+<p>The diagram shows the whole mechanism on one page. Notice that there is one loop and one thread: Task A runs until its <code>await</code>, suspends while waiting, and only then does Task B get the desk.</p>
+<figure class="figure"><img src="/preview/python/m7/async-foundations.svg" alt="Diagram: one event loop runs Task A until it suspends at await, then runs Task B; each resumes when ready, and asyncio.run(main()) starts and closes the loop" loading="lazy"><figcaption>Caption: Notice that switching happens only at <code>await</code> points, so a Task that never awaits blocks the others — the cooperative bargain at the heart of asyncio. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Coroutines: async def, await and what calling one does</h3>
+<p>An ordinary function call runs the body immediately and returns its result. An <code>async def</code> function breaks that expectation deliberately: calling it only <strong>creates a coroutine object</strong>, and the body does not run until that object is awaited, passed to <code>asyncio.run()</code>, or wrapped in a Task <span class="src">[S108]</span>. This program proves it with a log that stays empty until the coroutine is run:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+log = []
+
+async def greet(name):
+    log.append(f&quot;greet {name} ran&quot;)
+    return f&quot;hello {name}&quot;
+
+coro = greet(&quot;Ada&quot;)
+print(&quot;created:&quot;, type(coro).__name__)
+print(&quot;log before running:&quot;, log)
+print(asyncio.run(coro))
+print(&quot;log after running:&quot;, log)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>created: coroutine
+log before running: []
+hello Ada
+log after running: [&#x27;greet Ada ran&#x27;]</pre>
+<p>Two separate moments: <code>greet("Ada")</code> built the object and ran no line of the body, as the empty log proves; <code>asyncio.run(coro)</code> executed it and returned <code>"hello Ada"</code> <span class="src">[S109]</span>. A coroutine object is like Module 5's generator object — work packaged, not work done. Each call makes a fresh object, one run of the body; to greet twice, call twice.</p>
+<p>Inside <code>async def</code>, <code>await some_awaitable</code> suspends the current Task until the awaitable completes, then evaluates to its result <span class="src">[S108]</span>. In practice you await coroutine calls, Tasks and library calls such as <code>asyncio.sleep</code>; awaiting a number or string is a <code>TypeError</code> (Code section). <code>await</code> is legal only inside <code>async def</code> — at module level there is no Task to suspend, hence <code>asyncio.run</code>.</p>
+<p>Exceptions surface at the <code>await</code> expression, where ordinary <code>try</code>/<code>except</code> catches them. For Tasks this means failure is reported where you await, not where you created — Module 6's collect-every-future discipline again.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: calling is not running</b><p><code>fetch("catalogue")</code> where <code>fetch</code> is <code>async def</code> runs nothing and returns a coroutine object <span class="src">[S108]</span>. Code that calls coroutine functions and discards the objects does no work at all, silently. Every coroutine object you create must be awaited, passed to <code>asyncio.run</code>, or wrapped in a Task whose result you collect.</p></div></div><div class="page" hidden><h3>The event loop and asyncio.run as the entry point</h3>
+<p>The <strong>event loop</strong> runs the clerk's desk: it runs each Task until it suspends at an <code>await</code> or finishes, resuming it when what it awaited is ready — one Task at a time in its thread <span class="src">[S111]</span>. You rarely touch it directly; you start it once and let it work.</p>
+<p>The entry point is <code>asyncio.run(coro)</code>: it executes the coroutine, returns its result, and manages the lifecycle — running the loop, finalizing asynchronous generators, closing the executor <span class="src">[S109]</span>. Ideally call it only <strong>once</strong> <span class="src">[S109],</span> in the standard shape:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def fetch(name):
+    await asyncio.sleep(0.01)
+    return f&quot;{name} ready&quot;
+
+async def main():
+    result = await fetch(&quot;catalogue&quot;)
+    return result
+
+print(asyncio.run(main()))
+print(&quot;back in ordinary code&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>catalogue ready
+back in ordinary code</pre>
+<p><code>asyncio.run</code> ran <code>main()</code> on a fresh loop; <code>await fetch(...)</code> suspended it during the simulated wait; the returned string crossed back to synchronous code. Values cross that boundary as arguments in and the return value out.</p>
+<p>Two limits: <code>asyncio.run</code> cannot be called while another loop runs in the same thread <span class="src">[S109],</span> so calling it inside <code>main()</code> raises <code>RuntimeError</code> (Code section) — one loop already schedules every Task. And since it finalizes generators and closes the executor on exit <span class="src">[S109],</span> it is a whole-program entry point, not a per-request helper.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: one entry point, one loop</b><p>Write <code>async def main()</code>, call <code>asyncio.run(main())</code> <strong>once</strong> from synchronous code, and let that loop schedule everything <span class="src">[S109]</span>. Inside, never call <code>asyncio.run</code> again — a running loop cannot be nested in the same thread <span class="src">[S109]</span>.</p></div></div><div class="page" hidden><h3>await runs in sequence: suspension points</h3>
+<p>The first surprise: <code>await</code> alone creates <strong>no concurrency</strong>. Awaiting one coroutine, then another, runs them strictly in sequence; during each wait the Task is suspended rather than the thread blocked, but with only one Task the loop has nothing else to run <span class="src">[S108][S111]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def fetch(name, delay):
+    await asyncio.sleep(delay)
+    return f&quot;{name} ready&quot;
+
+async def main():
+    results = []
+    results.append(await fetch(&quot;catalogue&quot;, 0.03))
+    results.append(await fetch(&quot;prices&quot;, 0.01))
+    results.append(await fetch(&quot;stock&quot;, 0.02))
+    return results
+
+print(asyncio.run(main()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;catalogue ready&#x27;, &#x27;prices ready&#x27;, &#x27;stock ready&#x27;]</pre>
+<p>Order is forced by code, not delays: <code>prices</code> waits shortest yet runs second, because its coroutine is created only after the first <code>await</code> completes. Each <code>await</code> is a <strong>suspension point</strong> where another Task <em>could</em> run — but none exists, so waits add up. Scheduling several Tasks, next, is what overlaps them.</p>
+<p>Suspension points are the only interleaving points, which cuts both ways. Code between <code>await</code>s runs with no other Task interleaving <span class="src">[S111]</span> — effectively atomic, no lock needed. Across an <code>await</code>, other Tasks may change shared state before this Task resumes: read, await, write from the stale reading is the async race, simulated in the Code section.</p>
+<p>Contrast Module 6's threads: switching there is <strong>preemptive-ish</strong>, between operations, hence locks. Task switching is <strong>cooperative</strong>, only at visible <code>await</code> points. The price: a Task that never awaits — long calculation, direct blocking call — delays all others <span class="src">[S111]</span>. Cooperative means switch points are yours to reason about, not that code is automatically safe.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: sequential await is not concurrency</b><p>Three <code>await</code>s in a row wait three times in a row. If the waits should overlap, the coroutines must be scheduled as Tasks first and awaited afterwards <span class="src">[S108]</span>. Rewriting sequential code with <code>async</code>/<code>await</code> and changing nothing else changes nothing about when work happens.</p></div></div><div class="page" hidden><h3>Tasks: scheduling coroutines to run concurrently</h3>
+<p>A <strong>Task</strong> is how a coroutine gets onto the clerk's desk. <code>asyncio.create_task(coro)</code> wraps the coroutine in a Task and schedules it to run concurrently on the event loop; the call returns the Task immediately, without waiting for the work <span class="src">[S108]</span>. Create several Tasks first, then await them, and their waits overlap: while one is suspended at its <code>await</code>, the loop runs another <span class="src">[S111]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def fetch(name, delay):
+    await asyncio.sleep(delay)
+    return (name, f&quot;{name} ready&quot;)
+
+async def main():
+    tasks = [
+        asyncio.create_task(fetch(&quot;catalogue&quot;, 0.03)),
+        asyncio.create_task(fetch(&quot;prices&quot;, 0.01)),
+        asyncio.create_task(fetch(&quot;stock&quot;, 0.02)),
+    ]
+    results = {}
+    for task in tasks:
+        name, value = await task
+        results[name] = value
+    return results
+
+print(sorted(asyncio.run(main()).items()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[(&#x27;catalogue&#x27;, &#x27;catalogue ready&#x27;), (&#x27;prices&#x27;, &#x27;prices ready&#x27;), (&#x27;stock&#x27;, &#x27;stock ready&#x27;)]</pre>
+<p>All three Tasks are created up front, so all three waits are in progress together; awaiting them in list order merely collects results. Awaiting a finished Task returns at once; awaiting a running one suspends <code>main</code>. Results keyed by name and printed sorted keep output defined, as with Module 6's futures.</p>
+<p>The non-negotiable rule: <strong>save a reference to every Task</strong>. The loop keeps only weak references, so an unreferenced Task may be garbage-collected mid-execution <span class="src">[S108]</span>; a bare <code>asyncio.create_task(...)</code> statement is a genuine bug. Keep Tasks in a list or dictionary and await every one — awaiting is where exceptions surface.</p>
+<p>Creating a Task schedules it; it starts when the loop next gets control, as the current Task suspends or finishes <span class="src">[S111]</span>. Code after <code>create_task</code> therefore runs before the new Task's first line. Topic 2's <code>TaskGroup</code> and <code>gather</code> manage Task collections; explicit lists keep the mechanism visible here.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: an unreferenced Task may disappear</b><p>The event loop holds only <strong>weak references</strong> to Tasks; save a reference to each Task you create, or it may be garbage-collected mid-execution <span class="src">[S108]</span>. A list of Tasks that you later await satisfies the rule and collects every result and failure.</p></div></div><div class="page" hidden><h3>asyncio.sleep and yielding control</h3>
+<p>Every simulated wait in this topic is <code>await asyncio.sleep(delay)</code>. <code>asyncio.sleep</code> always suspends the current Task, letting the loop run other Tasks while the delay passes; even <code>asyncio.sleep(0)</code> suspends, yielding control to the loop <span class="src">[S108]</span>. It is the async counterpart of Module 6's <code>time.sleep</code>, with the opposite effect on everyone else: <code>time.sleep</code> blocks the whole thread, while <code>await asyncio.sleep</code> parks only this Task.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def worker(name, log):
+    log.append(f&quot;{name} start&quot;)
+    await asyncio.sleep(0)
+    log.append(f&quot;{name} end&quot;)
+    return name
+
+async def main():
+    log = []
+    tasks = [
+        asyncio.create_task(worker(&quot;first&quot;, log)),
+        asyncio.create_task(worker(&quot;second&quot;, log)),
+    ]
+    names = [await task for task in tasks]
+    return names, log
+
+names, log = asyncio.run(main())
+print(names)
+print(sorted(log))
+print(len(log))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;first&#x27;, &#x27;second&#x27;]
+[&#x27;first end&#x27;, &#x27;first start&#x27;, &#x27;second end&#x27;, &#x27;second start&#x27;]
+4</pre>
+<p>The log is sorted on purpose: entries interleave in the real log, but no particular interleaving is claimed. The sorted output proves both workers completed with both entries each. Design so interleaving cannot matter: collect by name, sort, keep shared updates between suspension points.</p>
+<p><code>sleep(0)</code> also lets a long-running Task periodically give others a chance to run <span class="src">[S108][S111]</span> — a courtesy, not a cure: heavy calculation between yields still stalls the loop, and CPU-bound work belongs in processes. Calling a blocking function directly (<code>time.sleep</code>, a synchronous request) delays every Task <span class="src">[S111]</span>. Inside async code, wait only by awaiting.</p></div><div class="page" hidden><h3>Async generators, async for and async context managers</h3>
+<p>Module 5's two patterns return with <code>async</code> in front. An <strong>async generator</strong> is an <code>async def</code> function containing <code>yield</code>: calling it creates an async generator object, and each step may await before producing the next value. It is consumed with <code>async for</code>, which awaits each next value in turn. Imagine records arriving page by page, each page a wait:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def pages():
+    for number in (1, 2, 3):
+        await asyncio.sleep(0.01)
+        yield f&quot;page {number}&quot;
+
+async def main():
+    seen = []
+    async for page in pages():
+        seen.append(page)
+    return seen
+
+print(asyncio.run(main()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;page 1&#x27;, &#x27;page 2&#x27;, &#x27;page 3&#x27;]</pre>
+<p>Like a Module 5 generator, values are lazy, one per step — except each step may wait, so the consumer must use <code>async for</code>; plain <code>for</code> cannot. Calling <code>pages()</code> runs nothing; iteration drives it.</p>
+<p>Early exit needs care: breaking out of <code>async for</code> leaves the generator suspended at its <code>yield</code>, cleanup possibly delayed. <code>contextlib.aclosing</code> calls <code>aclose()</code> on exit, giving deterministic cleanup for generators exiting early by break or exception <span class="src">[S112]</span>. Wrap with <code>async with aclosing(...)</code> whenever you might stop early (Code section).</p>
+<p>The second pattern is the <strong>async context manager</strong>: setup and cleanup that themselves need to await, used with <code>async with</code> instead of <code>with</code>. The <code>@asynccontextmanager</code> decorator defines a factory for async context managers without writing <code>__aenter__</code>/<code>__aexit__</code> methods; it must be applied to an async generator function that yields exactly <strong>once</strong>, with cleanup in a <code>finally</code> block <span class="src">[S112]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def connection(name, log):
+    log.append(f&quot;open {name}&quot;)
+    try:
+        yield name
+    finally:
+        await asyncio.sleep(0)
+        log.append(f&quot;close {name}&quot;)
+
+async def main():
+    log = []
+    async with connection(&quot;catalogue&quot;, log) as conn:
+        log.append(f&quot;use {conn}&quot;)
+    return log
+
+print(asyncio.run(main()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;open catalogue&#x27;, &#x27;use catalogue&#x27;, &#x27;close catalogue&#x27;]</pre>
+<p>Before the <code>yield</code> is setup, the yielded value binds via <code>as</code>, and <code>finally</code> is cleanup — running even on exception, and allowed to <code>await</code>. It is Module 5's <code>@contextmanager</code> with suspension points permitted. Exactly one <code>yield</code> separates entering from leaving <span class="src">[S112]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: Module 5 patterns, async edition</b><p><code>async def</code> plus <code>yield</code> makes an <strong>async generator</strong>, consumed by <code>async for</code>, with <code>aclosing</code> for deterministic early-exit cleanup <span class="src">[S112]</span>. <code>@asynccontextmanager</code> on an async generator yielding <strong>once</strong>, cleanup in <code>finally</code>, makes an <strong>async context manager</strong> for <code>async with</code> <span class="src">[S112]</span>. The new ingredient is only that each step may await.</p></div>
+<p>Versus Module 6: threads switch preemptive-ish with locks guarding shared memory; Tasks switch cooperatively at visible <code>await</code>s in one thread, so the GIL is not in play. Races across <code>await</code>s and blocking-call stalls remain, and CPU-bound Python still needs processes. Async earns its place with many waits and async libraries; for a few blocking calls, a thread pool is simpler.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: A dashboard fetching three services (imagined)</b><p>Imagine a dashboard needing catalogue, prices and stock from three services, each fetch mostly waiting. Awaiting them one by one adds the waits; creating three Tasks first overlaps them, and awaiting the Tasks in a fixed order collects results keyed by name <span class="src">[S108]</span>. If the stock fetch fails, its exception surfaces where that Task is awaited, so the dashboard can show the other two with a "stock unavailable" notice. The Code section runs this shape with simulated waits and one deliberate failure.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Records arriving page by page (imagined)</b><p>Imagine an export that delivers records in pages, each page requiring a wait. An async generator yields one page at a time, <code>async for</code> processes each page as it arrives, and memory holds one page rather than the whole export. If processing stops early — say, enough records found — <code>aclosing</code> ensures the generator's cleanup runs deterministically instead of whenever finalization happens <span class="src">[S112]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A connection that must always close (imagined)</b><p>Imagine a service connection whose opening handshake and closing handshake both involve waiting. An <code>@asynccontextmanager</code> manager awaits the open, yields the connection, and awaits the close inside <code>finally</code>, so <code>async with</code> guarantees the close even when the body raises <span class="src">[S112]</span>. The alternative — open, use, close as three separate awaits — leaks the connection on the first exception.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: The report that needed no async at all (imagined)</b><p>Imagine a script that reads one small file, calculates briefly and prints a report. Nothing waits on a service and nothing is CPU-heavy, so neither threads, processes nor asyncio earn their complexity: sequential code is shortest and easiest to test. Async is a tool for overlapping many waits <span class="src">[S107]</span>; with no waits to overlap, <code>async def</code> only adds ceremony. Revisit the choice if the script grows to fetch from many services.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Imagined illustrations, not claims about named organisations: many waits to Tasks, page-by-page data to async generators, awaited setup and cleanup to async context managers.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education (imagined)</b><p>Imagine assembling a class dataset from several public data services, each request mostly waiting. Tasks issue the requests concurrently, results are collected by service name so a slow service cannot scramble the dataset, and a failed service is reported by name rather than silently omitted. Analysis afterwards is ordinary sequential code, easy to audit.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry (imagined)</b><p>Imagine a service that must call three internal services to build one response. One event loop runs a Task per call, waits overlap in a single thread, and each Task is awaited so failures surface and can degrade the response gracefully instead of failing it. No thread pool and no locks are needed, because switching happens only at the <code>await</code> points the code shows <span class="src">[S111]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance (imagined)</b><p>Imagine collecting quotes from several feeds before a pricing calculation. Tasks await each feed concurrently and results are keyed by instrument, so arrival order cannot mislabel a price. The pricing arithmetic itself is sequential Python — or, if it grows heavy and divisible, a Module 6 process pool — because asyncio overlaps waiting, not computing <span class="src">[S107]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical (imagined)</b><p>Imagine importing appointment lists from several clinic systems, each import mostly waiting, delivered page by page. An async generator per clinic yields pages to <code>async for</code>, <code>aclosing</code> guarantees cleanup if an import is abandoned, and results are keyed by clinic with failures listed for staff. Nothing is written until every Task has been awaited and checked.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing (imagined)</b><p>Imagine checking campaign figures across many regional services before a morning report. Tasks fetch concurrently, an async context manager opens and reliably closes each reporting session, and the report prints regions in sorted order whatever order responses arrived in. For a single region the same code would run sequentially: the machinery exists because the waits are many.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code is shown with its real output. Run it on your own computer with Python 3.12, as the lesson explains.</p><p>All code was run on Python 3.12.3, twice, with identical output. Waits are small simulated <code>asyncio.sleep</code> delays, results print in defined order, no elapsed times are shown, and intentional errors are caught so each program exits cleanly.</p>
+<p>First, Example 1's pattern: three fetches as Tasks, one failing, results and errors collected by name.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def fetch(name, delay):
+    await asyncio.sleep(delay)
+    if name == &quot;stock&quot;:
+        raise ValueError(&quot;stock unavailable&quot;)
+    return len(name) * 10
+
+async def main():
+    jobs = [(&quot;catalogue&quot;, 0.03), (&quot;prices&quot;, 0.01), (&quot;stock&quot;, 0.02)]
+    tasks = {name: asyncio.create_task(fetch(name, delay)) for name, delay in jobs}
+    results = {}
+    errors = {}
+    for name, task in tasks.items():
+        try:
+            results[name] = await task
+        except ValueError as error:
+            errors[name] = str(error)
+    return results, errors
+
+results, errors = asyncio.run(main())
+print(&quot;results:&quot;, sorted(results.items()))
+print(&quot;errors:&quot;, sorted(errors.items()))
+print(&quot;total:&quot;, sum(results.values()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>results: [(&#x27;catalogue&#x27;, 90), (&#x27;prices&#x27;, 60)]
+errors: [(&#x27;stock&#x27;, &#x27;stock unavailable&#x27;)]
+total: 150</pre>
+<ul>
+<li>The dictionary holds a saved reference to every Task, satisfying the weak-reference rule <span class="src">[S108], and</span> keys each Task by job name.</li>
+<li>Awaiting in dictionary order collects each result or failure under its name; the <code>ValueError</code> surfaces at <code>await task</code>, and catching it per Task preserves the other results.</li>
+<li>Sorted printing makes output identical every run, whatever order the Tasks finished in.</li>
+</ul>
+<p>Second, sequential <code>await</code> and Tasks side by side, producing the same collected results — the difference is when waits overlap, not what is computed:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def fetch(name, delay):
+    await asyncio.sleep(delay)
+    return f&quot;{name} ready&quot;
+
+async def main():
+    sequential = []
+    for name, delay in [(&quot;a&quot;, 0.02), (&quot;b&quot;, 0.01)]:
+        sequential.append(await fetch(name, delay))
+    tasks = [asyncio.create_task(fetch(name, delay)) for name, delay in [(&quot;a&quot;, 0.02), (&quot;b&quot;, 0.01)]]
+    concurrent = [await task for task in tasks]
+    return sequential, concurrent
+
+sequential, concurrent = asyncio.run(main())
+print(sequential)
+print(concurrent)
+print(sequential == concurrent)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;a ready&#x27;, &#x27;b ready&#x27;]
+[&#x27;a ready&#x27;, &#x27;b ready&#x27;]
+True</pre>
+<p>First loop: each coroutine is created after the previous <code>await</code>, so waits add up. Second: both Tasks exist before either is awaited, so waits overlap <span class="src">[S108], and</span> awaiting in list order keeps input order.</p>
+<p>Third, a saved Task reference, inspected after awaiting:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def compute():
+    await asyncio.sleep(0.01)
+    return 42
+
+async def main():
+    task = asyncio.create_task(compute())
+    print(&quot;done before await:&quot;, task.done())
+    value = await task
+    print(&quot;done after await:&quot;, task.done())
+    print(&quot;value:&quot;, value)
+    print(&quot;result again:&quot;, task.result())
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>done before await: False
+done after await: True
+value: 42
+result again: 42</pre>
+<p><code>create_task</code> schedules the coroutine and returns at once; the Task is not done, and its body has not run yet, because the current Task has not suspended <span class="src">[S111]</span>. After <code>await task</code>, the result is available both as the awaited value and via <code>task.result()</code>. Keeping <code>task</code> in a variable is what protects it from garbage collection while it runs <span class="src">[S108]</span>.</p>
+<p>Fourth, <code>asyncio.sleep(0)</code> yielding control between workers, with results collected by name:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def worker(name, counts):
+    for _ in range(3):
+        counts[name] = counts.get(name, 0) + 1
+        await asyncio.sleep(0)
+    return name
+
+async def main():
+    counts = {}
+    tasks = [asyncio.create_task(worker(name, counts)) for name in (&quot;first&quot;, &quot;second&quot;)]
+    names = [await task for task in tasks]
+    return names, counts
+
+names, counts = asyncio.run(main())
+print(names)
+print(sorted(counts.items()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;first&#x27;, &#x27;second&#x27;]
+[(&#x27;first&#x27;, 3), (&#x27;second&#x27;, 3)]</pre>
+<p>Each increment sits between suspension points, so none interleaves halfway <span class="src">[S111]</span>. Both workers yield three times with <code>sleep(0)</code> <span class="src">[S108],</span> yet both counts reach exactly <strong>3</strong>.</p>
+<p>Fifth, an async generator producing pages, consumed with <code>async for</code> and totalled:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def record_pages():
+    for page in ([&quot;a&quot;, &quot;b&quot;], [&quot;c&quot;], [&quot;d&quot;, &quot;e&quot;, &quot;f&quot;]):
+        await asyncio.sleep(0.01)
+        yield page
+
+async def main():
+    records = []
+    async for page in record_pages():
+        records.extend(page)
+    return records
+
+records = asyncio.run(main())
+print(records)
+print(len(records))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;a&#x27;, &#x27;b&#x27;, &#x27;c&#x27;, &#x27;d&#x27;, &#x27;e&#x27;, &#x27;f&#x27;]
+6</pre>
+<p>Each page is awaited, then yielded; <code>async for</code> drives the generator one page at a time, so only one page exists in the consumer at once. Order is the generator's order, forced by the code.</p>
+<p>Sixth, stopping early with <code>aclosing</code>, so the generator's cleanup runs deterministically:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+from contextlib import aclosing
+
+async def pages(log):
+    try:
+        for number in (1, 2, 3):
+            await asyncio.sleep(0.01)
+            yield number
+    finally:
+        log.append(&quot;generator cleaned up&quot;)
+
+async def main():
+    log = []
+    async with aclosing(pages(log)) as stream:
+        async for number in stream:
+            log.append(f&quot;saw {number}&quot;)
+            if number == 2:
+                break
+    return log
+
+print(asyncio.run(main()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;saw 1&#x27;, &#x27;saw 2&#x27;, &#x27;generator cleaned up&#x27;]</pre>
+<p>Breaking after page <strong>2</strong> leaves the generator suspended; exiting <code>async with aclosing(...)</code> calls <code>aclose()</code>, running its <code>finally</code> cleanup before <code>main</code> continues <span class="src">[S112]</span>. Without it, cleanup waits for finalization <span class="src">[S109]</span> — "eventually" is not a design.</p>
+<p>Seventh, an async context manager whose cleanup runs when the body raises:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def session(name, log):
+    log.append(f&quot;open {name}&quot;)
+    try:
+        yield name
+    finally:
+        await asyncio.sleep(0)
+        log.append(f&quot;close {name}&quot;)
+
+async def main():
+    log = []
+    try:
+        async with session(&quot;report&quot;, log) as name:
+            log.append(f&quot;use {name}&quot;)
+            raise ValueError(&quot;bad record&quot;)
+    except ValueError as error:
+        log.append(f&quot;caught: {error}&quot;)
+    return log
+
+print(asyncio.run(main()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;open report&#x27;, &#x27;use report&#x27;, &#x27;close report&#x27;, &#x27;caught: bad record&#x27;]</pre>
+<p>The order proves the contract: setup, body, cleanup in <code>finally</code> — including its <code>await</code> — and only then does the exception reach the <code>except</code> <span class="src">[S112]</span>. Exactly one <code>yield</code> separates entering from leaving.</p>
+<p>Eighth, the nested-loop error, caught:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def inner():
+    return &quot;inner ran&quot;
+
+async def main():
+    coro = inner()
+    try:
+        return asyncio.run(coro)
+    except RuntimeError as error:
+        print(type(error).__name__ + &quot;:&quot;, error)
+        coro.close()
+        return &quot;recovered&quot;
+
+print(asyncio.run(main()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: asyncio.run() cannot be called from a running event loop
+recovered</pre>
+<p><code>asyncio.run</code> cannot be called when another event loop is running in the same thread <span class="src">[S109]</span>. The rejected coroutine object is closed explicitly so it does not linger unawaited. The fix in real code is never to nest: <code>await inner()</code> inside <code>main</code>, or schedule it as a Task.</p>
+<p>Ninth, awaiting something that is not awaitable:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+async def main():
+    try:
+        await 42
+    except TypeError as error:
+        print(type(error).__name__ + &quot;:&quot;, error)
+    return &quot;recovered&quot;
+
+print(asyncio.run(main()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>TypeError: object int can&#x27;t be used in &#x27;await&#x27; expression
+recovered</pre>
+<p>Only coroutines, Tasks and Futures are awaitable <span class="src">[S108]</span>. This error usually means a missing <code>async</code> somewhere — awaiting the result of an ordinary function — or an extra pair of parentheses turning a coroutine into its return value's neighbour. Check what object the expression actually produces.</p>
+<p>Tenth, the forgotten <code>await</code>: a coroutine created, never run, and closed deliberately:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import asyncio
+
+log = []
+
+async def fetch(name):
+    log.append(name)
+    return f&quot;{name} ready&quot;
+
+async def main():
+    coro = fetch(&quot;catalogue&quot;)
+    print(&quot;created:&quot;, type(coro).__name__)
+    print(&quot;log:&quot;, log)
+    coro.close()
+    print(&quot;closed without running; log:&quot;, log)
+    print(await fetch(&quot;prices&quot;))
+    print(&quot;log:&quot;, log)
+
+asyncio.run(main())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>created: coroutine
+log: []
+closed without running; log: []
+prices ready
+log: [&#x27;prices&#x27;]</pre>
+<p>Calling <code>fetch</code> ran nothing <span class="src">[S108]</span>; the log proves it. In real code this bug is silent — no error, just missing work — which is why every coroutine object must be awaited, run, or wrapped in a saved Task. Here <code>close()</code> disposes of the demonstration object cleanly.</p>
+<p>Eleventh, the async race condition, simulated deterministically by performing the interleaving by hand, then the safe shape:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>shared = {&quot;count&quot;: 0}
+
+# Two Tasks each read, await, then write from the stale reading.
+first_read = shared[&quot;count&quot;]
+second_read = shared[&quot;count&quot;]
+shared[&quot;count&quot;] = first_read + 1
+shared[&quot;count&quot;] = second_read + 1
+print(&quot;after interleaved updates:&quot;, shared[&quot;count&quot;])
+
+# No await between read and write: each update completes whole.
+shared[&quot;count&quot;] = 0
+for _ in range(2):
+    shared[&quot;count&quot;] += 1
+print(&quot;after whole updates:&quot;, shared[&quot;count&quot;])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>after interleaved updates: 1
+after whole updates: 2</pre>
+<p>Two increments attempted, result <strong>1</strong>: the second write used its stale reading and erased the first. In a real program that interleaving arises when each Task reads shared state, awaits, then writes — across the <code>await</code>, the other Task ran <span class="src">[S111]</span>. The defence available in this topic is structural: keep each read-modify-write between suspension points, with no <code>await</code> inside it, so it completes whole before any other Task can interleave. Topic 2 adds structure, timeouts, cancellation and queues for organising concurrent work; synchronisation primitives are not taught in this module, so the structural defence above — no <code>await</code> inside a read-modify-write — remains the taught remedy for shared-state updates.</p>
+<p>The choices in this topic, and what changing each one does:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Options</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Running a coroutine</td>
+<td><code>await</code> it, <code>asyncio.run</code> it, wrap in a Task</td>
+<td>Await: sequential. <code>asyncio.run</code>: program entry point, once <span class="src">[S109]</span>. Task: scheduled concurrently <span class="src">[S108]</span></td>
+</tr>
+<tr>
+<td>Overlapping waits</td>
+<td>Sequential <code>await</code>s, or Tasks created first</td>
+<td>Sequential: waits add up. Tasks first: waits overlap while Tasks suspend <span class="src">[S111]</span></td>
+</tr>
+<tr>
+<td>Task references</td>
+<td>Saved in a list/dict, or discarded</td>
+<td>Saved: safe and collectable. Discarded: may be garbage-collected mid-execution <span class="src">[S108]</span></td>
+</tr>
+<tr>
+<td>Waiting inside async code</td>
+<td><code>await asyncio.sleep</code>, or blocking call</td>
+<td>Awaited sleep suspends one Task <span class="src">[S108]</span>. Blocking call delays every Task <span class="src">[S111]</span></td>
+</tr>
+<tr>
+<td>Early exit from async generator</td>
+<td><code>aclosing</code>, or plain break</td>
+<td><code>aclosing</code>: deterministic cleanup <span class="src">[S112]</span>. Plain break: cleanup deferred to finalization</td>
+</tr>
+<tr>
+<td>Awaited setup/cleanup</td>
+<td><code>async with</code> + <code>@asynccontextmanager</code>, or manual awaits</td>
+<td>Manager: cleanup in <code>finally</code>, guaranteed <span class="src">[S112]</span>. Manual: skipped on exception unless guarded</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, each run on Python 3.12.3:</p>
+<ul>
+<li>Calling a coroutine function and discarding the object: the body never runs <span class="src">[S108]</span>. Run above.</li>
+<li>Awaiting a non-awaitable such as <code>42</code>: <code>TypeError</code> at the <code>await</code> <span class="src">[S108]</span>. Run above.</li>
+<li>Calling <code>asyncio.run</code> inside async code: <code>RuntimeError</code>, a loop is already running in this thread <span class="src">[S109]</span>. Run above.</li>
+<li>Discarding the Task returned by <code>create_task</code>: the loop's weak reference may let it be garbage-collected mid-execution <span class="src">[S108]</span>. Save and await every Task.</li>
+<li>Sequential <code>await</code>s where overlap was wanted: correct results, waits added up. Create Tasks first.</li>
+<li>Blocking calls inside a Task (<code>time.sleep</code>, synchronous requests): the whole loop stalls and every Task is delayed <span class="src">[S111]</span>.</li>
+<li>Breaking out of <code>async for</code> without <code>aclosing</code>: generator cleanup is deferred, not deterministic <span class="src">[S112]</span>.</li>
+<li>Yielding twice, or never, in an <code>@asynccontextmanager</code> generator: exactly one <code>yield</code> is the contract <span class="src">[S112]</span>.</li>
+<li>Reading shared state, awaiting, then writing from the stale reading: a race across the suspension point, as simulated above.</li>
+</ul>
+<p>Practice examples. Try each before reading its checked answer; every answer was run on Python 3.12.3.</p>
+<ol>
+<li><code>async def double(n)</code> returns <code>2 * n</code> after <code>await asyncio.sleep(0.01)</code>. In <code>main</code>, print <code>await double(21)</code>, run with <code>asyncio.run</code>. (Checked answer: <code>42</code>; the coroutine runs when awaited <span class="src">[S108]</span>.)</li>
+<li>Create Tasks for <code>fetch("a", 0.02)</code> and <code>fetch("b", 0.01)</code> from the second Code program, await them in list order, print the list. (Checked answer: <code>['a ready', 'b ready']</code>; awaiting in list order collects results in that defined order. <code>b</code> is expected to finish first because its sleep is shorter, but finishing order is not guaranteed — the collected order is what the code defines.)</li>
+<li><code>coro = double(5)</code> with <code>double</code> as in question 1; print <code>type(coro).__name__</code>, then <code>coro.close()</code>. Has the body run? (Checked answer: prints <code>coroutine</code>; the body has not run, because calling only creates the object <span class="src">[S108]</span>.)</li>
+<li>An async generator yields <code>1</code>, <code>2</code>, <code>3</code> with <code>await asyncio.sleep(0)</code> before each yield; collect with <code>async for</code> into a list and print it and its sum. (Checked answer: <code>[1, 2, 3]</code> and <code>6</code>.)</li>
+<li>Two workers each increment a shared counter <strong>3</strong> times, awaiting <code>asyncio.sleep(0)</code> after each increment, with no <code>await</code> inside the increment; await both Tasks and print the counter. (Checked answer: <code>6</code> every run; each increment completes whole between suspension points <span class="src">[S111]</span>.)</li>
+<li>Choose sequential <code>await</code>, Tasks, threads, or processes: (a) one awaited service call; (b) ten awaited service calls, all answers needed; (c) heavy Python calculation over independent chunks. (Checked answer: (a) sequential <code>await</code>; (b) Tasks, so waits overlap <span class="src">[S108]</span>; (c) processes — asyncio overlaps waiting, not computing <span class="src">[S107]</span>.)</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: async syntax, sequential behaviour</b><p>The most common disappointment in this topic is rewriting code with <code>async</code>/<code>await</code>, awaiting each call in turn, and finding nothing overlaps. <code>await</code> suspends one Task; concurrency comes from scheduling several Tasks so the loop has something else to run during each wait <span class="src">[S108][S111]</span>. Check the shape: Tasks created first, awaited afterwards.</p></div>
+<ul>
+<li><strong>Calling without awaiting.</strong> A coroutine object that is never awaited, run or wrapped in a Task does no work <span class="src">[S108]</span>.</li>
+<li><strong>Discarding Task references.</strong> The loop keeps only weak references; an unreferenced Task may be garbage-collected mid-execution <span class="src">[S108]</span>.</li>
+<li><strong>Nesting <code>asyncio.run</code>.</strong> It cannot run inside a running loop in the same thread <span class="src">[S109]</span>; await or create a Task instead.</li>
+<li><strong>Blocking the loop.</strong> <code>time.sleep</code> or a synchronous request inside a Task delays every Task <span class="src">[S111]</span>; wait by awaiting.</li>
+<li><strong>Expecting parallel computation.</strong> One thread runs one Task at a time <span class="src">[S111]</span>; CPU-bound Python still needs processes.</li>
+<li><strong>Assuming no races.</strong> Cooperative switching removes mid-expression interleaving, but shared state can still change across any <code>await</code>.</li>
+<li><strong>Printing in finishing order.</strong> Collect by name, await in a fixed order, or sort — never present one run's interleaving as guaranteed.</li>
+<li><strong>Early break without <code>aclosing</code>.</strong> Async generator cleanup becomes deferred instead of deterministic <span class="src">[S112]</span>.</li>
+<li><strong>Two yields in <code>@asynccontextmanager</code>.</strong> Exactly one <code>yield</code>, cleanup in <code>finally</code> <span class="src">[S112]</span>.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: coroutines and awaitables</b><ul>
+<li><strong>asyncio</strong> writes concurrent code with <code>async</code>/<code>await</code> and fits <strong>I/O-bound</strong> work: overlapping waits, not parallel computation <span class="src">[S107]</span>.</li>
+<li>Calling an <code>async def</code> function creates a <strong>coroutine object</strong> and runs nothing; the body runs when awaited, passed to <code>asyncio.run()</code>, or wrapped in a Task <span class="src">[S108]</span>.</li>
+<li><strong>Awaitables</strong> are coroutines, Tasks and Futures; Futures are low-level <span class="src">[S108]</span>. An awaited exception surfaces at the <code>await</code>, where <code>try</code>/<code>except</code> catches it.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: the event loop and Tasks</b><ul>
+<li><code>asyncio.run(main())</code> is the entry point, ideally called <strong>once</strong>; it manages the loop, finalizes async generators and closes the executor, and cannot nest inside a running loop <span class="src">[S109]</span>.</li>
+<li>The <strong>event loop</strong> runs one Task at a time in its thread; suspension happens at <code>await</code>, so code between suspension points runs without interleaving from other Tasks <span class="src">[S111]</span>.</li>
+<li>Plain sequential <code>await</code> adds waits up. <strong>Tasks</strong> created first with <code>create_task</code> overlap them; awaiting Tasks in a fixed order collects results in that order <span class="src">[S108]</span>.</li>
+<li><strong>Save every Task reference</strong>: the loop holds weak references and an unreferenced Task may be garbage-collected mid-execution <span class="src">[S108]</span>. Await every Task so failures surface.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: yielding, races and async iteration</b><ul>
+<li><code>asyncio.sleep</code> always suspends the current Task; <code>sleep(0)</code> yields control <span class="src">[S108]</span>. Blocking calls made directly delay all Tasks <span class="src">[S111]</span>.</li>
+<li>Switching is <strong>cooperative</strong> — only at <code>await</code> — unlike Module 6's preemptive-ish threads; with one thread the GIL is not in play, but races across <code>await</code>s remain possible.</li>
+<li><strong>Async generators</strong> (<code>async def</code> with <code>yield</code>) are consumed by <code>async for</code>; <code>aclosing</code> gives deterministic cleanup on early exit <span class="src">[S112]</span>.</li>
+<li><strong>Async context managers</strong> pair <code>async with</code> with <code>@asynccontextmanager</code> on an async generator yielding exactly once, cleanup in <code>finally</code> <span class="src">[S112]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> <code>fetch</code> is defined with <code>async def</code>. A student writes <code>result = fetch("catalogue")</code> and prints <code>result</code>, expecting the fetched data. What actually happens, and what are the three ways to make the body run?
+</summary><p>Calling a coroutine function only creates a coroutine object; the body does not run and <code>result</code> is that object, not data <span class="src">[S108]</span>. The body runs when the coroutine is awaited inside async code, passed to <code>asyncio.run()</code> as the entry point <span class="src">[S109],</span> or wrapped in a Task with <code>asyncio.create_task</code> and scheduled on the event loop <span class="src">[S108]</span>. Discarding the object silently does no work.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Three fetches are awaited one after another in <code>main</code>, yet total waiting is the sum of the three waits. Explain why, and rewrite the shape so the waits overlap, stating the rule about Task references.
+</summary><p>Sequential <code>await</code> runs one coroutine to completion before the next is created, so suspension leaves the loop nothing else to run and waits add up <span class="src">[S111]</span>. Create all three Tasks first with <code>asyncio.create_task</code>, then await them in a fixed order to collect results; while each Task is suspended at its <code>await</code>, the loop runs the others, so waits overlap <span class="src">[S108]</span>. Every Task reference must be saved — in a list or dictionary — because the loop keeps only weak references and an unreferenced Task may be garbage-collected mid-execution <span class="src">[S108]</span>.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> Distinguish cooperative Task switching from Module 6 thread switching, and give one race that cooperative switching prevents and one it does not.
+</summary><p>Threads can be switched by the interpreter between operations, so shared updates can interleave almost anywhere and need locks. Tasks switch only at <code>await</code> suspension points, and while a Task runs no other Task runs in that thread <span class="src">[S111]</span>. Prevented: a read-modify-write with no <code>await</code> inside it completes whole, so increments cannot interleave halfway. Not prevented: reading shared state, awaiting, then writing from the stale reading — another Task may change the state during the suspension, losing an update. With one thread, the GIL is not in play, but blocking calls still delay every Task <span class="src">[S111]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A program must fetch records from four services (each fetch mostly waiting, one possibly failing), stream one service's records page by page with the option to stop early, and hold a session whose opening and closing both wait. Design the program: state the entry point and why it is called once; how the fetches overlap and how results and the failure are collected with defined output; how paging and early stopping are handled; how the session is managed; and one change that would make you drop asyncio for threads or processes instead.
+</summary><p>One <code>async def main()</code> holds the async work and synchronous code calls <code>asyncio.run(main())</code> once; it manages the event loop, finalizes async generators and closes the executor, and cannot be nested inside a running loop <span class="src">[S109]</span>. Each fetch coroutine is wrapped in a Task via <code>asyncio.create_task</code>, references saved in a dictionary keyed by service name — necessary because the loop holds only weak references <span class="src">[S108]</span> — so waits overlap while Tasks suspend at <code>await</code> <span class="src">[S111]</span>. Awaiting each Task in a fixed order collects results by name, sorted for printing; the failing fetch raises at its <code>await</code> and is caught per service, preserving the other records. Paging uses an async generator yielding one page per awaited step, consumed with <code>async for</code>, wrapped in <code>async with aclosing(...)</code> so stopping early runs the generator's cleanup deterministically <span class="src">[S112]</span>. The session uses an <code>@asynccontextmanager</code> async generator yielding exactly once with the awaited close in <code>finally</code>, entered with <code>async with</code>, guaranteeing cleanup even on exception <span class="src">[S112]</span>. Drop asyncio for a thread pool if the service libraries only offer blocking calls, since blocking code called directly delays every Task <span class="src">[S111]</span>; drop it for processes if the work becomes heavy Python computation, because asyncio overlaps waiting in one thread, not computing <span class="src">[S107]</span>.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S107</b> "asyncio — Asynchronous I/O", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/asyncio.html">Open the source</a></li><li><b>S108</b> "Coroutines and Tasks", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/asyncio-task.html">Open the source</a></li><li><b>S109</b> "Runners", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/asyncio-runner.html">Open the source</a></li><li><b>S111</b> "Developing with asyncio", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/asyncio-dev.html">Open the source</a></li><li><b>S112</b> "contextlib — Utilities for with-statement contexts" (async sections), Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/contextlib.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

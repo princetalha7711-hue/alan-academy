@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Measuring performance honestly: timeit, growth and caching · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m7-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn to separate <strong>performance</strong> — the time or memory actually used, on a particular machine — from <strong>complexity</strong> — how resource requirements scale as the problem grows <span class="src">[S117]</span>.</p>
+<p>You will use <code>timeit</code>, which times small code snippets while avoiding common timing traps <span class="src">[S113], and</span> you will learn to read its results without overstating them: repeats, the minimum, loop overhead, and the conditions that must be reported alongside any number. You will then step away from the clock altogether and <strong>count operations</strong>, which gives exact, reproducible numbers, and use those counts to build <strong>Big O</strong> intuition: constant, logarithmic, linear, quadratic, polynomial and exponential growth <span class="src">[S117]</span>. Finally you will remove repeated work entirely with <strong>caching</strong>, using <code>functools.cache</code>, <code>functools.lru_cache</code> and <code>functools.cached_property</code> <span class="src">[S114], and</span> learn when caching is a mistake.</p>
+<p>This topic assumes Modules 1–6: functions and recursion (taught in Module 2 Topic 3: base case, self-call and the call stack), collections including your experience of membership tests in lists and sets, generators, and decorators from Module 5. Boundaries: profiling a whole program with <code>cProfile</code> and tracing memory with <code>tracemalloc</code> belong to Topic 4 and are named only here <span class="src">[S115][S116]</span>; interpreter internals such as bytecode and memory layout belong to Module 9; no third-party benchmarking tools are used. Printed output throughout is deterministic — counts and relationships, never raw elapsed seconds — because a number that changes every run cannot be checked against the page.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine timing a colleague running to the shop. One trip takes longer because of roadworks; another is quick because every crossing was green. Reporting the first trip as "the time to the shop" would be nonsense, yet programmers do the equivalent constantly: run code once, read one number off a clock, and announce that version A is faster than version B.</p>
+<p>Now imagine a different question: not "how long did that trip take?" but "how does the trip grow if the shopping list doubles?" If every item means a separate trip, doubling the list doubles the trips. If items are compared pairwise — every item checked against every other — doubling the list roughly quadruples the comparisons.</p>
+<p>Caching is the third idea, and the simplest. If you keep being asked the same question and the answer never changes, write the answer down the first time and look it up afterwards. Python's <code>functools</code> module provides exactly that notebook <span class="src">[S114]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: two questions, not one</b><p><strong>Performance</strong> asks how long this code took, here, on this machine <span class="src">[S117]</span>. <strong>Complexity</strong> asks how the work grows as the input grows <span class="src">[S117]</span>. A fast machine can hide bad growth for a while, and elegant growth can still be slow in absolute terms for small inputs. Honest measurement answers both questions separately and never lets one masquerade as the other.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Performance and complexity</b><p><strong>Performance</strong> is the time or memory actually used by a program; it depends on the machine it runs on. <strong>Complexity</strong> is how resource requirements scale with problem size. The two are distinct: performance is measured, complexity is analysed <span class="src">[S117]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Big O notation</b><p>For a problem of size <strong>n</strong>, <strong>T(n) = O(f(n))</strong> means there are constants <strong>c</strong> and <strong>n₀</strong> such that <strong>T(n) ≤ c·f(n)</strong> for all <strong>n</strong> beyond <strong>n₀</strong>. Big O describes the asymptotic behaviour of a function — how fast it grows — and it is an <strong>upper bound</strong>, not an exact value; the smallest such bound is preferred in practice <span class="src">[S117]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Reading the Big O definition</b><p><strong>T(n) ≤ c·f(n)</strong> for all <strong>n &gt; n₀</strong></p>
+<ul>
+<li><strong>n</strong> — the problem size, such as the number of records.</li>
+<li><strong>T(n)</strong> — the work (for example, operations counted) for size <strong>n</strong>.</li>
+<li><strong>f(n)</strong> — the growth shape claimed, such as <strong>n</strong>, <strong>n²</strong> or <strong>log n</strong>.</li>
+<li><strong>c</strong> — a constant multiplier that absorbs hardware speed and fixed per-step costs.</li>
+<li><strong>n₀</strong> — the size beyond which the bound must hold; small cases may behave differently.</li>
+</ul>
+<p>Constants and slower-growing terms are dropped when stating the class, because constants depend on the hardware <span class="src">[S117]</span>. So <strong>3n² + 5n + 7</strong> is reported as <strong>O(n²)</strong>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Common growth classes</b><p>From slower to faster growth, common classes are <strong>O(1)</strong> constant, <strong>O(log n)</strong> logarithmic, <strong>O(n)</strong> linear, <strong>O(n²)</strong> quadratic, <strong>O(n^c)</strong> polynomial and <strong>O(c^n)</strong> exponential; exponential growth is far faster than any polynomial <span class="src">[S117]</span>. Usually the <strong>worst case</strong> is the case analysed <span class="src">[S117]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>timeit, number and repeat</b><p><code>timeit</code> measures the execution time of small code snippets while avoiding common timing traps. The <strong>setup</strong> code runs once per measurement/repeat and its time is excluded; the timed statement runs <strong>number</strong> times per measurement (default <strong>1,000,000</strong>), and the measurement is <strong>repeated</strong> (default <strong>5</strong>) so that several results can be compared. The default timer is <code>time.perf_counter()</code>, returning float seconds <span class="src">[S113]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Cache, hit and miss</b><p>A <strong>cache</strong> stores the result of a function call so that a later call with the same arguments returns the stored result instead of recomputing it. A call served from the store is a <strong>hit</strong>; a call that must compute is a <strong>miss</strong>. <code>functools.cache</code> is an unbounded memoizer, equivalent to <code>lru_cache(maxsize=None)</code>; <code>lru_cache(maxsize=128, typed=False)</code> by default keeps up to the <strong>128</strong> most recent calls <span class="src">[S114]</span>.</p></div>
+<p>The diagram shows the four growth shapes used most in this topic. Notice that the curves are <strong>schematic shapes, not measured data</strong>: no machine was timed to draw them, and their message is purely about how work grows as <strong>n</strong> increases — flat, flattening, steady, and ever-steepening.</p>
+<figure class="figure"><img src="/preview/python/m7/measuring-performance.svg" alt="Schematic line diagram, not measured data, with input size n on the horizontal axis and work on the vertical axis: O(1) is a flat dashed line, O(log n) rises then flattens, O(n) rises steadily in a straight line, and O(n squared) curves upward ever more steeply" loading="lazy"><figcaption>Caption: Notice that the quadratic curve eventually leaves every other shape behind, however the constants are chosen — that is why growth class matters more than one machine's timing. Original diagram made for this course; schematic shapes only, not measured data.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Why one timing proves almost nothing</h3>
+<p>Run a piece of code once and time it, and the number you get is the cost of your code <strong>plus</strong> everything else the machine was doing: other processes competing for the processor, the operating system scheduling, background work starting or stopping mid-run. The <code>timeit</code> documentation makes the consequence explicit: higher values among repeated timings often reflect <strong>interference from other processes</strong>, which is why the minimum of repeats is usually the useful number <span class="src">[S113]</span>.</p>
+<p>Honest reporting therefore has a fixed shape. Compare alternatives on the <strong>same machine</strong>, with the <strong>same input</strong>, in the <strong>same conditions</strong>, with <strong>repeats</strong>, and state those conditions when you report. Treat absolute numbers as machine- and version-specific: the documentation notes that even baseline loop overhead varies by version, so absolute numbers do not travel between machines or Python versions <span class="src">[S113]</span>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: the single-run speed claim</b><p>"This version is faster — I timed it once" proves almost nothing. Interference inflates single timings unpredictably <span class="src">[S113],</span> preparation may be included by accident, and the input size chosen may flatter one version. Repeat the measurement, compare minima under identical conditions, and check more than one input size before claiming anything.</p></div></div><div class="page" hidden><h3>Timing small code with timeit</h3>
+<p><code>timeit.timeit(stmt, setup, number)</code> runs <code>setup</code> once, excludes its time, then runs <code>stmt</code> <strong>number</strong> times and returns the total elapsed time as float seconds from <code>time.perf_counter()</code> <span class="src">[S113]</span>. <code>timeit.repeat(stmt, setup, repeat, number)</code> performs the whole measurement <strong>repeat</strong> times and returns a list of the totals, one per repeat <span class="src">[S113]</span>. The defaults — <strong>number = 1,000,000</strong> and <strong>repeat = 5</strong> — are verified by the second program below rather than asserted.</p>
+<p>The statement and setup can be given as strings, as here, or as callables. Choose <strong>number</strong> so the total measured time is comfortably above clock noise. The command-line interface makes that choice for you: <code>python -m timeit</code> automatically increases the loop count until the total time is at least <strong>0.2 seconds</strong>, then reports the best of <strong>5</strong> repeats <span class="src">[S113]</span>.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="8" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import timeit
+
+results = timeit.repeat(&quot;sum(range(100))&quot;, repeat=5, number=1000)
+print(type(results).__name__, len(results))
+print(all(isinstance(value, float) for value in results))
+print(all(value &gt; 0 for value in results))
+print(min(results) &lt;= max(results))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>list 5
+True
+True
+True</pre>
+<p>The defaults and the setup exclusion, checked directly:</p>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="9" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import inspect
+import timeit
+
+print(inspect.signature(timeit.timeit).parameters[&quot;number&quot;].default)
+print(inspect.signature(timeit.repeat).parameters[&quot;repeat&quot;].default)
+print(inspect.signature(timeit.repeat).parameters[&quot;number&quot;].default)
+elapsed = timeit.timeit(&quot;sum(data)&quot;, setup=&quot;data = list(range(1000))&quot;, number=1000)
+print(type(elapsed).__name__, elapsed &gt; 0)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1000000
+5
+1000000
+float True</pre>
+<p><code>timeit</code> returns a single float: the total for <strong>number</strong> executions, setup excluded <span class="src">[S113]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: setup is free, the statement is measured</b><p>Setup runs once per measurement/repeat and its time is excluded; the statement runs <strong>number</strong> times and is measured <span class="src">[S113]</span>. Put preparation in setup, the operation under study in the statement, repeat the measurement, and compare like with like on the same machine and input.</p></div></div><div class="page" hidden><h3>Reading timeit results: repeats, minimum and overhead</h3>
+<p>Given a list of repeat totals, which number do you report? Usually the <strong>minimum</strong>. The reasoning from the first subtopic: interference from other processes inflates timings, so higher values often reflect that interference rather than your code, and the minimum is usually the useful number <span class="src">[S113]</span>.</p>
+<p>Two features of <code>timeit</code> itself must be understood before interpreting anything. First, by default <strong>garbage collection is temporarily turned off</strong> during timing. That improves comparability between runs, because collection pauses would otherwise land unpredictably inside measurements — but it can hide a real cost, since code that creates much garbage will pay for collection in production even if the benchmark did not <span class="src">[S113]</span>.</p>
+<p>Second, the timing loop itself costs something. Timing <code>pass</code> — doing nothing, repeatedly — still takes measurable time, and that <strong>baseline loop overhead</strong> is included in every measurement. The overhead varies by Python version, which is one reason absolute numbers are machine- and version-specific <span class="src">[S113]</span>.</p>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="8" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import timeit
+
+baseline = timeit.repeat(&quot;pass&quot;, repeat=5, number=100000)
+work = timeit.repeat(&quot;sum(range(100))&quot;, repeat=5, number=1000)
+print(len(baseline), len(work))
+print(all(value &gt; 0 for value in baseline + work))
+print(min(baseline) &lt;= max(baseline), min(work) &lt;= max(work))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>5 5
+True
+True True</pre>
+<p>Even the baseline totals are positive: the loop is not free. The two measurements also use different <strong>number</strong> values, so their totals are not directly comparable — a comparison must use the same <strong>number</strong>, or divide each total by its <strong>number</strong> first, and even then only minima under identical conditions deserve comparing. That sentence is the whole subtopic in miniature: most benchmarking errors are not clock errors but comparison errors.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: precision is not accuracy</b><p><code>timeit</code> returns floats with many decimal places, but those digits are not knowledge. Interference, overhead and machine differences swamp small differences <span class="src">[S113]</span>. Report rounded values with their conditions, compare minima across repeats, and treat overlapping ranges as "not distinguishable", however many digits the clock offered.</p></div></div><div class="page" hidden><h3>Growth rates: Big O intuition</h3>
+<p>Timing answers "how long, here, now?" Growth analysis answers "what happens when the input doubles — and doubles again?" Recall the definition: <strong>T(n) = O(f(n))</strong> when <strong>T(n) ≤ c·f(n)</strong> for all <strong>n</strong> beyond some <strong>n₀</strong>, for some constant <strong>c</strong> <span class="src">[S117]</span>.</p>
+<p>The standard classes, slowest-growing to fastest, are <strong>O(1)</strong>, <strong>O(log n)</strong>, <strong>O(n)</strong>, <strong>O(n²)</strong>, <strong>O(n^c)</strong> polynomial and <strong>O(c^n)</strong> exponential, with exponential growing far faster than any polynomial <span class="src">[S117]</span>.</p>
+<p>Two code shapes from the source are worth memorising. A loop over <strong>n</strong> items whose body does constant work is <strong>O(n)</strong>. Nested loops over <strong>n</strong> and <strong>m</strong> items are <strong>O(n·m)</strong>, which is <strong>O(n²)</strong> when <strong>m = n</strong> <span class="src">[S117]</span>. Usually the <strong>worst case</strong> is analysed <span class="src">[S117]</span>: the input that makes the code work hardest, because a guarantee that holds in the worst case holds always, while an average-case claim needs a justified model of what "average" input looks like.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: constants are hardware, shape is yours</b><p>Constants are dropped from Big O because they depend on the hardware <span class="src">[S117]</span>. You cannot buy your way out of a bad growth class with a faster machine — doubling speed delays the wall by one doubling of input. Changing the class, from quadratic to linear say, moves the wall permanently.</p></div></div><div class="page" hidden><h3>Counting operations: linear, quadratic and logarithmic shapes</h3>
+<p>Between timing and pure theory sits a technique this topic uses heavily: <strong>count the operations your own code performs</strong>. Insert a counter, increment it where the work happens, and print exact counts for several input sizes. Doubling <strong>n</strong> doubles a linear count and quadruples a quadratic count; that is arithmetic, visible in the printed numbers, not a timing claim.</p>
+<p>A single pass first. The counter increments once per element, so the count equals <strong>n</strong> exactly, while the total confirms the loop did real work:</p>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def count_linear(n):
+    operations = 0
+    total = 0
+    for value in range(n):
+        operations += 1
+        total += value
+    return total, operations
+
+for n in [10, 100, 1000]:
+    print(n, count_linear(n))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>10 (45, 10)
+100 (4950, 100)
+1000 (499500, 1000)</pre>
+<p>Ten times the input, ten times the operations: <strong>O(n)</strong>, matching the loop rule <span class="src">[S117]</span>. Now nested loops over the same <strong>n</strong>, the shape behind pairwise comparisons:</p>
+<div class="ex lab" data-k="4"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="10" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def count_quadratic(n):
+    operations = 0
+    for i in range(n):
+        for j in range(n):
+            operations += 1
+    return operations
+
+for n in [10, 20, 40]:
+    print(n, count_quadratic(n))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>10 100
+20 400
+40 1600</pre>
+<p>Doubling <strong>n</strong> from <strong>10</strong> to <strong>20</strong> quadruples the count from <strong>100</strong> to <strong>400</strong>; doubling again gives <strong>1600</strong>. Halving shows the opposite fingerprint:</p>
+<div class="ex lab" data-k="5"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="10" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def count_halving(n):
+    steps = 0
+    while n &gt; 1:
+        n //= 2
+        steps += 1
+    return steps
+
+for n in [8, 16, 1024, 1048576]:
+    print(n, count_halving(n))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>8 3
+16 4
+1024 10
+1048576 20</pre>
+<p>Multiplying the input by about a thousand, from <strong>1024</strong> to <strong>1048576</strong>, merely doubles the steps from <strong>10</strong> to <strong>20</strong>; each doubling of <strong>n</strong> adds one step. That is <strong>O(log n)</strong> behaviour <span class="src">[S117], and</span> any algorithm that repeatedly discards half the remaining problem shares it.</p>
+<p>Membership testing ties counting to collections you already know. Here is a hand-written linear scan — your own code, so its comparisons can be counted exactly. Searching for the last element, or for an absent value, forces the worst case: every element compared <span class="src">[S117]</span>.</p>
+<div class="ex lab" data-k="6"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="12" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def scan_count(values, target):
+    comparisons = 0
+    for value in values:
+        comparisons += 1
+        if value == target:
+            return True, comparisons
+    return False, comparisons
+
+for n in [10, 100, 1000]:
+    values = list(range(n))
+    print(n, scan_count(values, n - 1), scan_count(values, -1), (n - 1) in set(values))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>10 (True, 10) (False, 10) True
+100 (True, 100) (False, 100) True
+1000 (True, 1000) (False, 1000) True</pre>
+<p>The scan's worst-case comparisons equal <strong>n</strong>: linear growth, counted, not timed. The set membership test on the same values returns the same answer, and sets are the collection designed for membership lookup rather than scanning — but this topic deliberately assigns it no growth class and no count, because the internal mechanism is Module 9 territory and no source here supports a specific claim. The honest, supported statement is the contrast in what you can count: your scan demonstrably compares up to <strong>n</strong> elements, and repeated membership tests over growing data are exactly where that linear cost multiplies.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: count first, time second</b><p>Operation counts are exact, machine-independent and reproducible; timings are none of those. Count to establish the growth shape — doubling <strong>n</strong> doubles linear work and quadruples quadratic work — then time, with repeats and stated conditions, only when the remaining question is about constants on a particular machine <span class="src">[S113][S117]</span>.</p></div></div><div class="page" hidden><h3>Caching repeated work with functools.cache and lru_cache</h3>
+<p>Counting also exposes wasted work: the same computation performed again and again with the same arguments. <strong>Caching</strong> (memoization) stores each result so repeats become lookups. <code>functools.cache</code> is an unbounded memoizer equivalent to <code>lru_cache(maxsize=None)</code>; <code>lru_cache(maxsize=128, typed=False)</code> keeps up to <strong>128</strong> most recent calls by default, evicting the least recently used when full <span class="src">[S114]</span>. <code>cache_info()</code> reports <strong>hits</strong>, <strong>misses</strong>, <strong>maxsize</strong> and <strong>currsize</strong>, and <code>cache_clear()</code> invalidates the cache <span class="src">[S114]</span>.</p>
+<div class="ex lab" data-k="7"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="17" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from functools import cache
+
+calls = 0
+
+@cache
+def square(n):
+    global calls
+    calls += 1
+    return n * n
+
+print([square(n) for n in [3, 4, 3, 4, 3]])
+print(&quot;body calls:&quot;, calls)
+print(square.cache_info())
+square.cache_clear()
+print(square.cache_info())
+print(square(3), square.cache_info())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[9, 16, 9, 16, 9]
+body calls: 2
+CacheInfo(hits=3, misses=2, maxsize=None, currsize=2)
+CacheInfo(hits=0, misses=0, maxsize=None, currsize=0)
+9 CacheInfo(hits=0, misses=1, maxsize=None, currsize=1)</pre>
+<p>Five calls, but the body ran <strong>2</strong> times: <strong>2 misses</strong> computed and stored, <strong>3 hits</strong> were served from the store, and <strong>currsize = 2</strong> entries are held with <strong>maxsize = None</strong> — unbounded, as <code>cache</code> promises <span class="src">[S114]</span>. After <code>cache_clear()</code> the statistics reset and the next call is a miss again.</p>
+<p>Bounded caching trades memory for a cap. With <code>maxsize=2</code>, storing a third distinct argument evicts the least recently used entry, so a later call for the evicted argument misses again:</p>
+<div class="ex lab" data-k="8"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="9" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from functools import lru_cache
+
+@lru_cache(maxsize=2)
+def label(n):
+    return f&quot;item-{n}&quot;
+
+print([label(n) for n in [1, 2, 1, 3, 2]])
+print(label.cache_info())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;item-1&#x27;, &#x27;item-2&#x27;, &#x27;item-1&#x27;, &#x27;item-3&#x27;, &#x27;item-2&#x27;]
+CacheInfo(hits=1, misses=4, maxsize=2, currsize=2)</pre>
+<p>Trace it: <strong>1</strong> and <strong>2</strong> miss and are stored; <strong>1</strong> hits, refreshing its recency; <strong>3</strong> misses and evicts <strong>2</strong>, now least recently used; <strong>2</strong> therefore misses again. Totals: <strong>1 hit</strong>, <strong>4 misses</strong>, <strong>currsize</strong> pinned at the <strong>maxsize</strong> of <strong>2</strong> <span class="src">[S114]</span>.</p>
+<p>The classic demonstration is recursive Fibonacci, where naive recursion recomputes the same subproblems exponentially often. Counting calls makes the contrast exact — no clock needed:</p>
+<div class="ex lab" data-k="9"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="22" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from functools import cache
+
+naive_calls = 0
+
+def fib_naive(n):
+    global naive_calls
+    naive_calls += 1
+    if n &lt; 2:
+        return n
+    return fib_naive(n - 1) + fib_naive(n - 2)
+
+print(fib_naive(15), naive_calls)
+
+@cache
+def fib_cached(n):
+    if n &lt; 2:
+        return n
+    return fib_cached(n - 1) + fib_cached(n - 2)
+
+print(fib_cached(15))
+print(fib_cached.cache_info())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>610 1973
+610
+CacheInfo(hits=13, misses=16, maxsize=None, currsize=16)</pre>
+<p>Same answer, <strong>610</strong>. The naive version made <strong>1973</strong> calls; the cached version computed <strong>16</strong> distinct values (<strong>misses = 16</strong>, for arguments <strong>0</strong> to <strong>15</strong>) and served <strong>13</strong> repeats as hits.</p>
+<p>The warnings matter as much. Do not cache functions with <strong>side effects</strong> (the effect would happen once, then silently stop), <strong>impure</strong> functions whose result depends on changing external state (the cache would serve stale answers), or functions that must return <strong>distinct mutable objects</strong> (every caller would share one object, and one caller's mutation would corrupt the rest) <span class="src">[S114]</span>. Unbounded caching of ever-changing arguments grows memory without limit, since references are kept <span class="src">[S114]</span>; bound it with <code>maxsize</code>, or clear it. And <code>cached_property</code> applies the same idea per object: it computes a value once per instance and caches it as an instance attribute <span class="src">[S114],</span> suitable for an expensive derived value that does not change during the instance's life — demonstrated in the Code section.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: a cache is a correctness commitment</b><p>Caching asserts that same arguments always mean same result, forever, or until cleared <span class="src">[S114]</span>. If that assertion is false — changing data, side effects, mutable returns — the cache does not merely fail to help; it returns wrong answers confidently. Check purity first, bound the size, and verify hits with <code>cache_info()</code> <span class="src">[S114]</span>.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Two ways to find duplicates (imagined)</b><p>Imagine checking a list of <strong>1000</strong> enrolment numbers for duplicates by comparing every pair. Counting shows the shape: roughly <strong>1000 × 1000</strong> comparisons, and doubling the list quadruples them — quadratic growth <span class="src">[S117]</span>. The alternative, tracking seen values in a set and testing membership, avoids the pairwise scan entirely. No timing is needed to choose: the counts already decide, and a <code>timeit</code> comparison at one size on one machine would only confirm what growth predicted.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: A "faster" version that was not (imagined)</b><p>Imagine a colleague announcing a rewrite is faster after one timed run each, on a laptop also compiling something in the background. Re-measured properly — same input, <code>timeit</code> repeats, minima compared <span class="src">[S113]</span> — the ranges overlap and no clear difference exists at that size. The honest report is not a winner but a non-result, plus a plan to test at the larger input size the program will actually face.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Caching a conversion table (imagined)</b><p>Imagine a report generator converting the same currency codes and unit names thousands of times through a pure lookup-and-format function. Decorating it with <code>lru_cache</code> turns repeats into hits; <code>cache_info()</code> afterwards shows hits vastly outnumbering misses, justifying the small memory held <span class="src">[S114]</span>. If the underlying rates changed during the run, the same cache would serve stale values — purity, not enthusiasm, decides.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Growth beats hardware (imagined)</b><p>Imagine a nightly job whose input doubles each quarter and whose core loop is quadratic. Buying a machine twice as fast buys exactly one quarter: the next doubling quadruples the work again <span class="src">[S117]</span>. Rewriting the core to a linear pass changes the growth class, after which doublings merely double the work. The budget conversation is really a Big O conversation.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Imagined illustrations, not claims about named organisations: count growth first, time honestly second, cache only what is pure.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education (imagined)</b><p>Imagine a student comparing two analysis scripts for a coursework data set. Instead of one timed run each, they count operations at several sizes, identify one script as quadratic and the other as linear, and use <code>timeit</code> minima under identical conditions only to compare constants. The write-up states machine, input sizes and repeats, so a marker could reproduce the comparison <span class="src">[S113][S117]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry (imagined)</b><p>Imagine a service whose request handler scans a growing list for each lookup. Counts show linear work per lookup multiplying across requests; restructuring around set membership removes the scan. A bounded <code>lru_cache</code> on a pure formatting helper is kept only after <code>cache_info()</code> shows a healthy hit rate, and its <code>maxsize</code> caps memory <span class="src">[S114]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance (imagined)</b><p>Imagine end-of-day reconciliation comparing every transaction against every other to find matches — pairwise, quadratic, and quietly quadrupling as volumes double. Counting operations at current and projected volumes makes the risk concrete before it becomes a missed deadline, and the redesign groups records by key instead of comparing all pairs <span class="src">[S117]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical (imagined)</b><p>Imagine appointment imports checked for duplicates against existing records. A pairwise check that was fine for one clinic's list becomes the bottleneck as more clinics join; growth analysis, not a faster server, motivates indexing by identifier. Any cached reference data is bounded and cleared when the source data is refreshed, so stale values cannot be served <span class="src">[S114]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing (imagined)</b><p>Imagine campaign reporting that recomputes the same regional summaries for every chart. Caching the pure summary function turns repeated requests into hits, verified through <code>cache_info()</code>, while <code>timeit</code> comparisons of report variants are reported with input size and repeats rather than as bare seconds <span class="src">[S113][S114]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All code was run on Python 3.12.3, twice, with identical output; every Output block is real. No elapsed seconds are printed anywhere: timing demonstrations print deterministic facts about results, and every other number is an exact count. On your machine the counts will match and the seconds — which you may print for yourself, with conditions stated — will differ <span class="src">[S113]</span>.</p>
+<p>First, <code>typed=True</code>, unhashable arguments, and <code>cached_property</code>. By default <code>typed=False</code>; with <code>typed=True</code>, arguments of different types are cached separately, so <strong>1</strong>, <strong>1.0</strong> and <strong>True</strong> are three distinct entries rather than one <span class="src">[S114]</span>. Arguments must be hashable, so a list argument raises <code>TypeError</code> <span class="src">[S114]</span>. <code>cached_property</code> computes once per instance and caches the value as an instance attribute <span class="src">[S114]</span>:</p>
+<div class="ex lab" data-k="10" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="26" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from functools import lru_cache, cached_property
+
+@lru_cache(maxsize=None, typed=True)
+def describe(value):
+    return type(value).__name__
+
+print(describe(1), describe(1.0), describe(True))
+print(describe.cache_info())
+try:
+    describe([1, 2])
+except TypeError as error:
+    print(type(error).__name__ + &quot;:&quot;, error)
+
+class Report:
+    def __init__(self, values):
+        self.values = values
+        self.computations = 0
+
+    @cached_property
+    def total(self):
+        self.computations += 1
+        return sum(self.values)
+
+report = Report([10, 20, 30])
+print(report.total, report.total, report.computations)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>int float bool
+CacheInfo(hits=0, misses=3, maxsize=None, currsize=3)
+TypeError: unhashable type: &#x27;list&#x27;
+60 60 1</pre>
+<ul>
+<li><strong>3 misses, 0 hits</strong>: <code>typed=True</code> kept the three types apart <span class="src">[S114]</span>. Without it, equal values of different types can share an entry, which is wrong when the function treats types differently.</li>
+<li>The <code>TypeError</code> is the hashability requirement surfacing <span class="src">[S114]</span>. Convert list arguments to tuples before caching, or do not cache that function.</li>
+<li><code>report.total</code> computed once — <code>computations</code> stays <strong>1</strong> across two accesses — and each new <code>Report</code> instance computes its own <span class="src">[S114]</span>. If <code>values</code> later changed, the cached total would be stale: <code>cached_property</code> suits values fixed for the instance's life.</li>
+</ul>
+<p>Second, a growth table built purely from arithmetic — the counts each class implies at increasing <strong>n</strong>, using the ceiling of <strong>log₂ n</strong> for the logarithmic column. These are computed values, not measurements:</p>
+<div class="ex lab" data-k="11"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="5" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import math
+
+for n in [10, 100, 1000, 10000]:
+    print(n, 1, math.ceil(math.log2(n)), n, n * n)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>10 1 4 10 100
+100 1 7 100 10000
+1000 1 10 1000 1000000
+10000 1 14 10000 100000000</pre>
+<p>Read across: at <strong>n = 10000</strong>, constant work is still <strong>1</strong>, logarithmic about <strong>14</strong>, linear <strong>10000</strong>, quadratic <strong>100,000,000</strong>. Read down: each tenfold growth of <strong>n</strong> multiplies quadratic work a hundredfold, while logarithmic work adds about <strong>3</strong> or <strong>4</strong>. This table, not a stopwatch, is why class choice dominates at scale <span class="src">[S117]</span>. It also shows why small-size timing misleads: at <strong>n = 10</strong> the quadratic column is only <strong>100</strong>, easily hidden by constants and overhead <span class="src">[S113]</span>.</p>
+<p>The choices in this topic, and what changing each one does:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Options</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Evidence for a speed claim</td>
+<td>One timed run, or repeats with minima</td>
+<td>One run mixes in interference <span class="src">[S113]</span>. Repeats, same machine and input, minima compared: a checkable claim</td>
+</tr>
+<tr>
+<td>What is timed</td>
+<td>Preparation included, or in <code>setup</code></td>
+<td>Included: preparation distorts the comparison. In <code>setup</code>: excluded, only the statement measured <span class="src">[S113]</span></td>
+</tr>
+<tr>
+<td><code>number</code> and <code>repeat</code></td>
+<td>Defaults, or chosen deliberately</td>
+<td>Defaults are <strong>1,000,000</strong> and <strong>5</strong> <span class="src">[S113]</span>; choose so totals clear clock noise without wasting time, as the CLI does by reaching at least <strong>0.2 seconds</strong> <span class="src">[S113]</span></td>
+</tr>
+<tr>
+<td>Garbage collection during timing</td>
+<td>Default off, or on</td>
+<td>Off: better comparability, but may hide collection cost <span class="src">[S113]</span>. State which you used</td>
+</tr>
+<tr>
+<td>Growth claim</td>
+<td>Exact formula, or smallest Big O bound</td>
+<td>Big O is an upper bound; constants dropped as hardware-dependent; smallest bound preferred <span class="src">[S117]</span></td>
+</tr>
+<tr>
+<td>Cache size</td>
+<td><code>cache</code> unbounded, or <code>lru_cache(maxsize=...)</code></td>
+<td>Unbounded keeps every reference and can grow memory <span class="src">[S114]</span>. Bounded evicts least recently used; default <strong>maxsize</strong> is <strong>128</strong> <span class="src">[S114]</span></td>
+</tr>
+<tr>
+<td><code>typed</code></td>
+<td><code>False</code> (default) or <code>True</code></td>
+<td><code>True</code> caches different argument types separately <span class="src">[S114]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, each checked against the documentation or run on Python 3.12.3:</p>
+<ul>
+<li>Timing once and declaring a winner: interference inflates single runs; compare minima of repeats <span class="src">[S113]</span>.</li>
+<li>Comparing totals with different <code>number</code> values, or on different machines or inputs, as if they were comparable; absolute numbers are machine- and version-specific <span class="src">[S113]</span>.</li>
+<li>Including preparation in the timed statement when it belongs in <code>setup</code>, or the reverse when preparation is the thing under study <span class="src">[S113]</span>.</li>
+<li>Forgetting garbage collection is off by default, then being surprised by collection costs in production <span class="src">[S113]</span>.</li>
+<li>Stating a loose Big O bound (<strong>O(n²)</strong> for a single loop) or treating Big O as exact rather than an upper bound <span class="src">[S117]</span>.</li>
+<li>Keeping constants in the class, or claiming a class from timing at one small size where overhead dominates <span class="src">[S113][S117]</span>.</li>
+<li>Caching impure, side-effecting, or distinct-mutable-returning functions; serving stale or shared results <span class="src">[S114]</span>.</li>
+<li>Caching with unhashable arguments, raising <code>TypeError</code>, or caching unboundedly over ever-changing arguments until memory grows <span class="src">[S114]</span>.</li>
+<li>Never inspecting <code>cache_info()</code>: a low-hit cache is memory spent for nothing <span class="src">[S114]</span>.</li>
+</ul>
+<p>Practice examples. Try each before reading its checked answer; every answer was run or computed on Python 3.12.3, and none involves a timing.</p>
+<ol>
+<li>A nested loop increments a counter for every pair from <code>range(n)</code> and <code>range(n)</code>. What counts print for <strong>n = 5</strong> and <strong>n = 10</strong>, and what does doubling do? (Checked answer: <strong>25</strong> and <strong>100</strong>; doubling <strong>n</strong> quadruples the count — quadratic growth <span class="src">[S117]</span>.)</li>
+<li><code>@cache</code> decorates <code>f(n)</code> returning <code>n + 1</code>. After calls with arguments <strong>2, 2, 3</strong>, what are the results and <code>cache_info()</code>? (Checked answer: <code>[3, 3, 4]</code> with <strong>hits = 1, misses = 2, maxsize = None, currsize = 2</strong> <span class="src">[S114]</span>.)</li>
+<li>Work is <strong>3n² + 5n + 7</strong>. State its Big O class and the values at <strong>n = 100</strong> and <strong>n = 200</strong>. (Checked answer: <strong>O(n²)</strong>, constants and lower terms dropped <span class="src">[S117]</span>; <strong>30507</strong> and <strong>121007</strong>, roughly quadrupling.)</li>
+<li>A halving loop starts at <strong>64</strong> and integer-divides by <strong>2</strong> while the value exceeds <strong>1</strong>. How many steps? (Checked answer: <strong>6</strong> steps; each doubling of the start adds one step — logarithmic <span class="src">[S117]</span>.)</li>
+<li><code>@lru_cache(maxsize=1)</code> decorates <code>g(n)</code> returning <code>n * 10</code>. Calls use arguments <strong>1, 2, 1</strong>. What prints, and what is <code>cache_info()</code>? (Checked answer: <code>[10, 20, 10]</code> with <strong>hits = 0, misses = 3, maxsize = 1, currsize = 1</strong>; each new argument evicts the previous <span class="src">[S114]</span>.)</li>
+<li>A hand-written scan searches a list of <strong>50</strong> values for an absent target. How many comparisons, and how is that classified? (Checked answer: <strong>50</strong> comparisons, the worst case equalling <strong>n</strong> — linear growth <span class="src">[S117]</span>.)</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: seconds without conditions</b><p>A bare timing — no machine, no input size, no repeats, no <code>number</code> — cannot be reproduced, compared or trusted, because absolute numbers are machine- and version-specific and single runs absorb interference <span class="src">[S113]</span>. Report conditions with every number, compare minima of repeats, and prefer counts when the question is about growth.</p></div>
+<ul>
+<li><strong>One run, one winner.</strong> Interference inflates single timings; the minimum of repeats is usually the useful number <span class="src">[S113]</span>.</li>
+<li><strong>Timing the preparation.</strong> Building input belongs in <code>setup</code>, whose time is excluded <span class="src">[S113]</span>.</li>
+<li><strong>Ignoring overhead and collection.</strong> Baseline loop overhead varies by version, and garbage collection off by default can hide real cost <span class="src">[S113]</span>.</li>
+<li><strong>Confusing performance with complexity.</strong> Measured time on one machine is not a growth class, and a growth class is not a measured time <span class="src">[S117]</span>.</li>
+<li><strong>Loose or exact-sounding Big O.</strong> Big O is an upper bound; give the smallest bound, drop constants, analyse the worst case <span class="src">[S117]</span>.</li>
+<li><strong>Extrapolating from small n.</strong> Quadratic work hides at small sizes and quadruples per doubling <span class="src">[S117]</span>.</li>
+<li><strong>Caching the impure.</strong> Side effects, changing state and distinct mutable returns must not be cached <span class="src">[S114]</span>.</li>
+<li><strong>Unbounded caches, unchecked hits.</strong> References are kept until eviction or clearing; bound the size and read <code>cache_info()</code> <span class="src">[S114]</span>.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: timing honestly with timeit</b><ul>
+<li><strong>Performance</strong> is time or memory actually used, machine-dependent; <strong>complexity</strong> is how requirements scale with problem size. Answer both questions separately <span class="src">[S117]</span>.</li>
+<li>One timing proves almost nothing: interference from other processes inflates runs, so repeat and compare the <strong>minimum</strong>, usually the useful number <span class="src">[S113]</span>.</li>
+<li><code>timeit</code> times small snippets avoiding common traps: <code>setup</code> runs once per measurement/repeat and is excluded, the statement runs <strong>number</strong> times (default <strong>1,000,000</strong>), measurement repeats (default <strong>5</strong>), timer is <code>time.perf_counter()</code> float seconds <span class="src">[S113]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: reading and reporting timings</b><ul>
+<li>The CLI auto-chooses loops to reach at least <strong>0.2 seconds</strong> and reports the best of <strong>5</strong> <span class="src">[S113]</span>. Garbage collection is off by default during timing — better comparability, possibly hidden cost <span class="src">[S113]</span>. Baseline <code>pass</code> overhead exists and varies by version; absolute numbers are machine- and version-specific <span class="src">[S113]</span>.</li>
+<li>Report honestly: same machine, same input, repeats, stated conditions; overlapping ranges mean no clear difference; never generalise one run or one size.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: growth and counting</b><ul>
+<li><strong>T(n) = O(f(n))</strong> means <strong>T(n) ≤ c·f(n)</strong> beyond some <strong>n₀</strong>; constants and lower terms are dropped as hardware-dependent; Big O is an upper bound and the smallest is preferred; worst case is usually analysed <span class="src">[S117]</span>.</li>
+<li>Classes in growth order: <strong>O(1)</strong>, <strong>O(log n)</strong>, <strong>O(n)</strong>, <strong>O(n²)</strong>, <strong>O(n^c)</strong>, <strong>O(c^n)</strong>, exponential far faster than polynomial <span class="src">[S117]</span>. One loop is <strong>O(n)</strong>; nested loops are <strong>O(n·m)</strong>, or <strong>O(n²)</strong> when <strong>m = n</strong> <span class="src">[S117]</span>.</li>
+<li>Count operations for exact evidence: doubling <strong>n</strong> doubles linear counts and quadruples quadratic counts; halving adds one step per doubling. A hand-written scan's worst case compares all <strong>n</strong> elements.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: caching</b><ul>
+<li><code>functools.cache</code> is unbounded, equal to <code>lru_cache(maxsize=None)</code>; <code>lru_cache(maxsize=128, typed=False)</code> keeps recent calls, needs hashable arguments, and reports <strong>hits/misses/maxsize/currsize</strong> via <code>cache_info()</code>, reset by <code>cache_clear()</code> <span class="src">[S114]</span>.</li>
+<li>Caches keep references, so unbounded caching can grow memory; never cache side-effecting, impure or distinct-mutable-returning functions; <code>cached_property</code> computes once per instance <span class="src">[S114]</span>. Profiling (<code>cProfile</code>) and memory tracing (<code>tracemalloc</code>) are Topic 4 <span class="src">[S115][S116]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A student times two implementations once each and declares the lower number the winner. Give three reasons this proves little, and describe a defensible comparison.
+</summary><p>A single run absorbs interference from other processes, which inflates timings unpredictably, so the difference may be noise <span class="src">[S113]</span>. Preparation may be included in one timing and not the other. One input size may flatter either version, and absolute numbers are machine- and version-specific <span class="src">[S113]</span>. Defensible: same machine, same input, preparation in <code>setup</code>, <code>timeit</code> repeats with minima compared, conditions reported, and more than one input size checked <span class="src">[S113]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Define <strong>T(n) = O(f(n))</strong>, explain why constants are dropped, and classify a single loop over <strong>n</strong> items and nested loops over <strong>n</strong> and <strong>n</strong> items.
+</summary><p><strong>T(n) = O(f(n))</strong> means <strong>T(n) ≤ c·f(n)</strong> for all <strong>n</strong> beyond some <strong>n₀</strong>, for some constant <strong>c</strong>; it is an upper bound on growth, with the smallest bound preferred <span class="src">[S117]</span>. Constants are dropped because they depend on the hardware <span class="src">[S117]</span>. A loop over <strong>n</strong> items with constant-time body is <strong>O(n)</strong>; nested loops are <strong>O(n·m)</strong>, hence <strong>O(n²)</strong> when <strong>m = n</strong> <span class="src">[S117]</span>. Usually the worst case is analysed <span class="src">[S117]</span>.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A pure function is decorated with <code>@lru_cache(maxsize=2)</code> and called with arguments <strong>1, 2, 1, 3, 2</strong>. State hits, misses and <code>currsize</code>, and name two kinds of function that must not be cached.
+</summary><p><strong>1</strong> and <strong>2</strong> miss and are stored; <strong>1</strong> hits and becomes most recently used; <strong>3</strong> misses and evicts <strong>2</strong>; <strong>2</strong> misses again. So <strong>hits = 1, misses = 4, currsize = 2</strong> <span class="src">[S114]</span>. Functions with side effects and impure functions must not be cached, nor functions that must return distinct mutable objects <span class="src">[S114]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A program checks each of <strong>n</strong> incoming records against a list of known identifiers using a hand-written scan, and also recomputes an expensive pure summary for the same regions many times. Users report it was fine in testing but slow in production as data grew. Analyse both problems using counting and growth, propose fixes, and state how you would verify any improvement honestly, including what you would report and what you would refuse to claim.
+</summary><p>The scan's worst case compares all <strong>n</strong> known identifiers per record — counted exactly, linear per lookup — so total work grows as records and identifiers grow together, and doubling both quadruples comparisons: quadratic behaviour that small test data hides <span class="src">[S117]</span>. The fix restructures membership around a set, the collection designed for lookup, removing the hand-written scan; no specific internal complexity is claimed without evidence. The repeated summary is pure with repeated arguments, so <code>functools.cache</code> or a bounded <code>lru_cache</code> turns repeats into hits, verified by <code>cache_info()</code> hits against misses, with <code>maxsize</code> chosen to bound memory because references are kept <span class="src">[S114]</span>. Verification: count operations before and after at several sizes to show the growth shape changed; then <code>timeit</code> both versions on the same machine and input, preparation in <code>setup</code>, repeats compared by minima, reporting machine, Python version, input sizes, <code>number</code>, <code>repeat</code> and that garbage collection was off by default <span class="src">[S113]</span>. Refuse to claim a universal speed-up factor from one run or one size, since absolute numbers are machine- and version-specific and interference inflates single timings <span class="src">[S113]</span>; if repeat ranges overlap, report no clear difference at that size. Profiling the whole program with <code>cProfile</code> would be a Topic 4 step, named only here <span class="src">[S115]</span>.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S113</b> "timeit — Measure execution time of small code snippets", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/timeit.html">Open the source</a></li><li><b>S114</b> "functools — Higher-order functions and operations on callable objects" (caching sections), Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/functools.html">Open the source</a></li><li><b>S115</b> "The Python Profilers" (cProfile, profile, pstats), Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/profile.html">Open the source</a></li><li><b>S116</b> "tracemalloc — Trace memory allocations", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/tracemalloc.html">Open the source</a></li><li><b>S117</b> "Big O notation", MIT 16.070 Introduction to Computers and Programming lecture material, Massachusetts Institute of Technology. <a target="_blank" rel="noopener" href="http://web.mit.edu/16.070/www/lecture/big_o.pdf">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

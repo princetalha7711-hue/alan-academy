@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Decorators and context managers · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m5-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>In Topic 2 you used ready-made decorators such as <code>@property</code> and <code>@dataclass</code>, and since Module 3 you have opened files with <code>with</code>, without being told how either works. This topic opens both mechanisms. A <strong>decorator</strong> wraps a function with extra behaviour — logging, retrying, checking — without editing its body. A <strong>context manager</strong> guards a block with set-up before it and clean-up after it, even when the block raises: closing a file, committing or rolling back an imagined transaction, restoring a setting.</p>
+<p>By the end you will be able to treat functions as objects; explain a <strong>closure</strong>; use a <strong>lambda</strong> expression for a small anonymous function; write decorators with and without arguments; stack two and predict their order; preserve metadata with <code>functools.wraps</code>; write a context manager class and state when an exception is suppressed; and write one with <code>contextlib.contextmanager</code>, including why it yields exactly once <span class="src">[S61][S62][S64]</span>.</p>
+<p>You need Module 2 functions <span class="src">[S6],</span> Module 4 exceptions <span class="src">[S44],</span> Topics 1–2 classes and special methods, and Topic 3 generators, because <code>contextmanager</code> pauses at <code>yield</code>. Two forms are taught here for the first time, because decorators need them: <code>*args</code> and <code>**kwargs</code>, which collect whatever arguments a wrapper receives so it can pass them on unchanged.</p>
+<p>Boundaries for this topic, named only and not taught: decorators applied to classes exist, but you will decorate functions only; asynchronous context managers belong to Module 7; <code>contextlib.ExitStack</code> and <code>contextlib.suppress</code> are named where they arise and left for Module 6's standard-library tour; and descriptors, the mechanism underneath <code>property</code>, belong to Module 9.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a parcel desk where every parcel must be logged before and after weighing. Rather than rewriting the weighing procedure, wrap it: "whenever weighing is requested, first write in the book, then weigh, then write the result." The same wrapper could guard labelling or sealing. That is a decorator: one function accepts another, builds a new function calling the original with extra steps around it, and returns it. Writing <code>@log_call</code> above a definition asks Python to make that replacement when the definition runs <span class="src">[S64]</span>.</p>
+<p>Now imagine a strong-room door procedure: sign the register and take a key on entry; return the key and sign out on leaving — even if something goes wrong inside and you leave in a hurry. A context manager is that procedure for a block of code: <code>__enter__</code> runs on the way in, the block runs, and <code>__exit__</code> runs on the way out on every path <span class="src">[S64]</span>. <code>with open(...)</code> is the same idea: set up, read or write, close afterwards whatever happened.</p>
+<p>The analogies stop in two places. A decorator replaces the name, so later calls reach the wrapper; the original is reachable only through it (or <code>__wrapped__</code>, below). And a context manager does not prevent exceptions: the block can still fail. It guarantees clean-up, then decides by what <code>__exit__</code> returns whether the exception continues or is suppressed <span class="src">[S64]</span>. Guaranteed clean-up, not guaranteed success.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: wrap the call, guard the block</b><p>Use a <strong>decorator</strong> when the extra behaviour belongs around every call of a function: log it, retry it, time it. Use a <strong>context manager</strong> when the extra behaviour belongs around one block at one place: open and close, begin and commit-or-roll-back, set and restore. Both exist so the important code in the middle stays clean and the surrounding steps cannot be forgotten.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>First-class function</b><p>A function is <strong>first-class</strong> — treated as a full citizen of the language, with no restrictions other values do not have — when it can be treated as an ordinary value: assigned to a name, stored in a list or dictionary, passed as an argument to another function, and returned from a function. In Python, <code>def</code> creates a function object and binds it to a name; the name can later be rebound, and the object itself can travel <span class="src">[S59][S64]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Closure</b><p>A <strong>closure</strong> is a function that remembers variables from the enclosing scope where it was defined, even after that enclosing function has returned. The remembered variables are called <strong>free variables</strong> in the inner function; each call of the outer function creates a fresh set for the inner function it returns <span class="src">[S59]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Lambda expression</b><p>A <strong>lambda expression</strong>, written <code>lambda parameters: expression</code>, creates an anonymous (unnamed) function whose body is that single expression; calling it returns the expression's value. It cannot contain statements, so anything needing several steps, a docstring or a meaningful name belongs in a named <code>def</code> instead <span class="src">[S74]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Decorator</b><p>A <strong>decorator</strong> is a callable that takes a function and returns a replacement callable, usually a <strong>wrapper</strong> function that calls the original with extra steps before, after, or instead. Writing <code>@name</code> above <code>def f(...)</code> means <code>f = name(f)</code>: the decorator expression is evaluated when the function is defined, and the result is bound to the function's name <span class="src">[S64]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Wrapper</b><p>A <strong>wrapper</strong> is the replacement function a decorator returns. It typically accepts <code>*args</code> and <code>**kwargs</code> so it can forward any arguments to the original function, and it returns the original's result so callers see no difference except the added behaviour <span class="src">[S62][S64]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Context manager</b><p>A <strong>context manager</strong> is an object with <code>__enter__</code> and <code>__exit__</code> methods, used by the <code>with</code> statement. <code>__enter__</code> runs first and its return value is bound to the <code>as</code> target if present. The block runs. Then <code>__exit__</code> is always called, provided <code>__enter__</code> returned without error; it receives the exception type, value and traceback if the block raised, or three <code>None</code> values if it did not. A truthy return from <code>__exit__</code> suppresses the exception; a falsy return (including the default <code>None</code>) lets it propagate <span class="src">[S64]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>contextmanager</b><p><code>contextlib.contextmanager</code> is a decorator that turns a generator function into a context manager factory. The generator must yield exactly one value, which is bound to the <code>as</code> target; the <code>with</code> block runs at the <code>yield</code>, and the generator resumes afterwards. An exception in the block is reraised inside the generator at the <code>yield</code> point, so set-up before the <code>yield</code> and clean-up in a <code>try</code>/<code>finally</code> around it give the same guarantees as <code>__enter__</code> and <code>__exit__</code> <span class="src">[S61]</span>.</p></div>
+<p>The diagram below shows the two shapes side by side: a call travelling through a wrapper into the original function and back out with its result, and a block travelling through entry, execution and guaranteed exit, with the two possible fates of an exception.</p>
+<figure class="figure"><img src="/preview/python/m5/decorator-and-context-manager.svg" alt="Two panels. Left: a call to the decorated name enters the wrapper, which runs code before, calls the original function, runs code after, and returns the original result. Right: with calls __enter__ and binds its value to the as target, the indented block runs normally or raises, __exit__ always runs to clean up, and then a truthy exit return suppresses the exception while a falsy return lets it propagate" loading="lazy"><figcaption>Caption: Notice that both mechanisms put code before and after something you care about — a call on the left, a block on the right — and that on the right the exit step runs on every path, with its return value deciding whether an exception survives. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Functions as objects and closures</h3>
+<p>Everything rests on one fact: <code>def</code> creates a function object and binds a name to it <span class="src">[S64]</span>. <code>greet</code> is the object; <code>greet("Ana")</code> is a call. Because the object is a value, you can assign it to another name, store it, pass it to a function that calls it, and return it. A function that takes or returns another function is a <strong>higher-order function</strong>; <code>functools</code> is the standard-library module for such functions <span class="src">[S62]</span>.</p>
+<p>A closure appears when an inner function refers to an outer function's variables. It keeps those variables alive after the outer call returns, so each returned inner function carries its own remembered state. To change a remembered variable, rather than merely read it, declare it with <code>nonlocal</code>, meaning it belongs to the nearest enclosing function scope. Without <code>nonlocal</code>, assignment creates a local, and reading it first raises <code>UnboundLocalError</code>.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="37" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def greet(name):
+    return f&quot;Hello, {name}&quot;
+
+say_hello = greet            # the object itself, no parentheses
+print(say_hello(&quot;Ana&quot;))
+print(greet.__name__)
+
+def apply_twice(func, value):
+    return func(func(value))
+
+def add_three(number):
+    return number + 3
+
+print(apply_twice(add_three, 10))
+
+def make_multiplier(factor):
+    def multiply(number):
+        return number * factor   # factor is remembered: a closure
+    return multiply
+
+double = make_multiplier(2)
+triple = make_multiplier(3)
+print(double(10), triple(10))
+
+def make_counter():
+    count = 0
+    def next_count():
+        nonlocal count
+        count += 1
+        return count
+    return next_count
+
+counter = make_counter()
+print(counter(), counter(), counter())
+other = make_counter()
+print(other())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Hello, Ana
+greet
+16
+20 30
+1 2 3
+1</pre>
+<p><code>say_hello</code> and <code>greet</code> name the same object, and <code>greet.__name__</code> is its recorded name, <code>"greet"</code> — metadata that matters when wrappers replace functions. <code>apply_twice</code> called <code>add_three</code> twice: 10, 13, 16. <code>double</code> and <code>triple</code> each remember their own <code>factor</code>, 2 or 3, after <code>make_multiplier</code> returned; that remembering is the closure. The counters likewise keep separate <code>count</code> variables, so <code>other()</code> starts at 1. Closure state is private in practice: nothing outside can reach <code>count</code> except through <code>next_count</code>.</p>
+<p>Sometimes the function you pass or return is so small that naming it with <code>def</code> is heavier than the job. A <strong>lambda expression</strong> creates such a function inline: <code>lambda parameters: expression</code> yields an anonymous function object, and calling it returns the value of the single expression <span class="src">[S74]</span>. The parameters work as in <code>def</code>, including defaults, but the body is one expression only — no statements, no docstring, and its <code>__name__</code> is the unhelpful <code>"&lt;lambda&gt;"</code> <span class="src">[S74]</span>. That makes a lambda right for a one-off argument, such as the doubling function handed to <code>apply_twice</code> or the key function that tells <code>sorted</code> to order stock pairs by count, and wrong for anything reused, multi-step or worth naming in a log: write a named <code>def</code> there, so the name and docstring explain it. Assigning a lambda to a name, as in <code>double = lambda number: number * 2</code>, gets the worst of both — use <code>def double(number):</code> instead.</p>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="18" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def apply_twice(func, value):
+    return func(func(value))
+
+print(apply_twice(lambda number: number * 2, 3))
+
+stock = [(&quot;pens&quot;, 12), (&quot;pads&quot;, 5), (&quot;tape&quot;, 8)]
+print(sorted(stock, key=lambda item: item[1]))
+
+handlers = []
+for depot in [&quot;north depot&quot;, &quot;south depot&quot;]:
+    handlers.append(lambda: depot)
+print([handler() for handler in handlers])
+
+fixed = []
+for depot in [&quot;north depot&quot;, &quot;south depot&quot;]:
+    fixed.append(lambda depot=depot: depot)
+print([handler() for handler in fixed])</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>12
+[(&#x27;pads&#x27;, 5), (&#x27;tape&#x27;, 8), (&#x27;pens&#x27;, 12)]
+[&#x27;south depot&#x27;, &#x27;south depot&#x27;]
+[&#x27;north depot&#x27;, &#x27;south depot&#x27;]</pre>
+<p><code>apply_twice</code> called the lambda twice: 3 doubled to 6, then to 12. The <code>key</code> lambda received each pair and returned its count, so <code>sorted</code> ordered by count, not by name. The handlers show the loop-capture trap in its classic lambda form: each lambda is a closure over the same loop variable <code>depot</code>, not over a snapshot of its value, so both report the final value, <code>"south depot"</code>. The fix binds the current value as a default argument, <code>lambda depot=depot: depot</code> — defaults are evaluated when the lambda is created, so each handler keeps its own depot. Building each handler inside its own function call, as <code>make_multiplier</code> does, achieves the same separation.</p>
+<p>Two cautions. A closure remembers the variable, not a snapshot of its value: if the enclosing variable later changes, the inner function sees the new value — the classic trap is functions built in a loop all referring to the loop variable, so all see its final value. And <code>result = greet</code> when you meant <code>greet("Ana")</code> silently stores the function where a string was expected; the failure surfaces later, somewhere confusing.</p></div><div class="page" hidden><h3>Writing a decorator without arguments</h3>
+<p>A decorator without arguments takes one function and returns a wrapper. First, the two collecting forms, taught here for the first time. In a definition, <code>*args</code> collects extra positional arguments into a <strong>tuple</strong> and <code>**kwargs</code> collects extra keyword arguments into a <strong>dictionary</strong>; the names are convention, the stars are syntax. In a call the stars unpack: <code>func(*args, **kwargs)</code> passes them back out exactly. So <code>def wrapper(*args, **kwargs)</code> accepts any call, and <code>return func(*args, **kwargs)</code> forwards it and hands back the result. That pattern is the skeleton of nearly every decorator.</p>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="21" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def show_call(*args, **kwargs):
+    print(&quot;positional:&quot;, args)
+    print(&quot;keyword:&quot;, kwargs)
+
+show_call(&quot;pens&quot;, 12, warehouse=&quot;north&quot;)
+
+def announce(func):
+    def wrapper(*args, **kwargs):
+        print(f&quot;calling {func.__name__} with args={args} kwargs={kwargs}&quot;)
+        result = func(*args, **kwargs)
+        print(f&quot;{func.__name__} returned {result!r}&quot;)
+        return result
+    return wrapper
+
+@announce
+def total_price(unit_price, quantity, discount=0):
+    return unit_price * quantity - discount
+
+print(total_price(4, 3))
+print(total_price(4, 3, discount=2))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>positional: (&#x27;pens&#x27;, 12)
+keyword: {&#x27;warehouse&#x27;: &#x27;north&#x27;}
+calling total_price with args=(4, 3) kwargs={}
+total_price returned 12
+12
+calling total_price with args=(4, 3) kwargs={&#x27;discount&#x27;: 2}
+total_price returned 10
+10</pre>
+<p><code>@announce</code> is sugar for <code>total_price = announce(total_price)</code>, executed when the definition runs <span class="src">[S64]</span>. Afterwards the name refers to <code>wrapper</code>, which prints, forwards the arguments untouched, captures and prints the result, and returns it, so <code>print(total_price(4, 3))</code> still prints 12. The wrapper is a closure remembering <code>func</code>. It never mentions <code>unit_price</code> or <code>quantity</code>; thanks to <code>*args</code> and <code>**kwargs</code>, the same decorator wraps any signature — the point of writing it once.</p>
+<p>Timing is the other classic use, with one warning. A timing wrapper records start and end times and reports the difference — a measurement of one run on one machine, varying between runs. Logging examples here therefore report deterministic facts (name, arguments, result, call count), and any elapsed-time value is labelled variable. Treat a timing number as an observation, never a promise.</p>
+<p>If the wrapped function raises, <code>announce</code>'s "returned" line never prints and the exception propagates, which is usually right: a decorator should not swallow failures it does not understand <span class="src">[S44]</span>. If the after-step must run even on failure, put the call in <code>try</code> and the after-step in <code>finally</code>. A retry decorator instead catches a named exception and calls again; it appears in Examples and Code, with deterministic failures so its output can be checked exactly.</p></div><div class="page" hidden><h3>Decorators with arguments and stacking decorators</h3>
+<p>Sometimes the wrapper needs configuration: repeat three times, retry at most twice. Then the decorator itself takes arguments, adding a layer. <code>@repeat(3)</code> first calls <code>repeat(3)</code>, which returns the actual decorator; that receives the function and returns the wrapper. Three nested functions: outer captures configuration, middle captures the function, inner runs on each call. Writing <code>@repeat</code> without parentheses passes the function itself as the configuration, and the failure appears later in a baffling place. Parentheses on the decorator line mean a factory layer; no parentheses mean the function goes straight in.</p>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="38" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def repeat(times):
+    def decorator(func):
+        def wrapper(*args, **kwargs):
+            result = None
+            for _ in range(times):
+                result = func(*args, **kwargs)
+            return result
+        return wrapper
+    return decorator
+
+@repeat(3)
+def stamp(label):
+    print(&quot;stamping&quot;, label)
+    return label.upper()
+
+print(stamp(&quot;fragile&quot;))
+
+def trace(name):
+    print(&quot;evaluating decorator&quot;, name)
+    def decorator(func):
+        print(&quot;wrapping&quot;, func.__name__, &quot;with&quot;, name)
+        def wrapper(*args, **kwargs):
+            print(name, &quot;before&quot;)
+            result = func(*args, **kwargs)
+            print(name, &quot;after&quot;)
+            return result
+        return wrapper
+    return decorator
+
+@trace(&quot;outer&quot;)
+@trace(&quot;inner&quot;)
+def pack(box):
+    print(&quot;packing&quot;, box)
+    return box
+
+print(&quot;definitions finished&quot;)
+print(pack(&quot;books&quot;))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>stamping fragile
+stamping fragile
+stamping fragile
+FRAGILE
+evaluating decorator outer
+evaluating decorator inner
+wrapping pack with inner
+wrapping wrapper with outer
+definitions finished
+outer before
+inner before
+packing books
+inner after
+outer after
+books</pre>
+<p>Two rules are visible, both from the language reference: decorator expressions are evaluated when the function is defined, and multiple decorators apply in nested fashion <span class="src">[S64]</span>. Evaluation is top to bottom at definition time — <code>trace("outer")</code>, then <code>trace("inner")</code> — before any call, hence those lines precede <code>definitions finished</code>. Application is bottom to top: <code>inner</code> wraps <code>pack</code> first, then <code>outer</code> wraps the result, which is why the second line says <code>wrapping wrapper with outer</code>: the object being wrapped is inner's wrapper, whose <code>__name__</code> is <code>"wrapper"</code> — your first sight of the metadata problem solved next.</p>
+<p>At call time: <code>outer before</code>, <code>inner before</code>, the function, <code>inner after</code>, <code>outer after</code>. The decorator written highest is outermost, so its before-step runs first and its after-step last. Read a stack top-down for before-steps, bottom-up for after-steps, and ask whether order matters: <code>@retry</code> outside <code>@log_call</code> logs each attempt; <code>@log_call</code> outside <code>@retry</code> logs one call. Same decorators, different meaning.</p>
+<p><code>repeat</code> shows the parameter's effect: <code>times</code>, captured by closure, is how often the wrapper calls the original before returning the last result. <code>@repeat(1)</code> would print once. Validation belongs here too: <code>repeat</code> could raise <code>ValueError</code> at decoration time if <code>times</code> were below 1, failing when the module loads rather than at first call.</p></div><div class="page" hidden><h3>Preserving metadata with functools.wraps</h3>
+<p>A wrapper is a different object from the original, with its own name (<code>"wrapper"</code>) and docstring (usually <code>None</code>). Anything inspecting the function — <code>help()</code>, a test runner, a logging decorator printing <code>func.__name__</code> — sees the wrapper's metadata. Stack two such wrappers and every function appears to be named <code>wrapper</code>, making logs nearly useless.</p>
+<p>The fix is one line from <code>functools</code>: decorate the wrapper with <code>@wraps(func)</code>. <code>functools.wraps</code> copies metadata such as <code>__name__</code> and <code>__doc__</code> from the wrapped function to the wrapper, and sets <code>__wrapped__</code> on the wrapper pointing back to the original <span class="src">[S62]</span>. Without it, the wrapper's name and docstring replace the original's <span class="src">[S62]</span>.</p>
+<div class="ex lab" data-k="4"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="28" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from functools import wraps
+
+def plain(func):
+    def wrapper(*args, **kwargs):
+        return func(*args, **kwargs)
+    return wrapper
+
+def careful(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        return func(*args, **kwargs)
+    return wrapper
+
+@plain
+def measure_room(width, depth):
+    &quot;&quot;&quot;Return the floor area of a rectangular room.&quot;&quot;&quot;
+    return width * depth
+
+@careful
+def measure_garden(width, depth):
+    &quot;&quot;&quot;Return the area of a rectangular garden.&quot;&quot;&quot;
+    return width * depth
+
+print(measure_room.__name__, measure_room.__doc__)
+print(measure_garden.__name__, measure_garden.__doc__)
+print(measure_garden.__wrapped__.__name__)
+print(measure_room(3, 4), measure_garden(3, 4))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>wrapper None
+measure_garden Return the area of a rectangular garden.
+measure_garden
+12 12</pre>
+<p>Both still compute correctly — metadata loss never breaks the call, which is why it is easy to forget. With <code>@wraps(func)</code> the name and docstring survive, and <code>__wrapped__</code> gives a route back to the original, for example to call it undecorated in a test. Make it a reflex: every wrapper gets <code>@wraps(func)</code>, unless presenting a different identity is the documented job. Note it copies the labels, not the function: behaviour and the replacement of the name are unchanged.</p>
+<p>Note what <code>wraps</code> does not do: it does not change the wrapper's behaviour, its signature for calling purposes, or the fact that the name now refers to the wrapper. That is exactly the right amount of honesty — the wrapper does extra work, but it introduces itself as the function it stands for.</p></div><div class="page" hidden><h3>Context managers: <strong>enter</strong> and <strong>exit</strong></h3>
+<p>You have used context managers since Module 3: <code>with open(...) as file:</code> binds the file, runs your block, and closes it afterwards even if the block raises. To build your own, define <code>__enter__</code> and <code>__exit__</code> (Topic 2 special methods). <code>with</code> calls <code>__enter__</code> first; its return value — not the manager itself, unless it returns <code>self</code> — binds to the <code>as</code> target <span class="src">[S64]</span>. The block runs. Then, provided <code>__enter__</code> returned without error, <code>__exit__</code> is always called: on normal completion, on <code>return</code>/<code>break</code>/<code>continue</code> leaving the block, and on an exception <span class="src">[S64]</span>. If <code>__enter__</code> itself raises, the block never runs and <code>__exit__</code> is not called, so set-up that can fail halfway must clean up after itself before raising.</p>
+<p><code>__exit__</code> receives three arguments: exception type, value and traceback, or three <code>None</code> values if the block finished normally <span class="src">[S64]</span>. Its return value is a decision. Truthy suppresses the exception; execution continues after the <code>with</code> as if nothing went wrong. Falsy — <code>False</code>, or <code>None</code> from no <code>return</code> — lets it propagate after clean-up <span class="src">[S64]</span>. Suppression is the context-manager equivalent of <code>except: pass</code>: use it only when absorbing that specific failure is the manager's documented job. <code>contextlib.suppress</code>, named here and taught in Module 6, exists for those narrow cases <span class="src">[S61]</span>.</p>
+<p>The example below is an imagined transaction over a simple account dictionary — no database, just the shape of the idea. Entering takes a snapshot. Leaving normally commits: the changes stand. Leaving through an exception rolls back: the snapshot is restored, and because <code>__exit__</code> returns <code>False</code>, the exception still propagates so the caller knows the work failed.</p>
+<div class="ex lab" data-k="5" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="35" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class Transaction:
+    &quot;&quot;&quot;Imagined transaction: commit on success, roll back on failure.&quot;&quot;&quot;
+
+    def __init__(self, account):
+        self.account = account
+        self.snapshot = None
+
+    def __enter__(self):
+        self.snapshot = dict(self.account)
+        print(&quot;transaction started&quot;)
+        return self.account
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if exc_type is None:
+            print(&quot;committing:&quot;, self.account)
+        else:
+            self.account.clear()
+            self.account.update(self.snapshot)
+            print(f&quot;rolling back after {exc_type.__name__}: {exc_value}&quot;)
+        return False   # never suppress: the caller must see failures
+
+account = {&quot;pens&quot;: 12, &quot;pads&quot;: 5}
+with Transaction(account) as stock:
+    stock[&quot;pens&quot;] -= 2
+print(&quot;after success:&quot;, account)
+
+try:
+    with Transaction(account) as stock:
+        stock[&quot;pads&quot;] -= 99
+        if stock[&quot;pads&quot;] &lt; 0:
+            raise ValueError(&quot;pads cannot go negative&quot;)
+except ValueError as error:
+    print(&quot;caller saw:&quot;, error)
+print(&quot;after failure:&quot;, account)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>transaction started
+committing: {&#x27;pens&#x27;: 10, &#x27;pads&#x27;: 5}
+after success: {&#x27;pens&#x27;: 10, &#x27;pads&#x27;: 5}
+transaction started
+rolling back after ValueError: pads cannot go negative
+caller saw: pads cannot go negative
+after failure: {&#x27;pens&#x27;: 10, &#x27;pads&#x27;: 5}</pre>
+<p><code>__enter__</code> returned the dictionary, so <code>stock</code> is ready to use. <code>__exit__</code> inspected <code>exc_type</code>: <code>None</code> meant commit; a type meant restore the snapshot. Returning <code>False</code> let the <code>ValueError</code> reach the caller. Had it returned <code>True</code>, rollback would still happen but the caller would see nothing and believe the withdrawal succeeded. Clean-up plus silence corrupts data quietly; clean-up plus a propagated exception stays honest.</p>
+<p>Multiple managers can guard one block, either nested or comma-separated in a single <code>with</code>, and they nest: entered left to right, exited right to left, innermost first <span class="src">[S64]</span>. That ordering is the same nesting rule as stacked decorators, and for the same reason — each layer wraps the ones inside it.</p></div><div class="page" hidden><h3>Writing context managers with contextlib.contextmanager</h3>
+<p>A class for every small set-up/clean-up pair is verbose. <code>contextlib.contextmanager</code> writes the same thing as one generator function (Topic 3): set-up, a single <code>yield</code> of the <code>as</code> value, then clean-up. The decorator turns it into a factory; calling it produces a manager for <code>with</code> <span class="src">[S61]</span>. The block runs at the <code>yield</code>; afterwards the generator resumes and runs to its end.</p>
+<p>Learn the exception rules precisely. If the block raises, the exception is reraised inside the generator at the <code>yield</code> point <span class="src">[S61]</span>. Clean-up that must always run therefore belongs in <code>try</code>/<code>finally</code> around the <code>yield</code>. Catching the exception without reraising suppresses it — the equivalent of <code>__exit__</code> returning <code>True</code>; reraising, or not catching, propagates it after clean-up. The generator must yield exactly one value <span class="src">[S61]</span>: none fails on entry; a second yield raises <code>RuntimeError: generator didn't stop</code> on exit, as Code demonstrates.</p>
+<div class="ex lab" data-k="6"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="20" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from contextlib import contextmanager
+
+@contextmanager
+def section(title):
+    print(f&quot;--- {title} ---&quot;)
+    try:
+        yield title
+    finally:
+        print(f&quot;--- end of {title} ---&quot;)
+
+with section(&quot;stock check&quot;) as name:
+    print(&quot;inside&quot;, name)
+
+try:
+    with section(&quot;delivery&quot;):
+        print(&quot;counting boxes&quot;)
+        raise ValueError(&quot;a box label is unreadable&quot;)
+except ValueError as error:
+    print(&quot;caller saw:&quot;, error)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>--- stock check ---
+inside stock check
+--- end of stock check ---
+--- delivery ---
+counting boxes
+--- end of delivery ---
+caller saw: a box label is unreadable</pre>
+<p>The <code>finally</code> printed the closing line on both paths, and the uncaught <code>ValueError</code> propagated after clean-up, matching <code>__exit__</code> returning <code>False</code>. For a simple guard with no state to expose afterwards, the generator form is shorter and keeps both halves together. Choose the class form when the manager needs its own methods, will be reused or subclassed, or its state must be inspected after the block; choose <code>contextmanager</code> for everyday guards — a temporary setting, a banner, a flag in a test.</p>
+<p>One more named-only neighbour: <code>contextlib.ExitStack</code>, taught in Module 6, manages a changing number of context managers entered one by one. You do not need it to use anything in this topic. Asynchronous context managers, entered with <code>async with</code>, belong to Module 7; the enter/exit idea is the same, the methods are awaited.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: suppression must be a decision, never a side effect</b><p>Three different spellings can silence an exception in this topic: <code>__exit__</code> returning a truthy value, a <code>contextmanager</code> generator catching the reraised exception without reraising, and a retry decorator catching and eventually giving up quietly. All three are legitimate only when absorbing that named failure is the documented job. Otherwise return <code>False</code>, reraise, or let the final attempt's exception propagate — and say so in the docstring <span class="src">[S61][S64]</span>.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Logging every call, deterministically (imagined)</b><p>Imagine inventory functions whose totals drift. Decorate them with a logging wrapper like <code>announce</code>: each call prints name, arguments and result, in order. The log is deterministic — same calls, same lines — so it can be compared between runs and pasted into a bug report. Any elapsed time added later must be labelled variable: it measures one run on one machine.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Retrying a flaky operation with deterministic failures (imagined)</b><p>Imagine a sensor that fails its first two attempts and succeeds on the third, simulated with a counter so behaviour is deterministic and checkable. <code>@retry(attempts=3)</code> catches the named exception, prints each failed attempt, and calls again; the caller receives the value and never sees the earlier failures. If every attempt fails, it reraises the last exception rather than returning <code>None</code>. Full program in Code.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: An imagined transaction that commits or rolls back (imagined)</b><p>Imagine transferring stock between shelves in a dictionary: decrement one, increment the other, and if either step is impossible, neither change should stand. A transaction manager snapshots on entry, commits by keeping changes on normal exit, rolls back by restoring the snapshot on exceptional exit, and returns <code>False</code> so the exception reaches the caller. <code>Transaction</code> above is this, with an in-memory account standing in for a database (Module 8); the enter/block/exit shape is the same.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: A temporary setting, restored whatever happens (imagined)</b><p>Imagine a report generator with a setting for decimal places. One section needs full precision; the rest needs two places. A <code>contextmanager</code> generator saves the old value, sets the new one, yields, and restores the old value in <code>finally</code> — even if the section raises, so later sections are not silently misformatted. Change global state for one block; guarantee restoration.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>The five uses below are imagined illustrations, not claims about named organisations. Each pairs a decorator use with a context-manager use, because real code uses both together.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education (imagined)</b><p>Imagine a lab script processing measurement files. A logging decorator records each file and row count returned, an audit trail without cluttering the analysis. A context manager guards the output folder: entry creates a dated results directory; exit writes a summary in <code>finally</code>, so it exists even when a corrupt file stops the run.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry (imagined)</b><p>Imagine a web service where handlers must be permission-checked, logged and timed. Decorators apply those wrappers uniformly, stacked deliberately — permission outermost, rejecting unauthorised requests first. Context managers guard database connections: enter acquires, exit returns to the pool on every path, so a raising handler cannot leak connections.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance (imagined)</b><p>Imagine payments that must be all-or-nothing. A transaction manager commits on success, rolls back on any exception, and returns <code>False</code> so failures reach the caller. A retry decorator wraps the external bank call, retrying only the named transient failure and reraising after the last attempt, while a logging decorator records each attempt for reconciliation.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical (imagined)</b><p>Imagine clinic software importing appointments. A context manager makes the import a unit: all valid records commit, or the whole import rolls back and staff see the error — never half the appointments. Decorators log who ran each import and how many records it touched, with <code>functools.wraps</code> so the audit names real operations, not entries all called <code>wrapper</code> <span class="src">[S62]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing (imagined)</b><p>Imagine a shop's nightly report. A <code>section</code> context manager brackets each part with headings and guarantees the closing line even if a part fails, so a partial report is visibly partial. A decorator counts calls to each pricing function — a deterministic, checkable number — rather than elapsed times that vary nightly.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All code was run on Python 3.12.3; every Output block is real, obtained by extracting each Python block, running it and comparing. First, an integrated program: logging decorator, retry decorator with an argument, deterministic simulated failures, and a <code>contextmanager</code> guard. The sensor is imagined and its failures counted, not random, so output is exact.</p>
+<div class="ex lab" data-k="7"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="53" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from contextlib import contextmanager
+from functools import wraps
+
+def log_call(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        print(f&quot;call {func.__name__}{args}&quot;)
+        result = func(*args, **kwargs)
+        print(f&quot;{func.__name__} -&gt; {result!r}&quot;)
+        return result
+    return wrapper
+
+def retry(attempts):
+    if isinstance(attempts, int) and attempts &lt; 1:
+        raise ValueError(f&quot;attempts must be at least 1: {attempts}&quot;)
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            for attempt in range(1, attempts + 1):
+                try:
+                    return func(*args, **kwargs)
+                except ConnectionError as error:
+                    print(f&quot;attempt {attempt} failed: {error}&quot;)
+                    if attempt == attempts:
+                        raise
+            return None  # unreachable: last attempt returns or raises
+        return wrapper
+    return decorator
+
+failures_left = [2]   # imagined sensor: fails twice, then works
+
+@log_call
+@retry(attempts=3)
+def read_sensor(sensor_id):
+    &quot;&quot;&quot;Return one reading from the imagined sensor.&quot;&quot;&quot;
+    if failures_left[0] &gt; 0:
+        failures_left[0] -= 1
+        raise ConnectionError(&quot;sensor did not answer&quot;)
+    return {&quot;sensor&quot;: sensor_id, &quot;celsius&quot;: 21}
+
+@contextmanager
+def report_section(title):
+    print(f&quot;[{title}] start&quot;)
+    try:
+        yield
+    finally:
+        print(f&quot;[{title}] end&quot;)
+
+with report_section(&quot;morning readings&quot;):
+    reading = read_sensor(&quot;roof-1&quot;)
+    print(&quot;reading:&quot;, reading)
+print(&quot;function name kept:&quot;, read_sensor.__name__)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[morning readings] start
+call read_sensor(&#x27;roof-1&#x27;,)
+attempt 1 failed: sensor did not answer
+attempt 2 failed: sensor did not answer
+read_sensor -&gt; {&#x27;sensor&#x27;: &#x27;roof-1&#x27;, &#x27;celsius&#x27;: 21}
+reading: {&#x27;sensor&#x27;: &#x27;roof-1&#x27;, &#x27;celsius&#x27;: 21}
+[morning readings] end
+function name kept: read_sensor</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>log_call</code> (no arguments) prints the call, forwards <code>*args</code>/<code>**kwargs</code>, prints and returns the result. <code>@wraps(func)</code> keeps the name <code>read_sensor</code>, not <code>wrapper</code> <span class="src">[S62]</span>.</li>
+<li><code>retry(attempts=3)</code>: calling <code>retry</code> returns the decorator, which returns the wrapper. It first validates the count — <code>attempts</code> below 1 raises <code>ValueError</code> immediately, when <code>retry(...)</code> is called, instead of silently never calling the function and returning <code>None</code>. It catches only <code>ConnectionError</code>, prints each failure, and reraises on the final attempt with a bare <code>raise</code>, so total failure never becomes a <code>None</code> result <span class="src">[S44]</span>.</li>
+<li>Stacking order shapes the log: <code>@log_call</code> outermost brackets all three attempts with one call/result pair. Swap the lines and it would log per attempt, with no result line for failures. Choose the log that answers your question.</li>
+<li><code>failures_left</code> is a one-item list used as a visible mutable counter; a <code>nonlocal</code> closure would do the same. Real failures come from a network or device, and any delay or elapsed time is a variable measurement, not fixed output.</li>
+<li><code>report_section</code> yields no value, so no <code>as</code> target; <code>finally</code> prints the end line on every path <span class="src">[S61]</span>.</li>
+</ul>
+<p>The choices in this topic, and what changing each one does:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Options</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wrapper signature</td>
+<td><code>*args, **kwargs</code>, or named parameters</td>
+<td>Collecting form wraps any function; named parameters break when the signature changes</td>
+</tr>
+<tr>
+<td>Wrapper return</td>
+<td><code>return func(...)</code>, or no <code>return</code></td>
+<td>Returning preserves the result; forgetting gives callers <code>None</code></td>
+</tr>
+<tr>
+<td><code>@wraps(func)</code></td>
+<td>Present or absent</td>
+<td>Present copies <code>__name__</code>/<code>__doc__</code>, sets <code>__wrapped__</code> <span class="src">[S62]</span>; absent leaves name <code>wrapper</code></td>
+</tr>
+<tr>
+<td>Parentheses</td>
+<td><code>@retry(3)</code> or <code>@retry</code></td>
+<td>Parentheses mean a factory captures configuration first; omitting them passes the function as configuration</td>
+</tr>
+<tr>
+<td>Stacking order</td>
+<td>Logging outside retry, or reverse</td>
+<td>Outermost before-step first, after-step last <span class="src">[S64]</span>; decides one logged call versus every attempt</td>
+</tr>
+<tr>
+<td><code>__exit__</code> return</td>
+<td>Truthy, or falsy/<code>None</code></td>
+<td>Truthy suppresses; falsy cleans up and propagates <span class="src">[S64]</span></td>
+</tr>
+<tr>
+<td><code>contextmanager</code> body</td>
+<td><code>try</code>/<code>finally</code> around one <code>yield</code>, or bare <code>yield</code></td>
+<td><code>finally</code> guarantees clean-up when the exception is reraised at the <code>yield</code> <span class="src">[S61]</span>; bare <code>yield</code> skips it on failure</td>
+</tr>
+<tr>
+<td>Retry exhaustion</td>
+<td>Reraise, or return <code>None</code></td>
+<td>Reraising reports failure; <code>None</code> disguises it as a result</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, each run on Python 3.12.3 as one program that catches and reports them:</p>
+<div class="ex lab" data-k="8" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="36" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from contextlib import contextmanager
+
+def forgetful(func):
+    def wrapper(*args, **kwargs):
+        func(*args, **kwargs)      # result computed, then thrown away
+    return wrapper
+
+@forgetful
+def add(a, b):
+    return a + b
+
+print(&quot;forget return gives:&quot;, add(2, 3))
+print(&quot;forget wraps name:&quot;, add.__name__)
+
+class Swallow:
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc_value, traceback):
+        print(&quot;exit saw:&quot;, exc_type.__name__ if exc_type else None)
+        return True                # suppress whatever happened
+
+with Swallow():
+    raise ValueError(&quot;this failure will vanish&quot;)
+print(&quot;after suppressed block: program continues, none the wiser&quot;)
+
+@contextmanager
+def yields_twice():
+    yield 1
+    yield 2                        # a second yield is an error
+
+try:
+    with yields_twice() as value:
+        print(&quot;inside with value:&quot;, value)
+except RuntimeError as error:
+    print(&quot;yielding twice gives:&quot;, type(error).__name__, error)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>forget return gives: None
+forget wraps name: wrapper
+exit saw: ValueError
+after suppressed block: program continues, none the wiser
+inside with value: 1
+yielding twice gives: RuntimeError generator didn&#x27;t stop</pre>
+<ul>
+<li><strong>Forgetting <code>return</code>.</strong> The original computed 5; the wrapper returned <code>None</code>, with no error. Fix: <code>return func(*args, **kwargs)</code>, or capture, inspect, then return.</li>
+<li><strong>Forgetting <code>@wraps(func)</code>.</strong> Name reports as <code>wrapper</code>, docstring <code>None</code> <span class="src">[S62]</span>. Fix: decorate every wrapper.</li>
+<li><strong><code>__exit__</code> returning <code>True</code> by accident</strong> — copied from a template, or returning a truthy clean-up result. Here deliberate: the <code>ValueError</code> vanished <span class="src">[S64]</span>. Fix: return <code>False</code> unless suppression is the documented job.</li>
+<li><strong>Yielding twice.</strong> The block got 1; on exit the generator yielded again, raising <code>RuntimeError: generator didn't stop</code> <span class="src">[S61]</span>. Zero yields fail on entry. Fix: exactly one <code>yield</code>, clean-up in <code>finally</code>.</li>
+<li><strong>Wrong parentheses.</strong> <code>@retry</code> for <code>@retry(3)</code> passes the function as <code>attempts</code>, so the name is bound to the inner decorator, not a wrapper. Calling it with one argument silently treats that argument as <code>func</code> and returns a wrapper without running the original; calling it with no arguments raises <code>TypeError</code> for missing <code>func</code>. Only calling that returned wrapper reaches <code>attempts + 1</code> and raises <code>TypeError</code> (function + int). Fix: match parentheses to whether configuration is taken.</li>
+</ul>
+<p>Practice examples. Try each before reading its checked answer; every answer was run on Python 3.12.3.</p>
+<ol>
+<li>Write <code>shout</code>, returning the original's string result upper-cased, with <code>@wraps</code>; decorate a function returning <code>"ready"</code>. (Checked: returns <code>READY</code>; <code>__name__</code> unchanged.)</li>
+<li>Predict: <code>@repeat(2)</code> on a function printing <code>tick</code> and returning 9; print the result. (Checked: <code>tick</code>, <code>tick</code>, <code>9</code>.)</li>
+<li>Stack <code>@trace("a")</code> above <code>@trace("b")</code> on a function printing <code>body</code>. Call-time order? (Checked: <code>a before</code>, <code>b before</code>, <code>body</code>, <code>b after</code>, <code>a after</code> <span class="src">[S64]</span>.)</li>
+<li>Write class <code>Banner</code>: <code>__enter__</code> prints <code>start</code>, returns <code>"inside"</code>; <code>__exit__</code> prints <code>end</code>, returns <code>False</code>. Use <code>as word</code>, print it. (Checked: <code>start</code>, <code>inside</code>, <code>end</code>.)</li>
+<li>Raise <code>KeyError("pads")</code> inside <code>section</code>, catch it outside. Order? (Checked: start line, end line from <code>finally</code>, then handler line <span class="src">[S61]</span>.)</li>
+<li>A wrapper <code>def wrapper(x)</code> decorates a two-argument function. What happens; fix? (Checked: <code>TypeError</code> — wrapper takes one argument, call passes two; use <code>*args, **kwargs</code> and forward both.)</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: a decorator runs at definition time, not at call time</b><p>The decorator expression is evaluated and applied when the <code>def</code> statement runs — typically when the module is imported — not when the function is first called <span class="src">[S64]</span>. Expensive or failing work in the decorator itself therefore happens at import. Keep decoration cheap: capture configuration, build the wrapper, return it. The wrapper's body is the part that runs per call.</p></div>
+<ul>
+<li><strong>Mutating arguments silently.</strong> A wrapper that changes an argument before forwarding makes call sites unreadable. Log, retry, check — but forward unchanged unless transformation is the documented job.</li>
+<li><strong>Catching too broadly in retry.</strong> <code>except Exception</code> retries bugs identically and buries the traceback. Catch the named transient failure; reraise after the last attempt <span class="src">[S44]</span>.</li>
+<li><strong>Assuming the name is still the original.</strong> It is the wrapper; <code>__wrapped__</code>, set by <code>@wraps</code>, leads back <span class="src">[S62]</span>.</li>
+<li><strong>Clean-up after a bare <code>yield</code>.</strong> When the block raises, the exception is reraised at the <code>yield</code> <span class="src">[S61],</span> skipping code after it. Use <code>try</code>/<code>finally</code>.</li>
+<li><strong>Suppressing by reflex.</strong> Truthy <code>__exit__</code>, or catching without reraising, silences failures callers needed <span class="src">[S61][S64]</span>.</li>
+<li><strong>Reusing one manager object for nested blocks.</strong> Per-entry state on <code>self</code>, like <code>Transaction.snapshot</code>, is overwritten by an inner entry. Create a fresh manager per <code>with</code>.</li>
+<li><strong>Wrong form for the job.</strong> A class for a two-line guard is ceremony; a generator for a manager needing methods and inspectable state is a squeeze.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Functions are <strong>first-class objects</strong>: <code>def</code> creates one and binds a name; it can be assigned, stored, passed and returned; parentheses call it <span class="src">[S64]</span>.</li>
+<li>A <strong>closure</strong> remembers enclosing-scope variables after that function returns; each outer call makes a fresh set; <code>nonlocal</code> rebinds a remembered variable.</li>
+<li>A <strong>lambda</strong> <code>lambda parameters: expression</code> is an anonymous one-expression function for one-off arguments such as a <code>sorted</code> key; reused or multi-step logic gets a named <code>def</code> <span class="src">[S74]</span>. Lambdas built in a loop capture the loop variable, not its value — bind it as a default argument to keep each value.</li>
+<li><code>*args</code> collects positional arguments into a tuple, <code>**kwargs</code> keyword arguments into a dictionary; stars unpack in a call. <code>return func(*args, **kwargs)</code> forwards any call.</li>
+<li>A <strong>decorator</strong> returns a replacement; <code>@name</code> means <code>f = name(f)</code>, evaluated at definition time <span class="src">[S64]</span>. With arguments, a factory layer captures configuration first.</li>
+<li>Stacked decorators apply bottom-up and nest: outermost before-step first, after-step last <span class="src">[S64]</span>. Order is meaning.</li>
+<li>Put <code>@wraps(func)</code> on every wrapper: it copies <code>__name__</code>/<code>__doc__</code> and sets <code>__wrapped__</code> <span class="src">[S62]</span>.</li>
+<li>A <strong>context manager</strong>: <code>__enter__</code>'s return binds to <code>as</code>; <code>__exit__</code> always runs if entry succeeded, receiving exception type/value/traceback or three <code>None</code> values; truthy return suppresses, falsy propagates <span class="src">[S64]</span>.</li>
+<li><code>contextmanager</code> yields exactly once; the block runs at the <code>yield</code>, exceptions are reraised there, and <code>try</code>/<code>finally</code> guarantees clean-up <span class="src">[S61]</span>. Twice raises <code>RuntimeError</code>.</li>
+<li>Suppression must be a documented decision about a named failure, never a side effect.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Explain what <code>@announce</code> above a definition does, when, and what the name refers to afterwards.
+</summary><p>It is sugar for <code>f = announce(f)</code>, executed when the <code>def</code> runs, typically at import: <code>announce</code> receives the new function object and its returned wrapper is bound to the name <span class="src">[S64]</span>. Afterwards the name refers to the wrapper, a closure remembering the original; calling it runs the before-steps, forwards arguments, and returns the original's result.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Why <code>*args</code>/<code>**kwargs</code> in a wrapper, and what bugs follow from forgetting <code>return</code> and <code>@wraps(func)</code>?
+</summary><p>They collect any positional arguments into a tuple and keyword arguments into a dictionary, so <code>func(*args, **kwargs)</code> forwards any call whatever the signature. Forgetting <code>return</code> discards the result; callers get <code>None</code>, no error raised. Forgetting <code>@wraps</code> leaves name <code>wrapper</code> and docstring <code>None</code>, corrupting logs and help; <code>wraps</code> copies metadata and sets <code>__wrapped__</code> <span class="src">[S62]</span>.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> <code>@outer</code> above <code>@inner</code> on one function: order of evaluation, application and call-time execution?
+</summary><p>Expressions evaluate top to bottom at definition time. Application is nested, bottom-up: <code>inner</code> wraps the original, <code>outer</code> wraps that wrapper <span class="src">[S64]</span>. At call time: outer before, inner before, original, inner after, outer after.</p></details>
+<details class="written"><summary><strong>Short question 4.</strong> Explain <code>__exit__</code>'s three arguments, its return value, and the suppression rule.
+</summary><p>It always runs after the block if <code>__enter__</code> succeeded, receiving exception type, value and traceback, or three <code>None</code> values on normal completion — so clean-up can differ, commit versus roll back <span class="src">[S64]</span>. A truthy return suppresses the exception; a falsy return, including default <code>None</code>, lets it propagate after clean-up <span class="src">[S64]</span>.</p></details>
+<details class="written"><summary><strong>Short question 5.</strong> How does <code>contextmanager</code> build a manager from a generator, and what are its two hard rules?
+</summary><p>The decorated function becomes a factory; entry runs the generator to its <code>yield</code>, binding the yielded value to <code>as</code>, and exit resumes it afterwards <span class="src">[S61]</span>. Exactly one <code>yield</code>: none fails on entry, a second raises <code>RuntimeError: generator didn't stop</code>. A block exception is reraised at the <code>yield</code>, so clean-up needs <code>try</code>/<code>finally</code>, and catching without reraising suppresses it <span class="src">[S61]</span>.</p></details>
+<details class="written"><summary><strong>Short question 6.</strong> What is a lambda expression, when is it the right tool, and why do lambdas built in a loop all report the loop variable's final value?
+</summary><p><code>lambda parameters: expression</code> creates an anonymous function whose body is that single expression, returning its value; it cannot contain statements <span class="src">[S74]</span>. It suits a one-off argument, such as a <code>sorted</code> key or a small function passed to a higher-order function; anything reused, multi-step or needing a name and docstring belongs in a named <code>def</code>. A lambda is a closure over the loop variable itself, not a snapshot of its value, so after the loop every handler sees the final value; binding the current value as a default argument, <code>lambda depot=depot: depot</code>, or building each handler in its own function call, gives each closure its own variable.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A program imports appointments from a system that sometimes does not answer, writes them to a store never to be left half-updated, and must audit-log each operation. Design it with a decorator with an argument, a decorator without, and a context manager: stacking order, what each catches or suppresses, metadata. Justify each choice.
+</summary><p><code>@log_call</code> outermost, <code>@retry(attempts=3)</code> inside: the log shows one call and outcome per import, retry records each attempt. <code>retry</code>'s factory captures <code>attempts</code> by closure; its wrapper catches only the named transient exception, such as <code>ConnectionError</code>, and reraises after the final attempt so failure never becomes silent <code>None</code> <span class="src">[S44]</span>. <code>log_call</code> prints name, arguments and result — deterministic facts, elapsed time labelled variable — and returns the result. Both wrappers forward <code>*args</code>/<code>**kwargs</code> and use <code>@wraps(func)</code>, so the audit names the real operation, with <code>__wrapped__</code> for tests <span class="src">[S62]</span>. The store update sits in a transaction class (it holds snapshot state): <code>__enter__</code> snapshots and returns the store; <code>__exit__</code> commits on three <code>None</code> values, rolls back otherwise, and returns <code>False</code> so failure propagates after rollback rather than the program reporting success <span class="src">[S64]</span>. A <code>contextmanager</code> generator would suit a simpler guard <span class="src">[S61]</span>. Nothing suppresses an unnamed failure: retry absorbs only its named transient exception; everything else stops loudly.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S6</b> "4. More Control Flow Tools", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/tutorial/controlflow.html">Open the source</a></li><li><b>S44</b> "8. Errors and Exceptions", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/tutorial/errors.html">Open the source</a></li><li><b>S59</b> "9. Classes", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/tutorial/classes.html">Open the source</a></li><li><b>S61</b> "contextlib — Utilities for with-statement contexts", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/contextlib.html">Open the source</a></li><li><b>S62</b> "functools — Higher-order functions and operations on callable objects", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/functools.html">Open the source</a></li><li><b>S64</b> "8. Compound statements", Python Software Foundation, Python 3.12.0 documentation, sections 8.5 (with), 8.7 (function definitions) and 8.8 (class definitions). <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/reference/compound_stmts.html">Open the source</a></li><li><b>S74</b> "6. Expressions", Python Software Foundation, Python 3.12.0 documentation, section 6.14 Lambdas. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/reference/expressions.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

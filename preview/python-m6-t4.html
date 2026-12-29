@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Concurrency basics: threads, processes and futures · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m6-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>In Topic 3 every API request meant <strong>waiting</strong>: your program asked a question and could do nothing until the answer arrived. This topic asks what a program can do with waiting time, and with the opposite problem, a calculation that keeps the processor busy. You will distinguish <strong>concurrency</strong> from <strong>parallelism</strong>, and <strong>I/O-bound</strong> work (mostly waiting) from <strong>CPU-bound</strong> work (mostly computing), because that distinction decides every choice that follows <span class="src">[S101][S86]</span>.</p>
+<p>You will then use three tools: <strong>threads</strong> from <code>threading</code>, which share one process's objects and are limited by CPython's <strong>Global Interpreter Lock</strong> (the <strong>GIL</strong>) <span class="src">[S86]</span>; a <strong>lock</strong>, which protects shared data from <strong>race conditions</strong> <span class="src">[S101][S102]</span>; and the pools in <code>concurrent.futures</code> — <code>ThreadPoolExecutor</code> for waiting, <code>ProcessPoolExecutor</code> for computing — both returning <strong>futures</strong> you collect in a defined order <span class="src">[S85]</span>.</p>
+<p>You need Module 5 Topic 4 (functions as objects, context managers — pools are used with <code>with</code>) and Module 4 exceptions (a worker's failure surfaces where you collect its result). Boundaries: <code>async</code>/<code>await</code> and performance measurement belong to Module 7 and are named only here, so no timing claims are made from single runs; shared memory and queues between processes, and web frameworks and databases, are not taught — processes here communicate by returning results.</p>
+<p>One habit runs through every program. Finishing order is not promised when tasks run at once, so printing from inside workers would vary between runs. Instead, programs <strong>collect results and print after joining</strong>, use <code>Executor.map</code> (input order), or sort what they collected <span class="src">[S85]</span>.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine one clerk with three phone calls to make, each involving a long hold. Sequentially, the clerk dials, waits, finishes, dials the next: most of the afternoon is hold music. Instead, the clerk could put the first call on speaker and dial the second while it holds, then the third. Still one mouth and one pair of ears, so one conversation at a time — but the waiting overlaps instead of adding up. That is concurrency used well: several tasks in progress, one advancing at a time, because most of each task is waiting.</p>
+<p>Now imagine three clerks in three separate offices, each working through arithmetic. They genuinely calculate at the same time: <strong>parallelism</strong>. But nobody can see into another office's filing cabinet, so anything worked out must be written down and carried to whoever needs it. Separate memory is both the strength and the inconvenience of processes.</p>
+<p>In Python: a <strong>thread</strong> is another line of execution inside the same process — same office, same objects. A <strong>process</strong> is a separate running program with its own memory <span class="src">[S101]</span>. A <strong>future</strong> is the claim ticket handed over when you submit work to a pool: later you present it and receive the result, or learn the work failed <span class="src">[S85]</span>.</p>
+<p>The analogy stops twice. Threads in CPython share one <strong>GIL</strong>, so only one thread executes Python code at once <span class="src">[S86]</span> — the one-clerk limit is real for Python instructions, though waiting still overlaps. And threads do not notice confusion: two threads updating one counter carelessly can silently lose updates, so shared memory needs explicit protection.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: waiting versus computing</b><p>Ask of every slow task: is it <strong>waiting</strong> (for a service, disk or network) or <strong>computing</strong> (executing Python instructions)? Threads overlap waiting well despite the GIL <span class="src">[S86]</span>. Processes compute Python in parallel because each has its own interpreter and memory, at the cost of copying data between them <span class="src">[S85]</span>.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Concurrency and parallelism</b><p><strong>Concurrency</strong> means several tasks are in progress over the same period, taking turns to advance; they need not advance at the same instant <span class="src">[S101]</span>. <strong>Parallelism</strong> means tasks genuinely advance at the same instant, on separate processors or cores <span class="src">[S101]</span>. Concurrency is about structure, parallelism about simultaneous execution. Threads under the GIL are usually concurrent without being parallel for Python code <span class="src">[S86]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>I/O-bound and CPU-bound</b><p>Work is <strong>I/O-bound</strong> when its time is spent mostly waiting for input or output: a network response, a file, a database. Work is <strong>CPU-bound</strong> when its time is spent mostly executing instructions. Threading remains appropriate for multiple I/O-bound tasks, while using multiple cores for computation calls for multiprocessing or <code>ProcessPoolExecutor</code> <span class="src">[S86]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Thread, process and shared memory</b><p>A <strong>thread</strong> is a line of execution within a process; threads in one process share the same memory and can mutate the same objects <span class="src">[S101]</span>. A <strong>process</strong> is a separately running program with its own memory; data must be sent between processes <span class="src">[S101]</span>. <code>ProcessPoolExecutor</code> uses multiprocessing to side-step the GIL, and only <strong>picklable</strong> objects — convertible to bytes and rebuilt — can be executed and returned <span class="src">[S85]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Global Interpreter Lock (GIL)</b><p>CPython keeps a single interpreter-wide lock, the <strong>GIL</strong>: at any moment just one thread is running Python code, though some performance-oriented libraries can work around that limit <span class="src">[S86]</span>. It is a property of this implementation, not of the language.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Race condition and lock</b><p>A <strong>race condition</strong> occurs when correctness depends on the unpredictable timing or ordering of concurrent operations, such as two threads updating one counter <span class="src">[S101]</span>. A <strong>lock</strong> (<code>threading.Lock</code>) admits one thread at a time into the section holding it, so an update inside <code>with lock:</code> cannot interleave with another thread's update of the same data <span class="src">[S102]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Executor and Future</b><p>An <strong>executor</strong> schedules callables for execution. <code>ThreadPoolExecutor</code> and <code>ProcessPoolExecutor</code> implement the same <code>Executor</code> interface: <code>submit</code> schedules a callable and returns a <strong>Future</strong> representing work that may not have finished; <code>result()</code> waits and returns the value, or re-raises the work's exception. <code>Executor.map</code> executes asynchronously and raises an exception when its value is retrieved. A <code>with</code> block shuts the executor down, waiting for pending futures <span class="src">[S85]</span>.</p></div>
+<p>The diagram separates the three shapes of work. Notice that sequential waiting adds up, threads share one set of objects behind the GIL gate, and processes keep separate objects and return results through futures.</p>
+<figure class="figure"><img src="/preview/python/m6/threads-processes-futures.svg" alt="Diagram in three panels: sequential tasks each asking a service then waiting, so waits add up; two threads in one process sharing the same objects, with mutation visible, behind a GIL gate where one thread runs Python code at a time, best for waiting; and two processes with separate objects and separate GILs returning picklable results through Future.result(), best for computing but costing more to start" loading="lazy"><figcaption>Caption: Notice that the middle panel shares one set of objects, which is why threads need locks, while the right panel shares nothing, which is why process results must be carried back through futures. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Concurrency, parallelism and waiting versus computing</h3>
+<p>Start with the sequential program and where its time goes. <code>time.sleep</code> simulates waiting — in Topic 3 the wait was a real network response; here a small sleep shows the shape without any network. Nothing is timed: the output is only the results, in order.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import time
+
+def fetch(name, delay):
+    time.sleep(delay)
+    return f&quot;{name} ready&quot;
+
+for name, delay in [(&quot;catalogue&quot;, 0.05), (&quot;prices&quot;, 0.05), (&quot;stock&quot;, 0.05)]:
+    print(fetch(name, delay))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>catalogue ready
+prices ready
+stock ready</pre>
+<p>Read the loop as a timeline: <code>fetch("catalogue", ...)</code> sleeps, returns, prints, and only then does the next fetch begin. During each sleep the program does no Python work; it is <strong>I/O-bound</strong> in miniature. Three waits run one after another, so total waiting is their sum. The results are correct and the order defined — sequential code has real virtues, and the last subtopic argues for keeping it whenever it is fast enough.</p>
+<p><strong>Concurrency</strong> is the structural change: start all three waits, then collect answers as they arrive, so the waits overlap and total waiting is closer to the longest single wait than to the sum — a conceptual property of overlapping, not a measurement from one run. One line of execution cannot sleep in three places, so concurrency needs threads, processes, or Module 7's <code>async</code> machinery to hold tasks in progress.</p>
+<p><strong>Parallelism</strong> is a different claim: instructions executing at the same instant on different cores. Waiting work does not need it — a waiting task uses no processor, so overlapping waits on one core already helps. Computing work does, because every instruction must actually be executed by something. Confusing the two is how people add threads to a calculation, see no benefit, and conclude concurrency "does not work", when they applied a waiting tool to a computing problem.</p>
+<p>Concrete examples fix the categories. Waiting: three API responses (Topic 3), many files from a slow disk, database queries. Computing: word frequencies in a large in-memory text, searching records, a simulation step. Real tasks often mix both — fetch records (waiting), then analyse them (computing) — and the phases may deserve different tools.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: classify before you parallelise</b><p><strong>I/O-bound</strong> means time spent waiting; threads overlap the waits even though one thread runs Python code at once <span class="src">[S86]</span>. <strong>CPU-bound</strong> means time spent executing Python; threads cannot parallelise that under the GIL, so processes are the tool <span class="src">[S86][S85]</span>. If you cannot say which kind your task is, you are not ready to choose.</p></div>
+<p>Concurrency adds failure modes sequential code lacks: out-of-order results, corrupted shared data, unheard worker failures, hanging. Each technique below pairs with its discipline — join before printing, lock updates, collect every future — and the benefit must be worth it, which is why "neither" is a genuine option.</p></div><div class="page" hidden><h3>Threads, shared memory and the GIL</h3>
+<p>A <code>Thread</code> is given a <strong>target</strong> — a function object, passed without calling it, as in Module 5 Topic 4 — and <code>args</code>, a tuple of its arguments <span class="src">[S86]</span>. Creating the object runs nothing. <code>start()</code> begins execution and must be called at most once per thread object; <code>join()</code> blocks the caller until that thread terminates <span class="src">[S86]</span>. This program joins both threads before printing, so output order is defined by the program, not by which thread finished first.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from threading import Thread
+
+results = [None, None]
+shared = {&quot;status&quot;: &quot;waiting&quot;}
+
+def worker(slot, label):
+    results[slot] = label.upper()
+    shared[label] = &quot;done&quot;
+
+threads = [
+    Thread(target=worker, args=(0, &quot;catalogue&quot;), name=&quot;catalogue-thread&quot;),
+    Thread(target=worker, args=(1, &quot;prices&quot;), name=&quot;prices-thread&quot;),
+]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+
+print(results)
+print(sorted(shared.items()))
+print([thread.name for thread in threads])
+print([thread.is_alive() for thread in threads])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;CATALOGUE&#x27;, &#x27;PRICES&#x27;]
+[(&#x27;catalogue&#x27;, &#x27;done&#x27;), (&#x27;prices&#x27;, &#x27;done&#x27;), (&#x27;status&#x27;, &#x27;waiting&#x27;)]
+[&#x27;catalogue-thread&#x27;, &#x27;prices-thread&#x27;]
+[False, False]</pre>
+<p><strong>Shared memory</strong> is proved: <code>worker</code> mutated <code>results</code> and <code>shared</code>, created in the main thread, and after <code>join()</code> the main thread sees the mutations — same objects, no copying. Each worker wrote its own slot and key, so no update could overwrite another, and <code>sorted(...)</code> gives the dictionary a defined print order. Naming threads is optional but helps debugging. After <code>join()</code>, <code>is_alive()</code> is <code>False</code>: join promises the work is finished and its effects visible.</p>
+<p>Notice the worker returns nothing useful: a thread target's return value is discarded, and there is no <code>thread.result()</code>. Results travelled through shared objects, which is why <code>concurrent.futures</code> — wrapping this pattern with a future to collect from — is usually better. Raw threads are still worth understanding: pools are built from them, and locks only make sense once shared memory is concrete.</p>
+<p>Now the limit. In CPython, due to the GIL, only one thread can execute Python code at once, although certain performance-oriented libraries might overcome this <span class="src">[S86]</span>. Picture the diagram's gate: threads queue for the right to run Python instructions. For computing, threads take turns doing the same total Python execution plus switching overhead — no parallelism, no benefit. For waiting it does not matter: a thread awaiting a network response executes no Python code, so another can hold the gate, issue its request, and the waits overlap <span class="src">[S86]</span>. Some libraries release the GIL while doing heavy work outside Python bytecode; that is the documented exception, not something to assume <span class="src">[S86]</span>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: threads do not speed up Python calculation</b><p>Only one thread executes Python code at once under the GIL <span class="src">[S86]</span>. The documentation is explicit: use multiprocessing or <code>ProcessPoolExecutor</code> to use multi-core machines for computation; threading is still appropriate for multiple I/O-bound tasks <span class="src">[S86]</span>. A threaded calculation that seems faster in one casual run is noise, not parallelism — proper measurement is Module 7.</p></div>
+<p>Two smaller facts. A thread raising an exception prints a traceback from that thread but does not propagate to <code>join()</code> — another reason pools, which deliver exceptions to <code>result()</code>, suit work whose failure matters. And <strong>daemon threads</strong> (<code>daemon=True</code>) are abruptly stopped at program shutdown rather than waited for <span class="src">[S86],</span> which can abandon half-written files: a deliberate choice for discardable background work, never a way to avoid joining work you need.</p></div><div class="page" hidden><h3>Race conditions and protecting shared data with a lock</h3>
+<p>Shared memory is convenient until two threads update the same thing. <code>counter += 1</code> looks like one step but is a <strong>read-modify-write</strong>: read the value, add one, write it back. If both threads read before either writes, one increment overwrites the other and is lost. This simulation performs that interleaving by hand, deterministically:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>value = 0
+first_read = value
+second_read = value
+value = first_read + 1
+value = second_read + 1
+print(value)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1</pre>
+<p>Two increments attempted, result <strong>1</strong>: the second write used its stale read and erased the first increment. In a real threaded program that interleaving may or may not occur on a given run: an unlocked counter <strong>may lose updates, and the result varies</strong>. That variability defines a <strong>race condition</strong> — correctness depending on timing <span class="src">[S101]</span>. This topic prints no specific wrong total from an unlocked run, because none is guaranteed; a run giving the right answer proves nothing, which is what makes races treacherous: they hide in testing and appear under load.</p>
+<p>The fix is a <strong>lock</strong>. <code>threading.Lock</code> is held by one thread at a time; others wait <span class="src">[S102]</span>. As a context manager, <code>with lock:</code> acquires on entry and releases on exit, even via exception. The whole read-modify-write inside the lock cannot interleave with another holder of the same lock:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from threading import Thread, Lock
+
+counter = 0
+lock = Lock()
+
+def add_many(count):
+    global counter
+    for _ in range(count):
+        with lock:
+            counter += 1
+
+threads = [Thread(target=add_many, args=(10000,)) for _ in range(4)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+
+print(counter)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>40000</pre>
+<p>Four threads each add <strong>10000</strong>; the total is exactly <strong>40000</strong> every run. The lock does not create parallelism — the GIL already prevents that here — it creates <strong>correctness</strong>. Keep the protected section small (one increment, not the whole loop), use the same lock for every access that must be consistent, and print only after joining.</p>
+<p>Shared data needs a lock when an update takes several steps, or several fields must change together — a balance and a transaction count. The slot-writing example needed none: separate slots, read after <code>join()</code>. Designing threads to write separately and merging after joining often beats locking: no contention, and the merge is sequential code you can reason about.</p>
+<p>Locks bring one named danger: <strong>deadlock</strong>, where two threads each hold a lock the other needs and both wait forever <span class="src">[S102]</span> — classically, two locks acquired in opposite orders. Named here as a concept only, with no hanging code. Prevention: few locks, held briefly, no unknown code called while holding one, and one agreed global acquisition order if several are truly needed.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: lock the update, not the program</b><p>A race needs shared data, concurrent updates, and a multi-step operation. Remove any one — separate slots, merge after <code>join()</code>, or <code>with lock:</code> around the update — and the race disappears. Hoping the schedule will be kind never works: an unlocked result that looks right is luck.</p></div></div><div class="page" hidden><h3>Thread pools with concurrent.futures</h3>
+<p>Raw threads make you manage starting, joining, result slots and errors. <code>concurrent.futures</code> packages that: a <strong>pool</strong> keeps worker threads, you <strong>submit</strong> callables, and each submission returns a <strong>Future</strong> <span class="src">[S85]</span>. <code>ThreadPoolExecutor(max_workers=...)</code> caps the threads. With <code>with</code>, the executor shuts down at block end, waiting for pending futures <span class="src">[S85]</span>.</p>
+<p><code>submit(fn, *args)</code> schedules <code>fn</code> and returns a future immediately; work may not have started <span class="src">[S85]</span>. <code>future.result()</code> waits and returns the value — or re-raises the worker's exception in the collecting thread, where Module 4's <code>try</code>/<code>except</code> handles it. Failure surfaces at collection, not submission:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from concurrent.futures import ThreadPoolExecutor
+import time
+
+def fetch(name, delay):
+    time.sleep(delay)
+    if name == &quot;broken&quot;:
+        raise ValueError(&quot;service returned no data&quot;)
+    return f&quot;{name} ready&quot;
+
+with ThreadPoolExecutor(max_workers=3) as pool:
+    future = pool.submit(fetch, &quot;catalogue&quot;, 0.05)
+    print(future.result())
+    bad = pool.submit(fetch, &quot;broken&quot;, 0.01)
+    print(&quot;submitted; the error has not surfaced yet&quot;)
+    try:
+        print(bad.result())
+    except ValueError as error:
+        print(&quot;ValueError at result():&quot;, error)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>catalogue ready
+submitted; the error has not surfaced yet
+ValueError at result(): service returned no data</pre>
+<p>The middle line is the lesson: submitting work that will fail raises nothing. A future nobody collects is a failure nobody sees, so <strong>collect every future you submit</strong>. <code>result()</code> blocks until that future finishes; collecting in submission order is fine, because the work still overlaps while you wait for the first result.</p>
+<p>For one function over many inputs, <code>Executor.map</code> is tidier: it executes asynchronously, yields results <strong>in input order</strong> whatever the finishing order, and raises an exception when its value is retrieved <span class="src">[S85]</span>. Varying sleeps prove it:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
+
+def run(job):
+    name, delay = job
+    time.sleep(delay)
+    return name
+
+jobs = [(&quot;zebra&quot;, 0.15), (&quot;apple&quot;, 0.08), (&quot;mango&quot;, 0.01)]
+
+with ThreadPoolExecutor(max_workers=3) as pool:
+    print(list(pool.map(run, jobs)))
+    futures = [pool.submit(run, job) for job in jobs]
+    finished = [future.result() for future in as_completed(futures)]
+
+print(sorted(finished))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;zebra&#x27;, &#x27;apple&#x27;, &#x27;mango&#x27;]
+[&#x27;apple&#x27;, &#x27;mango&#x27;, &#x27;zebra&#x27;]</pre>
+<p><code>zebra</code> slept longest and finished last, yet <code>map</code> reports it first: input order is the contract, making <code>map</code> the default when results must line up with inputs. <code>as_completed(futures)</code> instead yields futures in finishing order <span class="src">[S85]</span> — useful for reacting to each result as it exists, but timing-dependent, so this program <strong>sorts</strong> before printing. Never present a finishing order as guaranteed; sort, key by name, or ensure order truly does not matter.</p>
+<p><code>max_workers</code> is judgement, not formula. Waiting threads use no processor, so more workers than cores can make sense — but each thread costs memory and each simultaneous request loads the service, which Topic 3 warned against hammering. A small deliberate number (<strong>3</strong> or <strong>4</strong> here) matching what task and other end can absorb is the professional choice. What a pool buys over raw threads is not speed but the future: a defined place where each result or failure is delivered, plus <code>with</code> shutdown that waits <span class="src">[S85]</span>.</p></div><div class="page" hidden><h3>Processes and ProcessPoolExecutor</h3>
+<p>A process has its own interpreter, memory and GIL, so Python instructions in two processes genuinely execute at once on different cores. <code>ProcessPoolExecutor</code> offers that through the thread pool's interface: <code>submit</code>, <code>map</code>, futures, <code>with</code> shutdown <span class="src">[S85]</span>. It uses multiprocessing to side-step the GIL, and only picklable objects can be executed and returned <span class="src">[S85]</span>. Save this program in a file and run the file; its shape is explained next and is not optional.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from concurrent.futures import ProcessPoolExecutor
+
+STATE = &quot;parent&quot;
+
+def square(number):
+    return number * number
+
+def change_state(value):
+    global STATE
+    STATE = value
+    return STATE
+
+def main():
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        print(list(pool.map(square, [2, 3, 4, 5])))
+        print(list(pool.map(change_state, [&quot;worker-a&quot;, &quot;worker-b&quot;])))
+    print(&quot;parent STATE:&quot;, STATE)
+
+if __name__ == &quot;__main__&quot;:
+    main()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[4, 9, 16, 25]
+[&#x27;worker-a&#x27;, &#x27;worker-b&#x27;]
+parent STATE: parent</pre>
+<p><code>map</code> returns input order, as with threads <span class="src">[S85]</span>. Lines two and three prove <strong>separate memory</strong> deterministically: each worker set its own <code>STATE</code> and returned it, yet the parent's still reads <code>"parent"</code>. Workers mutated their own copies; the return value is the only way information comes back, arguments the only way in — the opposite of threads, where mutation was visible after <code>join()</code>.</p>
+<p>That traffic is <strong>pickling</strong>: arguments and results become bytes, travel, and are rebuilt, so only picklable objects make the trip <span class="src">[S85]</span>. Numbers, strings, lists and dictionaries of picklable things travel well. Functions travel by reference to their definition, so the worker must be a <strong>top-level function</strong> in an importable module; a <code>lambda</code> or nested function has no importable name and cannot be sent (run in the Code section). The <code>if __name__ == "__main__":</code> guard matters because workers import the main module to find the function, and the guard stops that import re-running pool creation; <code>__main__</code> must be importable by worker subprocesses, so this does not work in the interactive interpreter <span class="src">[S85]</span>. Pasting process-pool code into a REPL fails for exactly this reason.</p>
+<p>Processes are not free: starting one starts an interpreter and imports your module, and every argument and result is pickled and copied. For tiny tasks overhead can exceed the work, so process pools suit <strong>substantial</strong> computing pieces. <code>map</code>'s <code>chunksize</code> argument — how many items are bundled per batch to a worker — is named only here; tuning it needs measurement (Module 7). Keep <code>max_workers</code> modest and deliberate; <strong>2</strong> shows the mechanism on any machine.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: process workers cannot see your objects</b><p>Mutating an argument changes the worker's rebuilt copy, not your original; setting a global changes the worker's global. Everything needed goes in as picklable arguments, everything produced returns as a picklable value <span class="src">[S85]</span>. Designs relying on shared state belong in threads with locks, or need rethinking.</p></div>
+<p>Failure matches threads: delivered at <code>result()</code> or on retrieval from <code>map</code> <span class="src">[S85]</span>. Keep workers small and pure — arguments in, result out — so they stay testable sequentially, as <code>square</code> is.</p></div><div class="page" hidden><h3>Choosing threads, processes or neither</h3>
+<p>Ask in order. First: <strong>is sequential code fast enough?</strong> One request, a small file, a quick calculation — write the plain loop. It is easiest to read, test and debug, its output is defined by construction, and every concurrency bug here is one it cannot have. Concurrency remedies a demonstrated problem, not a style; judging "fast enough" by measurement is Module 7.</p>
+<p>Second, if time goes on <strong>waiting</strong> — several API requests, many files, multiple queries — use <strong>threads</strong>, normally <code>ThreadPoolExecutor</code> so results and failures arrive via futures <span class="src">[S85][S86]</span>. Waits overlap, the GIL is no obstacle, shared memory remains available under locks. Bound the pool, collect every future, and respect the service: concurrency aimed at someone else's server is load on it.</p>
+<p>Third, if time goes on <strong>computing</strong> in Python and work divides into independent, substantial pieces, use <strong>processes</strong>, normally <code>ProcessPoolExecutor</code> <span class="src">[S85][S86]</span>. Accept top-level picklable functions, the <code>__main__</code> guard, copied data and startup overhead. Tiny pieces, or data dwarfing the calculation, send you back to sequential.</p>
+<p>Fourth, the named alternative: <strong><code>async</code>/<code>await</code></strong> (Module 7) handles many waiting tasks in one thread via explicit suspension points, avoiding locks, at the price of async style throughout the call chain. Threads stay simpler for ordinary blocking calls like Topic 3's <code>urllib</code>.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>Choose</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fast enough sequentially</td>
+<td>Neither</td>
+<td>No races, defined order, easiest to test</td>
+</tr>
+<tr>
+<td>Several waits: requests, files, queries</td>
+<td>Threads</td>
+<td>Waits overlap; GIL does not block waiting <span class="src">[S86]</span></td>
+</tr>
+<tr>
+<td>Heavy Python computation, independent pieces</td>
+<td>Processes</td>
+<td>Separate interpreters side-step the GIL <span class="src">[S85]</span></td>
+</tr>
+<tr>
+<td>Shared data updated by workers</td>
+<td>Threads with a lock, or slots merged after joining</td>
+<td>Shared memory exists only within a process</td>
+</tr>
+<tr>
+<td>Very many waits, async libraries available</td>
+<td><code>async</code>/<code>await</code> (Module 7)</td>
+<td>One thread, explicit suspension, no locks</td>
+</tr>
+<tr>
+<td>Tiny tasks, huge data per calculation</td>
+<td>Neither, usually</td>
+<td>Pool and pickling overhead can exceed the work</td>
+</tr>
+</tbody>
+</table></div>
+<p>Two habits protect any choice. Keep concurrency <strong>small and at the edges</strong>: fetch concurrently, process sequentially; compute pieces concurrently, merge sequentially. Keep output <strong>defined</strong>: <code>map</code> for input order, sorting or name-keying for <code>as_completed</code>, joining before printing shared state.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: neither, threads, processes — in that order</b><p>Sequential first. Waiting dominates: threads overlap the waits <span class="src">[S86]</span>. Python computation dominates and divides substantially: processes compute in parallel <span class="src">[S85]</span>. Each step up buys capability with complexity, so climb only as far as the problem forces you.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Fetching three service responses (imagined)</b><p>Imagine a dashboard needing catalogue, prices and stock from three endpoints, each a noticeable wait. Sequentially the waits add; a <code>ThreadPoolExecutor</code> with <strong>3</strong> workers issues them together, waits overlap, and <code>map</code> returns responses in request order. One endpoint failing surfaces at collection, so the dashboard shows the other two with a "stock unavailable" notice. The Code section runs this shape with simulated waits and one deliberate failure.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Counting words across documents (imagined)</b><p>Imagine word frequencies for a shelf of large in-memory texts. That is computing, so threads would take turns under the GIL <span class="src">[S86]</span>. A top-level <code>count_words</code> through <code>ProcessPoolExecutor.map</code> counts each text in a worker and returns dictionaries in input order; the parent merges sequentially. The Code section runs a miniature with three short texts.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A shared progress counter (imagined)</b><p>Imagine threads downloading files and updating one shared count of items and bytes. Both fields must stay consistent together, so both updates sit inside one <code>with lock:</code>, read after joining. The alternative — each thread keeps its own totals, parent adds after joining — removes the lock and is usually cleaner. Choosing between locking and separating is the design skill.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: The job that needed neither (imagined)</b><p>Imagine a script reading one small configuration file, calculating briefly, printing a report. A process pool "for speed" would add pickling overhead and a <code>__main__</code> guard to a program finishing instantly, neither waiting- nor computation-bound. Correct decision: none. Revisit only if input grows and measurement (Module 7) shows a problem.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Imagined illustrations, not claims about named organisations: waiting to threads, computing to processes, small work sequential.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education (imagined)</b><p>Imagine retrieving records from several public data services for a class dataset. A small thread pool issues requests concurrently, <code>map</code> keeps responses aligned with queries, and a failed service is reported by name, not silently omitted. Analysis afterwards is sequential: quick, and easy to audit.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry (imagined)</b><p>Imagine a service calling three internal services to build one page. Threads overlap the waits, every future is collected, and one failure yields a degraded page with a notice, not an error page. The bounded pool stops a traffic spike becoming unlimited downstream calls.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance (imagined)</b><p>Imagine end-of-day risk calculations over many independent portfolios, each substantial Python computation. A process pool computes them in parallel, returning a summary dictionary per portfolio in input order. Money follows Topic 2's Decimal discipline inside workers; concurrency changes where arithmetic runs, never how it rounds.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical (imagined)</b><p>Imagine importing appointments from several clinic systems, each import mostly waiting. Threads overlap the waits, results are keyed by clinic so a slow system cannot scramble the report, and failures are listed for staff with no records invented. Nothing is written until every future is collected and checked.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing (imagined)</b><p>Imagine personalised campaign summaries for many regions, each a heavy text computation. Processes compute them in parallel, returning summaries in region order for review. For one region the same code would run sequentially: the pool exists because work is large and divisible.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code is shown with its real output. Run it on your own computer with Python 3.12, as the lesson explains.</p><p>All code was run on Python 3.12.3 in a clean temporary folder, twice, with identical output; every Output block is real. Sleeps simulate waiting, kept small; no elapsed times are printed, because one run's timing proves nothing. Process-pool programs must be saved in a file and run as a file <span class="src">[S85]</span>.</p>
+<p>First, Example 1's pattern: simulated service calls through a thread pool, one failing, results collected by name so finishing order cannot scramble the report.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
+
+def fetch_record(name, delay):
+    time.sleep(delay)
+    if name == &quot;archive&quot;:
+        raise ValueError(&quot;archive unavailable&quot;)
+    return (name, len(name) * 10)
+
+jobs = [(&quot;catalogue&quot;, 0.12), (&quot;prices&quot;, 0.05), (&quot;archive&quot;, 0.02), (&quot;stock&quot;, 0.08)]
+results = {}
+errors = {}
+
+with ThreadPoolExecutor(max_workers=4) as pool:
+    future_to_name = {
+        pool.submit(fetch_record, name, delay): name
+        for name, delay in jobs
+    }
+    for future in as_completed(future_to_name):
+        name = future_to_name[future]
+        try:
+            _, value = future.result()
+            results[name] = value
+        except ValueError as error:
+            errors[name] = str(error)
+
+print(&quot;results:&quot;, sorted(results.items()))
+print(&quot;errors:&quot;, sorted(errors.items()))
+print(&quot;total:&quot;, sum(results.values()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>results: [(&#x27;catalogue&#x27;, 90), (&#x27;prices&#x27;, 60), (&#x27;stock&#x27;, 50)]
+errors: [(&#x27;archive&#x27;, &#x27;archive unavailable&#x27;)]
+total: 200</pre>
+<ul>
+<li>The dictionary maps each future back to its job name, because <code>as_completed</code> yields finishing order, not submission order <span class="src">[S85]</span>.</li>
+<li>Each <code>result()</code> returns the pair or re-raises the <code>ValueError</code>, recorded under the job's name; one failure discards nothing else.</li>
+<li>Only the collecting thread writes <code>results</code> and <code>errors</code>, so no lock is needed: workers return values, the parent records them.</li>
+<li><code>sorted(...)</code> printing and the <code>with</code> shutdown, which waits for pending futures <span class="src">[S85],</span> make output identical every run.</li>
+</ul>
+<p>Second, Example 2's pattern: top-level worker, process pool, dictionaries in input order, sequential merge. Save in a file and run the file.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from concurrent.futures import ProcessPoolExecutor
+
+def count_words(text):
+    words = text.lower().split()
+    counts = {}
+    for word in words:
+        counts[word] = counts.get(word, 0) + 1
+    return counts
+
+def main():
+    texts = [&quot;red blue red&quot;, &quot;blue green&quot;, &quot;red red blue&quot;]
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        per_text = list(pool.map(count_words, texts))
+    total = {}
+    for counts in per_text:
+        for word, count in counts.items():
+            total[word] = total.get(word, 0) + count
+    print(per_text)
+    print(sorted(total.items()))
+
+if __name__ == &quot;__main__&quot;:
+    main()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[{&#x27;red&#x27;: 2, &#x27;blue&#x27;: 1}, {&#x27;blue&#x27;: 1, &#x27;green&#x27;: 1}, {&#x27;red&#x27;: 2, &#x27;blue&#x27;: 1}]
+[(&#x27;blue&#x27;, 3), (&#x27;green&#x27;, 1), (&#x27;red&#x27;, 4)]</pre>
+<p><code>count_words</code> is pure and top-level: picklable string in, picklable dictionary out, testable without a pool <span class="src">[S85]</span>. <code>map</code> preserves input order, so <code>per_text[0]</code> is always the first text. The merge stays sequential parent code. Real texts would be large enough to justify pickling; these demonstrate mechanism, not performance, and no speedup is claimed.</p>
+<p>Third, Example 3's shared totals with raw threads and a lock, for when shared state itself is the point:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from threading import Thread, Lock
+
+totals = {&quot;items&quot;: 0, &quot;weight&quot;: 0}
+lock = Lock()
+
+def add_batch(items, weight):
+    with lock:
+        totals[&quot;items&quot;] += items
+        totals[&quot;weight&quot;] += weight
+
+batches = [(3, 10), (5, 20), (2, 7)]
+threads = [Thread(target=add_batch, args=batch) for batch in batches]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+
+print(sorted(totals.items()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[(&#x27;items&#x27;, 10), (&#x27;weight&#x27;, 37)]</pre>
+<p>Both fields update inside one <code>with lock:</code>, so no half-updated pair exists; totals are read after joining and printed sorted — exactly <strong>10</strong> items, <strong>37</strong> weight, every run. Prefer returning values, as the pool programs did; lock when shared state is genuinely the design, with the same lock on every consistent access.</p>
+<p>The choices in this topic, and what changing each one does:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Options</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sequential, threads or processes</td>
+<td>Neither, thread pool, process pool</td>
+<td>Neither: simplest, defined order. Threads: waits overlap, shared memory, GIL limits computation <span class="src">[S86]</span>. Processes: parallel computation, separate memory, pickling cost <span class="src">[S85]</span></td>
+</tr>
+<tr>
+<td>Collecting results</td>
+<td><code>map</code>, <code>submit</code> + <code>result()</code>, <code>as_completed</code></td>
+<td><code>map</code>: input order. <code>submit</code>: collect each future. <code>as_completed</code>: finishing order — sort or key by name <span class="src">[S85]</span></td>
+</tr>
+<tr>
+<td>Protecting shared data</td>
+<td>Lock, separate slots, return values</td>
+<td>Lock: indivisible updates. Slots/returns: merge after joining. Nothing: race, varying result</td>
+</tr>
+<tr>
+<td>Pool size</td>
+<td>Small deliberate <code>max_workers</code></td>
+<td>Bounded load on services and machine; unbounded adds memory and hammering, no benefit once waits or cores saturate</td>
+</tr>
+<tr>
+<td>Worker shape (processes)</td>
+<td>Top-level function, or <code>lambda</code>/nested</td>
+<td>Top-level: importable, picklable by reference. <code>lambda</code>/nested: cannot be sent <span class="src">[S85]</span></td>
+</tr>
+<tr>
+<td>Entry point (processes)</td>
+<td>File with <code>__main__</code> guard, or interactive</td>
+<td>Guarded file: workers import safely. Interactive: <code>__main__</code> not importable, pools do not work <span class="src">[S85]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, each run on Python 3.12.3:</p>
+<ul>
+<li>Starting a thread twice: <code>RuntimeError: threads can only be started once</code>. <code>Thread</code> objects are single-use <span class="src">[S86]</span>.</li>
+<li><code>Thread(target=worker())</code> calls <code>worker</code> immediately in the current thread and passes its return value, usually <code>None</code>, as target: work runs sequentially before the thread exists. Pass the function: <code>Thread(target=worker, args=(...))</code>.</li>
+<li>A <code>lambda</code> submitted to <code>ProcessPoolExecutor</code> fails at collection; only picklable objects can be executed by workers <span class="src">[S85]</span>. Run below.</li>
+<li>Uncollected futures hide exceptions: submission raises nothing, only <code>result()</code> or retrieving from <code>map</code> surfaces failure <span class="src">[S85]</span>.</li>
+<li>Printing inside workers, or shared state before <code>join()</code>: order and completeness vary. Collect, join, sort, print.</li>
+<li>Inconsistent locking — different lock objects, some accesses unguarded — protects nothing.</li>
+<li>Threads for CPU-bound Python: one thread executes Python code at once; use processes <span class="src">[S86]</span>.</li>
+<li>Daemon threads to avoid joining: abruptly stopped at shutdown, abandoning work <span class="src">[S86]</span>.</li>
+</ul>
+<p>The first two errors, run as one program:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from threading import Thread
+
+def worker():
+    return 42
+
+thread = Thread(target=worker)
+thread.start()
+thread.join()
+try:
+    thread.start()
+except RuntimeError as error:
+    print(type(error).__name__ + &quot;:&quot;, error)
+
+def greet():
+    print(&quot;greet ran&quot;)
+
+late = Thread(target=greet())
+print(&quot;thread created after greet already ran&quot;)
+late.start()
+late.join()
+print(&quot;joined&quot;)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>RuntimeError: threads can only be started once
+greet ran
+thread created after greet already ran
+joined</pre>
+<p>The <code>lambda</code> failure, run as a file with a process pool:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>from concurrent.futures import ProcessPoolExecutor
+
+def main():
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        future = pool.submit(lambda value: value + 1, 1)
+        try:
+            print(future.result())
+        except Exception as error:
+            print(type(error).__name__ + &quot;:&quot;, error)
+
+if __name__ == &quot;__main__&quot;:
+    main()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>AttributeError: Can&#x27;t pickle local object &#x27;main.&lt;locals&gt;.&lt;lambda&gt;&#x27;</pre>
+<p>A <code>lambda</code> inside <code>main</code> is a local object with no importable name, so it cannot be pickled to a worker <span class="src">[S85]</span>. A top-level <code>def</code> in the same file works, as <code>square</code> and <code>count_words</code> did.</p>
+<p>Practice examples. Try each before reading its checked answer; every answer was run on Python 3.12.3.</p>
+<ol>
+<li>Predict: a thread pool maps a function sleeping <strong>0.05</strong> seconds for input <strong>1</strong>, <strong>0.01</strong> otherwise, returning ten times its input, over <code>[1, 2, 3]</code>; print <code>list(...)</code> of the map. (Checked answer: <code>[10, 20, 30]</code>; <code>map</code> returns input order though <strong>1</strong> finished last <span class="src">[S85]</span>.)</li>
+<li>Two threads each add <strong>5000</strong> to a shared counter inside <code>with lock:</code>; join and print. (Checked answer: <code>10000</code> every run; unlocked, updates may be lost and the total varies.)</li>
+<li>A submitted function raises <code>ValueError("bad record")</code>. Does it appear at submission or <code>result()</code>? (Checked answer: at <code>result()</code>; submission returns a future, and an uncollected future hides the failure <span class="src">[S85]</span>.)</li>
+<li>In a file with top-level <code>def cube(n): return n * n * n</code> and a <code>__main__</code> guard, print <code>list(pool.map(cube, [1, 2, 3]))</code> from <code>ProcessPoolExecutor(max_workers=2)</code>. (Checked answer: <code>[1, 8, 27]</code>, input order.)</li>
+<li>Jobs <code>"pear"</code>, <code>"fig"</code>, <code>"plum"</code> sleep differently; collect via <code>as_completed</code>, print <code>sorted(names)</code>. What prints, and why sort? (Checked answer: <code>['fig', 'pear', 'plum']</code>; finishing order varies, sorting restores defined output.)</li>
+<li>Choose neither, threads or processes: (a) one small file read and printed; (b) eight API requests, all answers needed; (c) heavy Python calculations over six independent datasets. (Checked answer: (a) neither; (b) threads, waits overlap <span class="src">[S86]</span>; (c) processes, parallel computation <span class="src">[S85]</span>.)</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: output that changes between runs</b><p>Different orders, totals or completeness between runs means a race condition or undefined collection order — not "mostly working". Fix the structure: <code>map</code> for input order, sort or key <code>as_completed</code> results, join before reading shared state, lock shared updates. Never present one run's interleaving as the answer, or debug by re-running until it looks right.</p></div>
+<ul>
+<li><strong>Threads for computation.</strong> No parallelism under the GIL; use processes or stay sequential <span class="src">[S86]</span>.</li>
+<li><strong>Processes for waiting or tiny tasks.</strong> Startup, pickling, top-level functions and the guard are real costs <span class="src">[S85]</span>.</li>
+<li><strong>Uncollected futures.</strong> Only collecting surfaces worker exceptions; collect every future <span class="src">[S85]</span>.</li>
+<li><strong>Expecting shared memory in processes.</strong> Only picklable arguments and returns cross <span class="src">[S85]</span>.</li>
+<li><strong>Unlocked shared updates.</strong> Read-modify-write increments may be lost, results varying run to run.</li>
+<li><strong>Inconsistent locking.</strong> Different locks, or unguarded accesses, protect nothing.</li>
+<li><strong>Calling the target.</strong> <code>Thread(target=worker())</code> threads nothing; pass the function and <code>args</code>.</li>
+<li><strong>Restarting a thread.</strong> <code>start()</code> at most once per object <span class="src">[S86]</span>.</li>
+<li><strong>Daemons as an escape hatch.</strong> Abruptly stopped at shutdown <span class="src">[S86]</span>; join or collect work that matters.</li>
+<li><strong>Speed claims from one run.</strong> Overlap and parallelism are conceptual; measurement is Module 7.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li><strong>Concurrency</strong>: tasks in progress, taking turns. <strong>Parallelism</strong>: tasks advancing at the same instant. Waiting needs concurrency; computing needs parallelism to finish sooner.</li>
+<li><strong>I/O-bound</strong> waits; <strong>CPU-bound</strong> executes Python. Classify first, then choose <span class="src">[S86]</span>.</li>
+<li><strong>Threads</strong> share one process's objects; mutation is visible after <code>join()</code>. Pass <code>target</code> uncalled with <code>args</code>; <code>start()</code> at most once; <code>join()</code> waits for termination <span class="src">[S86]</span>.</li>
+<li>The <strong>GIL</strong> is a CPython detail: one thread executes Python code at once, though some libraries release it. Threads help I/O-bound work because waiting executes no Python code <span class="src">[S86]</span>.</li>
+<li>A <strong>race condition</strong> makes correctness depend on timing; <code>counter += 1</code> is read-modify-write and unlocked increments may be lost, with varying results.</li>
+<li><code>with lock:</code> makes the guarded update indivisible; separate slots merged after joining often remove the need. <strong>Deadlock</strong> (opposite lock orders) is prevented by few locks, brief holding, one agreed order.</li>
+<li>Both pools share one interface: <code>submit</code> returns a <strong>Future</strong>, <code>result()</code> returns the value or re-raises the exception, <code>map</code> preserves input order, <code>as_completed</code> yields finishing order, <code>with</code> shutdown waits <span class="src">[S85]</span>.</li>
+<li><strong>Processes</strong> have separate memory and GILs, so Python computes in parallel. Only picklable data crosses; workers are top-level; <code>__main__</code> must be importable — a guarded file, not the interactive interpreter <span class="src">[S85]</span>.</li>
+<li>Choose in order: <strong>neither</strong>, then <strong>threads</strong> for waiting, then <strong>processes</strong> for substantial divisible computation. <code>async</code>/<code>await</code> is Module 7.</li>
+<li>Defined output always: collect every future, join before printing shared state, sort or key finishing-order results.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Distinguish concurrency from parallelism, and I/O-bound from CPU-bound work, with an example of each kind of work. Which tool suits each, and why?
+</summary><p>Concurrency is tasks in progress taking turns; parallelism is tasks advancing at the same instant <span class="src">[S101]</span>. I/O-bound work, such as awaiting API responses, mostly waits, so threads help: waits overlap though one thread executes Python code at once under the GIL <span class="src">[S86]</span>. CPU-bound work, such as counting words in large texts, mostly executes Python, so threads cannot parallelise it; processes with separate interpreters compute in parallel via <code>ProcessPoolExecutor</code> <span class="src">[S85][S86]</span>. Small single tasks may need neither.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Two threads each increment a shared counter <strong>10000</strong> times with <code>counter += 1</code>, no lock. Testing prints <strong>20000</strong>. Is it correct? Give two fixes.
+</summary><p>No. <code>counter += 1</code> is read-modify-write; interleavings where both read before either writes lose increments, so the total may vary and a correct-looking result is luck. Fixes: guard each increment with the same lock, <code>with lock: counter += 1</code>, giving exactly <strong>20000</strong>; or give each thread its own counter and add after joining, removing shared updates. Print after <code>join()</code> either way.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> Work submitted to a <code>ThreadPoolExecutor</code> raises <code>ValueError</code>, yet the program ends silently. Explain, fix it, and state where the failure appears with <code>Executor.map</code>.
+</summary><p><code>submit</code> schedules the callable and returns a future without running it or raising its exception <span class="src">[S85]</span>. The <code>ValueError</code> is stored in the future and re-raised only by <code>result()</code> in the collecting thread; uncollected, it is invisible. Collect every future, handling exceptions around <code>result()</code>. With <code>map</code>, the exception raises when that item's value is retrieved, so iterating results surfaces it <span class="src">[S85]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A program must (a) fetch from four independent services, each fetch mostly waiting, one possibly failing, then (b) run heavy Python analysis over the records, divisible into independent chunks. Choose and justify tools for each phase using the GIL and memory; state how results and failure are collected with defined output order; state the file structure phase (b) requires and why; name one change making you drop concurrency from each phase.
+</summary><p>(a) is I/O-bound: <code>ThreadPoolExecutor</code>, bounded <code>max_workers</code>. Waits overlap because waiting threads execute no Python code, so the GIL — one thread executing Python code at once <span class="src">[S86]</span> — is no obstacle. Map futures to service names, collect via <code>as_completed</code> or <code>map</code>, record success and failure by name, print sorted; failure surfaces at <code>result()</code> and is caught per service, preserving other records <span class="src">[S85]</span>. (b) is CPU-bound Python: <code>ProcessPoolExecutor</code>, whose separate processes side-step the GIL and compute in parallel <span class="src">[S85]</span>. The analysis function must be top-level with picklable arguments and results, in a file with pool creation under <code>if __name__ == "__main__":</code>, because workers import <code>__main__</code> to find it and this does not work interactively <span class="src">[S85]</span>. <code>map</code> returns chunk results in input order for sequential merging. Drop concurrency from (a) with one service or negligible waits; from (b) if analysis or chunks are small enough that startup and pickling overhead dominate, or chunks cannot be made independent. No speedup is claimed without measurement (Module 7).</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S85</b> "concurrent.futures - Launching parallel tasks", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/concurrent.futures.html">Open the source</a></li><li><b>S86</b> "threading - Thread-based parallelism", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/threading.html">Open the source</a></li><li><b>S101</b> "Reading 19: Concurrency", MIT 6.005 Software Construction, Massachusetts Institute of Technology, Fall 2015. <a target="_blank" rel="noopener" href="https://web.mit.edu/6.005/www/fa15/classes/19-concurrency/">Open the source</a></li><li><b>S102</b> "Reading 23: Locks and Synchronization", MIT 6.005 Software Construction, Massachusetts Institute of Technology, Fall 2015. <a target="_blank" rel="noopener" href="https://web.mit.edu/6.005/www/fa15/classes/23-locks/">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

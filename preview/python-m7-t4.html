@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Profiling and optimising: find the real hotspot · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m7-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>Topic 3 taught you to measure small pieces of code with <code>timeit</code>, to describe how work grows with <strong>Big O</strong>, and to avoid repeated work with caching <span class="src">[S113][S117][S114]</span>. This topic joins those tools into a discipline for a whole program that feels too slow or uses too much memory. You will learn to <strong>profile</strong> before you optimise: run the program under a profiler, find the <strong>hotspot</strong> — the small part where time or memory actually goes — fix that part, and then verify that the program is still correct and genuinely improved.</p>
+<p>You will use <strong>deterministic profiling</strong> with <code>cProfile</code>, read <code>pstats</code> (<code>ncalls</code>, <code>tottime</code>, <code>cumtime</code>) <span class="src">[S115],</span> trace memory growth with <code>tracemalloc</code> snapshots <span class="src">[S116], and</span> apply algorithmic fixes — set instead of list scan, cache instead of recomputation, sort once instead of repeatedly — justified by counting operations <span class="src">[S117]</span>. Finally you will verify with the same input, repeated <code>timeit</code> measurements and a second profile, and decide when to stop <span class="src">[S113]</span>.</p>
+<p>This is Section 4 material. It assumes Topic 3 and Modules 1–6, including Module 4 testing: correctness tests written before a change are what let you optimise without quietly changing the answer. Boundaries: packaging, web work and databases belong to Module 8; CPython internals, memory layout and metaprogramming belong to Module 9. No third-party profilers are used; everything here is in the standard library.</p>
+<p>Profile times and byte counts vary between runs and machines, so programs below print only stable facts extracted programmatically — call counts, operation counts, relationships — never raw elapsed seconds as a general claim.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a delivery firm whose vans keep arriving late. The manager's first instinct is to buy faster vans. But suppose someone actually rides along and times each stage: loading takes most of the morning, driving is quick, and one depot's paperwork queue eats an hour. Faster vans would change almost nothing, because driving was never the problem. The firm needed a measurement of where time goes, not a guess about which stage looks slow.</p>
+<p>Programs mislead the same way: the complicated-looking function is often innocent, while a plain loop called constantly dominates. Intuition cannot multiply "slightly slow" by "called constantly". A <strong>profiler</strong> replaces intuition with evidence, recording how often each part ran and how long it took <span class="src">[S115]</span>. Likewise, a growing program usually has one line allocating objects that stay alive; comparing allocation snapshots points at that line <span class="src">[S116]</span>.</p>
+<p>So the habit is: measure first, fix the measured hotspot, verify, and stop when the program is fast enough. Optimising unmeasured code is buying faster vans for a paperwork problem.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: evidence before effort</b><p>Do not optimise the code you suspect; optimise the code the profile indicts. Deterministic profiling collects statistics on how often and how long parts of a program executed <span class="src">[S115], and</span> that evidence — not a hunch — chooses the target.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Deterministic profiling</b><p><strong>Deterministic profiling</strong> collects statistics on how often and how long parts of a program executed, and the results are formatted into a report with <code>pstats</code> <span class="src">[S115]</span>. Every function call is observed, so call counts are exact for the run profiled, while the times include the profiler's own overhead.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Hotspot</b><p>A <strong>hotspot</strong> is the part of a program that accounts for a large share of its running time or memory growth, as shown by a profile or a memory snapshot comparison <span class="src">[S115][S116]</span>. It is a measured property of a particular run and input, not a property of how complicated the code looks.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>cProfile and profile</b><p><code>cProfile</code> is the recommended profiler: a C extension with reasonable overhead. The pure-Python <code>profile</code> module adds significant overhead to the program being measured <span class="src">[S115]</span>. Prefer <code>cProfile</code> unless you have a specific reason not to.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Profiling is not benchmarking</b><p>Profilers produce execution profiles, not benchmarks; use <code>timeit</code> for benchmarking <span class="src">[S115][S113]</span>. Profiler overhead also distorts comparisons between Python code and C code, because the overhead falls unevenly on the two <span class="src">[S115]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>tracemalloc snapshot</b><p><code>tracemalloc</code> traces Python memory blocks, recording where each block was allocated, so statistics can be grouped by filename and line and snapshots can be compared to detect growth <span class="src">[S116]</span>. It traces allocations made after tracing starts, not total process memory <span class="src">[S116]</span>.</p></div>
+<p>The diagram shows the loop this topic teaches, and the shape of the report you will read. Notice that the highlighted row is the only row worth optimising first: the rows with tiny times cannot repay effort however cleverly they are rewritten.</p>
+<figure class="figure"><img src="/preview/python/m7/profiling-hotspots.svg" alt="Diagram in two parts: a four-step loop of measure with timeit, profile with cProfile or tracemalloc, fix the hotspot algorithm first, and verify with tests and re-measurement, repeating only while the gain is worth the complexity; below, a schematic profile table with columns ncalls, tottime, cumtime and filename:lineno(function), where main has small tottime and large cumtime, search_records is highlighted as the hotspot with many calls and large tottime and cumtime, and format_label and read_config have tiny or small times. The table is a labelled schematic, not measured data" loading="lazy"><figcaption>Caption: Notice that a large <code>cumtime</code> with a small <code>tottime</code>, like <code>main()</code> here, points at the functions it calls, while the highlighted row's large <code>tottime</code> marks time spent in that function itself. Original diagram made for this course; schematic rows, not measured data.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Profile before you optimise: the workflow</h3>
+<p>The workflow has four steps, and skipping the first two is the classic mistake. <strong>Measure</strong>: confirm with <code>timeit</code> on a representative input that there is a problem worth solving, remembering that the minimum of repeats is usually the useful number because higher values often reflect interference from other processes <span class="src">[S113]</span>. <strong>Profile</strong>: run the program under <code>cProfile</code> (or trace memory with <code>tracemalloc</code>) to find where the time or growth is <span class="src">[S115][S116]</span>. <strong>Fix</strong>: change the hotspot, preferring an algorithmic improvement over micro-tuning. <strong>Verify</strong>: run the correctness tests, re-measure on the same input, and profile again to confirm the hotspot moved or shrank.</p>
+<p>Correctness comes first and last: pin down what the program must produce — Module 4's tests, or a recorded expected result — before changing anything. Optimisation that changes the answer is a bug. The program below states its expected result, then counts every comparison in a duplicate-finder that scans values seen so far.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>def find_duplicates(values):
+    seen = []
+    duplicates = []
+    comparisons = 0
+    for value in values:
+        found = False
+        for earlier in seen:
+            comparisons += 1
+            if earlier == value:
+                found = True
+                break
+        if found:
+            if value not in duplicates:
+                duplicates.append(value)
+        else:
+            seen.append(value)
+    return duplicates, comparisons
+
+data = [4, 7, 4, 9, 7, 4, 2, 9, 5]
+result, comparisons = find_duplicates(data)
+assert result == [4, 7, 9]
+print(&quot;duplicates:&quot;, result)
+print(&quot;comparisons:&quot;, comparisons)
+print(&quot;input size:&quot;, len(data))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>duplicates: [4, 7, 9]
+comparisons: 17
+input size: 9</pre>
+<p>Nine values needed <strong>17</strong> comparisons, growing roughly with the square of the input: each new value may scan everything before it — quadratic growth, <code>O(n^2)</code>, since nested loops over <code>n</code> and <code>m</code> items cost <code>O(n*m)</code> <span class="src">[S117]</span>. On nine values this is nothing; whether it matters is what profiling the real program on realistic input tells you. Toy data can crown the wrong hotspot, so use input shaped like the real workload and say which input a profile came from: a profile is evidence about a run, not a universal truth.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: guessing is not a workflow</b><p>Rewriting the function you <em>believe</em> is slow, without measuring, usually optimises innocent code, adds complexity, and risks new bugs — while the real hotspot keeps dominating. Measure, profile, fix the hotspot, verify. If you cannot point to profile evidence for a change, do not make the change yet.</p></div></div><div class="page" hidden><h3>Deterministic profiling with cProfile</h3>
+<p>Deterministic profiling observes every function call, collecting how often and how long each part executed <span class="src">[S115]</span>. <code>cProfile</code> is recommended: a C extension with reasonable overhead, while pure-Python <code>profile</code> adds significant overhead <span class="src">[S115]</span>. "Reasonable" is not "zero" — the profiled program runs slower, and uneven overhead distorts Python-versus-C comparisons <span class="src">[S115]</span>. Treat profile times as relative shares within one run.</p>
+<p>From the command line, <code>python -m cProfile script.py</code> profiles a script; <code>-o output</code> saves statistics for later <code>pstats</code> inspection and <code>-s sort</code> chooses the report's sort order <span class="src">[S115]</span>. Inside a program, <code>cProfile.Profile</code> as a context manager profiles just the <code>with</code> block <span class="src">[S115],</span> so start-up work need not swamp the report. Below, only stable call counts are extracted, sorted by name; in real work you would print the full <code>pstats</code> report, whose times vary by machine and run.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import cProfile
+import pstats
+
+def leaf(number):
+    return number * number
+
+def work():
+    total = 0
+    for number in range(10):
+        total += leaf(number)
+    return total
+
+profiler = cProfile.Profile()
+with profiler:
+    answer = work()
+
+stats = pstats.Stats(profiler)
+calls = {
+    name: values[1]
+    for (filename, line, name), values in stats.stats.items()
+    if name in {&quot;leaf&quot;, &quot;work&quot;}
+}
+print(&quot;answer:&quot;, answer)
+print(&quot;calls:&quot;, sorted(calls.items()))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>answer: 285
+calls: [(&#x27;leaf&#x27;, 10), (&#x27;work&#x27;, 1)]</pre>
+<p>Each statistics entry is keyed by filename, line and function name; its values begin with primitive and total call counts, so <code>values[1]</code> is <code>ncalls</code> <span class="src">[S115]</span>. <code>work</code> ran once, <code>leaf</code> <strong>10</strong> times. Call counts are often the first clue: a function called far more often than expected multiplies its cost by its count. Two boundaries: a profiler is not a benchmark — <code>timeit</code> is <span class="src">[S115][S113]</span> — so never quote profile seconds as speed; and <code>-o</code> data files carry no cross-version or cross-OS compatibility guarantee <span class="src">[S115]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: cProfile for where, timeit for how fast</b><p>Use <code>cProfile</code> to learn <strong>where</strong> time goes and how often functions run <span class="src">[S115]</span>. Use <code>timeit</code>, with repeats and the minimum, to learn <strong>how fast</strong> a piece of code is <span class="src">[S113]</span>. Confusing the two produces numbers that are neither a good map nor a good measurement.</p></div></div><div class="page" hidden><h3>Reading pstats output: ncalls, tottime and cumtime</h3>
+<p>The <code>pstats</code> report has one row per function: <code>ncalls</code>; <code>tottime</code>, time in the function itself excluding subcalls; <code>percall</code>, <code>tottime</code>/<code>ncalls</code>; <code>cumtime</code>, time including subcalls; a second <code>percall</code>, <code>cumtime</code>/primitive calls; and <code>filename:lineno(function)</code> <span class="src">[S115]</span>. Large <code>tottime</code> indicts the function's own code; large <code>cumtime</code> with small <code>tottime</code> indicts what it calls — follow the trail downwards.</p>
+<p>Recursion shows in <code>ncalls</code> as <code>3/1</code>: total over primitive (non-recursive) calls <span class="src">[S115],</span> so <code>fact(5)</code> reads <code>5/1</code>. The program checks that and exercises <code>strip_dirs()</code> (remove directory paths), <code>sort_stats()</code> (<code>SortKey.CUMULATIVE</code>, <code>SortKey.TIME</code>), <code>print_stats(n)</code> (top <code>n</code> rows) and <code>print_callers()</code> <span class="src">[S115],</span> printing only stable facts about the captured report.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import cProfile
+import io
+import pstats
+
+def leaf(number):
+    return number * number
+
+def fact(number):
+    if number &lt;= 1:
+        return 1
+    return number * fact(number - 1)
+
+def work():
+    return sum(leaf(number) for number in range(10)) + fact(5)
+
+profiler = cProfile.Profile()
+with profiler:
+    answer = work()
+
+stats = pstats.Stats(profiler)
+fact_counts = [
+    (values[1], values[0])
+    for (filename, line, name), values in stats.stats.items()
+    if name == &quot;fact&quot;
+]
+print(&quot;answer:&quot;, answer)
+print(&quot;fact total/primitive:&quot;, fact_counts)
+
+report = io.StringIO()
+pstats.Stats(profiler, stream=report).strip_dirs().sort_stats(
+    pstats.SortKey.CUMULATIVE
+).print_stats(3)
+text = report.getvalue()
+print(&quot;report has ncalls column:&quot;, &quot;ncalls&quot; in text)
+print(&quot;report has cumtime column:&quot;, &quot;cumtime&quot; in text)
+print(&quot;report mentions work:&quot;, &quot;(work)&quot; in text)
+
+callers = io.StringIO()
+pstats.Stats(profiler, stream=callers).strip_dirs().print_callers(&quot;leaf&quot;)
+print(&quot;callers mention leaf:&quot;, &quot;(leaf)&quot; in callers.getvalue())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>answer: 405
+fact total/primitive: [(5, 1)]
+report has ncalls column: True
+report has cumtime column: True
+report mentions work: True
+callers mention leaf: True</pre>
+<p>Sort by cumulative time to find which phase dominates; sort by total time (<code>SortKey.TIME</code>) to find whose own code dominates; then <code>print_callers</code> explains why the hotspot runs so often <span class="src">[S115]</span>. For shape only, a trimmed report from an actual run looks like this — times machine-specific and illustrative, rounding to almost nothing on such tiny work: profile work large enough to measure.</p>
+<pre>   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000    0.000    0.000 topic4.py:14(work)
+       10    0.000    0.000    0.000    0.000 topic4.py:5(leaf)
+      5/1    0.000    0.000    0.000    0.000 topic4.py:8(fact)</pre>
+<p>Notice <code>5/1</code> for recursive <code>fact</code>. On a real program the same table, sorted by <code>tottime</code>, puts the hotspot on top.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: cumtime double-counts by design</b><p>A caller's <code>cumtime</code> includes its callees, so adding <code>cumtime</code> down the table counts the same seconds many times. Use <code>cumtime</code> to follow the trail from entry point to hotspot, and <code>tottime</code> to judge a function's own code <span class="src">[S115]</span>. Never sum the column.</p></div></div><div class="page" hidden><h3>Memory growth with tracemalloc snapshots</h3>
+<p>The other half is memory that grows until the program slows or is killed. <code>tracemalloc</code> traces Python memory blocks with the traceback where each was allocated, reporting statistics by line and comparing snapshots to detect growth <span class="src">[S116]</span>. It answers not "how much memory does the process use?" but "which lines allocated what is still alive, and which grew?"</p>
+<p>Start tracing as early as possible — allocations before tracing starts are invisible — via <code>PYTHONTRACEMALLOC=1</code>, <code>-X tracemalloc</code>, or <code>tracemalloc.start()</code> <span class="src">[S116]</span>. <code>nframe</code> sets stored traceback frames per allocation (<code>start(nframe=1)</code> records just the allocating line); more frames cost more <span class="src">[S116]</span>. <code>get_traced_memory()</code> returns <code>(current, peak)</code> bytes, and <code>reset_peak()</code> resets the peak to the current size <span class="src">[S116]</span>. <code>take_snapshot()</code>, <code>statistics('lineno')</code> and <code>compare_to(old, 'lineno')</code> show growth by line <span class="src">[S116]</span>. Only relationships are printed below, since byte counts are machine- and version-specific <span class="src">[S116]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import tracemalloc
+
+tracemalloc.start(1)
+before = tracemalloc.take_snapshot()
+
+records = [bytearray(1000) for _ in range(50)]
+
+after = tracemalloc.take_snapshot()
+current, peak = tracemalloc.get_traced_memory()
+growth = after.compare_to(before, &quot;lineno&quot;)
+top = after.statistics(&quot;lineno&quot;)
+
+print(&quot;records kept:&quot;, len(records))
+print(&quot;current traced is positive:&quot;, current &gt; 0)
+print(&quot;peak is at least current:&quot;, peak &gt;= current)
+print(&quot;some line grew:&quot;, any(stat.size_diff &gt; 0 for stat in growth))
+print(&quot;top line has live blocks:&quot;, top[0].count &gt; 0)
+
+tracemalloc.reset_peak()
+current_after, peak_after = tracemalloc.get_traced_memory()
+print(&quot;peak reset to current:&quot;, peak_after == current_after)
+tracemalloc.stop()
+print(&quot;tracing after stop:&quot;, tracemalloc.is_tracing())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>records kept: 50
+current traced is positive: True
+peak is at least current: True
+some line grew: True
+top line has live blocks: True
+peak reset to current: True
+tracing after stop: False</pre>
+<p>Copy the pattern: snapshot, suspect work, snapshot, compare. Growth on one line is the memory hotspot — objects staying alive, often in a list or a cache that never shrinks; unbounded caching keeps references until eviction or clearing <span class="src">[S114], and</span> this is how you catch it. Limits: only Python allocations after tracing starts are traced, not total process memory <span class="src">[S116]</span>. Find <em>which line grew</em>; never quote byte counts as constants.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: compare snapshots, not totals</b><p>Take a snapshot before and after the suspect phase and read <code>compare_to(old, 'lineno')</code>: growth by line names the culprit <span class="src">[S116]</span>. A single total tells you the program is big; a difference tells you where it grew.</p></div></div><div class="page" hidden><h3>Algorithmic fixes: better data structures beat micro-tuning</h3>
+<p>Once the profile names the hotspot, the strongest fix is usually algorithmic: change how work grows, not how fast each step runs. Big O describes asymptotic growth with problem size <code>n</code>, constants dropped as hardware-dependent <span class="src">[S117]</span>. Changing quadratic growth to linear wins more as input grows, on every machine; micro-tuning shaves a constant and often costs readability.</p>
+<p>The commonest case is a <strong>list membership scan inside a loop</strong>: <code>value in some_list</code> scans, so <code>n</code> values against <code>m</code> records cost up to <code>n*m</code> comparisons <span class="src">[S117]</span>. A <strong>set</strong> is the collection designed for membership lookup; building it once replaces repeated scans with one counted membership test per query. As in Topic 3, no growth class is assigned to set membership here, because no opened source supports one — the supported contrast is between counted scan comparisons and counted membership tests. Counting both makes the argument exact:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>records = list(range(200))
+queries = list(range(0, 400, 2))
+
+comparisons = 0
+found_slow = []
+for query in queries:
+    for record in records:
+        comparisons += 1
+        if record == query:
+            found_slow.append(query)
+            break
+
+record_set = set(records)
+found_fast = [query for query in queries if query in record_set]
+
+assert found_slow == found_fast
+print(&quot;found:&quot;, len(found_fast))
+print(&quot;list-scan comparisons:&quot;, comparisons)
+print(&quot;set lookups:&quot;, len(queries))
+print(&quot;records indexed once:&quot;, len(record_set))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>found: 100
+list-scan comparisons: 30000
+set lookups: 200
+records indexed once: 200</pre>
+<p><strong>30000</strong> counted scan comparisons become <strong>200</strong> counted membership tests after building a set of <strong>200</strong> records once. Double both inputs and the scan comparisons roughly quadruple, while the membership tests counted still number one per query; no growth class is claimed for a set membership test itself, and the internal mechanism is Module 9 territory. Removing the repeated scan is what beats loop micro-tuning <span class="src">[S117]</span>. The same shape fixes the duplicate-finder. The price is set memory and hashable values; if either is unacceptable the scan may stay, now as a chosen trade-off.</p>
+<p>The second pattern is <strong>repeated recomputation</strong>. If the same expensive result is needed many times, compute it once and reuse it — a dictionary cache by hand, or Topic 3's <code>functools.cache</code> and <code>lru_cache</code>, which save results for repeated calls with hashable arguments <span class="src">[S114]</span>. Counting actual computations shows the saving exactly:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>computations = 0
+
+def expensive(number):
+    global computations
+    computations += 1
+    return number * number
+
+requests = [3, 5, 3, 7, 5, 3, 7, 7]
+plain = [expensive(number) for number in requests]
+plain_computations = computations
+
+computations = 0
+cache = {}
+cached = []
+for number in requests:
+    if number not in cache:
+        cache[number] = expensive(number)
+    cached.append(cache[number])
+
+assert plain == cached
+print(&quot;results:&quot;, cached)
+print(&quot;computations without cache:&quot;, plain_computations)
+print(&quot;computations with cache:&quot;, computations)
+print(&quot;distinct inputs:&quot;, len(cache))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>results: [9, 25, 9, 49, 25, 9, 49, 49]
+computations without cache: 8
+computations with cache: 3
+distinct inputs: 3</pre>
+<p>Eight requests needed <strong>3</strong> computations. Costs from Topic 3: hashable arguments, references held until eviction or clearing so unbounded caching grows memory, and no caching impure functions <span class="src">[S114]</span>. Bound it with <code>lru_cache</code> or <code>cache_clear()</code>.</p>
+<p>The third pattern is <strong>repeated sorting</strong>: sort once, keep the sorted list, answer every query from it.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>scores = [42, 17, 88, 5, 63, 29, 71]
+queries = [3, 1, 5, 2, 4]
+
+sorts = 0
+slow_answers = []
+for k in queries:
+    sorts += 1
+    slow_answers.append(sorted(scores, reverse=True)[k - 1])
+slow_sorts = sorts
+
+sorts = 0
+ranked = sorted(scores, reverse=True)
+sorts += 1
+fast_answers = [ranked[k - 1] for k in queries]
+
+assert slow_answers == fast_answers
+print(&quot;answers:&quot;, fast_answers)
+print(&quot;sorts when sorting per query:&quot;, slow_sorts)
+print(&quot;sorts when sorting once:&quot;, sorts)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>answers: [63, 88, 29, 71, 42]
+sorts when sorting per query: 5
+sorts when sorting once: 1</pre>
+<p><strong>5</strong> sorts become <strong>1</strong>, identical answers. Ask of any hotspot: what work is repeated, what scan could become a lookup, what preparation could be done once? Those change growth; micro-tuning changes constants and belongs last, on a measured hotspot whose algorithm is already right. Done everywhere, it spends readability on code the profile never indicted.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: micro-tuning first is effort in the wrong order</b><p>Shaving constants in unprofiled code, or in a hotspot whose growth is quadratic, leaves the real problem untouched and makes the code harder to read. Fix growth first (set, cache, sort once), then micro-tune only a measured hotspot that still matters <span class="src">[S117]</span>.</p></div></div><div class="page" hidden><h3>Verifying the fix and knowing when to stop</h3>
+<p>A fix is a claim — "faster and still correct" — needing evidence. <strong>Correctness</strong>: tests pinned down before the change, same inputs, identical results. <strong>Speed</strong>: <code>timeit</code> before and after on the same input, repeats, comparing minima, since higher values often reflect interference <span class="src">[S113]</span>. Keep setup honest: <code>timeit</code> excludes setup from timing <span class="src">[S113],</span> so set-building belongs there only if the real program also builds it once. <strong>Profile again</strong>: the hotspot should shrink or move.</p>
+<p>Below, identical results are checked first, then both versions timed with repeats — printing only repeat counts and well-formedness, since seconds are machine-specific <span class="src">[S113]</span>. In your work you would read the minima on your machine.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import timeit
+
+records = list(range(200))
+queries = list(range(0, 400, 2))
+record_set = set(records)
+
+def scan():
+    return [query for query in queries if query in records]
+
+def lookup():
+    return [query for query in queries if query in record_set]
+
+assert scan() == lookup()
+print(&quot;same result:&quot;, scan() == lookup())
+print(&quot;matches:&quot;, len(lookup()))
+
+for name, function in [(&quot;scan&quot;, scan), (&quot;lookup&quot;, lookup)]:
+    times = timeit.repeat(function, number=200, repeat=3)
+    print(name, &quot;repeats:&quot;, len(times),
+          &quot;minimum &lt;= median:&quot;, min(times) &lt;= sorted(times)[1],
+          &quot;all positive:&quot;, all(t &gt; 0 for t in times))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>same result: True
+matches: 100
+scan repeats: 3 minimum &lt;= median: True all positive: True
+lookup repeats: 3 minimum &lt;= median: True all positive: True</pre>
+<p>Two traps: changing input between before and after and crediting the code (same input, machine, method, or the comparison means nothing), and benchmarking under the profiler, whose overhead distorts times <span class="src">[S115]</span> — speed claims come from <code>timeit</code> <span class="src">[S113]</span>. Note <code>timeit</code> turns garbage collection off by default, possibly hiding its cost <span class="src">[S113]</span>; if allocation changed greatly, a snapshot shows that part.</p>
+<p>Stopping is qualitative judgement. Stop when the measured problem is solved with margin for growth; when returns diminish against readability and risk; and within a complexity budget — every optimisation is code future readers must understand. Fast enough and clear beats faster and untouchable. If input later grows, rerun the workflow.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Tool</th>
+<th>Question it answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Measure</td>
+<td><code>timeit</code>, repeats, minimum <span class="src">[S113]</span></td>
+<td>Is there a problem, and how big?</td>
+</tr>
+<tr>
+<td>Profile time</td>
+<td><code>cProfile</code> + <code>pstats</code> <span class="src">[S115]</span></td>
+<td>Which functions, called how often, hold the time?</td>
+</tr>
+<tr>
+<td>Profile memory</td>
+<td><code>tracemalloc</code> snapshots <span class="src">[S116]</span></td>
+<td>Which lines allocated what grew?</td>
+</tr>
+<tr>
+<td>Fix</td>
+<td>Set, cache, sort once <span class="src">[S117][S114]</span></td>
+<td>Can growth change, not just constants?</td>
+</tr>
+<tr>
+<td>Verify</td>
+<td>Tests + <code>timeit</code> + re-profile</td>
+<td>Same answers, genuinely faster, hotspot moved?</td>
+</tr>
+<tr>
+<td>Stop</td>
+<td>Judgement</td>
+<td>Fast enough, diminishing returns, complexity budget spent?</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: verify, then stop on purpose</b><p>Same input, same tests, repeated <code>timeit</code> minima, and a fresh profile prove a fix <span class="src">[S113][S115]</span>. Then stop deliberately: good enough, diminishing returns, and a complexity budget are reasons, not excuses.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The innocent report formatter (imagined)</b><p>Imagine a nightly report that takes far too long, and a team convinced the formatting code is to blame. Profiling on realistic data shows formatting has tiny <code>tottime</code>, while a record-matching function — a list membership scan inside a loop — holds most of the time and is called for every record <span class="src">[S115]</span>. Building a set of record identifiers once removes the scan. Tests confirm identical reports, <code>timeit</code> minima on the same input confirm the improvement, and a second profile shows no remaining hotspot worth chasing <span class="src">[S113]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The cache that ate the memory (imagined)</b><p>Imagine a long-running service whose memory climbs steadily. Snapshots taken an hour apart, compared by line, show growth concentrated on one line inside a caching helper <span class="src">[S116]</span>. The cache is unbounded, keeping references to every argument and result <span class="src">[S114]</span>. Bounding it with <code>lru_cache</code>'s <code>maxsize</code> caps the growth, and a later snapshot comparison confirms the line no longer grows <span class="src">[S114][S116]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Sorting inside the loop (imagined)</b><p>Imagine a dashboard answering many "top k" questions, each time sorting the full dataset. The profile shows the sort dominating through sheer repetition <span class="src">[S115]</span>. Sorting once and answering every query from the ranked list — the pattern counted earlier, <strong>5</strong> sorts becoming <strong>1</strong> — removes the repeated work without changing any answer. The fix is verified by identical outputs and a re-profile in which sorting no longer appears near the top.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: The optimisation that was not needed (imagined)</b><p>Imagine a script that runs once a week on a small file and finishes quickly, which someone proposes to rewrite with caches and sets "for performance". Measuring first shows no problem to solve <span class="src">[S113]</span>. The correct optimisation is none: the clear version stays, the complexity budget is unspent, and the workflow will be there if the input ever grows.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Imagined illustrations, not claims about named organisations: in each, evidence chooses the target and verification closes the loop.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education (imagined)</b><p>Imagine an analysis script over a growing dataset that has become painfully slow. Profiling shows one matching loop dominating; replacing its list scan with a set changes the growth, and the same input produces identical results in a fraction of the comparisons. Students learn the transferable lesson: count operations, profile, then fix.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry (imagined)</b><p>Imagine a service whose response times creep up as data grows. A profile on production-shaped input shows a helper called far more often than anyone expected, recomputing the same result. Caching it — bounded, so memory stays capped <span class="src">[S114]</span> — removes the repeated work, verified by tests, <code>timeit</code> minima and a fresh profile before release.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance (imagined)</b><p>Imagine an end-of-day reconciliation that must finish inside a fixed window. Profiling finds repeated sorting of the same ledger; sorting once and reusing the order brings the job back inside the window with identical figures. Correctness tests run before and after, because in finance a faster wrong answer is worthless.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical (imagined)</b><p>Imagine an appointments import that grows slower each month as records accumulate. The profile points at a quadratic matching loop, not at the database or the network. A set-based match restores the speed, snapshot comparisons confirm memory is stable <span class="src">[S116], and</span> no record is matched differently than before.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing (imagined)</b><p>Imagine a campaign report rebuilt for every region, each rebuild re-sorting and re-scanning the same customer list. Profiling shows the repeated preparation, not the reporting, dominating. Preparing the data once — sorted, indexed in a set — speeds every region's report, and the team stops there rather than micro-tuning code the profile clears.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code is shown with its real output. Run it on your own computer with Python 3.12, as the lesson explains.</p><p>All code was run on Python 3.12.3, twice, with identical output; every Output block is real. Because profile times and traced byte counts vary by machine and run <span class="src">[S115][S116],</span> programs print only stable facts — call counts, operation counts and relationships — extracted programmatically. No elapsed seconds are printed, and no files are left behind.</p>
+<p>First, the whole workflow in one program: a duplicate-finder with a quadratic scan, profiled to confirm where calls go, then fixed with a set, with correctness asserted and comparisons counted before and after.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import cProfile
+import pstats
+
+def find_duplicates_slow(values):
+    seen = []
+    duplicates = []
+    comparisons = 0
+    for value in values:
+        found = False
+        for earlier in seen:
+            comparisons += 1
+            if earlier == value:
+                found = True
+                break
+        if found:
+            if value not in duplicates:
+                duplicates.append(value)
+        else:
+            seen.append(value)
+    return duplicates, comparisons
+
+def find_duplicates_fast(values):
+    seen = set()
+    reported = set()
+    duplicates = []
+    membership_tests = 0
+    seen_adds = 0
+    reported_adds = 0
+    for value in values:
+        membership_tests += 1
+        if value in seen:
+            membership_tests += 1
+            if value not in reported:
+                duplicates.append(value)
+                reported.add(value)
+                reported_adds += 1
+        seen.add(value)
+        seen_adds += 1
+    return duplicates, membership_tests, seen_adds, reported_adds
+
+data = list(range(100)) + list(range(0, 100, 2))
+
+profiler = cProfile.Profile()
+with profiler:
+    slow_result, comparisons = find_duplicates_slow(data)
+fast_result, membership_tests, seen_adds, reported_adds = find_duplicates_fast(data)
+
+stats = pstats.Stats(profiler)
+calls = {
+    name: values[1]
+    for (filename, line, name), values in stats.stats.items()
+    if name == &quot;find_duplicates_slow&quot;
+}
+assert slow_result == fast_result
+print(&quot;duplicates found:&quot;, len(fast_result))
+print(&quot;same result:&quot;, slow_result == fast_result)
+print(&quot;profiled calls:&quot;, sorted(calls.items()))
+print(&quot;slow comparisons:&quot;, comparisons)
+print(&quot;fast membership tests:&quot;, membership_tests)
+print(&quot;fast seen adds:&quot;, seen_adds)
+print(&quot;fast reported adds:&quot;, reported_adds)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>duplicates found: 50
+same result: True
+profiled calls: [(&#x27;find_duplicates_slow&#x27;, 1)]
+slow comparisons: 7450
+fast membership tests: 200
+fast seen adds: 150
+fast reported adds: 50</pre>
+<ul>
+<li>The profile confirms the suspect function ran and how often; on a real program its <code>tottime</code> row, sorted with <code>SortKey.TIME</code>, is what indicts it <span class="src">[S115]</span>.</li>
+<li>The assertion is the correctness gate: the set version must return the identical list, in the identical order, before any speed claim is entertained.</li>
+<li>Comparisons and membership tests are counted, not timed, so <strong>7450</strong> scan comparisons versus <strong>200</strong> counted membership tests (<strong>150</strong> seen adds and <strong>50</strong> reported adds, also counted in the code) is exact on any machine. No growth class is claimed for a set membership test itself <span class="src">[S117]</span>.</li>
+<li>The fast version needs hashable values and memory for two sets — the trade-off is stated, not hidden.</li>
+</ul>
+<p>Second, memory growth by line: snapshot, allocate records that stay alive inside a function, snapshot again, and compare. Only relationships are printed, because byte counts are machine- and version-specific <span class="src">[S116]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import tracemalloc
+
+def load_records(count):
+    return [bytearray(500) for _ in range(count)]
+
+tracemalloc.start(1)
+before = tracemalloc.take_snapshot()
+records = load_records(80)
+after = tracemalloc.take_snapshot()
+
+growth = after.compare_to(before, &quot;lineno&quot;)
+grew = [stat for stat in growth if stat.size_diff &gt; 0]
+current, peak = tracemalloc.get_traced_memory()
+
+print(&quot;records kept:&quot;, len(records))
+print(&quot;lines that grew:&quot;, len(grew) &gt; 0)
+print(&quot;largest growth is positive:&quot;, grew[0].size_diff &gt; 0)
+print(&quot;peak is at least current:&quot;, peak &gt;= current)
+print(&quot;top line has live blocks:&quot;, after.statistics(&quot;lineno&quot;)[0].count &gt; 0)
+tracemalloc.stop()
+print(&quot;tracing after stop:&quot;, tracemalloc.is_tracing())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>records kept: 80
+lines that grew: True
+largest growth is positive: True
+peak is at least current: True
+top line has live blocks: True
+tracing after stop: False</pre>
+<p>In real work you would print the top few <code>compare_to</code> statistics to see the filename and line that grew <span class="src">[S116]</span>; here the booleans keep the output stable. Note what the snapshot cannot see: anything allocated before <code>start(1)</code>, and anything that is not a Python allocation <span class="src">[S116]</span>. Start tracing early — <code>PYTHONTRACEMALLOC=1</code> or <code>-X tracemalloc</code> — when the growth begins before your code gets a chance to call <code>start()</code> <span class="src">[S116]</span>.</p>
+<p>The choices in this topic, and what changing each one does:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Options</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Finding where time goes</td>
+<td><code>cProfile</code>, or guessing</td>
+<td><code>cProfile</code>: evidence per function <span class="src">[S115]</span>. Guessing: usually optimises innocent code</td>
+</tr>
+<tr>
+<td>Profiler</td>
+<td><code>cProfile</code>, or pure-Python <code>profile</code></td>
+<td><code>cProfile</code>: C extension, reasonable overhead. <code>profile</code>: significant overhead <span class="src">[S115]</span></td>
+</tr>
+<tr>
+<td>Measuring speed</td>
+<td><code>timeit</code> repeats/minimum, or profile seconds</td>
+<td><code>timeit</code>: a benchmark <span class="src">[S113]</span>. Profile seconds: overhead included, Python-versus-C distorted <span class="src">[S115]</span></td>
+</tr>
+<tr>
+<td>Sorting the report</td>
+<td><code>SortKey.CUMULATIVE</code>, or <code>SortKey.TIME</code></td>
+<td>Cumulative: which phase dominates. Time: whose own code dominates <span class="src">[S115]</span></td>
+</tr>
+<tr>
+<td>Memory evidence</td>
+<td>Snapshot comparison, or one total</td>
+<td>Comparison: growth by line <span class="src">[S116]</span>. Total: size without a culprit</td>
+</tr>
+<tr>
+<td>The fix</td>
+<td>Algorithmic, or micro-tuning</td>
+<td>Algorithmic: changes growth <span class="src">[S117]</span>. Micro-tuning: changes constants, costs readability</td>
+</tr>
+<tr>
+<td>Stopping</td>
+<td>Good enough, or fastest possible</td>
+<td>Good enough: complexity budget preserved. Fastest: diminishing returns, rising risk</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, each run on Python 3.12.3:</p>
+<ul>
+<li>Taking a <code>tracemalloc</code> snapshot before tracing starts: <code>RuntimeError</code>, because there is nothing traced to snapshot <span class="src">[S116]</span>. Run below.</li>
+<li>Asking <code>statistics()</code> for an unknown grouping: <code>ValueError</code>. The grouping used in this topic is <code>'lineno'</code> <span class="src">[S116]</span>. Run below.</li>
+<li>Sorting <code>pstats</code> by an unknown key: <code>KeyError</code>. Use <code>SortKey.CUMULATIVE</code>, <code>SortKey.TIME</code>, or another documented key <span class="src">[S115]</span>. Run below.</li>
+<li>Reading <code>get_traced_memory()</code> before <code>start()</code>: it returns <code>(0, 0)</code>, which looks like "no memory used" and means only "not tracing" <span class="src">[S116]</span>.</li>
+<li>Quoting profile seconds as program speed: profilers are not benchmarks; use <code>timeit</code> <span class="src">[S115][S113]</span>.</li>
+<li>Comparing before/after on different inputs, or hiding preparation in <code>timeit</code> setup that the real program must pay for <span class="src">[S113]</span>.</li>
+<li>Caching without a bound and rediscovering the growth as a memory problem <span class="src">[S114][S116]</span>.</li>
+<li>Optimising a function with tiny <code>tottime</code> because it looks complicated, while the hotspot's row sits unexamined at the top of the report <span class="src">[S115]</span>.</li>
+</ul>
+<p>The first three errors, run as one program:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import cProfile
+import pstats
+import tracemalloc
+
+print(&quot;traced before start:&quot;, tracemalloc.get_traced_memory())
+try:
+    tracemalloc.take_snapshot()
+except RuntimeError as error:
+    print(type(error).__name__ + &quot;:&quot;, error)
+
+tracemalloc.start(1)
+snapshot = tracemalloc.take_snapshot()
+try:
+    snapshot.statistics(&quot;nonsense&quot;)
+except ValueError as error:
+    print(type(error).__name__ + &quot;:&quot;, error)
+tracemalloc.stop()
+
+profiler = cProfile.Profile()
+with profiler:
+    pass
+try:
+    pstats.Stats(profiler).sort_stats(&quot;nonsense&quot;)
+except KeyError as error:
+    print(type(error).__name__ + &quot;:&quot;, error)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>traced before start: (0, 0)
+RuntimeError: the tracemalloc module must be tracing memory allocations to take a snapshot
+ValueError: unknown key_type: &#x27;nonsense&#x27;
+KeyError: &#x27;nonsense&#x27;</pre>
+<p>Each failure is informative: tracing must start before snapshots exist <span class="src">[S116],</span> groupings and sort keys must be ones the tools know <span class="src">[S116][S115], and</span> <code>(0, 0)</code> before <code>start()</code> is the absence of measurement, not a measurement of absence.</p>
+<p>Practice examples. Try each before reading its checked answer; every answer was run on Python 3.12.3.</p>
+<ol>
+<li>Profile a function <code>square(n)</code> called in a loop for <code>range(5)</code> under <code>cProfile.Profile</code> as a context manager, and print its total call count extracted from the statistics. (Checked answer: <code>5</code>; call counts are exact for the profiled run <span class="src">[S115]</span>.)</li>
+<li>A recursive <code>count_down(n)</code> returns <code>0</code> at <code>n == 0</code> and otherwise calls itself with <code>n - 1</code>. Profile <code>count_down(4)</code> and state its total/primitive calls. (Checked answer: <code>5/1</code> — five entries, one primitive, as <code>ncalls</code> reports recursion <span class="src">[S115]</span>.)</li>
+<li>Records are <code>list(range(50))</code> and queries <code>list(range(0, 100, 2))</code>. Counting comparisons in a list scan with early break, how many comparisons, and how many set lookups replace them? (Checked answer: <strong>1875</strong> comparisons; <strong>50</strong> lookups after indexing <strong>50</strong> records once <span class="src">[S117]</span>.)</li>
+<li>With <code>tracemalloc.start(1)</code>, snapshot, keep <code>[bytearray(200) for _ in range(30)]</code>, snapshot again. Is <code>peak &gt;= current</code>, and does some line show positive growth in <code>compare_to(before, 'lineno')</code>? (Checked answer: <code>True</code> and <code>True</code>; byte counts themselves are machine-specific <span class="src">[S116]</span>.)</li>
+<li>Requests <code>[2, 2, 3, 2, 3]</code> go through a dictionary cache around a counted squaring function. How many computations, and what results? (Checked answer: <strong>2</strong> computations, results <code>[4, 4, 9, 4, 9]</code>; one computation per distinct input <span class="src">[S114]</span>.)</li>
+<li>A report sorted by cumulative time shows <code>main</code> with large <code>cumtime</code> and tiny <code>tottime</code>, and <code>match_records</code> with large <code>tottime</code>. Which do you optimise first, and how do you verify? (Checked answer: <code>match_records</code> — <code>tottime</code> is time in the function itself, while <code>main</code>'s <code>cumtime</code> includes its callees <span class="src">[S115]</span>; verify with unchanged tests, <code>timeit</code> minima on the same input, and a fresh profile <span class="src">[S113]</span>.)</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: optimising without a profile</b><p>The function that looks slow is frequently innocent, and the plain loop called constantly is frequently guilty. Without profile evidence you will spend complexity on the wrong code and keep the hotspot. Measure, profile, fix the hotspot, verify — in that order <span class="src">[S115][S113]</span>.</p></div>
+<ul>
+<li><strong>Profiling as benchmarking.</strong> Profile seconds include overhead and distort Python-versus-C comparisons; benchmark with <code>timeit</code> <span class="src">[S115][S113]</span>.</li>
+<li><strong>The pure-Python profiler by default.</strong> <code>profile</code> adds significant overhead; <code>cProfile</code> is the recommended C extension <span class="src">[S115]</span>.</li>
+<li><strong>Summing <code>cumtime</code>.</strong> It includes callees, so the column double-counts by design; follow it downwards, judge with <code>tottime</code> <span class="src">[S115]</span>.</li>
+<li><strong>Toy input.</strong> A profile on unrepresentative data crowns the wrong hotspot; profile the real workload's shape and size.</li>
+<li><strong>Starting <code>tracemalloc</code> late.</strong> Allocations before tracing starts are invisible; start early or use <code>PYTHONTRACEMALLOC=1</code> / <code>-X tracemalloc</code> <span class="src">[S116]</span>.</li>
+<li><strong>Reading traced bytes as process memory.</strong> <code>tracemalloc</code> sees Python allocations after tracing starts, not total process memory <span class="src">[S116]</span>.</li>
+<li><strong>Unbounded caching as a fix.</strong> The cache holds references until eviction or clearing; growth moves from time to memory <span class="src">[S114]</span>.</li>
+<li><strong>Micro-tuning before algorithms.</strong> Constants before growth leaves a quadratic hotspot quadratic and spends readability <span class="src">[S117]</span>.</li>
+<li><strong>Verifying on changed input.</strong> Different data or hidden setup costs make before/after meaningless <span class="src">[S113]</span>.</li>
+<li><strong>Never stopping.</strong> Past good enough, each gain costs more complexity and risk than it returns.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: workflow and cProfile</b><ul>
+<li><strong>Workflow</strong>: measure, profile, fix the hotspot, verify. Correctness tests are pinned down before the change and must pass unchanged after it.</li>
+<li><strong>Deterministic profiling</strong> collects how often and how long parts of a program executed, reported with <code>pstats</code> <span class="src">[S115]</span>. Call counts are exact for the run; times include overhead.</li>
+<li><strong><code>cProfile</code></strong> is the recommended C-extension profiler with reasonable overhead; pure-Python <code>profile</code> adds significant overhead <span class="src">[S115]</span>. Run it as <code>python -m cProfile [-o output] [-s sort] script.py</code>, or use <code>cProfile.Profile</code> as a context manager <span class="src">[S115]</span>.</li>
+<li><strong>Profilers are not benchmarks</strong>: use <code>timeit</code> for speed, repeats and the minimum <span class="src">[S115][S113]</span>. Overhead distorts Python-versus-C comparisons <span class="src">[S115]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: reading pstats and tracemalloc</b><ul>
+<li><strong>Reading <code>pstats</code></strong>: <code>ncalls</code> (total/primitive under recursion, as in <code>5/1</code>), <code>tottime</code> excluding subcalls, <code>cumtime</code> including them, <code>percall</code> ratios, <code>filename:lineno(function)</code> <span class="src">[S115]</span>. <code>strip_dirs()</code>, <code>sort_stats(SortKey.CUMULATIVE / SortKey.TIME)</code>, <code>print_stats(n)</code> and <code>print_callers()</code> shape the report <span class="src">[S115]</span>. Saved profile data has no cross-version or cross-OS guarantee <span class="src">[S115]</span>.</li>
+<li><strong><code>tracemalloc</code></strong> traces Python blocks by allocating line; start early (<code>PYTHONTRACEMALLOC=1</code>, <code>-X tracemalloc</code>, <code>start(nframe=1)</code>; more frames cost more), read <code>(current, peak)</code> from <code>get_traced_memory()</code>, <code>reset_peak()</code> to restart the peak, and compare snapshots with <code>compare_to(old, 'lineno')</code> for growth by line <span class="src">[S116]</span>. It sees only allocations after tracing starts, not total process memory, and byte counts are machine- and version-specific <span class="src">[S116]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: fixing, verifying and stopping</b><ul>
+<li><strong>Algorithmic fixes first</strong>: list scan in a loop becomes a set lookup, recomputation becomes a bounded cache, repeated sorting becomes sort-once — each justified by counting operations: scan comparisons counted against one membership test per query, with no growth class claimed for set membership <span class="src">[S117][S114]</span>. Micro-tuning last, on a measured hotspot, at a readability cost.</li>
+<li><strong>Verify</strong> on the same input: identical results, <code>timeit</code> minima before and after, and a fresh profile showing the hotspot shrunk or moved <span class="src">[S113][S115]</span>.</li>
+<li><strong>Stop</strong> when it is good enough: diminishing returns and a complexity budget are deliberate reasons, and the workflow remains available when input or requirements grow.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Distinguish profiling from benchmarking. Which tool does each job in Python, and why can profile times mislead as speed claims?
+</summary><p>Profiling finds where time goes: deterministic profiling collects how often and how long parts of a program executed, reported with <code>pstats</code>, and <code>cProfile</code> is the recommended profiler <span class="src">[S115]</span>. Benchmarking measures how fast code is, which is <code>timeit</code>'s job, using repeats and the minimum <span class="src">[S113]</span>. Profile times include profiler overhead — reasonable for <code>cProfile</code>, significant for pure-Python <code>profile</code> — and that overhead distorts comparisons between Python and C code, so profile seconds are a map of shares, not a speed <span class="src">[S115]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A <code>pstats</code> row reads <code>5/1</code> under <code>ncalls</code>, and another function has large <code>cumtime</code> but tiny <code>tottime</code>. Explain both, and say where you look next in the second case.
+</summary><p><code>5/1</code> is total calls over primitive calls under recursion: the function was entered five times, once non-recursively <span class="src">[S115]</span>. <code>tottime</code> excludes subcalls and <code>cumtime</code> includes them <span class="src">[S115],</span> so large <code>cumtime</code> with tiny <code>tottime</code> means the expense is in the functions it calls. Look next at its callees — sort by <code>SortKey.TIME</code> to find whose own code dominates, and use <code>print_callers()</code> to see why the hotspot runs <span class="src">[S115]</span>.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A program's memory grows over hours. Describe how you would find the responsible line with <code>tracemalloc</code>, and state two limits of the evidence.
+</summary><p>Start tracing as early as possible (<code>PYTHONTRACEMALLOC=1</code>, <code>-X tracemalloc</code>, or <code>tracemalloc.start(nframe=1)</code>), take a snapshot, let the suspect phase run, take another, and read <code>compare_to(old, 'lineno')</code> for growth by line; <code>get_traced_memory()</code> gives <code>(current, peak)</code> and <code>reset_peak()</code> restarts the peak <span class="src">[S116]</span>. Limits: only Python allocations after tracing starts are traced, not total process memory or earlier allocations; and exact byte counts are machine- and version-specific, so the line and the growth pattern are the evidence, not the bytes <span class="src">[S116]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A data-cleaning program has become too slow as input grew. A colleague proposes micro-tuning the formatting code, which "looks complicated", and caching every intermediate result without a bound. Set out a better plan: how you establish whether there is a problem, how you find the hotspot in time and in memory, which kinds of fix you prefer and why, how you verify, and when you stop. Address both of the colleague's proposals.
+</summary><p>First measure on representative input with <code>timeit</code>, repeats and the minimum, and pin down correctness tests before changing anything <span class="src">[S113]</span>. Profile time with <code>cProfile</code> — the recommended C-extension profiler — reading <code>pstats</code> sorted by cumulative time to find the expensive phase and by total time to find the function whose own code dominates, checking <code>ncalls</code> for unexpected repetition <span class="src">[S115]</span>. If memory is also suspect, start <code>tracemalloc</code> early and compare snapshots by line <span class="src">[S116]</span>. The formatting code is optimised only if the profile indicts it; looks are not evidence, and micro-tuning changes constants while the likely culprit at growing input is growth itself — a list scan inside a loop costs up to <code>O(n*m)</code> counted comparisons, fixed by restructuring around a set (no growth class claimed for set membership itself); recomputation is fixed by caching; repeated sorting by sorting once <span class="src">[S117]</span>. Caching is legitimate but must be bounded, because a cache keeps references until eviction or clearing and unbounded caching grows memory, moving the problem rather than solving it <span class="src">[S114]</span>; <code>lru_cache</code> with <code>maxsize</code>, verified by snapshot comparison, is the safe form <span class="src">[S114][S116]</span>. Verify on the same input: tests unchanged, <code>timeit</code> minima before and after with honest setup, and a fresh profile showing the hotspot shrunk or moved — never profile seconds as speed, since overhead distorts them <span class="src">[S113][S115]</span>. Stop when the program meets its need with margin, returns diminish, and further change would spend readability and risk for little gain; the workflow can be rerun if input grows again.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S113</b> "timeit — Measure execution time of small code snippets", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/timeit.html">Open the source</a></li><li><b>S114</b> "functools — Higher-order functions and operations on callable objects" (caching sections), Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/functools.html">Open the source</a></li><li><b>S115</b> "The Python Profilers" (cProfile, profile, pstats), Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/profile.html">Open the source</a></li><li><b>S116</b> "tracemalloc — Trace memory allocations", Python Software Foundation, Python 3.12 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/tracemalloc.html">Open the source</a></li><li><b>S117</b> "Big O notation", MIT 16.070 Introduction to Computers and Programming lecture material, Massachusetts Institute of Technology. <a target="_blank" rel="noopener" href="http://web.mit.edu/16.070/www/lecture/big_o.pdf">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

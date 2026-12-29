@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Security and continuous integration basics · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m8-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>Module 8 has built a project, stored data in SQLite, and answered web requests with the standard library. Each power brings a duty. A program holding an API key, a user's password, a database query or a page of other people's words can harm people through ordinary mistakes: a key pasted into code, a password stored so it can be read back, user input glued into a query, user text printed into a page as markup.</p>
+<p>You will generate <strong>tokens</strong> with <code>secrets</code> and read keys from <strong>environment variables</strong> instead of committing them <span class="src">[S131]</span>. You will store passwords as a <strong>salt</strong> plus a <strong>slow hash</strong>, compared with <code>compare_digest</code> <span class="src">[S130][S131]</span>. You will keep SQL safe with <strong>parameterised queries</strong> and <strong>allow-lists</strong> <span class="src">[S128], and</span> HTML safe by <strong>escaping output</strong>, with an honest account of where escaping does not apply. You will treat dependencies as trusted code: <strong>pinning</strong> versions, updating deliberately, and <strong>least privilege</strong> for every account and token. Finally, <strong>continuous integration</strong>: a <strong>workflow</strong> of <strong>jobs</strong> and <strong>steps</strong> that tests every change automatically <span class="src">[S132]</span>.</p>
+<p>This assumes Module 4 (virtual environments, <code>requirements.txt</code>, <code>unittest</code>), Module 8 Topic 2 (placeholders) and Topic 3 (requests and responses). Boundaries: no web framework, no complete login system, no cryptography beyond password hashing and tokens, no deployment. The CI example is in GitHub Actions shape <span class="src">[S132] and</span> was <strong>not run on GitHub</strong>; its test step mirrors a command run locally on Python 3.12.3.</p>
+<p>One rule governs every example: <strong>no real secret is ever printed</strong>. Token programs print only length, type or character set. Password examples use a fixed, labelled test salt so output is deterministic; real salts and tokens are generated fresh and kept private.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a clinic's appointment program. It needs a key for a text-message service. Patients log in with passwords. Staff search appointments by name and sort results. Patients leave comments shown on a page. The program uses outside packages, and its developer pushes changes several times a week.</p>
+<p>Each feature is a door needing the right lock. The text-message key is a <strong>secret</strong>: anyone who copies it can spend the clinic's money, so it lives outside the code everyone can read. A patient's password is different: the clinic never needs to know it, only to check it, so it is stored in a form that cannot be turned back into the password. A search box receives <strong>untrusted input</strong>, which must stay <em>data</em> in the database, never become part of the query's instructions. A patient comment must stay <em>words on the page</em>, never become markup the browser obeys. Outside packages are other people's code running with the clinic's permissions, so their versions are chosen and updated on purpose. And every change is tested by a machine that does not forget or say "it worked on my laptop".</p>
+<p>The pattern is <strong>keeping things in their lane</strong>: secrets out of the repository, passwords unrecoverable, input as data in SQL and HTML alike, permissions as small as the job allows, checking separated from the author's optimism. The standard library already provides <code>secrets</code>, <code>hashlib</code>, placeholders and <code>html.escape</code>; the habits matter more than the functions.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: input is data, secrets are not code</b><p>Treat everything a user types as <strong>data</strong>, never instructions — in a query or a page. Treat every key and token as a <strong>secret</strong> living outside code and the repository <span class="src">[S131]</span>. Most of this topic is those two sentences applied six ways.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Secret and token</b><p>A <strong>secret</strong> is a value whose power comes from only the right people knowing it: an API key, a password, a private token. A <strong>token</strong> is a generated secret, for example from the <code>secrets</code> module, which exists for managing secrets such as authentication tokens <span class="src">[S131]</span>. Code reads a secret at run time, typically from an <strong>environment variable</strong>; it is never written into source code or committed.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Salt and slow hashing</b><p><strong>Hashing</strong> turns a password into a fixed-length <strong>digest</strong> that cannot feasibly be turned back. A <strong>salt</strong> is a unique random value stored with each digest and mixed into the hashing, so identical passwords still produce different digests. Password hashing is <strong>slow on purpose</strong>: key derivation functions are tunable, slow and salted, so guessing is expensive <span class="src">[S130]</span>. Passwords must not be stored in recoverable form <span class="src">[S131]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Injection and parameterised query</b><p><strong>Injection</strong> is untrusted input glued into a command or query so it changes the instruction's meaning. A <strong>parameterised query</strong> keeps instruction and values separate: the SQL contains <code>?</code> <strong>placeholders</strong> and values are passed separately, so a value cannot rewrite the query <span class="src">[S128]</span>. Where a placeholder cannot be used — a column name, a sort direction — an <strong>allow-list</strong> maps the user's choice to a fixed developer-written value.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Cross-site scripting (XSS)</b><p><strong>Cross-site scripting</strong> (XSS) is untrusted text placed in a web page so a browser treats it as markup or script instead of words <span class="src">[S159]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Escaping output</b><p><strong>Escaping output</strong> replaces characters with special HTML meaning — <code>&lt;</code>, <code>&gt;</code>, <code>&amp;</code>, quotes — with references such as <code>&amp;lt;</code>, so the browser displays the text <span class="src">[S158]</span>. Encoding must match the <strong>context</strong>: HTML escaping is for HTML, not JavaScript, CSS or URLs <span class="src">[S159]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Pinning</b><p><strong>Pinning</strong> records each dependency's exact version, so the same code installs every time.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Least privilege</b><p><strong>Least privilege</strong> gives every account, token and process only the access its job requires: a read-only token cannot delete, a test job cannot publish, a reporting database user cannot change tables. For a CI token, that means granting the least required access through the workflow's <code>permissions</code> key <span class="src">[S162]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Workflow</b><p>A <strong>workflow</strong> is an automated process described in a YAML file (<code>.yml</code> or <code>.yaml</code>) stored in the repository's <code>.github/workflows</code> directory, with <code>name</code> and an <code>on</code> trigger such as <code>on: [push]</code> <span class="src">[S160]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Job</b><p>A <strong>job</strong> is one unit of work inside a workflow, running on one machine; jobs run in parallel by default <span class="src">[S132]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Step</b><p>A <strong>step</strong> is one action inside a job; steps run in sequence, a job stops when a step fails <span class="src">[S132], and</span> a step either runs a command (<code>run:</code>) or uses a ready-made action (<code>uses:</code>, with <code>with:</code> supplying its inputs) <span class="src">[S160]</span>.</p></div>
+<p>The diagram gathers the topic onto one page: keep each value in its lane, and let a machine check every change.</p>
+<figure class="figure"><img src="/preview/python/m8/security-and-ci.svg" alt="Diagram: an API key reaches the program through an environment variable outside the repository; a password is stored as salt plus slow hash; user input reaches SQL through placeholders and allow-lists and HTML through escaping; below, a push starts a workflow containing a job whose steps check out code, set up Python and run tests in sequence" loading="lazy"><figcaption>Caption: Notice that no arrow carries a secret through the repository, and none carries user input into a query or page without a guard — placeholders, allow-lists, escaping, or a salted slow hash. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Secrets: tokens, environment variables and never committing keys</h3>
+<p>A secret in code is shared with everyone who can read the code — and every copy, fork and backup, forever. Deleting it in a later commit does not unshare it, because history still holds the earlier version. So: <strong>keys, passwords and tokens never go into source files</strong>, and a committed key is treated as exposed and replaced, not merely deleted.</p>
+<p>Secrets live in the <strong>environment</strong>: named values the operating system hands to a running program, exposed by Python as <code>os.environ</code>, read like a dictionary. Code contains only the variable's <em>name</em>; whoever runs the program — you, a hosting platform, a CI secret store <span class="src">[S161]</span> — supplies the <em>value</em>. The same code runs everywhere with a different key in each place, so a leaked development key cannot open production.</p>
+<p>Tokens must be generated by randomness meant for secrets. The <code>secrets</code> module exists for managing secrets such as authentication tokens <span class="src">[S131], and</span> <strong>32 bytes</strong> of randomness was considered enough for a token as of 2015 <span class="src">[S131]</span>. Never use <code>random</code> for secrets: it is built for simulation, and its output can be predicted. This program prints only facts <em>about</em> its tokens, never a token:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import secrets
+
+token = secrets.token_urlsafe(32)
+print(type(token).__name__, len(token))
+print(all(c.isalnum() or c in &quot;-_&quot; for c in token))
+
+hex_token = secrets.token_hex(32)
+print(len(hex_token), all(c in &quot;0123456789abcdef&quot; for c in hex_token))
+
+raw = secrets.token_bytes(16)
+print(type(raw).__name__, len(raw))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>str 43
+True
+64 True
+bytes 16</pre>
+<p><code>token_urlsafe(32)</code> makes a <strong>43</strong>-character text token from <strong>32</strong> random bytes, using letters, digits, <code>-</code> and <code>_</code> <span class="src">[S131]</span>. <code>token_hex(32)</code> gives <strong>64</strong> hexadecimal characters. <code>token_bytes(16)</code> gives raw bytes, the right shape for a salt. Values differ every run; lengths and character sets are the deterministic part. In real code a token is handed to its owner once — in a reset link, say — and only a hash of it is stored, so a database leak yields no working tokens. A reset token should be cryptographically random, long enough to resist guessing, stored securely, single-use, short-lived, linked to the individual user, and invalidated after use <span class="src">[S167]</span>. Here a <strong>fast</strong> hash such as SHA-256 is enough for the stored copy, and that does not contradict the slow hashing passwords need below: a password is human-chosen and guessable, so each guess must be made expensive, while a token generated from <strong>32</strong> random bytes carries <strong>256 bits</strong> of entropy, far above the <strong>128-bit</strong> minimum OWASP gives for such random verifiers, for which a fast hash is sufficient and password-hashing algorithms are unnecessary <span class="src">[S170]</span>. Slowness defends against guessing; randomness has already made guessing hopeless, so the stored hash only has to stop a leaked table handing out working tokens.</p>
+<p>Reading a secret from the environment, with a labelled test value so the example runs anywhere:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import os
+
+# Test-only value, set inside this process so the example is
+# deterministic. A real key is supplied by the environment and
+# is never written in code like this.
+os.environ.setdefault(&quot;COURSE_DEMO_API_KEY&quot;, &quot;test-only-not-a-real-key&quot;)
+
+key = os.environ.get(&quot;COURSE_DEMO_API_KEY&quot;)
+print(key is not None, key.startswith(&quot;test-only&quot;))
+
+os.environ.pop(&quot;COURSE_DEMO_MISSING&quot;, None)
+print(os.environ.get(&quot;COURSE_DEMO_MISSING&quot;) is None)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True True
+True</pre>
+<p><code>setdefault</code> sets the variable only if unset — a safe demonstration, since a real value already present would be read instead, and still only booleans printed. <code>.get()</code> returns <code>None</code> for a missing variable, so real code checks and stops with a clear message naming the variable, rather than failing later with an empty key. Never print or log the key itself: logs are copied and kept far beyond their authors' expectations.</p>
+<p>Two supporting habits: <code>.gitignore</code> entries for local secret files, as a guard rail against accidental commits; and a separate, narrowly scoped key per environment and purpose — a read-only key cannot be abused to delete. That is least privilege, returning below.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: deleting a committed key is not enough</b><p>A committed secret lives in history and every clone. Removing the line hides it from casual view only. Treat it as <strong>exposed</strong>: revoke it, issue a new one, and put the new one in the environment <span class="src">[S131]</span>.</p></div></div><div class="page" hidden><h3>Storing passwords: salt, slow hashing and compare_digest</h3>
+<p>A password may be reused by its owner elsewhere, so storing it recoverably — plain text, or "encrypted" with a key beside it — endangers every user when a database copy escapes. The rule is direct: do not store passwords in recoverable form <span class="src">[S131]</span>. Store only enough to <em>check</em> a password: a salt, the hashing settings, and the digest.</p>
+<p>A fast hash is not enough: an attacker with stolen digests guesses offline at hardware speed. Password hashing uses a <strong>key derivation function</strong> designed to be tunable, slow and salted <span class="src">[S130],</span> so each guess costs real time and the cost can rise with hardware. The <strong>salt</strong> — unique per password, stored in plain sight — defeats precomputed tables and makes identical passwords produce different digests. It is not secret; its job is uniqueness.</p>
+<p>PBKDF2 is available as <code>hashlib.pbkdf2_hmac</code> <span class="src">[S130]</span>. Documentation guidance as of 2022 is <strong>hundreds of thousands</strong> of iterations <span class="src">[S130]</span>. The example uses a labelled <strong>example value</strong> of <strong>1,000</strong> iterations and a <strong>fixed test-only salt</strong> for speed and determinism; real code generates a fresh salt per password, such as <code>secrets.token_bytes(16)</code>, with a current, far larger count:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import hashlib
+import secrets
+
+# TEST ONLY: fixed salt and a small iteration count so the
+# example is deterministic and fast. Real code uses a fresh
+# random salt per password and far more iterations <span class="src">[S130]</span>.
+salt = b&quot;test-only-fixed-salt&quot;
+iterations = 1000  # example value only
+
+digest = hashlib.pbkdf2_hmac(
+    &quot;sha256&quot;, &quot;correct horse (test password)&quot;.encode(&quot;utf-8&quot;),
+    salt, iterations)
+print(type(digest).__name__, len(digest))
+
+again = hashlib.pbkdf2_hmac(
+    &quot;sha256&quot;, &quot;correct horse (test password)&quot;.encode(&quot;utf-8&quot;),
+    salt, iterations)
+wrong = hashlib.pbkdf2_hmac(
+    &quot;sha256&quot;, &quot;wrong password&quot;.encode(&quot;utf-8&quot;),
+    salt, iterations)
+other_salt = hashlib.pbkdf2_hmac(
+    &quot;sha256&quot;, &quot;correct horse (test password)&quot;.encode(&quot;utf-8&quot;),
+    b&quot;another-test-salt&quot;, iterations)
+
+print(secrets.compare_digest(digest, again))
+print(secrets.compare_digest(digest, wrong))
+print(secrets.compare_digest(digest, other_salt))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>bytes 32
+True
+False
+False</pre>
+<p>The three booleans are the whole login check. Same password, salt and settings reproduce the <strong>32</strong>-byte digest; a wrong password does not; the same password under another salt does not either — the salt working. Stored per user: salt, iteration count, digest. The password is never stored and cannot be recovered from what is <span class="src">[S130][S131]</span>.</p>
+<p>Comparison uses <code>secrets.compare_digest</code>, not <code>==</code> <span class="src">[S131]</span>. Ordinary equality can stop at the first differing byte, leaking through timing how much matched; <code>compare_digest</code> avoids that leak, for digests and tokens alike.</p>
+<p>Store the iteration count with each record so it can be raised later: old records verify with their old count and upgrade at next login. Encode consistently (<code>.encode("utf-8")</code>), since hashing works on bytes. Real applications should prefer a maintained password-hashing library and current guidance over hand-rolled settings, keeping the same shape <span class="src">[S130][S131]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: store a check, not the password</b><p>Per user store a <strong>unique random salt</strong>, the <strong>iteration count</strong> and the <strong>slow-hash digest</strong> — never anything recoverable <span class="src">[S130][S131]</span>. Verify by re-hashing and comparing with <code>compare_digest</code> <span class="src">[S131]</span>. <strong>1,000</strong> iterations above is an example value; guidance as of 2022 was hundreds of thousands <span class="src">[S130]</span>.</p></div></div><div class="page" hidden><h3>Injection: parameterised SQL and allow-lists</h3>
+<p>Topic 2 introduced <code>?</code> placeholders; here is why they are a security rule. A query glued from strings — f-string, <code>+</code>, <code>%</code> — cannot tell developer text from user text. A quote in the user's text can end the string it sat inside and start giving instructions. That is <strong>injection</strong>: data promoted to instructions because the two were mixed in one string.</p>
+<p>Against a toy in-memory table, first the unsafe shape (shown only to see it fail), then the parameterised shape to always write <span class="src">[S128]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;CREATE TABLE users (name TEXT, age INTEGER)&quot;)
+con.executemany(&quot;INSERT INTO users VALUES (?, ?)&quot;,
+                [(&quot;Ada&quot;, 36), (&quot;Ben&quot;, 41), (&quot;Cleo&quot;, 29)])
+
+attack = &quot;&#x27; OR &#x27;1&#x27;=&#x27;1&quot;
+
+# UNSAFE, for demonstration only: user text glued into SQL.
+unsafe = con.execute(
+    f&quot;SELECT name FROM users WHERE name = &#x27;{attack}&#x27;&quot;).fetchall()
+print(len(unsafe))
+
+# Safe: the value travels separately from the instruction.
+safe = con.execute(
+    &quot;SELECT name FROM users WHERE name = ?&quot;, (attack,)).fetchall()
+print(safe)
+
+normal = con.execute(
+    &quot;SELECT name, age FROM users WHERE name = ?&quot;, (&quot;Ada&quot;,)).fetchall()
+print(normal)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>3
+[]
+[(&#x27;Ada&#x27;, 36)]</pre>
+<p>Glued in, <code>' OR '1'='1</code> closes the name string and adds an always-true condition, returning all <strong>3</strong> users. With a placeholder, instruction and value travel separately: the database searches for a user with exactly that strange name, finds none <span class="src">[S128]</span>. Parameterisation does not "clean" input — a genuine <code>O'Brien</code> is found correctly — it keeps the value in the data lane, where quotes are just characters.</p>
+<p>Placeholders bind <strong>values</strong>, not query structure: not table or column names, not sort directions. For a legitimate user choice of <em>how</em> to sort, use an <strong>allow-list</strong>: a dictionary from offered choices to fixed developer-written strings. Anything else is rejected, never inserted:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;CREATE TABLE users (name TEXT, age INTEGER)&quot;)
+con.executemany(&quot;INSERT INTO users VALUES (?, ?)&quot;,
+                [(&quot;Ada&quot;, 36), (&quot;Ben&quot;, 41), (&quot;Cleo&quot;, 29)])
+
+allowed = {&quot;name&quot;: &quot;name&quot;, &quot;age&quot;: &quot;age&quot;}
+
+for choice in [&quot;age&quot;, &quot;age; DROP TABLE users&quot;]:
+    column = allowed.get(choice)
+    if column is None:
+        print(choice, &quot;rejected&quot;)
+    else:
+        rows = con.execute(
+            f&quot;SELECT name FROM users ORDER BY {column}&quot;).fetchall()
+        print(choice, rows)
+
+print(con.execute(&quot;SELECT COUNT(*) FROM users&quot;).fetchone())</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>age [(&#x27;Cleo&#x27;,), (&#x27;Ada&#x27;,), (&#x27;Ben&#x27;,)]
+age; DROP TABLE users rejected
+(3,)</pre>
+<p>That f-string is safe for one precise reason: <code>column</code> can only be <code>"name"</code> or <code>"age"</code>. The user's text is a lookup key, then thrown away; it never enters the SQL. The hostile choice is rejected and the table still holds <strong>3</strong> rows. The pattern also covers directions (<code>{"asc": "ASC", "desc": "DESC"}</code>).</p>
+<p>The rule travels: whenever an instruction is built from pieces — query, shell command, file path — untrusted text enters through a mechanism keeping it as data, never string gluing. "Sanitising" by deleting quotes or banned words must anticipate every trick; parameterisation removes the category <span class="src">[S128]</span>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: escaping quotes is not parameterisation</b><p>Doubling quotes or banning <code>DROP</code> before f-string building loses to the one case you forgot. Use <code>?</code> placeholders for values <span class="src">[S128] and</span> an allow-list for structure.</p></div></div><div class="page" hidden><h3>Cross-site scripting and escaping output</h3>
+<p>The same lane-keeping applies where user text meets a page. A browser cannot tell which <code>&lt;</code> the developer wrote and which a user typed. A comment containing <code>&lt;script&gt;...&lt;/script&gt;</code>, inserted unchanged, is treated as markup — potentially running script in the browser of whoever views it. That is <strong>cross-site scripting</strong>: untrusted data being treated as code or markup by a browser <span class="src">[S159],</span> one user's input executing in another's browser. No statistics are needed; the mechanism justifies the mechanical defence.</p>
+<p><strong>Escape on output</strong>: when untrusted text enters HTML, replace characters with special meaning there by references the browser displays as text. <code>html.escape(s, quote=True)</code> converts <code>&amp;</code>, <code>&lt;</code> and <code>&gt;</code>, and with <code>quote</code> true — the default — also <code>"</code> and <code>'</code> <span class="src">[S158]</span>; verified by running it on Python 3.12.3:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import html
+
+comment = &#x27;&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &lt;b&gt;Ada&lt;/b&gt;&#x27;
+print(html.escape(comment))
+print(html.escape(&#x27;a &quot;quoted&quot; value&#x27;))
+print(html.escape(&quot;it&#x27;s &lt;fine&gt;&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>&amp;lt;script&amp;gt;alert(&amp;quot;x&amp;quot;)&amp;lt;/script&amp;gt; &amp;amp; &amp;lt;b&amp;gt;Ada&amp;lt;/b&amp;gt;
+a &amp;quot;quoted&amp;quot; value
+it&amp;#x27;s &amp;lt;fine&amp;gt;</pre>
+<p><code>&lt;</code>, <code>&gt;</code>, <code>&amp;</code> and quotes became <code>&amp;lt;</code>, <code>&amp;gt;</code>, <code>&amp;amp;</code>, <code>&amp;quot;</code>, <code>&amp;#x27;</code>. In a page, the comment displays exactly as typed — visible <code>&lt;script&gt;</code> characters included — but nothing is treated as a tag. Escaping preserves words; it is not censorship.</p>
+<p>Two disciplines make it reliable. <strong>Escape at output, every time</strong>, not when storing: stored words may later go to email, CSV or JSON, where HTML escaping would corrupt them, while one unescaped page is vulnerable however "clean" storage was. And escape <strong>everything</strong> from users, databases or other services — names and titles too. Frameworks often escape automatically; with the standard library the duty is yours.</p>
+<p>The honest caveat: <code>html.escape</code> covers <strong>HTML context</strong> — element content and quoted attribute values, since quotes are escaped by default <span class="src">[S158], and</span> attributes should be quoted <span class="src">[S159]</span>. It does not make text safe inside JavaScript, CSS or a URL, where different characters matter and different encoding is needed <span class="src">[S159]</span>. Keep untrusted text out of those contexts, or encode for that context. Escaping also differs from validation: an email or date should be checked as what it claims to be, but validation asks "right shape?" while escaping asks "will the browser treat this as words?" — validation does not replace output encoding <span class="src">[S159]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: escape for the context, at the boundary</b><p>Untrusted text entering HTML passes through <code>html.escape</code> at output, every time <span class="src">[S158]</span>. That covers HTML content and quoted attributes — not JavaScript, CSS or URL contexts <span class="src">[S159]</span>. Match encoding to context, or keep untrusted text out of those contexts.</p></div></div><div class="page" hidden><h3>Dependencies: pinning, updating and least privilege</h3>
+<p>Every installed package is someone else's code running with your program's full permissions: it can read environment variables, open the database, use the network. That argues not against dependencies — Module 4's environments and <code>requirements.txt</code> exist because reuse is normal — but for treating each as a <strong>trust decision</strong> made deliberately.</p>
+<p><strong>Pinning</strong> records it. An unpinned requirement installs whatever is newest on setup day, so your laptop and the CI runner can silently run different code, and a broken or compromised release arrives at the next reinstall. Exact <code>==</code> pins reproduce the set you tested, and answer "what code is running?" precisely — the first question in any incident.</p>
+<p>Pinning without <strong>updating</strong> freezes yesterday's bugs and known flaws. The rhythm: update on a schedule and when a security fix appears, a few packages at a time; read what changed; run the full suite (CI does, below); commit the new pin. Small frequent tested updates are routine; a two-year-old pin updated in panic is a project. Python itself and CI actions get the same treatment.</p>
+<p>Before adding a package, ask whether the standard library already does the job: every package avoided cannot break or leak under you. Prefer maintained, widely used, narrow packages; beware look-alike names one letter from a famous one; install only from the intended index, inside the project environment, never with administrator rights "to make the error go away".</p>
+<p><strong>Least privilege</strong> applies the thinking to access:</p>
+<ul>
+<li>A key that <em>reads</em> a catalogue should not <em>delete</em> from it; take the narrowest scope offered.</li>
+<li>A reporting script's database account should not drop tables; migrations use a separate, rarely used account.</li>
+<li>A CI test job reads the repository; it does not publish or deploy, and holds no unneeded secrets <span class="src">[S161][S162]</span>.</li>
+<li>Programs run as ordinary accounts where possible, so the operating system contains bugs and compromises.</li>
+</ul>
+<p>Least privilege does not prevent mistakes; it limits <strong>blast radius</strong>. A leaked read-only token is an embarrassment; a leaked all-powerful one is a breach. Broad access granted "for now" tends to become permanent — spend the extra minute on the narrow grant.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: pinned is not safe, latest is not maintained</b><p>Pinning freezes flaws too; blind updating imports the untested. The safe position is between: exact pins, deliberate scheduled updates, tests on every change, narrowest permissions.</p></div></div><div class="page" hidden><h3>Continuous integration: workflow, jobs and steps</h3>
+<p>Module 4 taught <code>unittest</code>; <strong>continuous integration</strong> (CI) removes the "run it yourself" — and forgetting. On every push, a fresh machine checks out the code, sets up the declared Python, installs pinned dependencies and runs the suite. Failure marks the change where everyone sees it, before merge or release. Same tests, run by a machine with no memory of your intentions and none of your laptop's accidental state.</p>
+<p>A <strong>workflow</strong> is a YAML file in <code>.github/workflows</code>, triggered by its <code>on</code> key <span class="src">[S160]</span>; <strong>jobs</strong> run in parallel by default; <strong>steps</strong> run in sequence, and a job stops when a step fails <span class="src">[S132]</span>. A step runs a command (<code>run:</code>) or a ready-made <strong>action</strong> (<code>uses:</code>, inputs under <code>with:</code>), such as checkout or setting up Python <span class="src">[S160]</span>. A minimal GitHub Actions-shaped example:</p>
+<pre>name: tests
+
+on: [push]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@&lt;pinned-version&gt;
+      - uses: actions/setup-python@&lt;pinned-version&gt;
+        with:
+          python-version: &quot;3.12&quot;
+      - run: python -m unittest discover</pre>
+<p>It triggers on <code>push</code> <span class="src">[S160],</span> with read-only repository permissions — least privilege, since testing needs no write access; the <code>permissions</code> key sets the workflow token's access, and granting the least required access is the documented practice <span class="src">[S162]</span>. One job, <code>test</code>, on a fresh Ubuntu machine; three steps in sequence <span class="src">[S132]</span>: check out, set up Python <strong>3.12</strong> (this course's verified family), run the suite. A failing test step stops the job <span class="src">[S132],</span> so later packaging or deployment steps never run on broken code.</p>
+<p>Three honesty notes. It was <strong>not run on GitHub</strong> for this course and no such claim is made; it follows the documented workflow, job and step shape <span class="src">[S132][S160]</span>. As printed it is a shape, not a runnable file: each <code>&lt;pinned-version&gt;</code> placeholder must first be replaced with a deliberately chosen current version of that action — pinning applied to actions, also other people's code in your pipeline — and this topic does not invent version numbers it has not checked. What can be validated locally is therefore limited and stated plainly: the YAML key shape (<code>name</code>, <code>on</code>, <code>permissions</code>, <code>jobs</code>, <code>steps</code>, <code>uses</code>/<code>run</code>/<code>with</code>) against the documented syntax <span class="src">[S160], and</span> the last step's command, <code>python -m unittest discover</code>, which is run locally in the Code section on Python 3.12.3. Whether GitHub accepts and runs the completed file can only be confirmed at the first real push. Every CI step should mirror a local command; a pipeline doing what you cannot reproduce cannot be debugged.</p>
+<p>CI secrets follow the usual rule: never in YAML, never printed. Secrets are stored at repository, environment or organization level and referenced through the <code>secrets</code> context, supplied to a step as an action input or an environment variable, with values masked in logs <span class="src">[S161]</span>. Only steps that need one receive one, and tests usually need none — tests requiring production keys test the wrong thing, and handing production secrets to unreviewed code is the opposite of least privilege. Test with test-only values, as throughout this topic.</p>
+<p>Growth keeps the shape: install pinned dependencies before testing, separate jobs per Python version in parallel <span class="src">[S132],</span> build the Topic 1 package — small steps, mirroring local commands, failing loudly. Green CI proves your tests pass on a clean machine, not that the code is correct; writing tests worth running remains Module 4's discipline.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: CI is your tests, run by a machine that cannot forget</b><p>A YAML <strong>workflow</strong> in <code>.github/workflows</code> <span class="src">[S160]</span> defines <strong>jobs</strong> (parallel by default) of <strong>steps</strong> (in sequence, stopping on failure) <span class="src">[S132]</span>. Read-only <code>permissions</code> unless more is truly needed <span class="src">[S162],</span> secrets from the CI store <span class="src">[S161],</span> pinned action versions, and every <code>run:</code> step reproducible locally. The example was not run on GitHub.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The clinic's text-message key (imagined)</b><p>Imagine the clinic program grown: three developers, one repository, a text-message key pasted into <code>settings.py</code> "temporarily" last year, readable by a former contractor whose account was never removed. Fix in order: revoke the exposed key, issue a new one into the hosting platform's environment settings, read <code>os.environ["SMS_API_KEY"]</code> and stop clearly if missing, and scope the key to sending only if offered. The repository now holds a variable <em>name</em>, worthless to a thief.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Two patients, one password (imagined)</b><p>Imagine two patients who both chose <code>sunshine</code>. Stored plainly, one leak exposes both — and, through reuse, perhaps their email. As salted slow hashes, their records share nothing visible: different salts, unrelated digests, and every guess against each user costs the slow-hashing time separately <span class="src">[S130]</span>. The clinic cannot tell them their password — correctly; it offers a reset link with a fresh <code>secrets</code> token <span class="src">[S131],</span> stored as a fast hash — enough for a high-entropy random token <span class="src">[S170]</span> — single-use and expired quickly <span class="src">[S167]</span>.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The helpful search box (imagined)</b><p>Imagine staff search by patient name, built with an f-string. Searching <code>O'Brien</code> crashes the page — the apostrophe ends the SQL string early, injection's benign face. Its hostile face returns every appointment. A <code>?</code> placeholder fixes both: <code>O'Brien</code> is found, crafted text is searched literally and not found <span class="src">[S128]</span>. The sort menu beside it uses an allow-list, because a column name cannot be a placeholder.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: The comment that tried to be a script (imagined)</b><p>Imagine a comment reading <code>Great care! &lt;script&gt;...&lt;/script&gt;</code>. Inserted raw, visitors' browsers treat part of a comment as code. Through <code>html.escape</code> on output, it displays exactly as typed and executes nothing. The stored comment stays untouched, so the same words can later appear in a printed letter or JSON export, each handled for its own context.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education (imagined)</b><p>Imagine a university group sharing analysis code publicly while a data-provider key stays private in an environment variable, so openness does not give away a licensed dataset. Wiki passwords are salted slow hashes <span class="src">[S130],</span> dependencies pinned for reproducibility next year, and CI runs the analysis tests on every push — catching the day a library update changes a default.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry (imagined)</b><p>Imagine a support tool searching customer records and displaying customer messages. Parameterised searches with allow-listed sorts <span class="src">[S128]</span>; messages escaped so customer text never becomes script in an agent's browser. Tokens scoped per environment, the test workflow read-only <span class="src">[S132],</span> dependency updates small and tested rather than annual upheavals.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance (imagined)</b><p>Imagine a bookkeeping service where one login protects many clients' records. Passwords exist only as salted slow digests compared with <code>compare_digest</code> <span class="src">[S130][S131]</span>; reset tokens are generated with <code>secrets</code>, stored as a fast hash (enough for high-entropy random tokens <span class="src">[S170]</span>), single-use and expired quickly <span class="src">[S167]</span>. The reporting database account reads but cannot modify. CI must pass before deployment, and only the separate deploy job holds production secrets <span class="src">[S161]</span>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical (imagined)</b><p>Imagine the clinic a year on: key in the environment, scoped to sending; passwords unrecoverable by design; searches parameterised; comments escaped; packages pinned and updated monthly with tests; every push tested on a clean machine <span class="src">[S132]</span>. Nothing dramatic — together, the common accidents each meet a boring, prepared defence.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing (imagined)</b><p>Imagine a competition page: entrants' names and slogans appear on a public winners' page, results exported for a mailshot. Slogans are escaped before reaching the page, so none can smuggle markup onto the company site. The mailshot key is a sending-only environment variable, lookups use placeholders, and CI runs entry-validation tests on every change during the campaign, when tired people edit at midnight.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code is shown with its real output. Run it on your own computer with Python 3.12, as the lesson explains.</p><p>All Python below ran on Python 3.12.3, output pasted from that run. Tokens are never printed — lengths, types, booleans only — and passwords, salts and keys are labelled test values, so outputs are deterministic. The workflow YAML was <strong>not run on GitHub</strong> <span class="src">[S132]</span>; its test command is verified locally, last.</p>
+<p>First, configuration from the environment, failing clearly when a required value is missing. <code>setdefault</code> supplies a test value inside the process:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import os
+
+os.environ.setdefault(&quot;COURSE_DEMO_MODE&quot;, &quot;test&quot;)
+mode = os.environ[&quot;COURSE_DEMO_MODE&quot;]
+print(mode, mode == &quot;test&quot;)
+
+os.environ.pop(&quot;COURSE_DEMO_REQUIRED&quot;, None)
+try:
+    value = os.environ[&quot;COURSE_DEMO_REQUIRED&quot;]
+except KeyError as error:
+    print(type(error).__name__, error.args[0])</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>test True
+KeyError COURSE_DEMO_REQUIRED</pre>
+<p><code>os.environ["NAME"]</code> raises <code>KeyError</code> when absent — right for a required secret, caught and turned into a message naming the variable, never its value. <code>.get()</code> continuing on <code>None</code> is how programs call services with empty keys. Required values fail fast; optional ones use <code>.get()</code> with a deliberate default.</p>
+<p>Second, a password record as functions. Fixed test salt and example iterations; real code uses <code>secrets.token_bytes(16)</code> salts and hundreds of thousands of iterations <span class="src">[S130]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import hashlib
+import secrets
+
+def make_record(password, salt, iterations):
+    digest = hashlib.pbkdf2_hmac(
+        &quot;sha256&quot;, password.encode(&quot;utf-8&quot;), salt, iterations)
+    return {&quot;salt&quot;: salt, &quot;iterations&quot;: iterations, &quot;digest&quot;: digest}
+
+def check(password, record):
+    candidate = hashlib.pbkdf2_hmac(
+        &quot;sha256&quot;, password.encode(&quot;utf-8&quot;),
+        record[&quot;salt&quot;], record[&quot;iterations&quot;])
+    return secrets.compare_digest(candidate, record[&quot;digest&quot;])
+
+# TEST ONLY: fixed salt, example iteration count.
+record = make_record(&quot;test password only&quot;, b&quot;fixed-test-salt-2&quot;, 1000)
+print(sorted(record), len(record[&quot;digest&quot;]))
+print(check(&quot;test password only&quot;, record), check(&quot;not it&quot;, record))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;digest&#x27;, &#x27;iterations&#x27;, &#x27;salt&#x27;] 32
+True False</pre>
+<p>Salt, iterations, digest — the password is not stored <span class="src">[S131]</span>. Settings travel with the record, so raising iterations for new records never breaks old ones.</p>
+<p>Third, checking a presented token with <code>compare_digest</code> rather than <code>==</code> <span class="src">[S131],</span> test values shown only as booleans:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import secrets
+
+expected = &quot;test-token-value&quot;
+print(secrets.compare_digest(expected, &quot;test-token-value&quot;),
+      secrets.compare_digest(expected, &quot;test-token-valuf&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>True False</pre>
+<p>One character differs; the point is that timing does not reveal where <span class="src">[S131]</span>. Use it wherever the compared value is secret.</p>
+<p>Fourth, safe search and sort: placeholders for the value, allow-lists for both structural choices <span class="src">[S128]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;CREATE TABLE books (title TEXT, year INTEGER)&quot;)
+con.executemany(&quot;INSERT INTO books VALUES (?, ?)&quot;,
+                [(&quot;Zebra tales&quot;, 2020), (&quot;Apple guide&quot;, 2024),
+                 (&quot;Moon notes&quot;, 2018)])
+
+def search(title):
+    return con.execute(
+        &quot;SELECT title, year FROM books WHERE title = ?&quot;,
+        (title,)).fetchall()
+
+print(search(&quot;Apple guide&quot;))
+print(search(&quot;Apple guide&#x27; OR &#x27;1&#x27;=&#x27;1&quot;))
+
+columns = {&quot;title&quot;: &quot;title&quot;, &quot;year&quot;: &quot;year&quot;}
+directions = {&quot;asc&quot;: &quot;ASC&quot;, &quot;desc&quot;: &quot;DESC&quot;}
+column = columns.get(&quot;year&quot;)
+direction = directions.get(&quot;desc&quot;)
+print(con.execute(
+    f&quot;SELECT title FROM books ORDER BY {column} {direction}&quot;).fetchall())
+print(columns.get(&quot;year; DROP TABLE books&quot;) is None)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[(&#x27;Apple guide&#x27;, 2024)]
+[]
+[(&#x27;Apple guide&#x27;,), (&#x27;Zebra tales&#x27;,), (&#x27;Moon notes&#x27;,)]
+True</pre>
+<p>The real title is found; the injection-laden one is searched literally, not found <span class="src">[S128]</span>. The f-string is safe only because <code>column</code> and <code>direction</code> hold developer-written dictionary values; the hostile choice maps to <code>None</code> and is rejected before any query.</p>
+<p>Fifth, rendering a comment, escaping name and text at the boundary:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import html
+
+def render_comment(name, text):
+    return (f&quot;&lt;p&gt;&lt;strong&gt;{html.escape(name)}&lt;/strong&gt;: &quot;
+            f&quot;{html.escape(text)}&lt;/p&gt;&quot;)
+
+print(render_comment(&quot;Ada &lt;admin&gt;&quot;, &quot;5 &lt; 6 &amp; 7 &gt; 2&quot;))
+print(render_comment(&#x27;&quot;&gt;&lt;script&gt;&#x27;, &quot;hello&quot;))</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>&lt;p&gt;&lt;strong&gt;Ada &amp;lt;admin&amp;gt;&lt;/strong&gt;: 5 &amp;lt; 6 &amp;amp; 7 &amp;gt; 2&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;&amp;quot;&amp;gt;&amp;lt;script&amp;gt;&lt;/strong&gt;: hello&lt;/p&gt;</pre>
+<p>The only real tags are the developer's <code>&lt;p&gt;</code> and <code>&lt;strong&gt;</code>. This is HTML context, what <code>html.escape</code> covers; JavaScript or URL placement needs its own encoding.</p>
+<p>Sixth, the test file the workflow's last step runs — verified locally, since the workflow itself was not run on GitHub <span class="src">[S132]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre># test_demo.py
+import html
+import unittest
+
+class EscapeTests(unittest.TestCase):
+    def test_escapes_angle_brackets(self):
+        self.assertEqual(html.escape(&quot;&lt;b&gt;&quot;), &quot;&amp;lt;b&amp;gt;&quot;)
+
+    def test_escapes_ampersand(self):
+        self.assertEqual(html.escape(&quot;fish &amp; chips&quot;),
+                         &quot;fish &amp;amp; chips&quot;)
+
+if __name__ == &quot;__main__&quot;:
+    unittest.main()</pre></div>
+<p><code>python -m unittest discover -v</code> in that folder gave (timing trimmed, as it varies):</p>
+<pre>test_escapes_ampersand (test_demo.EscapeTests.test_escapes_ampersand) ... ok
+test_escapes_angle_brackets (test_demo.EscapeTests.test_escapes_angle_brackets) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in ...s
+
+OK</pre>
+<p><strong>2</strong> tests passed. In CI the same command runs after checkout and Python setup <span class="src">[S132]</span>; failure stops the job. Copy the mirroring: every CI step is a command you can run and debug locally.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Options</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Where a key lives</td>
+<td>Code, or environment variable</td>
+<td>Code: shared with every reader and clone. Environment: code holds only the name</td>
+</tr>
+<tr>
+<td>Token generation</td>
+<td><code>random</code>, or <code>secrets</code></td>
+<td><code>random</code> is predictable. <code>secrets</code> is for secrets <span class="src">[S131]</span>; <strong>32 bytes</strong> the 2015 benchmark <span class="src">[S131]</span></td>
+</tr>
+<tr>
+<td>Password storage</td>
+<td>Recoverable, fast hash, salted slow hash</td>
+<td>Recoverable exposes all users <span class="src">[S131]</span>. Salted slow hashing makes guessing expensive, per user <span class="src">[S130]</span></td>
+</tr>
+<tr>
+<td>Comparing secrets</td>
+<td><code>==</code>, or <code>compare_digest</code></td>
+<td><code>==</code> can leak via timing. <code>compare_digest</code> is designed for secrets <span class="src">[S131]</span></td>
+</tr>
+<tr>
+<td>SQL values</td>
+<td>Glued, or <code>?</code> placeholders</td>
+<td>Gluing lets input rewrite the query. Placeholders keep data as data <span class="src">[S128]</span></td>
+</tr>
+<tr>
+<td>SQL structure</td>
+<td>User text, or allow-list</td>
+<td>Inserted text is injection. Allow-lists yield only developer values</td>
+</tr>
+<tr>
+<td>User text in HTML</td>
+<td>Raw, or <code>html.escape</code> on output</td>
+<td>Raw can become markup. Escaped displays as words, in HTML context</td>
+</tr>
+<tr>
+<td>Dependencies</td>
+<td>Unpinned, pinned-stale, pinned-updated</td>
+<td>Unpinned varies by day; stale freezes flaws; deliberate tested updates are the rhythm</td>
+</tr>
+<tr>
+<td>Permissions</td>
+<td>Broad, or least privilege</td>
+<td>Broad maximises blast radius; narrow contains leaks and bugs</td>
+</tr>
+<tr>
+<td>Tests</td>
+<td>By hand, or CI every push</td>
+<td>By hand relies on memory. CI runs clean and stops on failure <span class="src">[S132]</span>; workflow YAML shape <span class="src">[S160],</span> least-privilege <code>permissions</code> <span class="src">[S162]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, illustrated above: committing then deleting a key (revoke it <span class="src">[S131]</span>); printing a secret to check it (print booleans); tokens from <code>random</code> <span class="src">[S131]</span>; recoverable or fast unsalted password storage <span class="src">[S130][S131]</span>; <code>==</code> on secrets <span class="src">[S131]</span>; f-string SQL with home-made cleaning <span class="src">[S128]</span>; escaping on storage or for the wrong context; pins never updated, or everything updated untested; broad permissions "for now" <span class="src">[S132]</span>; CI steps irreproducible locally, or production secrets in test jobs <span class="src">[S132]</span>.</p>
+<p>Practice examples. Try each first; answers were run on Python 3.12.3 and print no real secret.</p>
+<ol>
+<li>Type and length of <code>secrets.token_hex(16)</code>, without printing it? (Checked answer: <code>str</code>, <strong>32</strong> — two hex characters per byte <span class="src">[S131]</span>.)</li>
+<li>After <code>os.environ.pop("COURSE_DEMO_X", None)</code>, what does <code>os.environ.get("COURSE_DEMO_X", "not set")</code> return, and when is a default wrong? (Checked answer: <code>"not set"</code>; wrong for a required secret, which should fail fast rather than run on a placeholder.)</li>
+<li>A record holds salt, iterations, digest; an attempt hashes to a candidate. Which comparison, and why not <code>==</code>? (Checked answer: <code>secrets.compare_digest(candidate, record["digest"])</code>; <code>==</code> can leak the match through timing <span class="src">[S131]</span>.)</li>
+<li>Make <code>f"SELECT * FROM users WHERE name = '{name}'"</code> safe; what happens for <code>O'Brien</code>? (Checked answer: <code>"... WHERE name = ?"</code> with <code>(name,)</code> separate <span class="src">[S128]</span>; <code>O'Brien</code> is searched literally and found if present.)</li>
+<li><code>html.escape("&lt;a &amp; b&gt;")</code> returns what, protecting which context? (Checked answer: <code>&amp;lt;a &amp;amp; b&amp;gt;</code>; HTML content and quoted attributes, not JavaScript, CSS or URLs.)</li>
+<li>A sort menu offers <code>"newest"</code>/<code>"oldest"</code>. Give the allow-list; what does <code>"year; DROP TABLE books"</code> produce? (Checked answer: <code>{"newest": "year DESC", "oldest": "year ASC"}</code>; the hostile choice is not a key, <code>.get()</code> gives <code>None</code>, rejected before any query.)</li>
+<li>A workflow's test step fails: what happens to later steps, and what should the author do? (Checked answer: the job stops, later steps do not run <span class="src">[S132]</span>; reproduce locally, fix, push again — never merge past red by ignoring it.)</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: security is not a feature to add later</b><p>These habits are cheap when writing and expensive to retrofit: a committed key must be revoked, recoverable passwords all reset, glued queries each found and rewritten. Placeholder, environment variable, escaping — at the first version, not the audit.</p></div>
+<ul>
+<li><strong>Secrets in code.</strong> History and logs count too; Code holds names; values live in the environment, never printed <span class="src">[S131]</span>.</li>
+<li><strong>Tokens from <code>random</code>.</strong> Or short ones; Use <code>secrets</code>; <strong>32 bytes</strong> was the 2015 benchmark <span class="src">[S131]</span>.</li>
+<li><strong>Recoverable passwords.</strong> Or fast-hashed ones; Unique salt, slow hashing, stored settings <span class="src">[S130][S131]</span>.</li>
+<li><strong><code>==</code> on secrets.</strong> <code>compare_digest</code> for digests and tokens <span class="src">[S131]</span>.</li>
+<li><strong>Glued SQL.</strong> Home-made cleaning included; Placeholders for values, allow-lists for structure <span class="src">[S128]</span>.</li>
+<li><strong>Raw user text.</strong> Or escaping for the wrong context; <code>html.escape</code> at output for HTML only.</li>
+<li><strong>Unpinned dependencies.</strong> Or pins never updated; Exact versions, deliberate tested updates.</li>
+<li><strong>Broad permissions.</strong> "For now" becomes permanent; least privilege for tokens, accounts, CI jobs <span class="src">[S162]</span>.</li>
+<li><strong>Hand-run tests.</strong> Irreproducible CI and production secrets in test jobs are the same family; Mirror local commands; test with test values <span class="src">[S132]</span>.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: secrets and passwords</b><ul>
+<li>Secrets never enter code or the repository; code reads <strong>environment variables</strong> at run time, and a committed secret is revoked, not deleted <span class="src">[S131]</span>.</li>
+<li>Tokens come from <strong><code>secrets</code></strong>, never <code>random</code>; <strong>32 bytes</strong> was considered enough as of 2015 <span class="src">[S131]</span>. Print lengths and booleans, never values.</li>
+<li>Passwords: <strong>unique random salt</strong>, <strong>iteration count</strong>, <strong>slow-hash digest</strong>, nothing recoverable <span class="src">[S130][S131]</span>. Hundreds of thousands of iterations was 2022 guidance <span class="src">[S130]</span>; small example counts are labelled.</li>
+<li>Verify by re-hashing and <strong><code>compare_digest</code></strong> <span class="src">[S131]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: input stays data</b><ul>
+<li><strong>Parameterised queries</strong> keep input from rewriting SQL <span class="src">[S128]</span>; <code>O'Brien</code> works, crafted input is searched literally.</li>
+<li>Structure — columns, directions — goes through an <strong>allow-list</strong>; anything else is rejected.</li>
+<li><strong><code>html.escape</code> on output</strong> <span class="src">[S158]</span> makes user text display as words in HTML content and quoted attributes, not in JavaScript, CSS or URL contexts <span class="src">[S159]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: dependencies, privilege and CI</b><ul>
+<li><strong>Pin</strong> exact versions; <strong>update deliberately</strong> in small tested changes; prefer the standard library where it suffices.</li>
+<li><strong>Least privilege</strong>: scoped tokens, read-only reporting accounts, ordinary users, read-only CI — small blast radius.</li>
+<li><strong>CI</strong>: YAML <strong>workflow</strong> <span class="src">[S160],</span> <strong>jobs</strong> parallel by default, <strong>steps</strong> in sequence stopping on failure <span class="src">[S132]</span>; read-only <code>permissions</code> <span class="src">[S162],</span> pinned actions, secrets from the CI store <span class="src">[S161],</span> steps mirroring local commands; the example was not run on GitHub.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A developer commits an API key in <code>settings.py</code>, then deletes the line an hour later. Why must the key still be replaced, and where should the new key live?
+</summary><p>The first commit remains in history and every clone, so deletion hides the key without unsharing it. Revoke it and issue a new one. The new value lives outside code, in an environment variable supplied by terminal, hosting platform or CI secret store <span class="src">[S161]</span>; code holds only the name, reads <code>os.environ["API_KEY"]</code> at run time, fails clearly if absent, never prints the value, and the key is scoped as narrowly as offered <span class="src">[S131]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Two users choose the same password. What is stored for each, why do the records differ, why is hashing slow, and how is login checked?
+</summary><p>Each record holds a unique random salt, iteration count and PBKDF2 digest — never anything recoverable <span class="src">[S130][S131]</span>. Different salts make identical passwords produce unrelated digests, defeating precomputed tables and cross-user leakage. Slowness taxes offline guessing: key derivation is tunable, slow and salted, hundreds of thousands of iterations being 2022 guidance <span class="src">[S130]</span>. Login re-hashes the attempt with the stored settings and compares using <code>compare_digest</code> <span class="src">[S131]</span>.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> A page builds <code>f"SELECT name FROM users WHERE name = '{name}' ORDER BY {sort}"</code> from two inputs. Name the two dangers, the defence for each, and the fate of a search for <code>O'Brien</code>.
+</summary><p>Glued <code>name</code> lets a quote end the string and rewrite the query — injection; defence is a <code>?</code> placeholder with the value passed separately <span class="src">[S128]</span>. <code>sort</code> is structure, which placeholders cannot bind; defence is an allow-list mapping offered choices to developer-written columns/directions, rejecting the rest. Parameterised, <code>O'Brien</code> is searched literally and found if present <span class="src">[S128]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A team launches a community noticeboard: members log in, post notices shown publicly, search by author, sort by date or title; the program calls a mapping service with an API key, uses three outside packages, and pushes changes daily. Design the arrangements: key storage and scope; password and reset-token storage and checking; search and sort reaching the database; notice text reaching the page, with limits; dependency recording and updating; permissions throughout; and the CI workflow — jobs, steps, permissions, secrets, failure behaviour. State what you could verify locally and what you could not.
+</summary><p>The mapping key is never committed: code reads an environment variable, supplied per environment and scoped to the calls made <span class="src">[S131]</span>. Passwords are stored as unique random salt, iteration count and PBKDF2 digest at hundreds of thousands of iterations per 2022 guidance — not teaching example values — with nothing recoverable <span class="src">[S130][S131]</span>. Reset tokens come from <code>secrets</code> (32 bytes the 2015 benchmark <span class="src">[S131]</span>), are stored only as a fast hash — sufficient because the token is high-entropy random, unlike a human password <span class="src">[S170]</span> — are single-use, expire after a short time and are invalidated after use <span class="src">[S167], and</span> are compared with <code>compare_digest</code>, as are digests <span class="src">[S131]</span>. Author search uses a <code>?</code> placeholder, values separate, so crafted input is searched literally <span class="src">[S128]</span>; date/title sorting uses an allow-list of developer-written columns and directions, rejecting anything else. Notice text and names pass through <code>html.escape</code> <span class="src">[S158]</span> when placed in the page, displaying as words; that covers HTML content and quoted attributes, and member text is kept out of JavaScript, CSS and URL contexts rather than pretending escaping covers them <span class="src">[S159]</span>. Packages are pinned exactly in <code>requirements.txt</code> in the project environment, updated in small tested changes, and re-examined against the standard library before a fourth is added. Least privilege: ordinary account for the program, a database user that cannot drop tables, a mapping key limited to its calls. CI is a push-triggered YAML workflow with read-only permissions and one test job — steps in sequence: check out, set up Python 3.12, install pinned dependencies, <code>python -m unittest discover</code> — further jobs parallel by default, the job stopping at the first failing step <span class="src">[S132]</span>. Action versions are pinned; the test job holds no production secrets, and any secret a later step needs comes from the CI store into an environment variable, never YAML text <span class="src">[S161], and</span> the workflow token is limited through <code>permissions</code> to the least required access <span class="src">[S162]</span>. Locally verifiable: token lengths and character sets, environment reading, hashing and comparison booleans, parameterised search, allow-list rejection, escaping, and the exact <code>unittest</code> command. Not locally verifiable, and not claimed: the workflow running on the CI service, followed from its documented shape <span class="src">[S132] and</span> confirmed only at the first real push.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S128</b> "sqlite3 - DB-API 2.0 interface for SQLite databases", Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/sqlite3.html">Open the source</a></li><li><b>S130</b> "hashlib - Secure hashes and message digests", Python 3.12.8 documentation (not pinned 3.12.0;. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.8/library/hashlib.html">Open the source</a></li><li><b>S131</b> "secrets - Generate secure random numbers for managing secrets", Python 3.12.8 documentation (not pinned 3.12.0;. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.8/library/secrets.html">Open the source</a></li><li><b>S132</b> "Migrating from Travis CI to GitHub Actions", GitHub Docs. <a target="_blank" rel="noopener" href="https://docs.github.com/en/actions/tutorials/migrate-to-github-actions/manual-migrations/migrate-from-travis-ci">Open the source</a></li><li><b>S158</b> "html — HyperText Markup Language support", Python 3.12 documentation (page served as Python 3.12.16 documentation; behaviour. <a target="_blank" rel="noopener" href="https://docs.python.org/3.12/library/html.html">Open the source</a></li><li><b>S159</b> "Cross Site Scripting Prevention Cheat Sheet", OWASP Cheat Sheet Series. <a target="_blank" rel="noopener" href="https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html">Open the source</a></li><li><b>S160</b> "Workflow syntax for GitHub Actions", GitHub Docs (GitHub Enterprise Server 3.0 version of the page). <a target="_blank" rel="noopener" href="https://docs.github.com/en/enterprise-server@3.0/actions/using-workflows/workflow-syntax-for-github-actions">Open the source</a></li><li><b>S161</b> "Using secrets in GitHub Actions", GitHub Docs (GitHub Enterprise Server 3.13 version of the page). <a target="_blank" rel="noopener" href="https://docs.github.com/en/enterprise-server@3.13/actions/how-tos/security-for-github-actions/security-guides/using-secrets-in-github-actions">Open the source</a></li><li><b>S162</b> "Use GITHUB_TOKEN for authentication in workflows", GitHub Docs (GitHub Enterprise Server 3.14 version of the page). <a target="_blank" rel="noopener" href="https://docs.github.com/en/enterprise-server@3.14/actions/tutorials/authenticate-with-github_token">Open the source</a></li><li><b>S167</b> "Forgot Password Cheat Sheet", OWASP Cheat Sheet Series. <a target="_blank" rel="noopener" href="https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html">Open the source</a></li><li><b>S170</b> "Session Management Cheat Sheet", OWASP Cheat Sheet Series. <a target="_blank" rel="noopener" href="https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

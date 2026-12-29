@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Databases with sqlite3 · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m8-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>Earlier modules stored records in lists of dictionaries, then JSON and CSV files. Those strain when several questions must be answered about the same records — <em>which products are low on stock, ordered by name?</em> — or when two changes must succeed together or not at all. A <strong>database</strong> stores records in <strong>tables</strong> and lets you ask such questions in <strong>SQL</strong>. This topic uses <strong><code>sqlite3</code></strong>, the standard-library DB-API 2.0 interface to SQLite <span class="src">[S128]</span>: nothing to install, no server to run — a database is one file, or even just memory.</p>
+<p>You will connect, create tables, insert and query rows — always passing values through <strong>placeholders</strong>, never f-strings <span class="src">[S128]</span> — then update, delete, batch-insert with <code>executemany</code>, group writes into <strong>transactions</strong>, and enforce <strong>constraints</strong> and <strong>keys</strong>, handling <code>IntegrityError</code> when a rule breaks.</p>
+<p>This assumes Modules 1–6 (dictionaries, files, exceptions, context managers). No ORM, other engine or database administration here; Topic 4 revisits injection as security. Every program runs on Python 3.12.3 against <code>:memory:</code> or a temporary file, with deterministic <code>ORDER BY</code> output.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a stockroom notebook, one ruled page per kind of thing: <em>products</em> (columns <em>id</em>, <em>name</em>, <em>stock</em>), <em>orders</em> (<em>id</em>, <em>product_id</em>, <em>quantity</em>), each line one record, <em>product_id</em> referring to a line on the products page. A relational database is that notebook made precise: <strong>tables</strong> are pages, <strong>columns</strong> headings, <strong>rows</strong> lines.</p>
+<p>The difference from a list of dictionaries is who searches. With a list, your code loops and sorts; with a database you <em>describe</em> the rows in SQL — <code>SELECT name, stock FROM products WHERE stock &lt; 5 ORDER BY name</code> — and the database finds them, whether the table holds <strong>3</strong> rows or <strong>3 million</strong>. Storage rules (stock never negative, email never repeated) are declared once and enforced on every write.</p>
+<p>Two habits carry the topic. <strong>Values travel separately from SQL text</strong>, behind <code>?</code> placeholders, so a value can never be mistaken for instructions <span class="src">[S128]</span>. <strong>Changes travel in transactions</strong>: committed all together, or rolled back all together — never a half-finished transfer.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: describe rows, separate values, group changes</b><p>A table holds rows under named columns; SQL describes which rows you want. Values are passed through <code>?</code> placeholders, never pasted into SQL text <span class="src">[S128]</span>. Writes are grouped into transactions that commit or roll back as one unit.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Database</b><p>A <strong>database</strong> is an organised collection of tables. <code>sqlite3</code> is Python's DB-API 2.0 interface to SQLite databases <span class="src">[S128]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Table</b><p>A <strong>table</strong> holds records of one kind of thing, defined once with <code>CREATE TABLE</code>, which names the table, its columns, their declared types, defaults and constraints <span class="src">[S165]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Column</b><p>A <strong>column</strong> is one named field of a table, holding one kind of value in every row — <em>id</em>, <em>name</em>, <em>stock</em>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Row</b><p>A <strong>row</strong> is one record in a table, with a value under each column; a value may be <code>NULL</code>, SQL's marker for "no value".</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>SQL statement</b><p><strong>SQL</strong> is the language of statements sent to the database: <code>CREATE TABLE</code> defines a table, <code>INSERT</code> adds rows, <code>SELECT</code> reads rows, <code>UPDATE</code> changes rows and <code>DELETE</code> removes rows. Keywords are conventionally written in capitals; table and column names are <strong>identifiers</strong> chosen by the programmer.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Connection and cursor</b><p>A <strong>connection</strong> (<code>sqlite3.connect(...)</code>) is Python's session with one database — a file path, or <code>":memory:"</code> for a private database that vanishes when the connection closes <span class="src">[S128]</span>. A <strong>cursor</strong> carries out statements and holds their results; <code>con.execute(sql, parameters)</code> is a shortcut that creates a cursor, runs one statement and returns the cursor.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Placeholder (parameterised query)</b><p>A <strong>placeholder</strong> is a <code>?</code> (or a named <code>:name</code>) inside SQL text marking where a value belongs; the value itself is passed separately as a parameter <span class="src">[S128]</span>. A statement written this way is a <strong>parameterised query</strong>. The database treats each parameter strictly as a value, never as SQL, which is what makes placeholders the defence against SQL injection.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Transaction, commit and rollback</b><p>A <strong>transaction</strong> is a group of writes treated as one unit. <strong>Commit</strong> makes all of them permanent; <strong>rollback</strong> undoes all of them, restoring the state before the transaction began. In <code>sqlite3</code>, a write statement implicitly opens a transaction if none is open, and <code>con.commit()</code> or <code>con.rollback()</code> settles it <span class="src">[S128]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Constraint</b><p>A <strong>constraint</strong> is a rule declared in the table definition that every row must obey: <code>NOT NULL</code> (a value is required), <code>UNIQUE</code> (no repeats), <code>CHECK</code> (a condition must hold) <span class="src">[S165]</span>. Breaking one raises <code>sqlite3.IntegrityError</code>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Primary key</b><p>A <strong>primary key</strong> is the column (or columns) that identifies each row uniquely; no two rows may share the same primary-key values <span class="src">[S165]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Foreign key</b><p>A <strong>foreign key</strong> is a column whose value must exist as a key in another (parent) table, which prevents orphan rows; <code>NULL</code> is the exception, meaning no parent is claimed <span class="src">[S163]</span>.</p></div>
+<p>The diagram shows the whole topic on one page. Notice the two separations: SQL text and values travel separately (the <code>?</code>), and the transaction boundary wraps a group of writes so they land together or not at all.</p>
+<figure class="figure"><img src="/preview/python/m8/sqlite-tables-transactions.svg" alt="Diagram: a Python program connects with sqlite3 to a database holding products and orders tables; SQL with question-mark placeholders goes one way and rows return the other; below, one transaction either commits all its changes or rolls them back, and the with block does not close the connection" loading="lazy"><figcaption>Caption: Notice that values cross into the database through placeholders, separate from the SQL text, and that a transaction settles as a unit — commit on success, rollback on failure. Original diagram made for this course.</figcaption></figure></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Tables, rows and connecting with sqlite3</h3>
+<p>Everything starts with <code>sqlite3.connect</code>. Give it a file path and it opens that database, creating the file if it does not exist yet <span class="src">[S128]</span>; give it the special name <code>":memory:"</code> and the database lives only in RAM, private to that connection, gone when it closes. In-memory databases are ideal for learning and for tests: every run starts empty and leaves nothing behind. Real programs use a file so data survives the program ending, as this first example proves by closing and reopening:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+import tempfile
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as folder:
+    path = Path(folder) / &quot;library.db&quot;
+    con = sqlite3.connect(path)
+    con.execute(&quot;CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT)&quot;)
+    con.execute(&quot;INSERT INTO books (title) VALUES (?)&quot;, (&quot;Dune&quot;,))
+    con.commit()
+    con.close()
+
+    con = sqlite3.connect(path)          # reopen the same file
+    rows = con.execute(&quot;SELECT id, title FROM books ORDER BY id&quot;).fetchall()
+    print(rows)
+    con.close()
+
+mem = sqlite3.connect(&quot;:memory:&quot;)
+print(mem.execute(&quot;SELECT 1 + 1&quot;).fetchone())
+mem.close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[(1, &#x27;Dune&#x27;)]
+(2,)</pre>
+<p>Three things to notice. The row survived closing and reopening because it was <strong>committed</strong> to a file. The <code>id</code> value <code>1</code> was supplied by the database: an <code>INTEGER PRIMARY KEY</code> column generates increasing ids when you omit it. And results come back as <strong>tuples</strong> — <code>fetchall()</code> returns a list of row tuples, <code>fetchone()</code> a single tuple (or <code>None</code> when no row matches). <code>con.execute(...)</code> is the everyday shortcut; it returns a cursor, and the cursor is what you fetch from <span class="src">[S128]</span>.</p>
+<p>A table definition names each column and its type. The types you will use map to Python values as follows <span class="src">[S128]</span>:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>SQLite type</th>
+<th>Python type</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>NULL</code></td>
+<td><code>None</code></td>
+<td><code>None</code></td>
+</tr>
+<tr>
+<td><code>INTEGER</code></td>
+<td><code>int</code></td>
+<td><code>42</code></td>
+</tr>
+<tr>
+<td><code>REAL</code></td>
+<td><code>float</code></td>
+<td><code>2.5</code></td>
+</tr>
+<tr>
+<td><code>TEXT</code></td>
+<td><code>str</code></td>
+<td><code>"pens"</code></td>
+</tr>
+<tr>
+<td><code>BLOB</code></td>
+<td><code>bytes</code></td>
+<td><code>b"xy"</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>One caveat: SQLite does not restrict what may be inserted into a column by its declared type; it uses dynamic typing, and the declared type determines the column's <em>affinity</em> — a preference guiding conversion — only <span class="src">[S165]</span>. So an <code>INTEGER</code> column accepts the text <code>"not a number"</code> unless the table is <code>STRICT</code> (not taught here). Declared types document intent and guide conversion, but value validation remains partly your code's job, with constraints doing the rest.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: :memory: is per-connection</b><p>Each <code>sqlite3.connect(":memory:")</code> creates a separate, empty database. Two connections never see each other's in-memory tables, and closing the connection destroys the data. That isolation is a feature for tests and examples, and a surprise if you expected persistence — use a file path for data that must outlive the program.</p></div></div><div class="page" hidden><h3>Creating tables and inserting rows</h3>
+<p><code>CREATE TABLE</code> defines the shape once; <code>IF NOT EXISTS</code> makes it safe to run at every program start. <code>INSERT INTO table (columns) VALUES (?, ?)</code> adds one row, values in a tuple <span class="src">[S128]</span>. Naming columns explicitly keeps the statement working if columns are added later.</p>
+<p>The returned cursor reports <code>lastrowid</code> (the generated id) and <code>rowcount</code> (rows changed). Note <code>con.in_transaction</code>: after an <code>INSERT</code> a transaction is open until you commit or roll back <span class="src">[S128]</span>.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;&quot;&quot;
+    CREATE TABLE IF NOT EXISTS products (
+        id    INTEGER PRIMARY KEY,
+        sku   TEXT UNIQUE NOT NULL,
+        name  TEXT NOT NULL,
+        stock INTEGER NOT NULL CHECK (stock &gt;= 0),
+        price REAL NOT NULL CHECK (price &gt;= 0)
+    )
+&quot;&quot;&quot;)
+
+cur = con.execute(
+    &quot;INSERT INTO products (sku, name, stock, price) VALUES (?, ?, ?, ?)&quot;,
+    (&quot;PEN-01&quot;, &quot;pens&quot;, 12, 1.50),
+)
+print(&quot;lastrowid:&quot;, cur.lastrowid, &quot;rowcount:&quot;, cur.rowcount)
+print(&quot;in transaction:&quot;, con.in_transaction)
+
+cur = con.execute(
+    &quot;INSERT INTO products (sku, name, stock, price) VALUES (?, ?, ?, ?)&quot;,
+    (&quot;PAD-01&quot;, &quot;pads&quot;, 5, 2.25),
+)
+print(&quot;lastrowid:&quot;, cur.lastrowid)
+con.commit()
+print(&quot;in transaction after commit:&quot;, con.in_transaction)
+
+for row in con.execute(&quot;SELECT id, sku, name, stock FROM products ORDER BY id&quot;):
+    print(row)
+con.close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>lastrowid: 1 rowcount: 1
+in transaction: True
+lastrowid: 2
+in transaction after commit: False
+(1, &#x27;PEN-01&#x27;, &#x27;pens&#x27;, 12)
+(2, &#x27;PAD-01&#x27;, &#x27;pads&#x27;, 5)</pre>
+<p>Iterating over the cursor directly, as the <code>for</code> loop does, yields rows one at a time without building a list — the right habit for large results, while <code>fetchall()</code> suits small ones you need as a list.</p>
+<p>Two details: the parameter tuple needs its comma — <code>("Dune")</code> is a string whose characters become separate parameters — and it is the <em>data-changing</em> statements (<code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>) that open a transaction and wait for commit <span class="src">[S128]</span>. Forgetting that commit is why "saved" data goes missing: the writes roll back at close.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: insert, then commit</b><p><code>INSERT</code> opens a transaction; <code>con.commit()</code> makes the rows permanent <span class="src">[S128]</span>. <code>cursor.lastrowid</code> gives the generated id and <code>cursor.rowcount</code> the number of rows changed. Values always travel as parameters behind <code>?</code> placeholders.</p></div></div><div class="page" hidden><h3>Querying with SELECT and placeholders</h3>
+<p><code>SELECT columns FROM table WHERE condition ORDER BY column LIMIT n</code> reads rows: <code>WHERE</code> filters, <code>ORDER BY</code> sorts (without it, order is unspecified — every printed result needs one), <code>LIMIT</code> caps the count. Operators include <code>=</code>, <code>&lt;</code>, <code>&lt;&gt;</code>, <code>AND</code>, <code>OR</code>, <code>BETWEEN</code>, <code>IN</code>, <code>IS NULL</code>; note single <code>=</code> for equality, and <code>= NULL</code> never matches.</p>
+<p>Condition values are placeholders <span class="src">[S128]</span>: positional <code>?</code> with a tuple, or named <code>:name</code> with a dictionary. Setting <code>con.row_factory = sqlite3.Row</code> makes rows support <code>row["name"]</code> and <code>dict(row)</code> <span class="src">[S128]</span>:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.row_factory = sqlite3.Row
+con.execute(&quot;CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, stock INTEGER)&quot;)
+con.executemany(
+    &quot;INSERT INTO products (name, stock) VALUES (?, ?)&quot;,
+    [(&quot;pens&quot;, 12), (&quot;pads&quot;, 5), (&quot;rulers&quot;, 3), (&quot;staplers&quot;, 9)],
+)
+con.commit()
+
+low = con.execute(
+    &quot;SELECT name, stock FROM products WHERE stock &lt; ? ORDER BY stock, name&quot;,
+    (10,),
+).fetchall()
+print([dict(row) for row in low])
+
+one = con.execute(
+    &quot;SELECT name, stock FROM products WHERE name = :name&quot;,
+    {&quot;name&quot;: &quot;pens&quot;},
+).fetchone()
+print(one[&quot;name&quot;], one[&quot;stock&quot;])
+
+missing = con.execute(
+    &quot;SELECT name FROM products WHERE name = ?&quot;, (&quot;erasers&quot;,)
+).fetchone()
+print(&quot;missing:&quot;, missing)
+
+top = con.execute(
+    &quot;SELECT name, stock FROM products ORDER BY stock DESC, name LIMIT 2&quot;
+).fetchall()
+print([(row[&quot;name&quot;], row[&quot;stock&quot;]) for row in top])
+con.close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[{&#x27;name&#x27;: &#x27;rulers&#x27;, &#x27;stock&#x27;: 3}, {&#x27;name&#x27;: &#x27;pads&#x27;, &#x27;stock&#x27;: 5}, {&#x27;name&#x27;: &#x27;staplers&#x27;, &#x27;stock&#x27;: 9}]
+pens 12
+missing: None
+[(&#x27;pens&#x27;, 12), (&#x27;staplers&#x27;, 9)]</pre>
+<p><code>ORDER BY stock, name</code> sorts by stock and breaks ties by name, so output order is fully determined. <code>fetchone()</code> returning <code>None</code> is the normal "no such row" signal — check for it before indexing, exactly as with <code>dict.get</code>.</p>
+<p>Now the danger placeholders prevent. Building SQL with an f-string pastes the value <em>into the statement text</em>, where quote marks inside the value can end the string and let the rest be read as SQL. This is <strong>SQL injection</strong>. The demonstration below runs safely against its own throwaway in-memory database with invented users; never run the f-string form against a real database:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)&quot;)
+con.executemany(
+    &quot;INSERT INTO users (name) VALUES (?)&quot;,
+    [(&quot;Ada&quot;,), (&quot;Grace&quot;,), (&quot;O&#x27;Brien&quot;,)],
+)
+con.commit()
+
+attack = &quot;&#x27; OR &#x27;1&#x27;=&#x27;1&quot;
+bad_sql = f&quot;SELECT name FROM users WHERE name = &#x27;{attack}&#x27;&quot;
+print(&quot;f-string query:&quot;, con.execute(bad_sql).fetchall())
+
+safe = con.execute(
+    &quot;SELECT name FROM users WHERE name = ?&quot;, (attack,)
+).fetchall()
+print(&quot;placeholder query:&quot;, safe)
+
+found = con.execute(
+    &quot;SELECT name FROM users WHERE name = ?&quot;, (&quot;O&#x27;Brien&quot;,)
+).fetchall()
+print(&quot;apostrophe name:&quot;, found)
+con.close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>f-string query: [(&#x27;Ada&#x27;,), (&#x27;Grace&#x27;,), (&quot;O&#x27;Brien&quot;,)]
+placeholder query: []
+apostrophe name: [(&quot;O&#x27;Brien&quot;,)]</pre>
+<p>The f-string produced <code>WHERE name = '' OR '1'='1'</code> — true for every row, returning <strong>all 3 users</strong>. The placeholder searched for that literal name, found none, and handles <code>O'Brien</code> with no manual escaping. No exceptions for "trusted" values: if a value reaches SQL, it travels as a parameter <span class="src">[S128]</span>.</p>
+<p>Placeholders stand for <em>values</em> only — not table names, column names or <code>ASC</code>/<code>DESC</code>; <code>SELECT * FROM ?</code> is a syntax error. When the statement's shape must vary, choose from a fixed allow-list of your own literals (Code section) and keep values as placeholders.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: never format values into SQL</b><p>f-strings, <code>%</code> formatting and <code>+</code> concatenation all paste values into SQL text, where quotes in the value become SQL syntax <span class="src">[S128]</span>. Use <code>?</code> or <code>:name</code> placeholders for every value, every time — including values you believe are safe, because the next caller may not be.</p></div></div><div class="page" hidden><h3>Updating, deleting and executemany</h3>
+<p><code>UPDATE table SET column = ? WHERE condition</code> changes rows; <code>DELETE FROM table WHERE condition</code> removes them. Both report <code>rowcount</code>, your check that <code>WHERE</code> matched as expected — <strong>0</strong> usually means the key does not exist. Without <code>WHERE</code>, both affect <strong>every row</strong>: write the <code>WHERE</code> clause first.</p>
+<p><code>executemany(sql, rows)</code> runs one statement per parameter tuple <span class="src">[S128]</span>; <code>rowcount</code> totals the changes, but <code>lastrowid</code> is <code>None</code> — no single last row — so insert singly or query ids back when you need them.</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, stock INTEGER)&quot;)
+
+cur = con.executemany(
+    &quot;INSERT INTO products (name, stock) VALUES (?, ?)&quot;,
+    [(&quot;pens&quot;, 12), (&quot;pads&quot;, 5), (&quot;rulers&quot;, 3)],
+)
+print(&quot;inserted:&quot;, cur.rowcount, &quot;lastrowid:&quot;, cur.lastrowid)
+con.commit()
+
+cur = con.execute(
+    &quot;UPDATE products SET stock = stock + ? WHERE name = ?&quot;, (10, &quot;pads&quot;)
+)
+print(&quot;updated:&quot;, cur.rowcount)
+cur = con.execute(
+    &quot;UPDATE products SET stock = ? WHERE name = ?&quot;, (0, &quot;erasers&quot;)
+)
+print(&quot;updated missing product:&quot;, cur.rowcount)
+
+cur = con.execute(&quot;DELETE FROM products WHERE stock &lt; ?&quot;, (5,))
+print(&quot;deleted:&quot;, cur.rowcount)
+con.commit()
+
+for row in con.execute(&quot;SELECT name, stock FROM products ORDER BY name&quot;):
+    print(row)
+con.close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>inserted: 3 lastrowid: None
+updated: 1
+updated missing product: 0
+deleted: 1
+(&#x27;pads&#x27;, 15)
+(&#x27;pens&#x27;, 12)</pre>
+<p>Read the run: <strong>3</strong> inserted, <code>lastrowid: None</code>; pads rose 5 → 15 (<strong>1</strong> row); the missing product matched <strong>0</strong> rows silently — detect it via <code>rowcount</code>; rulers alone had stock below 5. Note <code>stock = stock + ?</code>: the database computes from the current value inside the statement, leaving no read-write window for another writer.</p>
+<p><code>executemany</code> suits updates too, all inside one transaction. Batch first, commit once: committing per row is slow and leaves a half-loaded table if the program dies midway.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: rowcount is your receipt</b><p><code>UPDATE</code> and <code>DELETE</code> report how many rows they touched in <code>cursor.rowcount</code>; <strong>0</strong> means your <code>WHERE</code> matched nothing. No <code>WHERE</code> means every row. <code>executemany</code> applies one statement to many parameter tuples in one transaction, with <code>rowcount</code> totalling the changes and <code>lastrowid</code> equal to <code>None</code> <span class="src">[S128]</span>.</p></div></div><div class="page" hidden><h3>Transactions: commit, rollback and the with block</h3>
+<p>Until you commit, writes are provisional: <code>con.rollback()</code> undoes them, and closing without committing discards them <span class="src">[S128]</span>. Transactions serve any operation that must not half-happen — order recorded <em>and</em> stock reduced, money moved between accounts.</p>
+<p>The connection is a context manager for this bookkeeping: <code>with con:</code> commits on normal exit, rolls back and re-raises on exception <span class="src">[S128]</span>. It does <strong>not</strong> close the connection — unlike <code>with open(...)</code> — so <code>con.close()</code> or <code>contextlib.closing</code> remains your job:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT UNIQUE)&quot;)
+con.execute(&quot;INSERT INTO products (name) VALUES (?)&quot;, (&quot;pens&quot;,))
+con.commit()
+
+# Manual rollback: the insert is undone.
+con.execute(&quot;INSERT INTO products (name) VALUES (?)&quot;, (&quot;pads&quot;,))
+con.rollback()
+print(&quot;after rollback:&quot;, con.execute(
+    &quot;SELECT name FROM products ORDER BY name&quot;).fetchall())
+
+# with con: commits on success.
+with con:
+    con.execute(&quot;INSERT INTO products (name) VALUES (?)&quot;, (&quot;pads&quot;,))
+print(&quot;after with:&quot;, con.execute(
+    &quot;SELECT name FROM products ORDER BY name&quot;).fetchall())
+
+# with con: an exception rolls back the whole block, then propagates.
+try:
+    with con:
+        con.execute(&quot;INSERT INTO products (name) VALUES (?)&quot;, (&quot;rulers&quot;,))
+        con.execute(&quot;INSERT INTO products (name) VALUES (?)&quot;, (&quot;pens&quot;,))
+except sqlite3.IntegrityError as error:
+    print(&quot;caught:&quot;, type(error).__name__ + &quot;:&quot;, error)
+print(&quot;after failed with:&quot;, con.execute(
+    &quot;SELECT name FROM products ORDER BY name&quot;).fetchall())
+
+# The with block did not close the connection.
+print(&quot;still open, count:&quot;, con.execute(
+    &quot;SELECT COUNT(*) FROM products&quot;).fetchone()[0])
+con.close()
+try:
+    con.execute(&quot;SELECT name FROM products&quot;)
+except sqlite3.ProgrammingError as error:
+    print(&quot;after close:&quot;, type(error).__name__ + &quot;:&quot;, error)</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>after rollback: [(&#x27;pens&#x27;,)]
+after with: [(&#x27;pads&#x27;,), (&#x27;pens&#x27;,)]
+caught: IntegrityError: UNIQUE constraint failed: products.name
+after failed with: [(&#x27;pads&#x27;,), (&#x27;pens&#x27;,)]
+still open, count: 2
+after close: ProgrammingError: Cannot operate on a closed database.</pre>
+<p>In the failed block, <code>rulers</code> inserted, then duplicate <code>pens</code> raised <code>IntegrityError</code>; the rollback undid <em>both</em>, so the database never holds half a failed operation. The exception still propagated — <code>with con:</code> settles, it does not swallow.</p>
+<p>Nor does it <em>start</em> anything: the first write opens the transaction as usual, and exit settles it <span class="src">[S128]</span>. The tidy file pattern is <code>with closing(sqlite3.connect(path)) as con:</code> plus an inner <code>with con:</code> per unit of work, or an explicit <code>con.close()</code> as here.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: with con: does not close</b><p>Unlike files, <code>with con:</code> commits or rolls back the transaction and leaves the connection <strong>open</strong> <span class="src">[S128]</span>. Code that relies on it for closing leaks connections and, with file databases, may keep the file locked. Close explicitly, or wrap with <code>contextlib.closing</code>.</p></div></div><div class="page" hidden><h3>Constraints, keys and handling IntegrityError</h3>
+<p>Constraints move rules into the table definition, enforced on every write: <code>PRIMARY KEY</code> identifies a row; <code>UNIQUE</code> forbids repeats; <code>NOT NULL</code> forbids missing values; <code>CHECK (condition)</code> forbids failing rows; <code>DEFAULT</code> fills omitted columns <span class="src">[S165]</span>. (For <code>UNIQUE</code> and primary keys, <code>NULL</code> values count as distinct from one another <span class="src">[S165]</span> — one more reason identity columns are <code>NOT NULL</code> in practice.) A <strong>foreign key</strong> (<code>author_id INTEGER REFERENCES authors(id)</code>) requires the value to exist in the parent table, whose referenced key must be unique <span class="src">[S163]</span>.</p>
+<p>Foreign-key enforcement is <strong>off by default</strong>, per connection: run <code>PRAGMA foreign_keys = ON</code> immediately after connecting, every time, or <code>REFERENCES</code> is decoration <span class="src">[S128][S163]</span>.</p>
+<p>Breaking a constraint raises <code>IntegrityError</code> naming the rule; the statement changes nothing but the transaction stays open. Recovery: catch specifically, roll back (or let <code>with con:</code>), report or retry — turning "duplicate email" into a message, not a crash:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;PRAGMA foreign_keys = ON&quot;)
+con.execute(&quot;&quot;&quot;
+    CREATE TABLE authors (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT UNIQUE NOT NULL
+    )
+&quot;&quot;&quot;)
+con.execute(&quot;&quot;&quot;
+    CREATE TABLE books (
+        id INTEGER PRIMARY KEY,
+        author_id INTEGER NOT NULL REFERENCES authors(id),
+        title TEXT NOT NULL,
+        price REAL NOT NULL CHECK (price &gt;= 0)
+    )
+&quot;&quot;&quot;)
+cur = con.execute(
+    &quot;INSERT INTO authors (name, email) VALUES (?, ?)&quot;,
+    (&quot;Ada Lovelace&quot;, &quot;ada@example.org&quot;),
+)
+author_id = cur.lastrowid
+con.execute(
+    &quot;INSERT INTO books (author_id, title, price) VALUES (?, ?, ?)&quot;,
+    (author_id, &quot;Notes on the Analytical Engine&quot;, 12.50),
+)
+con.commit()
+print(&quot;author_id:&quot;, author_id)
+
+attempts = [
+    (&quot;book for missing author&quot;,
+     &quot;INSERT INTO books (author_id, title, price) VALUES (?, ?, ?)&quot;,
+     (99, &quot;Ghost Book&quot;, 1.00)),
+    (&quot;duplicate email&quot;,
+     &quot;INSERT INTO authors (name, email) VALUES (?, ?)&quot;,
+     (&quot;Another Ada&quot;, &quot;ada@example.org&quot;)),
+    (&quot;negative price&quot;,
+     &quot;INSERT INTO books (author_id, title, price) VALUES (?, ?, ?)&quot;,
+     (author_id, &quot;Bargain&quot;, -1.00)),
+    (&quot;missing name&quot;,
+     &quot;INSERT INTO authors (name, email) VALUES (?, ?)&quot;,
+     (None, &quot;noname@example.org&quot;)),
+]
+for label, sql, params in attempts:
+    try:
+        con.execute(sql, params)
+        con.commit()
+        print(label, &quot;-&gt; inserted&quot;)
+    except sqlite3.IntegrityError as error:
+        con.rollback()
+        print(label, &quot;-&gt;&quot;, type(error).__name__ + &quot;:&quot;, error)
+
+print(&quot;books:&quot;, con.execute(
+    &quot;SELECT title, price FROM books ORDER BY id&quot;).fetchall())
+con.close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>author_id: 1
+book for missing author -&gt; IntegrityError: FOREIGN KEY constraint failed
+duplicate email -&gt; IntegrityError: UNIQUE constraint failed: authors.email
+negative price -&gt; IntegrityError: CHECK constraint failed: price &gt;= 0
+missing name -&gt; IntegrityError: NOT NULL constraint failed: authors.name
+books: [(&#x27;Notes on the Analytical Engine&#x27;, 12.5)]</pre>
+<p>Each message names the rule and column. Note the design: no pre-check <code>SELECT</code> for "does author 99 exist?" — pre-checks race with other writers and duplicate the rule. Declare the constraint, handle <code>IntegrityError</code>; pre-check only for friendliness.</p>
+<p>Use a generated <code>INTEGER PRIMARY KEY</code> for identity even when a natural identifier (email, SKU) exists: natural identifiers change and get reused, a meaningless id never needs to. Put <code>UNIQUE</code> on the natural identifier, and type foreign-key columns to match the referenced key.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: declare rules, handle IntegrityError</b><p><code>PRIMARY KEY</code>, <code>UNIQUE</code>, <code>NOT NULL</code>, <code>CHECK</code> <span class="src">[S165] and</span> foreign keys <span class="src">[S163]</span> are enforced by the database on every write; breaking one raises <code>IntegrityError</code> naming the rule. Turn on <code>PRAGMA foreign_keys = ON</code> after connecting, or references are not enforced. Catch, roll back, and report — do not rely on pre-checks alone.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p>Three imagined examples, worked by hand. Each asks: what are the tables, what identifies a row, which rules must never break, which writes happen together?</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: a lending library (imagined)</b><p>Imagine <code>members(id, name, email UNIQUE)</code>, <code>books(id, title, author)</code> and <code>loans(id, book_id REFERENCES books(id), member_id REFERENCES members(id), borrowed_on, returned_on)</code>. A book is available when no loan has <code>returned_on IS NULL</code>. Lending is one transaction, and the rule "never two open loans for one book" is enforced by a <strong>partial unique index</strong> — an index over only the subset of rows matching its <code>WHERE</code> clause, unique across that subset <span class="src">[S164]</span>:</p>
+<pre>CREATE UNIQUE INDEX one_open_loan_per_book
+    ON loans(book_id) WHERE returned_on IS NULL;</pre>
+<p>Run on Python 3.12.3's <code>sqlite3</code>, a second open loan for the same book then raises <code>IntegrityError: UNIQUE constraint failed: loans.book_id</code>, while lending the book again after <code>returned_on</code> is set succeeds — the returned loan has left the indexed subset. That constraint, not a hopeful pre-check, referees two librarians at once. "Overdue books, oldest first" is one <code>SELECT</code>, not a loop over every loan.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: a clinic appointment book (imagined)</b><p>Imagine <code>patients</code>, <code>clinicians</code> and <code>appointments(id, patient_id REFERENCES patients(id), clinician_id REFERENCES clinicians(id), starts_at, minutes CHECK (minutes &gt; 0))</code>. The <code>CHECK</code> rejects zero-length appointments whoever writes the code. Booking plus its confirmation record form one transaction, so nobody is confirmed for a rolled-back appointment. Names travel as placeholders; apostrophes book smoothly.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: a market stall's stock (imagined)</b><p>Imagine <code>products(id, sku UNIQUE, name, stock CHECK (stock &gt;= 0), price)</code> and <code>sales(id, product_id REFERENCES products(id), quantity, sold_on)</code>. Selling <strong>3</strong> jars is two writes inside <code>with con:</code>; with only <strong>2</strong> left, the <code>CHECK</code> raises <code>IntegrityError</code> and rollback removes the sale too — never a sale of nonexistent stock. Takings are a <code>SELECT</code> summing committed sales.</p></div>
+<p>Entities become tables, identity a primary key, references foreign keys, "never" rules constraints, multi-write operations transactions. Design those five on paper and the SQL almost writes itself.</p></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Five typical uses of an embedded database in a Python program — patterns to recognise, not claims about named organisations.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: health records on one device</b><p>A clinic app on one laptop keeps patients, visits and measurements in one file: foreign keys tie measurements to real visits, <code>CHECK</code>s reject impossible values at entry, transactions keep visit and measurements together. Names and notes are exactly the free text injection feeds on — placeholders throughout.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: finance and bookkeeping</b><p>A ledger's transfer is two entries in one transaction — both or neither, so a crash never creates or destroys money. <code>UNIQUE</code> stops duplicate invoices; queries sum committed entries. Exact money still needs Module 6's <code>Decimal</code> care: the database enforces structure, not rounding.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: education administration</b><p>Learners, courses and enrolments, foreign keys both ways, uniqueness so nobody enrols twice. "Learners in this course, alphabetical" is one <code>SELECT</code> with <code>ORDER BY</code>, for <strong>30</strong> learners or <strong>30,000</strong>.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: retail and logistics</b><p>Products with <code>CHECK (stock &gt;= 0)</code>, orders referencing them, selling as one transaction — on a scanner or till with no server to administer. <code>rowcount</code> receipts that only the intended row changed.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world: research and environment data</b><p>Sensors collect readings offline — site, timestamp, measurement — constraints rejecting out-of-range values at capture. <code>executemany</code> loads a day in one transaction: a flat battery leaves the whole day or none, never a silent half.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">This code is shown with its real output. Run it on your own computer with Python 3.12, as the lesson explains.</p><p>First, a complete stockroom program: add products, sell transactionally, report — <code>row_factory</code>, <code>executemany</code>, placeholders, <code>IntegrityError</code> handling. Overselling raises before anything commits:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+
+def connect():
+    con = sqlite3.connect(&quot;:memory:&quot;)
+    con.row_factory = sqlite3.Row
+    con.execute(&quot;PRAGMA foreign_keys = ON&quot;)
+    con.execute(&quot;&quot;&quot;
+        CREATE TABLE products (
+            id INTEGER PRIMARY KEY,
+            sku TEXT UNIQUE NOT NULL,
+            name TEXT NOT NULL,
+            stock INTEGER NOT NULL CHECK (stock &gt;= 0)
+        )
+    &quot;&quot;&quot;)
+    con.execute(&quot;&quot;&quot;
+        CREATE TABLE sales (
+            id INTEGER PRIMARY KEY,
+            product_id INTEGER NOT NULL REFERENCES products(id),
+            quantity INTEGER NOT NULL CHECK (quantity &gt; 0)
+        )
+    &quot;&quot;&quot;)
+    return con
+
+
+def add_products(con, rows):
+    with con:
+        con.executemany(
+            &quot;INSERT INTO products (sku, name, stock) VALUES (?, ?, ?)&quot;, rows
+        )
+
+
+def sell(con, sku, quantity):
+    with con:
+        row = con.execute(
+            &quot;SELECT id, stock FROM products WHERE sku = ?&quot;, (sku,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f&quot;unknown sku: {sku}&quot;)
+        if quantity &gt; row[&quot;stock&quot;]:
+            raise ValueError(
+                f&quot;only {row[&#x27;stock&#x27;]} in stock, cannot sell {quantity}&quot;
+            )
+        con.execute(
+            &quot;INSERT INTO sales (product_id, quantity) VALUES (?, ?)&quot;,
+            (row[&quot;id&quot;], quantity),
+        )
+        con.execute(
+            &quot;UPDATE products SET stock = stock - ? WHERE id = ?&quot;,
+            (quantity, row[&quot;id&quot;]),
+        )
+
+
+con = connect()
+add_products(con, [(&quot;PEN-01&quot;, &quot;pens&quot;, 12), (&quot;PAD-01&quot;, &quot;pads&quot;, 5),
+                   (&quot;RUL-01&quot;, &quot;rulers&quot;, 3)])
+sell(con, &quot;PEN-01&quot;, 4)
+try:
+    sell(con, &quot;RUL-01&quot;, 10)
+except ValueError as error:
+    print(&quot;sale refused:&quot;, error)
+try:
+    add_products(con, [(&quot;PEN-01&quot;, &quot;pens again&quot;, 1)])
+except sqlite3.IntegrityError as error:
+    print(&quot;duplicate refused:&quot;, error)
+
+for row in con.execute(
+    &quot;SELECT sku, name, stock FROM products ORDER BY sku&quot;
+):
+    print(dict(row))
+print(&quot;sales recorded:&quot;, con.execute(
+    &quot;SELECT COUNT(*) FROM sales&quot;).fetchone()[0])
+con.close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>sale refused: only 3 in stock, cannot sell 10
+duplicate refused: UNIQUE constraint failed: products.sku
+{&#x27;sku&#x27;: &#x27;PAD-01&#x27;, &#x27;name&#x27;: &#x27;pads&#x27;, &#x27;stock&#x27;: 5}
+{&#x27;sku&#x27;: &#x27;PEN-01&#x27;, &#x27;name&#x27;: &#x27;pens&#x27;, &#x27;stock&#x27;: 8}
+{&#x27;sku&#x27;: &#x27;RUL-01&#x27;, &#x27;name&#x27;: &#x27;rulers&#x27;, &#x27;stock&#x27;: 3}
+sales recorded: 1</pre>
+<p>Selling 4 pens left <strong>8</strong> and <strong>1</strong> sale; overselling rulers was refused pre-write (still <strong>3</strong>, no second sale); duplicate <code>PEN-01</code> broke <code>UNIQUE</code> and changed nothing. <code>sell</code> checks stock <em>inside</em> the transaction; its <code>ValueError</code> triggers the same rollback as a database error.</p>
+<p>Second, allow-listing the one thing placeholders cannot do — choosing a sort column:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;CREATE TABLE products (name TEXT, stock INTEGER)&quot;)
+con.executemany(
+    &quot;INSERT INTO products (name, stock) VALUES (?, ?)&quot;,
+    [(&quot;pens&quot;, 12), (&quot;pads&quot;, 5), (&quot;rulers&quot;, 3)],
+)
+con.commit()
+
+SORT_COLUMNS = {&quot;name&quot;: &quot;name&quot;, &quot;stock&quot;: &quot;stock&quot;}
+
+def report(con, sort_by, minimum):
+    column = SORT_COLUMNS[sort_by]          # KeyError if not allowed
+    sql = (
+        f&quot;SELECT name, stock FROM products WHERE stock &gt;= ? &quot;
+        f&quot;ORDER BY {column}, name&quot;
+    )
+    return con.execute(sql, (minimum,)).fetchall()
+
+print(report(con, &quot;stock&quot;, 4))
+print(report(con, &quot;name&quot;, 4))
+try:
+    print(report(con, &quot;stock; DROP TABLE products&quot;, 0))
+except KeyError as error:
+    print(&quot;rejected sort:&quot;, error)
+print(&quot;table intact:&quot;, con.execute(
+    &quot;SELECT COUNT(*) FROM products&quot;).fetchone()[0])
+con.close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[(&#x27;pads&#x27;, 5), (&#x27;pens&#x27;, 12)]
+[(&#x27;pads&#x27;, 5), (&#x27;pens&#x27;, 12)]
+rejected sort: &#x27;stock; DROP TABLE products&#x27;
+table intact: 3</pre>
+<p>The f-string interpolates only <em>your</em> literal, chosen from a fixed dictionary; anything else raises <code>KeyError</code> before SQL is built. Your literals versus their values — that is the whole rule.</p>
+<p>Third, the everyday errors, each shown from a real run with the message trimmed to its essential line:</p>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre>import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+con.execute(&quot;CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT)&quot;)
+
+errors = [
+    (&quot;unknown table&quot;,
+     &quot;SELECT name FROM missing ORDER BY name&quot;, ()),
+    (&quot;too few parameters&quot;,
+     &quot;SELECT name FROM products WHERE id = ?&quot;, ()),
+    (&quot;too many parameters&quot;,
+     &quot;SELECT name FROM products WHERE id = ?&quot;, (1, 2)),
+    (&quot;placeholder for a table name&quot;,
+     &quot;SELECT name FROM ?&quot;, (&quot;products&quot;,)),
+    (&quot;misspelt keyword&quot;,
+     &quot;SELEC name FROM products&quot;, ()),
+]
+for label, sql, params in errors:
+    try:
+        con.execute(sql, params).fetchall()
+        print(label, &quot;-&gt; no error&quot;)
+    except sqlite3.Error as error:
+        print(label, &quot;-&gt;&quot;, type(error).__name__ + &quot;:&quot;, error)
+con.close()</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>unknown table -&gt; OperationalError: no such table: missing
+too few parameters -&gt; ProgrammingError: Incorrect number of bindings supplied. The current statement uses 1, and there are 0 supplied.
+too many parameters -&gt; ProgrammingError: Incorrect number of bindings supplied. The current statement uses 1, and there are 2 supplied.
+placeholder for a table name -&gt; OperationalError: near &quot;?&quot;: syntax error
+misspelt keyword -&gt; OperationalError: near &quot;SELEC&quot;: syntax error</pre>
+<p><code>OperationalError</code>: the database could not execute (no such table, bad syntax). <code>ProgrammingError</code>: the Python call was wrong (parameter count, closed connection). <code>IntegrityError</code>: a declared rule broke. Catch the specific subclass you can handle; let the rest propagate.</p>
+<p>The choices in this topic, and what changing each one does:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Options</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Database location</td>
+<td>File path, or <code>":memory:"</code></td>
+<td>File persists across runs. Memory is private, empty at connect, gone at close <span class="src">[S128]</span></td>
+</tr>
+<tr>
+<td>Passing values</td>
+<td><code>?</code> / <code>:name</code> placeholders, or f-string</td>
+<td>Placeholders: values can never become SQL <span class="src">[S128]</span>. F-string: injection and apostrophe breakage</td>
+</tr>
+<tr>
+<td>Settling writes</td>
+<td><code>with con:</code>, manual commit/rollback, or neither</td>
+<td><code>with con:</code> commits on success, rolls back on exception <span class="src">[S128]</span>. Neither: writes lost at close</td>
+</tr>
+<tr>
+<td>Closing</td>
+<td><code>con.close()</code> / <code>closing(...)</code>, or relying on <code>with con:</code></td>
+<td>Explicit close releases the file. <code>with con:</code> alone leaves the connection open <span class="src">[S128]</span></td>
+</tr>
+<tr>
+<td>Row shape</td>
+<td>Tuples, or <code>row_factory = sqlite3.Row</code></td>
+<td>Tuples: positional. <code>Row</code>: <code>row["name"]</code> and <code>dict(row)</code> <span class="src">[S128]</span></td>
+</tr>
+<tr>
+<td>Batch insert</td>
+<td><code>executemany</code>, or a loop of <code>execute</code></td>
+<td><code>executemany</code>: one statement, one transaction, total <code>rowcount</code>, <code>lastrowid</code> is <code>None</code></td>
+</tr>
+<tr>
+<td>Rule enforcement</td>
+<td>Constraints + <code>IntegrityError</code>, or pre-checks only</td>
+<td>Constraints hold for every writer. Pre-checks alone race and drift from the rule</td>
+</tr>
+<tr>
+<td>Foreign keys</td>
+<td><code>PRAGMA foreign_keys = ON</code>, or default</td>
+<td>On: references enforced. Default off: <code>REFERENCES</code> is decoration <span class="src">[S128]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors, each run on Python 3.12.3:</p>
+<ul>
+<li>Formatting a value into SQL with an f-string: injection, or a syntax error on an honest apostrophe. Placeholders, always <span class="src">[S128]</span>.</li>
+<li>Forgetting <code>con.commit()</code> (or <code>with con:</code>): writes roll back when the connection closes, and the data is missing next run.</li>
+<li>Believing <code>with con:</code> closed the connection: it settled the transaction only; the connection is still open <span class="src">[S128]</span>.</li>
+<li><code>UPDATE</code>/<code>DELETE</code> without <code>WHERE</code>: every row changed or removed. Check <code>rowcount</code> against expectation.</li>
+<li>A one-value parameter without its comma — <code>("pens")</code> instead of <code>("pens",)</code>: the string's characters become separate parameters and the binding count is wrong.</li>
+<li>Omitting <code>ORDER BY</code> and trusting the order rows happen to return: unspecified, and free to change as the table grows.</li>
+<li>Declaring <code>REFERENCES</code> but never running <code>PRAGMA foreign_keys = ON</code>: orphan rows insert happily.</li>
+<li>Reading <code>cursor.lastrowid</code> after <code>executemany</code>: it is <code>None</code>; insert singly or query ids back.</li>
+<li>Comparing with <code>= NULL</code> in a <code>WHERE</code> clause: never matches; use <code>IS NULL</code> / <code>IS NOT NULL</code>.</li>
+</ul>
+<p>Practice examples. Try each before reading its checked answer; every answer was run on Python 3.12.3 against an in-memory database.</p>
+<ol>
+<li>Create <code>cities(id INTEGER PRIMARY KEY, name TEXT UNIQUE, population INTEGER)</code>, insert <code>("Leeds", 812000)</code> and <code>("York", 210000)</code> with placeholders, commit, and print names ordered by population descending. (Checked answer: <code>[('Leeds',), ('York',)]</code>; the larger population sorts first under <code>ORDER BY population DESC, name</code>.)</li>
+<li>With the table from question 1, run <code>UPDATE cities SET population = population + ? WHERE name = ?</code> with <code>(1000, "York")</code>, print <code>rowcount</code>, then York's population. (Checked answer: <code>1</code> and <code>211000</code>; the update matched exactly one row.)</li>
+<li>Insert a second <code>("Leeds", 1)</code> into the table from question 1 inside <code>try</code>/<code>except sqlite3.IntegrityError</code>, rolling back in the handler. What prints, and how many rows remain? (Checked answer: <code>IntegrityError: UNIQUE constraint failed: cities.name</code>, and <strong>2</strong> rows remain — the failed insert changed nothing.)</li>
+<li>A search box passes <code>name = "x' OR '1'='1"</code> to <code>SELECT name FROM cities WHERE name = ?</code>. How many rows return, and why? (Checked answer: <strong>0</strong> rows; the whole string is one value compared against names, never SQL syntax <span class="src">[S128]</span>.)</li>
+<li>Inside <code>with con:</code>, insert <code>("Hull", 260000)</code>, then insert a duplicate <code>("Leeds", 1)</code>, catching <code>IntegrityError</code> outside the block. Is Hull in the table afterwards? (Checked answer: no. The exception rolled back the whole block, including the successful Hull insert <span class="src">[S128]</span>.)</li>
+<li>Using <code>executemany</code>, insert three rows into <code>cities</code>, then print <code>rowcount</code> and <code>lastrowid</code> from the returned cursor. (Checked answer: <code>3</code> and <code>None</code>; <code>executemany</code> totals the changes but reports no single last id.)</li>
+<li>Set <code>con.row_factory = sqlite3.Row</code>, select <code>name, population</code> for York, and print <code>dict(row)</code>. (Checked answer: <code>{'name': 'York', 'population': 211000}</code> if question 2's update was committed, otherwise <code>210000</code> — the <code>Row</code> converts by column name either way.)</li>
+</ol></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: the f-string query that "works"</b><p>A query built with an f-string passes every friendly test and fails on the first apostrophe — or the first attacker. <code>WHERE name = '{name}'</code> returns every row for the input <code>' OR '1'='1</code> and crashes on <code>O'Brien</code>. Placeholders handle both correctly because the value never becomes SQL text <span class="src">[S128]</span>. There is no "internal only" exception: internal values have a way of becoming external ones.</p></div>
+<ul>
+<li><strong>Forgetting to commit.</strong> Writes open a transaction and wait; closing without commit discards them <span class="src">[S128]</span>. Use <code>with con:</code> around each unit of work so success and failure both settle correctly.</li>
+<li><strong>Thinking <code>with con:</code> closes.</strong> It commits or rolls back and leaves the connection open <span class="src">[S128]</span>. Close explicitly or use <code>contextlib.closing</code>.</li>
+<li><strong>Updating without <code>WHERE</code>.</strong> Every row changes. Write <code>WHERE</code> first, and sanity-check <code>rowcount</code>.</li>
+<li><strong>Trusting row order without <code>ORDER BY</code>.</strong> Unspecified order is a bug waiting for a bigger table. State the order, with a tie-breaker.</li>
+<li><strong>Skipping <code>PRAGMA foreign_keys = ON</code>.</strong> Foreign keys are off by default per connection <span class="src">[S163]</span>; without the pragma, references enforce nothing.</li>
+<li><strong>Pre-checking instead of constraining.</strong> A <code>SELECT</code> that finds no duplicate does not stop another writer inserting one before your <code>INSERT</code>. Declare <code>UNIQUE</code> and handle <code>IntegrityError</code>.</li>
+<li><strong>Reading <code>lastrowid</code> after <code>executemany</code>.</strong> It is <code>None</code>. Insert singly when you need each generated id.</li>
+<li><strong>The missing tuple comma.</strong> <code>("pens")</code> is a string, not a one-item tuple; each character becomes a parameter and the binding count fails.</li>
+<li><strong>Catching <code>sqlite3.Error</code> for everything.</strong> Broad catches hide programming errors you should fix. Catch <code>IntegrityError</code> for rule breaks you can report; let the rest surface.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: tables and connecting</b><ul>
+<li><strong><code>sqlite3</code></strong> is the standard-library DB-API 2.0 interface to SQLite <span class="src">[S128]</span>: <code>sqlite3.connect(path)</code> opens or creates a file database; <code>":memory:"</code> is private and vanishes at close.</li>
+<li>A <strong>table</strong> has named columns and rows; <code>INTEGER PRIMARY KEY</code> generates ids; results arrive as tuples, or as <code>sqlite3.Row</code> with <code>row_factory</code> set, supporting <code>row["name"]</code> and <code>dict(row)</code> <span class="src">[S128]</span>.</li>
+<li>SQLite types map to Python <code>None</code>/<code>int</code>/<code>float</code>/<code>str</code>/<code>bytes</code>, but declared types set column affinity only; SQLite does not restrict inserted data by declared type <span class="src">[S165]</span>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: placeholders and queries</b><ul>
+<li><strong>Every value travels as a parameter</strong> behind <code>?</code> or <code>:name</code>; never format values into SQL text <span class="src">[S128]</span>. Placeholders cannot stand for table or column names — use an allow-list of your own literals for those.</li>
+<li><code>SELECT ... WHERE ... ORDER BY ... LIMIT ...</code> filters, sorts and caps; without <code>ORDER BY</code> the order is unspecified. <code>fetchone()</code> returns <code>None</code> when nothing matches; <code>= NULL</code> never matches, use <code>IS NULL</code>.</li>
+<li><code>UPDATE</code>/<code>DELETE</code> without <code>WHERE</code> affect every row; <code>cursor.rowcount</code> is the receipt. <code>executemany</code> batches one statement over many parameter tuples, totalling <code>rowcount</code> with <code>lastrowid</code> equal to <code>None</code>.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points: transactions and constraints</b><ul>
+<li>Writes open a <strong>transaction</strong>; <code>commit</code> makes them permanent, <code>rollback</code> undoes them all <span class="src">[S128]</span>. <code>with con:</code> commits on success and rolls back on exception — and does <strong>not</strong> close the connection.</li>
+<li><strong>Constraints</strong> (<code>PRIMARY KEY</code>, <code>UNIQUE</code>, <code>NOT NULL</code>, <code>CHECK</code> <span class="src">[S165],</span> foreign keys <span class="src">[S163]</span>) are enforced on every write; breaking one raises <code>IntegrityError</code> naming the rule. Roll back and report.</li>
+<li>Foreign keys need <code>PRAGMA foreign_keys = ON</code> on each connection, because enforcement is off by default <span class="src">[S163]</span>. Prefer a generated integer key for identity and <code>UNIQUE</code> on the natural identifier.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A student writes <code>con.execute(f"SELECT name FROM users WHERE name = '{name}'")</code> and it passes their tests with names like <code>Ada</code>. Give two inputs that break it, explain what each does, and write the corrected statement.
+</summary><p>The input <code>O'Brien</code> puts an unmatched quote into the SQL text, causing a syntax error, because the value was pasted into the statement. The input <code>' OR '1'='1</code> turns the condition into <code>name = '' OR '1'='1'</code>, true for every row, so the query returns all users — SQL injection. The correction passes the value as a parameter: <code>con.execute("SELECT name FROM users WHERE name = ?", (name,))</code>. The database then treats the input strictly as a value to compare, never as SQL <span class="src">[S128],</span> so apostrophes work and the attack string simply matches no user.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Explain what <code>with con:</code> does on success, on exception, and to the connection itself. A program inserts a row inside <code>with con:</code>, then inserts a duplicate of a <code>UNIQUE</code> column in the same block, catching <code>IntegrityError</code> outside. What is in the table afterwards, and why?
+</summary><p>On normal exit <code>with con:</code> commits the open transaction; on exception it rolls the transaction back and re-raises; in both cases it leaves the connection open — closing remains the programmer's job <span class="src">[S128]</span>. The duplicate raises <code>IntegrityError</code>, so the whole block rolls back: the first, successful insert is undone along with the failed one, and the table contains neither new row. That all-or-nothing settlement is the purpose of a transaction.</p></details>
+<details class="written"><summary><strong>Short question 3.</strong> Distinguish <code>lastrowid</code> and <code>rowcount</code>, including what each reports after <code>executemany</code> inserts three rows and after an <code>UPDATE</code> that matches nothing. Why is checking <code>rowcount</code> after an update good practice?
+</summary><p><code>lastrowid</code> is the id generated for a newly inserted row; <code>rowcount</code> is the number of rows a statement changed. After <code>executemany</code> inserts three rows, <code>rowcount</code> is <strong>3</strong> but <code>lastrowid</code> is <code>None</code>, because there is no single last row to report. After an <code>UPDATE</code> matching nothing, <code>rowcount</code> is <strong>0</strong> and no exception is raised. Checking it is therefore the only way to notice that the key you aimed at did not exist — silence from the database does not mean the intended row changed.</p></details>
+<details class="written"><summary><strong>Long question.</strong> Design the data layer for a small bookshop program: tables for books (SKU, title, price, stock) and sales; a function to add a batch of books; a function to sell a quantity of one book; and a report of low-stock titles. State your table definitions with constraints and keys, how values reach SQL, where transaction boundaries fall and what happens on each failure, how generated ids and row counts are used, and how the connection is opened and closed. Mention foreign-key enforcement and one thing placeholders cannot do.
+</summary><p><code>books(id INTEGER PRIMARY KEY, sku TEXT UNIQUE NOT NULL, title TEXT NOT NULL, price REAL NOT NULL CHECK (price &gt;= 0), stock INTEGER NOT NULL CHECK (stock &gt;= 0))</code> and <code>sales(id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL REFERENCES books(id), quantity INTEGER NOT NULL CHECK (quantity &gt; 0))</code>: generated ids give stable identity, <code>UNIQUE</code> keeps SKUs honest, <code>CHECK</code>s forbid negative prices, stock and sale quantities, and the foreign key ties each sale to a real book. The connection is opened on a file path for persistence, <code>row_factory</code> set to <code>sqlite3.Row</code> for named access, and <code>PRAGMA foreign_keys = ON</code> run immediately, because enforcement is off by default per connection <span class="src">[S163]</span>; it is closed explicitly at the end, since <code>with con:</code> settles transactions but never closes <span class="src">[S128]</span>. Every value reaches SQL as a <code>?</code> parameter <span class="src">[S128]</span> — titles with apostrophes are safe and injection is impossible; the one thing placeholders cannot do is stand for a table or column name, so if the report's sort column is user-chosen it is picked from a fixed allow-list of literal strings. Adding a batch uses <code>executemany</code> inside <code>with con:</code>, so the batch commits whole or, if one SKU duplicates, <code>IntegrityError</code> rolls the whole batch back and is caught and reported; <code>rowcount</code> confirms how many rows landed, while <code>lastrowid</code> is <code>None</code> after <code>executemany</code> and is not relied on. Selling runs in one <code>with con:</code> block: select the book by SKU (a <code>None</code> from <code>fetchone()</code> means unknown SKU and raises), check stock suffices, insert the sale, and <code>UPDATE books SET stock = stock - ? WHERE id = ?</code>; insufficient stock raises <code>ValueError</code>, a constraint break raises <code>IntegrityError</code>, and either way the block rolls back so no sale exists without its stock change or vice versa. The update's <code>rowcount</code> is checked to be <strong>1</strong> as a receipt. The low-stock report is <code>SELECT sku, title, stock FROM books WHERE stock &lt; ? ORDER BY stock, title</code> with the threshold as a parameter and a tie-breaking <code>ORDER BY</code>, so output order is deterministic.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S128</b> "sqlite3 - DB-API 2.0 interface for SQLite databases", Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/sqlite3.html">Open the source</a></li><li><b>S163</b> "Foreign Key Support", SQLite documentation. <a target="_blank" rel="noopener" href="https://sqlite.org/foreignkeys.html">Open the source</a></li><li><b>S164</b> "Partial Indexes", SQLite documentation (page last updated 2022-04-18). <a target="_blank" rel="noopener" href="https://sqlite.org/partialindex.html">Open the source</a></li><li><b>S165</b> "CREATE TABLE", SQLite documentation. <a target="_blank" rel="noopener" href="https://www2.sqlite.org/matrix/lang_createtable.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

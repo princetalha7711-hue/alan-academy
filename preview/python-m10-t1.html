@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Design trade-offs and architecture: boundaries, interfaces and decisions · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m10-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You can write correct Python: classes and dataclasses (Module 5), typing (Module 6), tests (Module 4), packaging and security (Module 8), and where the interpreter's boundaries lie (Module 9). This topic asks what decides whether a program stays changeable after its first version works: <strong>where the boundaries go</strong> and <strong>why that shape</strong>?</p>
+<p>By the end you will be able to judge <strong>coupling</strong> and <strong>cohesion</strong> and redraw a leaking boundary; choose between a <strong>protocol</strong>, an <strong>abstract base class (ABC)</strong> and <strong>duck typing</strong>, and say what each checks; point dependencies one way and use <strong>dependency injection</strong> so core logic can be tested with a fake; design immutable records in which invalid states cannot be constructed by normal construction; handle errors, retries and <strong>idempotency</strong> so a repeated request does not do the work twice; and write a <strong>trade-off record</strong> a future reader can argue with.</p>
+<p>You need Modules 1–9 first, especially classes and dataclasses (Module 5), typing (Module 6), testing (Module 4), packaging and security (Module 8) and the interpreter boundaries of Module 9; this topic assumes all of them and teaches design judgement on top.</p>
+<p>One honesty note: coupling, cohesion, dependency injection, idempotency and trade-off record are industry words no opened source defines, so their definitions here are <strong>this course's working wording</strong> <span class="src">[S212],</span> with no external citation they do not have. Where Python defines the behaviour — protocols <span class="src">[S195] [S104],</span> frozen dataclasses <span class="src">[S60],</span> public APIs <span class="src">[S194]</span> — the source is cited. The course pins <strong>Python 3.12</strong>; every block was run on <strong>CPython 3.12.3</strong>, in memory and deterministic, with no network, timing or randomness.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a bakery with a counter. Customers ask for bread on one side; bakers work with ovens and flour on the other. The counter is a <strong>boundary</strong>, and what crosses it is small and explicit: an order one way, bread and a receipt the other. Either side can change — a new oven, a new payment method — as long as orders and receipts keep their agreed shape, the <strong>interface</strong>.</p>
+<p>Now remove the counter: customers wander into the kitchen, stir pots and adjust oven dials, and every change is dangerous because nobody can say who depends on what. That is <strong>high coupling</strong>. And one baker who also does the accounts, repairs the van and answers the phone has <strong>low cohesion</strong>: many unrelated reasons to change. Good design is the counter repeated at every scale — parts each doing one coherent job, touching only through small, explicit interfaces.</p>
+<p>Where the analogy stops: a software boundary exists only because programmers respect it — Python lets any code import any module — so boundaries are maintained by convention, naming, tests and review. A counter separates people; a boundary separates <em>reasons to change</em>, invisible until a change arrives. And crossing to a network or database can fail halfway, unlike crossing a counter, which is why errors and retries get their own subtopic.</p>
+<p>The diagram shows the target shape: a core knowing only a narrow interface, adapters and a fake implementing it from outside, and validation, error translation and retries kept at the boundary.</p>
+<figure class="figure"><img src="/preview/python/m10/boundaries-interfaces.svg" alt="Diagram: a core holding pure rules and immutable records, knowing no email, database or clock, depends only on a narrow interface, a Protocol or ABC with one method send(to, message), owned by the core. Real adapters and a test fake that records calls both implement it, so arrows point inwards. Underneath: validate input, translate errors and retry only idempotent operations at the boundary, with one stable idempotency key per intended operation; and record context, decision, alternatives, consequences" loading="lazy"><figcaption>Caption: Notice that every dependency arrow points inwards, towards the core and its interface, and that the fake is a first-class citizen rather than an afterthought. Original diagram made for this course.</figcaption></figure>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: design is deciding what may change independently</b><p>Draw a boundary where two parts change for different reasons, at different speeds, or with different risks. Interfaces, injection, immutable records, idempotent retries and decision records all make that one decision explicit and keep it true.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><p>This course's working wording, quotable in an exam, except where Python's own behaviour is cited.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Coupling</b><p><strong>Coupling</strong> is how much one part depends on another's internal details, so changing the second forces changes or retesting in the first. Through a small, stable interface it is low; through shared mutable state, globals, or another part's data layout it is high.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Cohesion</b><p><strong>Cohesion</strong> is how far the pieces inside one part belong together: one purpose, changing for the same reasons. A cohesive module fits in one sentence without "and"; one that parses, applies rules, formats and talks to a database has low cohesion.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Boundary and interface</b><p>A <strong>boundary</strong> is a deliberate line across which only specified things may pass. An <strong>interface</strong> specifies what may pass: operations, inputs, outputs, errors that may be raised, and each side's promises. In Python: a protocol, an ABC, or implicit duck typing.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Protocol, ABC and duck typing</b><p>A <strong>protocol</strong> (<code>typing.Protocol</code>) lists members a class must provide compatibly; a compatible class is assignable without inheriting — structural subtyping, static duck typing <span class="src">[S195] [S104]</span>. An <strong>ABC</strong> (<code>abc.ABC</code>, <code>@abstractmethod</code>) must be inherited and completed before instantiation. <strong>Duck typing</strong> relies at run time on the operations used, with nothing declared in advance.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Dependency direction and dependency injection</b><p><strong>Dependency direction</strong> is which way "depends on" arrows point. <strong>Dependency injection</strong> supplies a part with its collaborators as arguments instead of letting it construct, import or look them up, so the caller — typically one composition root — chooses the implementation.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Immutable record and invalid state</b><p>An <strong>immutable record</strong> cannot change after construction, such as a frozen dataclass, where assignment raises <code>FrozenInstanceError</code> <span class="src">[S60]</span>. An <strong>invalid state</strong> is a forbidden combination of field values, such as negative money. Make invalid states <strong>unrepresentable</strong> by normal construction: the constructor refuses them, so a record built the normal way is valid. Two qualifications: deliberate bypasses exist (for example <code>object.__setattr__</code> on a frozen dataclass), and frozen is shallow, so a mutable field value can still change through itself <span class="src">[S60]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Idempotency and idempotency key</b><p>An operation is <strong>idempotent</strong> when repeating it with the same request has the same effect as doing it once. An <strong>idempotency key</strong> identifies one intended operation, is sent with every attempt, and lets the receiver return the first result for a repeat instead of redoing the work.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Trade-off record</b><p>A <strong>trade-off record</strong> notes one decision: context, decision, alternatives considered and why they lost, and consequences accepted. Written when the decision is made, kept with the code, and superseded — not silently edited — when it changes.</p></div>
+<p>Two neighbours: a <strong>fake</strong> is a test double, a lightweight working implementation used in tests instead of the real adapter, such as a notifier recording messages instead of sending them. A <strong>public API</strong> is what others may rely on; documented names, types, return values and raised exceptions are public, underscore-prefixed and documented-private names are not, and undocumented is not automatically private <span class="src">[S194]</span>. Mark the private side explicitly.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Coupling, cohesion and boundaries</h3>
+<p>Find the reasons a program might change; boundaries belong between different reasons. A reminder program changes when wording, delivery channel, storage, or schedule rules change — four concerns. Mixing all four in one function means opening and retesting it for every change. Splitting by reason to change is high cohesion inside each part, low coupling between parts.</p>
+<p>Coupling hides in recognisable places. Shared mutable state couples everything touching it, and test order starts to matter. Constructing collaborators deep inside logic couples it to one choice: a <code>ReminderService</code> building its own email sender can never send an SMS or be tested without sending real mail. Reaching into another object's layout — <code>order._items[0].price_cents</code> — couples the caller to a representation that should have been free to change. Passing a whole configuration object where one value is needed couples the receiver to every field it might one day read. The fix is one move: name the small thing needed, and pass exactly that across an explicit boundary.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: a boundary nobody respects is decoration</b><p>Python does not enforce boundaries. Underscore prefixes, a documented public API and narrow interfaces work only if crossing them counts as a design change, not a shortcut <span class="src">[S194]</span>.</p></div>
+<p>Boundaries also cost: too many tiny layers and every change edits five files that each do almost nothing. Draw one where sides change independently, where one side is external or risky (network, database, clock, randomness, user input), where you need a fake, or where different people own each side. Inside cohesive pure logic, plain functions are the design. Worked by hand: formatting a receipt from a <code>Money</code> record needs no interface, since both change together and neither touches the outside world; the moment it must be <em>sent</em>, a boundary appears, because sending can fail, be retried, be faked and be replaced.</p></div><div class="page" hidden><h3>Interfaces: protocols, ABCs and duck typing</h3>
+<p>Python offers three ways to state an interface, differing in when a mismatch is caught and who must agree in advance. Duck typing declares nothing: any object with a compatible <code>send</code> works, and a mismatch surfaces as <code>AttributeError</code> or <code>TypeError</code> at the call. Most flexible, least documented — the interface lives in the caller's head and the tests.</p>
+<p>A protocol writes the interface down for a type checker without imposing inheritance. Nominal subtyping rests on the class hierarchy; structural subtyping on available operations with compatible types, a static equivalent of duck typing, so a compatible class is assignable to a <code>Protocol</code> without inheriting <span class="src">[S195]</span>. PEP 544 introduced protocols for this, complementing nominal subtyping, checked by third-party type checkers with no run-time semantics on annotated variables <span class="src">[S104]</span>. Run-time checking is opt-in and shallow: <code>isinstance</code> needs <code>@runtime_checkable</code> and checks member presence only, not signatures <span class="src">[S195]</span> — the code shows a wrongly-shaped class passing it and failing at the call.</p>
+<p>An ABC takes the nominal route: subclasses inherit explicitly, <code>@abstractmethod</code> members must be implemented before instantiation, and <code>isinstance</code> works ordinarily. In return it can provide shared concrete methods every subclass inherits. A protocol can also carry default method implementations, but only explicit subclasses inherit them; a class that merely satisfies the protocol structurally does not inherit anything from it <span class="src">[S213]</span>. The costs: every implementation must import and inherit from your ABC — a class you do not own cannot be made to — and a fat ABC forces implementers to provide methods they do not need.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: choose by who must agree, and when you want the error</b><p><strong>Protocol</strong>: documented, statically checked, no inheritance <span class="src">[S195]</span>. <strong>ABC</strong>: a genuine family sharing code, checked at instantiation (a protocol's default methods reach only its explicit subclasses, not structural implementers). <strong>Duck typing</strong>: small, local, obvious interfaces. Always narrow — every extra method is a promise every implementation must keep.</p></div>
+<p>An interface is more than method names: argument meanings, return promises, errors raised, and resulting state. Two identical <code>send</code> signatures are different interfaces if one raises on a bad address and the other silently drops the message. Write the promises in the docstring; that is the contract fake, adapter and caller share.</p></div><div class="page" hidden><h3>Dependency direction and dependency injection</h3>
+<p>If the core imports the email library, constructs the database connection and reads the clock, every test needs all three. Reverse the arrows: the core declares the interface it needs, adapters implement it, and the core depends only on the declaration. Both sides point inwards — the diagram's shape, and what makes the fake possible.</p>
+<p>Dependency injection delivers the chosen adapter: pass it in. Constructor injection suits a lifelong collaborator, such as a service's notifier; function-argument injection suits one call, such as a clock function. Either replaces hidden construction or lookup inside the logic with a dependency visible in the signature.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example: reading a constructor as a dependency list (imagined)</b><p>Imagine <code>ReportBuilder()</code> taking no arguments but internally opening a database, reading the clock and writing a file: its signature lies about what it needs. <code>ReportBuilder(clock, sink)</code> announces both collaborators, and a test passes a fixed clock and a list-collecting sink. The longer signature is the honest one, and honesty in signatures is most of what injection buys.</p></div>
+<p>Concrete classes must still be chosen somewhere small: a <strong>composition root</strong>, usually the entry point or a <code>build_*</code> function, which constructs adapters, injects them, and returns a ready system; configuration is read there only. Avoid a root that grows into a second program, and injection so indirect — registry, service locator, framework — that nobody can trace which implementation an object received. Plain arguments usually suffice.</p></div><div class="page" hidden><h3>Data design: immutable records and invalid states</h3>
+<p>Interfaces govern behaviour crossing a boundary; data design governs the values. Make invalid states unrepresentable by normal construction: instead of a bare integer that might be negative money, define a record whose constructor checks the rules once. Scattered validation gets forgotten on some path; constructor validation runs on every normal construction, including <code>replace()</code>. It is not a security boundary — deliberate bypasses such as <code>object.__setattr__</code> exist, and frozen is shallow — so it protects against accidents and forgotten paths, not against code determined to cheat.</p>
+<p>Frozen dataclasses are the standard tool: <code>@dataclass(frozen=True)</code> generates constructor, representation and equality; assignment raises <code>FrozenInstanceError</code>; <code>__post_init__</code>, called by the generated constructor, is where cross-field rules belong <span class="src">[S60]</span>. A checked record cannot be mutated into invalidity or changed behind another holder's back, and can be shared without copying. To "change" one, use <code>dataclasses.replace</code>, which constructs through the same validating constructor <span class="src">[S60]</span>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: frozen is shallow, and annotations are not checks</b><p>A field holding a list can still be mutated through the list, so store tuples in records. An annotation such as <code>cents: int</code> is not examined at run time <span class="src">[S60]</span>; check types in the constructor where they guard an invariant — including <code>bool</code> being an <code>int</code> subclass, shown in the code.</p></div>
+<p>The boundary version: parse, do not merely validate. Convert untrusted input once, at the edge, into checked records; the interior then needs no defensive re-checking, as the sensor practice example shows. Records multiply, and a tuple suffices for a throwaway script; records earn their keep where values cross boundaries, live long, or carry rules several places would re-check.</p></div><div class="page" hidden><h3>Errors, retries and idempotency at boundaries</h3>
+<p>Inside the core, an error usually means a programming mistake: fail loudly and fix the code. At a boundary — network, database, file, another service, user input — failure is normal. Boundary code must translate foreign errors into the interface's vocabulary, decide what may be retried, and make retries safe.</p>
+<p>Translation: adapters catch their library's errors and raise the interface's documented errors, so swapping adapters does not change caller error handling. Promised errors are part of the interface, as documented exceptions are part of a public API <span class="src">[S194]</span>.</p>
+<p>Retries cause duplicate charges, emails and records. The dangerous case is failure <em>after</em> the work happened but before the reply arrived: the caller cannot distinguish "never happened" from "happened, reply lost", so a blind retry may do the work twice. Two safe responses: make the operation naturally idempotent — setting a value, deleting by key, replacing a whole record — or attach an idempotency key for the one intended operation, reuse it on every retry, and have the receiver store the first result under the key and return it for repeats. A fresh key per attempt defeats the mechanism; reusing a key for a <em>different</em> operation must be rejected.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: retry policy is part of the interface</b><p>For each boundary operation document: which failures are transient, how many attempts, whether it is idempotent or carries a key, and what the caller sees when attempts run out. A retry loop around a non-idempotent operation without a key generates duplicates.</p></div>
+<p>Bound retries: <code>max_attempts</code> too small abandons operations that would succeed; too large delays inevitable failure and hammers a struggling service, as Practice 1 shows with real output. Real systems also wait between attempts and never retry permanent errors; this code omits waiting to stay deterministic. Keep completed keys as long as a retry could arrive.</p></div><div class="page" hidden><h3>Trade-off records: deciding and documenting</h3>
+<p>Every boundary here was a trade-off, not a theorem: protocol or ABC, record or dictionary, idempotency store or never retrying. Six months later a reader sees only the cost and "simplifies" it away, reintroducing the failure the design prevented. The record exists to stop that reader, who is often you.</p>
+<p>A record has five parts. <strong>Context</strong>: forces behind the decision, as facts about the problem. <strong>Decision</strong>: what was chosen. <strong>Alternatives</strong>: serious options that lost, and why — none means an announcement, not a decision. <strong>Consequences</strong>: what gets easier and harder, and new obligations, including on callers. <strong>Status</strong>: proposed, accepted, or superseded. Keep records with the code; supersede, never rewrite history.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example: a decision record doing its job (imagined)</b><p>Imagine a reader finding receipts stored by idempotency key and judging the storage wasteful. The record gives the context — a lost reply after charging makes a blind retry charge twice — and the rejected alternative, never retrying, which strands paid orders. The reader may still disagree, but must now argue with the reasoning instead of deleting the protection unknowingly.</p></div>
+<p>Writing alternatives and consequences down disciplines the decision while it can still change. Record what is expensive to reverse, surprising, or likely to be revisited — interface shapes, data models, retry policies — not routine choices. A record explains why; the design must still be readable where it stands.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p>Three imagined examples, simple to realistic, invented for teaching.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1, simple: one function, one hidden dependency (imagined)</b><p>Imagine <code>greet(name)</code> reading a global <code>LANGUAGE</code> to choose its greeting. Every caller is coupled to that global, and testing the French greeting means mutating shared state and restoring it. Passing <code>language</code> as an argument — the smallest possible injection — makes the dependency visible and both greetings testable in any order. No interface class is needed; a parameter is the boundary.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2, medium: a report that must not send real mail in tests (imagined)</b><p>Imagine a nightly report that summarises orders and emails the summary, all in one function, so testing the totals sends mail. Split by reason to change: a pure function computes totals from <code>Money</code> records, a formatter makes text, and a <code>Notifier</code> protocol carries it out. Tests inject a fake and assert on recorded messages; production injects the email adapter; adding SMS later touches neither totals nor formatter.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3, realistic: taking a payment exactly once (imagined)</b><p>Imagine a checkout charging a card through an external gateway, where the charge succeeds but the reply is lost and the customer presses pay again. The design: one idempotency key per intended payment, reused on every retry; the gateway stores the receipt under that key and returns it unchanged for repeats; the same key with a different amount is rejected; retries are bounded, transient failures only. A trade-off record documents why receipts are stored. The code builds this shape in memory.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Five imagined situations, one per domain; not reports about real organisations, and no statistics are claimed.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research (imagined)</b><p>Imagine analysis reading instrument files whose format changes between instrument generations. A parser at the boundary converts each format into one immutable record, rejecting malformed rows clearly, while the analysis core works only with records. A new instrument means one new parser; analysis and tests do not change, and old results stay reproducible because their records cannot mutate.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech (imagined)</b><p>Imagine a small service sending notifications. The core depends on a narrow notifier protocol; email and push adapters implement it; tests inject a recording fake, so the suite never sends a real message. Replacing a provider changes one adapter — provided the new one honours the documented errors, which is why they were written into the protocol from the start.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance (imagined)</b><p>Imagine reconciling charges after a network incident. Because every intended payment carried a stable idempotency key and receipts were stored under those keys, retries returned original receipts instead of charging twice, and reconciliation compares keys rather than doing detective work. The trade-off record explains the storage cost to whoever later wants to delete the receipt store as waste.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical (imagined)</b><p>Imagine software recording measurements from several devices for clinician review. Each device adapter parses its format into a validated, immutable record in which impossible values cannot be constructed, so display and alerting code never re-checks ranges. A device sending nonsense fails loudly at its boundary instead of quietly corrupting later calculations.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business (imagined)</b><p>Imagine a retailer whose pricing rules change for promotions while its invoicing format is fixed by an external system. Pricing is a cohesive core producing immutable money records; invoicing is an adapter behind an interface. A promotion changes pricing tests only; a new invoicing format changes one adapter only. The decision record names the rejected alternative: one module doing both.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Complete, deterministic Python 3.12 programs, run on CPython 3.12.3, in memory only. Adapters that would use a network in reality only format strings or record calls, and are labelled imagined.</p></div><div class="page" hidden><h3>A protocol, two implementations, a fake, and injection</h3>
+<p><code>Notifier</code> is the interface: one method, <code>send(to, message)</code>, returning a receipt. <code>EmailNotifier</code> and <code>SmsNotifier</code> implement it without inheriting — structural subtyping <span class="src">[S195]</span> — and <code>FakeNotifier</code> records calls for tests. <code>ReminderService</code>, the core, receives its notifier in the constructor; the final loop is a miniature composition root wiring each adapter into the same unchanged core.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="53" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from typing import Protocol
+
+
+class Notifier(Protocol):
+    &quot;&quot;&quot;Interface the core depends on: deliver, return a receipt.&quot;&quot;&quot;
+
+    def send(self, to: str, message: str) -&gt; str:
+        ...
+
+
+class EmailNotifier:
+    &quot;&quot;&quot;Imagined adapter: formats a receipt, in memory only.&quot;&quot;&quot;
+
+    def send(self, to: str, message: str) -&gt; str:
+        return f&quot;email to {to}: {message}&quot;
+
+
+class SmsNotifier:
+    &quot;&quot;&quot;Second implementation of the same interface.&quot;&quot;&quot;
+
+    def send(self, to: str, message: str) -&gt; str:
+        return f&quot;sms to {to}: {message}&quot;
+
+
+class FakeNotifier:
+    &quot;&quot;&quot;Test double: records calls, delivers nothing.&quot;&quot;&quot;
+
+    def __init__(self) -&gt; None:
+        self.sent: list[tuple[str, str]] = []
+
+    def send(self, to: str, message: str) -&gt; str:
+        self.sent.append((to, message))
+        return f&quot;fake receipt {len(self.sent)}&quot;
+
+
+class ReminderService:
+    &quot;&quot;&quot;Core logic: receives its notifier, never builds one.&quot;&quot;&quot;
+
+    def __init__(self, notifier: Notifier) -&gt; None:
+        self._notifier = notifier
+
+    def remind(self, to: str, item: str) -&gt; str:
+        return self._notifier.send(to, f&quot;Reminder: {item}&quot;)
+
+
+for notifier in (EmailNotifier(), SmsNotifier()):
+    print(ReminderService(notifier).remind(&quot;sam@example.org&quot;, &quot;pay invoice 7&quot;))
+
+fake = FakeNotifier()
+service = ReminderService(fake)
+print(service.remind(&quot;lee@example.org&quot;, &quot;renew licence&quot;))
+print(&quot;fake recorded:&quot;, fake.sent)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>email to sam@example.org: Reminder: pay invoice 7
+sms to sam@example.org: Reminder: pay invoice 7
+fake receipt 1
+fake recorded: [(&#x27;lee@example.org&#x27;, &#x27;Reminder: renew licence&#x27;)]</pre>
+<p>The core never mentions email, SMS or testing: swapping adapters changed the output without touching <code>ReminderService</code>, and the fake showed exactly what would have been sent.</p></div><div class="page" hidden><h3>ABC, duck typing, and the limits of run-time protocol checks</h3>
+<p><code>Store</code> is an ABC: <code>MemoryStore</code> inherits and implements <code>save</code>; <code>IncompleteStore</code> forgets, and instantiation refuses it. <code>Saver</code> is a runtime-checkable protocol that <code>UnrelatedSaver</code> satisfies by shape alone — duck typing made explicit. <code>WrongShape</code> shows the limit: <code>save</code> exists, so <code>isinstance</code> passes, but the signature is wrong and the call fails, because run-time checks verify presence, not signatures <span class="src">[S195]</span>.</p>
+<div class="ex lab" data-k="1" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="69" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from abc import ABC, abstractmethod
+from typing import Protocol, runtime_checkable
+
+
+class Store(ABC):
+    &quot;&quot;&quot;Nominal interface: inherit and implement save.&quot;&quot;&quot;
+
+    @abstractmethod
+    def save(self, key: str, value: str) -&gt; None:
+        ...
+
+
+class MemoryStore(Store):
+    def __init__(self) -&gt; None:
+        self.data: dict[str, str] = {}
+
+    def save(self, key: str, value: str) -&gt; None:
+        self.data[key] = value
+
+
+class IncompleteStore(Store):
+    pass  # forgets to implement save
+
+
+@runtime_checkable
+class Saver(Protocol):
+    def save(self, key: str, value: str) -&gt; None:
+        ...
+
+
+class UnrelatedSaver:
+    &quot;&quot;&quot;No inheritance: duck typing still fits.&quot;&quot;&quot;
+
+    def __init__(self) -&gt; None:
+        self.data: dict[str, str] = {}
+
+    def save(self, key: str, value: str) -&gt; None:
+        self.data[key] = value
+
+
+class WrongShape:
+    def save(self) -&gt; None:  # member exists, signature does not match
+        print(&quot;saved with no arguments&quot;)
+
+
+def put(store: Saver, key: str, value: str) -&gt; None:
+    store.save(key, value)
+
+
+memory = MemoryStore()
+put(memory, &quot;a&quot;, &quot;1&quot;)
+unrelated = UnrelatedSaver()
+put(unrelated, &quot;b&quot;, &quot;2&quot;)
+print(&quot;memory:&quot;, memory.data)
+print(&quot;unrelated:&quot;, unrelated.data)
+print(&quot;isinstance memory, Saver:&quot;, isinstance(memory, Saver))
+print(&quot;isinstance unrelated, Saver:&quot;, isinstance(unrelated, Saver))
+print(&quot;isinstance WrongShape, Saver:&quot;, isinstance(WrongShape(), Saver))
+
+try:
+    IncompleteStore()
+except TypeError as exc:
+    print(&quot;TypeError:&quot;, exc)
+
+try:
+    put(WrongShape(), &quot;c&quot;, &quot;3&quot;)
+except TypeError as exc:
+    print(&quot;TypeError:&quot;, exc)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>memory: {&#x27;a&#x27;: &#x27;1&#x27;}
+unrelated: {&#x27;b&#x27;: &#x27;2&#x27;}
+isinstance memory, Saver: True
+isinstance unrelated, Saver: True
+isinstance WrongShape, Saver: True
+TypeError: Can&#x27;t instantiate abstract class IncompleteStore without an implementation for abstract method &#x27;save&#x27;
+TypeError: WrongShape.save() takes 1 positional argument but 3 were given</pre></div><div class="page" hidden><h3>Immutable records that refuse invalid states</h3>
+<p><code>Money</code> is a frozen dataclass <span class="src">[S60]</span>. <code>__post_init__</code>, called by the generated constructor, enforces the rules: <code>cents</code> a non-negative <code>int</code> (<code>bool</code> rejected explicitly, as an <code>int</code> subclass), <code>currency</code> three letters normalised to upper case via <code>object.__setattr__</code>, the sanctioned way to set a field while constructing a frozen record. <code>add</code> returns a new <code>Money</code> and refuses mixed currencies; <code>replace</code> builds a checked copy; assignment raises <code>FrozenInstanceError</code>.</p>
+<div class="ex lab" data-k="2" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="46" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from dataclasses import FrozenInstanceError, dataclass, replace
+
+
+@dataclass(frozen=True)
+class Money:
+    &quot;&quot;&quot;Immutable record: invalid money cannot be constructed.&quot;&quot;&quot;
+
+    cents: int
+    currency: str
+
+    def __post_init__(self) -&gt; None:
+        if isinstance(self.cents, bool) or not isinstance(self.cents, int):
+            raise TypeError(&quot;cents must be an int&quot;)
+        if self.cents &lt; 0:
+            raise ValueError(&quot;cents must not be negative&quot;)
+        if len(self.currency) != 3 or not self.currency.isalpha():
+            raise ValueError(&quot;currency must be three letters&quot;)
+        object.__setattr__(self, &quot;currency&quot;, self.currency.upper())
+
+    def add(self, other: &quot;Money&quot;) -&gt; &quot;Money&quot;:
+        if self.currency != other.currency:
+            raise ValueError(&quot;cannot add different currencies&quot;)
+        return Money(self.cents + other.cents, self.currency)
+
+
+price = Money(1250, &quot;eur&quot;)
+postage = Money(300, &quot;EUR&quot;)
+print(price)
+print(&quot;total:&quot;, price.add(postage))
+print(&quot;changed copy:&quot;, replace(price, cents=999))
+print(&quot;original unchanged:&quot;, price)
+
+for bad in (lambda: Money(-5, &quot;EUR&quot;),
+            lambda: Money(100, &quot;EURO&quot;),
+            lambda: Money(True, &quot;EUR&quot;),
+            lambda: price.add(Money(1, &quot;USD&quot;))):
+    try:
+        bad()
+    except (TypeError, ValueError) as exc:
+        print(type(exc).__name__ + &quot;:&quot;, exc)
+
+try:
+    price.cents = 1
+except FrozenInstanceError as exc:
+    print(&quot;FrozenInstanceError:&quot;, exc)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Money(cents=1250, currency=&#x27;EUR&#x27;)
+total: Money(cents=1550, currency=&#x27;EUR&#x27;)
+changed copy: Money(cents=999, currency=&#x27;EUR&#x27;)
+original unchanged: Money(cents=1250, currency=&#x27;EUR&#x27;)
+ValueError: cents must not be negative
+ValueError: currency must be three letters
+TypeError: cents must be an int
+ValueError: cannot add different currencies
+FrozenInstanceError: cannot assign to field &#x27;cents&#x27;</pre></div><div class="page" hidden><h3>Idempotent, retry-safe charging</h3>
+<p>The imagined gateway records the charge, then raises <code>TransientError</code> — the lost reply, the dangerous case. <code>charge_with_retry</code> retries with the <strong>same</strong> key, the gateway recognises it, and returns the stored receipt without charging again. <code>max_attempts</code> defaults to <strong>3</strong>; Practice 1 shows changing it. When attempts run out the loop re-raises rather than swallowing the failure: the caller must learn the outcome is failed or unknown, not a comforting lie.</p>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="39" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">class TransientError(Exception):
+    &quot;&quot;&quot;May succeed if the same request is retried.&quot;&quot;&quot;
+
+
+class PaymentGateway:
+    &quot;&quot;&quot;Imagined gateway: first call charges, then the reply is lost.&quot;&quot;&quot;
+
+    def __init__(self) -&gt; None:
+        self.charges: list[tuple[str, int]] = []
+        self._receipts: dict[str, str] = {}
+
+    def charge(self, idempotency_key: str, cents: int) -&gt; str:
+        if idempotency_key in self._receipts:
+            return self._receipts[idempotency_key]
+        receipt = f&quot;receipt-{len(self.charges) + 1}&quot;
+        self.charges.append((idempotency_key, cents))
+        self._receipts[idempotency_key] = receipt
+        raise TransientError(&quot;reply lost after charging&quot;)
+
+
+def charge_with_retry(gateway: PaymentGateway, key: str, cents: int,
+                      max_attempts: int = 3) -&gt; str:
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return gateway.charge(key, cents)
+        except TransientError:
+            print(f&quot;attempt {attempt}: transient failure&quot;)
+            if attempt == max_attempts:
+                raise
+    raise AssertionError(&quot;unreachable&quot;)
+
+
+gateway = PaymentGateway()
+receipt = charge_with_retry(gateway, &quot;order-42-payment&quot;, 2599)
+print(&quot;receipt:&quot;, receipt)
+print(&quot;charges recorded:&quot;, gateway.charges)
+print(&quot;same key again:&quot;, gateway.charge(&quot;order-42-payment&quot;, 2599))
+print(&quot;charges after repeat:&quot;, len(gateway.charges))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>attempt 1: transient failure
+receipt: receipt-1
+charges recorded: [(&#x27;order-42-payment&#x27;, 2599)]
+same key again: receipt-1
+charges after repeat: 1</pre></div><div class="page" hidden><h3>Common errors in code</h3>
+<p>Three failures to recognise. <code>isinstance</code> against a protocol that is not <code>@runtime_checkable</code> raises <code>TypeError</code> <span class="src">[S104]</span>. Retrying a non-idempotent operation adds twice: one intended addition of <strong>10</strong> becomes <strong>20</strong>. And a fake whose method name drifted — <code>deliver</code> for <code>send</code> — is caught by duck typing only at the call; a type checker reading the protocol annotation catches it earlier <span class="src">[S195],</span> an argument for writing the protocol down.</p>
+<div class="ex lab" data-k="4" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="58" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from typing import Protocol
+
+
+class Notifier(Protocol):
+    def send(self, to: str, message: str) -&gt; str:
+        ...
+
+
+class EmailNotifier:
+    def send(self, to: str, message: str) -&gt; str:
+        return f&quot;email to {to}: {message}&quot;
+
+
+# Error 1: isinstance, protocol not runtime-checkable.
+try:
+    isinstance(EmailNotifier(), Notifier)
+except TypeError as exc:
+    print(&quot;TypeError:&quot;, exc)
+
+
+# Error 2: retrying a non-idempotent operation.
+class NaiveCounter:
+    def __init__(self) -&gt; None:
+        self.total = 0
+        self.calls = 0
+
+    def add_once(self, amount: int) -&gt; int:
+        self.calls += 1
+        self.total += amount
+        if self.calls == 1:
+            raise ConnectionError(&quot;reply lost after adding&quot;)
+        return self.total
+
+
+counter = NaiveCounter()
+for attempt in (1, 2):
+    try:
+        print(&quot;result:&quot;, counter.add_once(10))
+    except ConnectionError as exc:
+        print(f&quot;attempt {attempt}: {exc}&quot;)
+print(&quot;total after one intended add of 10:&quot;, counter.total)
+
+
+# Error 3: a fake whose method name drifted.
+class DriftingFake:
+    def deliver(self, to: str, message: str) -&gt; str:
+        return &quot;delivered&quot;
+
+
+def remind(notifier: Notifier, to: str) -&gt; str:
+    return notifier.send(to, &quot;Reminder: renew licence&quot;)
+
+
+try:
+    remind(DriftingFake(), &quot;lee@example.org&quot;)
+except AttributeError as exc:
+    print(&quot;AttributeError:&quot;, exc)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>TypeError: Instance and class checks can only be used with @runtime_checkable protocols
+attempt 1: reply lost after adding
+result: 20
+total after one intended add of 10: 20
+AttributeError: &#x27;DriftingFake&#x27; object has no attribute &#x27;send&#x27;</pre></div><div class="page" hidden><h3>Practice examples</h3>
+<p><strong>Practice 1: <code>max_attempts</code>, and a key reused wrongly.</strong> The gateway fails a fixed number of times, so the parameter's effect is exact: with <strong>2</strong> failures before success, limits of <strong>1</strong> and <strong>2</strong> give up and <strong>3</strong> succeeds. Raising it buys resilience against transient failure and costs delay and load when failure is permanent; no value is universally right, only documented. The block ends reusing a key with a different amount, which the gateway rejects rather than returning the wrong receipt.</p>
+<div class="ex lab" data-k="5" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="56" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run"># Practice: max_attempts, and a key reused wrongly.
+class TransientError(Exception):
+    pass
+
+
+class FlakyGateway:
+    &quot;&quot;&quot;Fails a fixed number of times, then succeeds.&quot;&quot;&quot;
+
+    def __init__(self, failures_before_success: int) -&gt; None:
+        self.remaining_failures = failures_before_success
+        self.attempts = 0
+        self._receipts: dict[str, tuple[int, str]] = {}
+
+    def charge(self, key: str, cents: int) -&gt; str:
+        if key in self._receipts:
+            seen_cents, receipt = self._receipts[key]
+            if seen_cents != cents:
+                raise ValueError(&quot;idempotency key reused with a different amount&quot;)
+            return receipt
+        self.attempts += 1
+        if self.remaining_failures &gt; 0:
+            self.remaining_failures -= 1
+            raise TransientError(&quot;temporary failure, nothing charged&quot;)
+        receipt = f&quot;receipt for {cents} cents&quot;
+        self._receipts[key] = (cents, receipt)
+        return receipt
+
+
+def charge_with_retry(gateway: FlakyGateway, key: str, cents: int,
+                      max_attempts: int) -&gt; str:
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return gateway.charge(key, cents)
+        except TransientError:
+            if attempt == max_attempts:
+                raise
+    raise AssertionError(&quot;unreachable&quot;)
+
+
+for limit in (1, 2, 3):
+    gateway = FlakyGateway(failures_before_success=2)
+    try:
+        result = charge_with_retry(gateway, &quot;order-9&quot;, 500, limit)
+        word = &quot;attempt&quot; if gateway.attempts == 1 else &quot;attempts&quot;
+        print(f&quot;max_attempts={limit}: {result} after {gateway.attempts} {word}&quot;)
+    except TransientError:
+        word = &quot;attempt&quot; if gateway.attempts == 1 else &quot;attempts&quot;
+        print(f&quot;max_attempts={limit}: gave up after {gateway.attempts} {word}&quot;)
+
+gateway = FlakyGateway(failures_before_success=0)
+print(charge_with_retry(gateway, &quot;order-10&quot;, 500, 3))
+try:
+    gateway.charge(&quot;order-10&quot;, 999)
+except ValueError as exc:
+    print(&quot;ValueError:&quot;, exc)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>max_attempts=1: gave up after 1 attempt
+max_attempts=2: gave up after 2 attempts
+max_attempts=3: receipt for 500 cents after 3 attempts
+receipt for 500 cents
+ValueError: idempotency key reused with a different amount</pre>
+<p><strong>Practice 2: parse at the boundary, trust inside.</strong> Imagined sensor rows arrive as dictionaries; <code>parse_reading</code> checks types and builds a validated <code>Reading</code>, rejecting bad rows at the edge with the reason. <code>average</code> then trusts its records, with no defensive checks. <code>value</code> accepts <code>int</code> or <code>float</code> but not <code>bool</code>, stored as <code>float</code> for a uniform type.</p>
+<div class="ex lab" data-k="6"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="46" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run"># Practice: parse input once, at the boundary.
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Reading:
+    sensor: str
+    value: float
+
+    def __post_init__(self) -&gt; None:
+        if not self.sensor:
+            raise ValueError(&quot;sensor must not be empty&quot;)
+        if not -50.0 &lt;= self.value &lt;= 60.0:
+            raise ValueError(&quot;value outside the plausible range&quot;)
+
+
+def parse_reading(raw: dict[str, object]) -&gt; Reading:
+    sensor = raw.get(&quot;sensor&quot;)
+    value = raw.get(&quot;value&quot;)
+    if not isinstance(sensor, str):
+        raise ValueError(&quot;sensor must be a string&quot;)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(&quot;value must be a number&quot;)
+    return Reading(sensor=sensor, value=float(value))
+
+
+def average(readings: list[Reading]) -&gt; float:
+    # Inside: no re-checking, the type already promises.
+    return sum(r.value for r in readings) / len(readings)
+
+
+raw_rows = [
+    {&quot;sensor&quot;: &quot;roof&quot;, &quot;value&quot;: 21.5},
+    {&quot;sensor&quot;: &quot;roof&quot;, &quot;value&quot;: &quot;warm&quot;},
+    {&quot;sensor&quot;: &quot;roof&quot;, &quot;value&quot;: 500},
+    {&quot;sensor&quot;: &quot;roof&quot;, &quot;value&quot;: 22.5},
+]
+accepted: list[Reading] = []
+for row in raw_rows:
+    try:
+        accepted.append(parse_reading(row))
+    except ValueError as exc:
+        print(&quot;rejected&quot;, row, &quot;-&gt;&quot;, exc)
+print(&quot;accepted:&quot;, accepted)
+print(&quot;average:&quot;, average(accepted))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rejected {&#x27;sensor&#x27;: &#x27;roof&#x27;, &#x27;value&#x27;: &#x27;warm&#x27;} -&gt; value must be a number
+rejected {&#x27;sensor&#x27;: &#x27;roof&#x27;, &#x27;value&#x27;: 500} -&gt; value outside the plausible range
+accepted: [Reading(sensor=&#x27;roof&#x27;, value=21.5), Reading(sensor=&#x27;roof&#x27;, value=22.5)]
+average: 22.0</pre>
+<p><strong>Practice 3: a trade-off record as data.</strong> Title, status, context, decision, alternatives and consequences as a frozen dataclass with a <code>render</code> method, so every record has the same shape and none can be quietly edited. In a real project these live as text files beside the code; rendering from data here makes the required parts impossible to forget.</p>
+<div class="ex lab" data-k="7"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="44" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run"># Practice: a trade-off record as data.
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class DecisionRecord:
+    title: str
+    status: str
+    context: str
+    decision: str
+    alternatives: tuple[str, ...]
+    consequences: tuple[str, ...]
+
+    def render(self) -&gt; str:
+        lines = [
+            f&quot;# {self.title}&quot;,
+            f&quot;Status: {self.status}&quot;,
+            f&quot;Context: {self.context}&quot;,
+            f&quot;Decision: {self.decision}&quot;,
+            &quot;Alternatives considered:&quot;,
+        ]
+        lines += [f&quot;- {item}&quot; for item in self.alternatives]
+        lines.append(&quot;Consequences:&quot;)
+        lines += [f&quot;- {item}&quot; for item in self.consequences]
+        return &quot;\n&quot;.join(lines)
+
+
+record = DecisionRecord(
+    title=&quot;Store receipts by idempotency key&quot;,
+    status=&quot;accepted&quot;,
+    context=&quot;A lost reply after charging makes a blind retry charge twice.&quot;,
+    decision=&quot;The gateway stores the receipt under the caller&#x27;s key and &quot;
+             &quot;returns it unchanged on a repeat of the same key.&quot;,
+    alternatives=(
+        &quot;Never retry: safe, but a lost reply strands a paid order.&quot;,
+        &quot;Retry with a new key each time: simple, but can charge twice.&quot;,
+    ),
+    consequences=(
+        &quot;Callers must generate one stable key per intended payment.&quot;,
+        &quot;Stored receipts must be kept at least as long as retries can arrive.&quot;,
+    ),
+)
+print(record.render())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre># Store receipts by idempotency key
+Status: accepted
+Context: A lost reply after charging makes a blind retry charge twice.
+Decision: The gateway stores the receipt under the caller&#x27;s key and returns it unchanged on a repeat of the same key.
+Alternatives considered:
+- Never retry: safe, but a lost reply strands a paid order.
+- Retry with a new key each time: simple, but can charge twice.
+Consequences:
+- Callers must generate one stable key per intended payment.
+- Stored receipts must be kept at least as long as retries can arrive.</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Boundaries by habit, not reason to change.</strong> Layers that always change together are one module in costume.</li>
+<li><strong>The core constructing collaborators.</strong> A service building its own sender cannot be tested without sending mail. Inject; choose concrete classes in one composition root.</li>
+<li><strong>Fat interfaces.</strong> Every method is a promise all implementations, including fakes, must keep. Prefer narrow protocols.</li>
+<li><strong>Trusting protocol <code>isinstance</code>.</strong> It checks member presence only <span class="src">[S195],</span> or raises without <code>@runtime_checkable</code> <span class="src">[S104]</span>. Use a type checker and tests through the interface.</li>
+<li><strong>Validating everywhere.</strong> Scattered checks get forgotten. Put rules in an immutable record's constructor; parse input into records at the boundary <span class="src">[S60]</span>.</li>
+<li><strong>Retrying without idempotency.</strong> Reuse one stable key on every attempt; a fresh key per attempt protects nothing.</li>
+<li><strong>Treating undocumented internals as private.</strong> Documented behaviour is public; undocumented is not automatically private <span class="src">[S194]</span>. Mark the boundary.</li>
+<li><strong>Recording decisions nowhere.</strong> Undocumented trade-offs look like waste and get deleted. Record context, alternatives, consequences; supersede, do not rewrite.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li><strong>Coupling</strong>: dependence on another part's internals. <strong>Cohesion</strong>: pieces changing for the same reason. Boundaries go between different reasons to change; keep what crosses small and explicit.</li>
+<li><strong>Protocol</strong>: statically checked interface without inheritance <span class="src">[S195] [S104]</span>. <strong>ABC</strong>: inheritance and completion before instantiation, can share code. <strong>Duck typing</strong>: nothing declared, fails at the call.</li>
+<li>Dependencies point inwards; <strong>injection</strong> lets the caller choose adapters and fakes, ideally in one composition root.</li>
+<li>Invalid states unrepresentable by normal construction: immutable validating records <span class="src">[S60],</span> untrusted input parsed into records at the boundary; frozen is shallow and deliberate bypasses exist.</li>
+</ul></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points, continued</b><ul>
+<li>Translate boundary errors, bound retries, retry only <strong>idempotent</strong> operations or those with a stable <strong>idempotency key</strong>.</li>
+<li><strong>Trade-off records</strong> — context, decision, alternatives, consequences, status — for costly or surprising decisions; supersede, never edit history.</li>
+<li>Design terms here are this course's working wording; Python behaviour is cited <span class="src">[S195] [S104] [S60] [S194]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><h3>Short questions</h3>
+<p><strong>Question 1.</strong> A <code>ReportService</code> constructs its own email sender inside its constructor. Name two concrete problems this causes and the design change that fixes both.</p>
+<details class="written"><summary></summary><p>Tests must send real mail or mock internals, and the service can never deliver by another channel without being edited, because the concrete choice is buried inside it. Inject the collaborator instead: the constructor accepts a notifier satisfying a narrow protocol, production passes the email adapter, tests pass a recording fake, and the caller chooses in a composition root. The core depends only on the interface.</p></details>
+<p><strong>Question 2.</strong> <code>isinstance(obj, SomeProtocol)</code> returns <code>True</code>, yet calling the protocol's method on <code>obj</code> raises <code>TypeError</code>. Explain how both can happen, and what would have caught the problem earlier.</p>
+<details class="written"><summary></summary><p>Run-time protocol checking requires <code>@runtime_checkable</code> and then checks only that members exist, not signatures or types <span class="src">[S195],</span> so a wrongly-shaped method passes and the call fails. A static type checker comparing the class against the protocol would catch it before run time <span class="src">[S104],</span> as would a test exercising the object through the interface.</p></details>
+<p><strong>Question 3.</strong> A checkout retries a failed charge request, generating a fresh request identifier for each attempt, and a customer is charged twice. Explain the failure and the correct design.</p>
+<details class="written"><summary></summary><p>The first attempt charged the card but its reply was lost, so the caller could not tell whether the charge had happened; the retry, with a new identifier, looked like a new payment and charged again. Generate one idempotency key per intended payment, reuse it on every retry, and store the first receipt under that key, returning it for repeats and rejecting reuse with different details. Bound retries and retry only transient failures.</p></details></div><div class="page" hidden><h3>Long question</h3>
+<p><strong>Question 4.</strong> "Design the boundary structure for an imagined program that reads measurements from external devices, applies rules to them, stores results, and notifies a human when a rule is broken. Your answer should cover coupling and cohesion, the choice of interface mechanism, dependency direction and injection, data design, errors and retries, and how the decisions are documented."</p>
+<details class="written"><summary></summary><p>Split by reason to change: device formats change with hardware, rules with the domain, storage and notification with providers, so each is a separate cohesive part. Device adapters parse each format into one immutable, validated record — a frozen dataclass refusing impossible values <span class="src">[S60]</span> — rejecting malformed input at the boundary so the interior never re-checks. The rule engine is a pure core over records, depending on no device, database, clock or network, and testable with plain values.</p></details>
+<p>The core declares narrow protocols for what it needs — a store with one save operation, a notifier with one send — because implementations should not inherit from the core's classes, and structural subtyping lets unrelated classes, including fakes, satisfy the interface by shape while a type checker verifies compatibility <span class="src">[S195] [S104]</span>. An ABC fits a family needing shared code and instantiation checks; a protocol's default methods, by contrast, are inherited only by explicit subclasses, not by structural implementers. Dependencies point inwards, injection supplies adapters through constructors, and one composition root chooses concrete classes and reads configuration; tests inject a recording fake and an in-memory store.</p>
+<p>Adapters translate device, storage and network errors into their interfaces' documented errors, since documented exceptions are part of an interface's contract <span class="src">[S194]</span>. Writes and notifications that may be retried carry a stable idempotency key reused across bounded retries; the receiver stores the first result under the key and repeats return it instead of duplicating the effect, while permanent errors such as invalid records are never retried. The expensive-to-reverse choices — record shape, protocol boundaries, the idempotency store and its retention — become trade-off records with context, decision, rejected alternatives and consequences, kept with the code and superseded rather than edited.</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S60</b> "dataclasses — Data Classes", Python Software Foundation, Python 3.12.0 documentation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.12.0/library/dataclasses.html">Open the source</a></li><li><b>S104</b> "PEP 544: Protocols: Structural subtyping (static duck typing)", Ivan Levkivskyi, Jukka Lehtosalo and Łukasz Langa, Python Enhancement Proposal (Standards Track, Topic: Typing), created 5 March 2017, status Final, Python-Version 3.8. <a target="_blank" rel="noopener" href="https://github.com/python/peps/blob/main/peps/pep-0544.rst">Open the source</a></li><li><b>S194</b> "PEP 387: Backwards Compatibility Policy", Benjamin Peterson, Python Enhancement Proposal (Process, Active). <a target="_blank" rel="noopener" href="https://github.com/python/peps/blob/main/peps/pep-0387.rst">Open the source</a></li><li><b>S195</b> "Protocols and structural subtyping", Python typing documentation, Python Software Foundation. <a target="_blank" rel="noopener" href="https://typing.python.org/en/latest/reference/protocols.html">Open the source</a></li><li><b>S212</b> Course guidance and working wording for Module 10 (this course's own definitions and judgement, not an external authority).</li><li><b>S213</b> Observed behaviour run on CPython 3.12.3 (implementation observation, not a guarantee). Type: course run record, 2026-12-29. Supports Module 10 behaviour that no recorded documentation entry covers and that was.</li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

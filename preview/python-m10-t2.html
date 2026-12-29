@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Reading and reviewing code, refactoring safely · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/python-m10-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>Most professional programming is not writing new code on an empty page. It is reading code somebody else wrote — often your own code from months ago — deciding what it really does, changing it without breaking the people who depend on it, and persuading a reviewer that the change is safe. This topic teaches that discipline as one connected method: read first, pin current behaviour with tests, change in small steps, review for correctness, clarity and risk, run static checks, and evolve public APIs by deprecation rather than by surprise.</p>
+<p>By the end you will be able to enter an unfamiliar module through its <strong>entry points</strong> and trace <strong>data flow</strong> instead of reading top to bottom; write <strong>characterisation tests</strong> that record what legacy code does today, quirks included, before you touch it; refactor in steps small enough that a failing test names the step that broke; review a change with a checklist that separates correctness from taste; inspect source without running it using the <code>ast</code> module, control <code>warnings</code>, and apply style judgement in the spirit of PEP 8 <span class="src">[S197]</span>; and deprecate a public name with a warning and a stated removal policy, understanding what CPython's own backwards-compatibility policy does and does not require of your library <span class="src">[S194][S198]</span>.</p>
+<p>This is a Section 5 Mastery topic. It assumes the whole course, especially Module 4 testing with <code>unittest</code>, Module 5 classes and decorators, Module 6 typing, Module 8 packaging and continuous integration, and Module 9's boundary between language promises and implementation details. Python is pinned to <strong>3.12</strong> and every program was run on <strong>CPython 3.12.3</strong>. Behaviour of <code>ast</code> and <code>warnings</code> shown here is labelled as observed on that version where it is not covered by a recorded source, and no warning API newer than 3.12 is taught <span class="src">[S198]</span>.</p>
+<p>Terms such as characterisation test are <strong>this course's working wording</strong> <span class="src">[S212],</span> not quotations from a standard, and every workplace story here is an imagined, labelled example.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine you inherit a house from a relative and must modernise the wiring. The reckless approach is to rip out every cable on the first weekend because the colours offend you. The careful approach is to find where power enters the house, trace which circuit feeds which room, label everything, and test each circuit before and after you touch it. You change one circuit at a time. If the lights in the kitchen die, you know the last circuit you touched is the suspect, and you can undo exactly that change. Anything the neighbours depend on — say, a shared wall — you do not demolish without warning and a date.</p>
+<p>Code is the same. An <strong>entry point</strong> is where power enters: a <code>main()</code> function, a command-line handler, a public function other modules call, a test that exercises the module. <strong>Data flow</strong> is the wiring: where values are created, how they are transformed, and where they leave. Reading unfamiliar code means tracing circuits, not admiring cable colours.</p>
+<p>Before changing behaviour you write characterisation tests, which are labels and circuit tests combined: they record what the house does today, including the odd socket that only works when the hallway switch is on. Then each refactoring step is one circuit. Review is a second electrician checking your work for safety, not for whether they would have chosen the same brand of switch. Static checks are inspections that do not need the power on. Deprecation is telling the neighbours, in writing, that the shared wall comes down next year, not tomorrow.</p>
+<p>Where the analogy stops: code can be copied perfectly, tested automatically and reverted exactly, so big-bang changes have far less excuse. Code also has several defensible shapes, unlike one correct wiring diagram, so review must separate "this is wrong" from "I would write it differently". And tests cover only circuits you remembered, so green raises confidence without proving correctness.</p>
+<p>The diagram below shows the loop this topic repeats: read, pin, change one small step, check the tests, and only then continue.</p>
+<figure class="figure"><img src="/preview/python/m10/refactor-safely.svg" alt="Flow diagram titled Refactoring safely: small steps, tests green. Step 1, read first, finding entry points and data flow, leads to step 2, pin behaviour with characterisation tests including quirks, then step 3, one small step such as rename, extract or simplify, then a decision diamond asking whether tests are green. If no, undo or fix only that step and return to step 3. If yes, repeat for the next small step. When no steps remain, finish with reviewing the change for correctness, clarity and risk, static checks using ast, warnings and style, and evolving public APIs by deprecating rather than breaking" loading="lazy"><figcaption>Caption: Notice that the loop returns to one small step (step 3) after every green check — the characterisation tests are pinned once, at step 2, before the loop — and that review, static checks and deprecation are finishing gates, not substitutes for the loop. Original diagram made for this course.</figcaption></figure>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: behaviour first, shape second</b><p>Refactoring changes the <strong>shape</strong> of code while preserving its <strong>behaviour</strong>. The moment behaviour is meant to change, that is a feature change or a bug fix, and it needs its own tests and its own review discussion. Mixing the two in one step is how reviewers miss the one line that mattered.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><p>The definitions below are worded so you can write them in an exam. Where a definition is this course's working wording rather than a sourced standard, it says so.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Refactoring (course working wording)</b><p><strong>Refactoring</strong> is a change to the internal structure of code — names, decomposition, duplication, control flow — that is intended to preserve its observable behaviour: the same outputs, return values, side effects and raised exceptions for the same inputs, within the behaviour that tests and documentation pin down. If observable behaviour is intended to change, the change is not only a refactoring and must be described, tested and reviewed as a behaviour change as well.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Characterisation test (course working wording)</b><p>A <strong>characterisation test</strong> is a test written against existing code to record what that code currently does for chosen inputs, including quirks that may be unintended, so that a later change which alters that behaviour fails visibly. It characterises the present; it does not by itself assert that the present behaviour is correct. Deciding whether a pinned quirk is a bug to fix separately is a distinct, explicit decision.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Entry point and data flow</b><p>An <strong>entry point</strong> is a place where execution or use of a module begins from outside it: for example a <code>main()</code> guard, a public function or class, a command handler, or a test. <strong>Data flow</strong> is the path values take through the code: where each value originates, which functions transform it, what state it touches, and where it is returned, stored or displayed. Reading by entry point and data flow means following one value's journey before reading unrelated branches.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Code review</b><p><strong>Code review</strong> is the examination of a proposed change by someone other than its author — or by the author after a deliberate pause, using the same checklist — judging at least <strong>correctness</strong> (does it do what it claims, including edge cases), <strong>clarity</strong> (can the next reader understand and safely change it) and <strong>risk</strong> (what could break, for whom, and how would we notice and undo it). Style preferences that do not affect these three are the lowest-priority comments.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Static check</b><p>A <strong>static check</strong> inspects source code without executing the program's normal behaviour: parsing it into a syntax tree with <code>ast</code>, searching for names and calls, or applying style conventions. Static checks are fast, and <code>ast.parse</code> does not execute the source it parses, so inspecting untrusted code this way does not run it — but parsing very large or deeply nested source still consumes time and memory, and malformed source raises <code>SyntaxError</code> instead of yielding a tree. Static checks see structure, not runtime values, so they complement rather than replace tests. The <code>ast</code> behaviour shown in this topic was observed on CPython 3.12.3 <span class="src">[S213]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Public API and deprecation</b><p>A <strong>public API</strong> is the set of names and behaviours other code is entitled to rely on. CPython's policy treats public APIs as including syntax and behaviour, names and types, return values, side effects, raised exceptions, argument position and types, subclass behaviour and documented exceptions, while underscore-prefixed and documented-private names are not public API, and undocumented does not automatically mean private <span class="src">[S194]</span>. <strong>Deprecation</strong> is the announced, staged withdrawal of a public API: users are told what to use instead and when removal may happen, before it is removed <span class="src">[S194][S198]</span>.</p></div>
+<p>Two neighbouring distinctions matter. A <strong>warning</strong> is a runtime signal, issued with <code>warnings.warn()</code> and normally written to <code>sys.stderr</code>, which filters can ignore or turn into errors <span class="src">[S198]</span>. A <code>DeprecationWarning</code> is aimed at other Python developers and is ignored by default unless triggered by code in <code>__main__</code>, while <code>FutureWarning</code> is aimed at end users of applications <span class="src">[S198]</span>. And style is a readability tool, not a law of nature: PEP 8 gives conventions for standard-library Python, project-specific guides take precedence for that project, code is read much more often than written, and consistency within a project, then within a module or function, matters most <span class="src">[S197]</span>.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: green is evidence, not proof</b><p>Tests passing means the behaviours you pinned still hold for the inputs you chose. It says nothing about inputs nobody tested, timing, memory, or callers outside the repository. Say "the pinned behaviour is unchanged", not "nothing can break".</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>Work through the six subtopics in order. They are one method, and skipping the early steps makes the later ones dangerous.</p></div><div class="page" hidden><h3>Reading unfamiliar code: entry points and data flow</h3>
+<p>Do not start at line one. Start where the outside world starts: <code>if __name__ == "__main__":</code>, public functions and classes without a leading underscore, the tests that import the module, and callers in other files. Tests are especially honest entry points, because they show which behaviour somebody once cared enough to pin.</p>
+<p>Then follow one value at a time. Pick the most important input and trace it: where it is created or received, which functions transform it, where it is validated, what state it touches, and where it leaves. Write the trace in a few lines naming functions, not copying code. Branches that value never takes are read later, only if your change touches them. Read signatures and docstrings before bodies, note side effects separately from calculations, and keep a list of unanswered questions — "who guarantees this list is non-empty?" — because those become characterisation tests or review comments. A small trace: if <code>report(radius)</code> prints <code>round(area(radius), 2)</code>, the entry point is <code>report</code>, the flow is radius in, area computed, rounded, printed, and <code>area</code> is a pure calculation. That sentence tells you where a rounding change belongs and what a test should pin.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: read the contract, trace one value</b><p>Signatures, docstrings, tests and callers tell you what a module promises. Tracing one value from entry to exit tells you how it keeps the promise. Reading every line in order tells you neither efficiently.</p></div></div><div class="page" hidden><h3>Characterisation tests before changing behaviour</h3>
+<p>When tests do not cover the part you must change, your first change is not to the code. Add tests recording current behaviour, choosing inputs that probe visible boundaries: typical values, zero, empty, the threshold where a branch flips, just below and above it, and any specially treated input such as a clamped negative. Run the code, observe actual outputs, and assert those. A surprising output is the system working: you found a quirk before you could accidentally "fix" or break it.</p>
+<p>Pinning a quirk does not bless it. Label the test as recorded, not endorsed, and ask separately whether it is a bug, a deliberate compatibility choice, or an unwritten rule. If it is a bug, fix it later in its own change, where the test update is the visible point of review. Keep characterisation tests that describe behaviour users rely on; they graduate into regression tests. The code section pins a legacy pricing function, including its clamp and bulk threshold, before any refactoring.</p></div><div class="page" hidden><h3>Small refactoring steps with tests green</h3>
+<p>With behaviour pinned, change shape in one-idea steps: rename one concept, extract one helper, replace one duplicated block, introduce one named constant, simplify one conditional. Run tests after each step. Green means proceed; red means the last step is the suspect, so fix or undo it before anything else. Never stack a second change on a red suite hoping the two cancel out. Small steps feel slow and are the fast path, because debugging grows with the number of changes since the last green run, and reviewers can judge each idea separately.</p>
+<p>Know moves by risk. Renaming a private helper or extracting a block using few variables is low risk. Changing a public name, return type, exception type or argument order is public API surface <span class="src">[S194],</span> not mere refactoring. Changing when side effects happen is a behaviour change even if return values stay the same, because side effects are part of the API <span class="src">[S194]</span>. If a step cannot be made small, say so, widen the characterisation tests first, and keep any behaviour change in its own step.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: "while I was in there"</b><p>The most dangerous phrase in a change description is "while I was in there, I also…". Each extra fix multiplies review load and failure suspects. Write it down, finish the current step green, then do it separately.</p></div></div><div class="page" hidden><h3>Code review: correctness, clarity and risk</h3>
+<p>Review in three passes. <strong>Correctness</strong>: does the change do what its description claims, including empty input, the threshold value itself, error paths, exceptions and side effects? Run the tests yourself if you can; a green badge is a claim, not an observation. <strong>Clarity</strong>: could the next reader change this safely? Names should say what things are, and comments should explain why, not repeat what. <strong>Risk</strong>: what breaks if this is wrong, who notices, how quickly, and how is it undone? Public API, data-format and security changes deserve slower review than the same lines in a private helper.</p>
+<p>Write actionable comments: point at the line, state the concern, separate fact from preference. "This raises <code>KeyError</code> when the key is absent; the old code returned <code>None</code> and reporting callers rely on that" is correctness. "I prefer a comprehension" is taste; label it optional or do not send it. Ask questions when context may be missing. As author, state behaviour before and after, keep steps focused, and note what you did not check. As reviewer, approve when correctness, clarity and risk are acceptable, not when the code matches what you would have written.</p></div><div class="page" hidden><h3>Static checks: ast, warnings and style</h3>
+<p>The <code>ast</code> module parses source into a tree of nodes — observed on CPython 3.12.3, <code>ast.parse</code> returns a <code>Module</code> node, definitions appear as <code>FunctionDef</code>, calls as <code>Call</code> and names as <code>Name</code> — and <code>ast.walk</code> visits every node, so you can collect functions, called names or imports. That powers audits: which names does this file call, who imports a deprecated helper, where are the entry points? Parsing does not execute code, so it is safe on code you cannot run, and syntax errors surface as <code>SyntaxError</code> without side effects. Its limit is clear: structure, not runtime values.</p>
+<p>Warnings are the runtime counterpart. <code>warnings.warn()</code> issues a warning; filters show, ignore or raise it as an error, and <code>warnings.catch_warnings(record=True)</code> captures warnings for assertion in tests <span class="src">[S198]</span>. <code>stacklevel</code> controls which caller the warning is attributed to, so it points at code that should change; the code section uses <code>stacklevel=2</code> and prints only category and message, never varying paths or line numbers.</p>
+<p>Style enforces readability conventions. PEP 8 is the guide for standard-library Python: <strong>4 spaces</strong> per indentation level, line limits of <strong>79</strong> for code and <strong>72</strong> for docstrings and comments, with team agreement allowed up to <strong>99</strong> for code <span class="src">[S197]</span>. Its deeper rules are judgement: a project guide takes precedence, consistency within the project then the module or function matters most, know when to be inconsistent, and never break backwards compatibility just to comply <span class="src">[S197]</span>. Only recorded sections are claimed here. Automate what the team agrees, so review can be about correctness instead of spacing.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: static checks find candidates, tests decide</b><p><code>ast</code> can list every call to a deprecated name in seconds. It cannot know whether behaviour is right. Use static checks to aim reading and tests, not replace them.</p></div></div><div class="page" hidden><h3>Deprecating and evolving public APIs</h3>
+<p>Public APIs are promises. CPython's PEP 387 applies broadly — behaviour, names, return values, side effects, exceptions, argument positions, subclass behaviour — and requires a large benefit-to-breakage ratio and easy resolution for an incompatible change; without deprecation, behaviour must not change incompatibly between consecutive releases <span class="src">[S194]</span>. That is CPython's policy for Python itself. Your library is not bound by it and must state its own, usually shorter, policy <span class="src">[S194]</span>.</p>
+<p>In that policy, a <strong>soft deprecation</strong> is documentation-only, with no warning and no scheduled removal, while a <strong>hard deprecation</strong> adds a <code>DeprecationWarning</code> naming expected removal, waits at least <strong>two minor versions</strong> in the usual case — <strong>five years</strong> preferred as of the 2025 update — then removes <span class="src">[S194]</span>. PEP 387 also allows a shorter one-minor-version wait where the deprecation was already in place in an older major version, and Steering Council exceptions are possible, so two minor versions is the usual minimum, not an absolute law <span class="src">[S194]</span>. Your library might promise one minor release of warning; what matters is stating the period in advance, naming the replacement, and removing on schedule or openly revising the policy.</p>
+<p>In code, keep the old name as a thin wrapper that warns and delegates, as shown later. Choose category by audience: <code>DeprecationWarning</code> for developers, ignored by default outside <code>__main__</code>, and <code>FutureWarning</code> for end users <span class="src">[S198]</span>. That default is a trap: your test suite must make warnings visible or deprecation passes silently until removal day. Evolve additively where possible — new optional parameters, new names beside old — because additions rarely break callers.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: undocumented is not private</b><p>A name nobody documented may still be load-bearing. Undocumented is not automatically private, while underscore-prefixed and documented-private names are not public API <span class="src">[S194]</span>. Mark helpers private before users find them.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p>Each example is imagined for teaching. Follow what the method does at each step.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1 (imagined): the discount that was not a bug</b><p>Imagine a shop where orders of <strong>10</strong> or more items get a bulk factor on the whole order, and a negative quantity quietly becomes zero. A new developer prepares a "cleanup" discounting only items beyond the ninth and raising on negatives. Reading callers first shows a returns script passing negative quantities for refunds, relying on the clamp. Characterisation tests pin nine, ten and eleven items and the clamp. Refactoring then renames and extracts a constant with tests green, while the two "bugs" become separate questions: the clamp is documented as deliberate, and the discount rule is changed later as a priced business decision. A quirk with a caller is a contract until the caller agrees otherwise.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2 (imagined): renaming a public function safely</b><p>Imagine a library whose <code>fetch_rows</code> should be <code>fetch_records</code>, because it returns dictionaries. Renaming outright breaks callers, and a public name is public API <span class="src">[S194]</span>. Instead the team adds <code>fetch_records</code>, makes <code>fetch_rows</code> a wrapper issuing a <code>DeprecationWarning</code> naming the replacement and removal release, and uses an <code>ast</code> walk to list internal callers. Tests record warnings with <code>catch_warnings</code> so the warning is asserted <span class="src">[S198]</span>. After the stated period the wrapper is removed in announced release notes. Nobody was surprised.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3 (imagined): a review that catches what tests missed</b><p>Imagine a change speeding up a report by caching results in a module-level dictionary; tests pass. A reviewer tracing data flow asks what invalidates the cache when the file changes, and whether two reports can collide on the same key. They can. The fix keys the cache by the input that matters and adds a two-input test that fails on the submitted code and passes after. The comment was not style; it was a correctness question about state, asked by following the data instead of admiring the diff.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4 (imagined): consistency beats perfection</b><p>Imagine an old module with long lines and local naming habits. A contributor reformats the whole file inside a bug fix, hiding the one changed condition among hundreds of moved lines. The reviewer asks for formatting to be split out. PEP 8 supports this: consistency within project and module matters most, judgement applies, and compatibility must not break just to comply <span class="src">[S197]</span>. The fix lands small; any reformat lands separately, where a reviewer can verify behaviour did not change.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Five imagined scenarios, one per domain, showing the same method under different risks. They are teaching illustrations, not reports about real organisations.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world (imagined): finance — a fee calculation nobody dares touch</b><p>Imagine a payments team whose fee function encodes years of negotiated thresholds. They characterise first, pinning fees at every boundary and for special account types, then refactor one extracted rule at a time, each step green, with review weighting correctness and risk above clarity. Changing a threshold is a behaviour change needing product approval, never smuggled inside a rename. The next negotiation becomes a small, testable change instead of archaeology.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world (imagined): medical — a dosage helper with a silent clamp</b><p>Imagine a clinic tool clamping an out-of-range input instead of raising. Here a silent clamp is a safety question. Characterisation tests record it so it cannot change unnoticed, review asks explicitly whether clamping or raising is the safer contract, and any change is separated from refactoring, documented and boundary-tested. The method forces the question open before somebody tidies the clamp away.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world (imagined): business and marketing — a report that must not change mid-quarter</b><p>Imagine a marketing team comparing weekly report definitions across a quarter, so a silent change in how conversions count would corrupt every trend. They pin outputs on fixed sample data, refactor tangled query code in small steps, and deprecate an old report name with a warning pointing to its replacement. An <code>ast</code> audit lists internal callers, so migration is measured, not hoped for.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world (imagined): research and education — an inherited simulation script</b><p>Imagine a research group inheriting an untested simulation with one long function. A new student reads from the entry point, traces parameters into the model, and records characterisation outputs on small inputs before changing anything. They then extract functions with pinned outputs identical, keeping published results reproducible. Improving the model later is a separate, described behaviour change — the distinction an examiner or journal reviewer would ask about.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world (imagined): tech industry — evolving a public client library</b><p>Imagine a platform team whose library many services use. Their stated policy promises one minor release of <code>DeprecationWarning</code> before removal — their own policy, shorter than CPython's, stated openly rather than borrowed from PEP 387 <span class="src">[S194]</span>. Warnings name replacements, <code>ast</code> audits find callers, tests record warnings so deprecations cannot pass silently <span class="src">[S198], and</span> public API review requires a risk note: who breaks, how they find out, how it is undone.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All programs are complete, deterministic, and were run on CPython 3.12.3. Outputs are the real outputs. No file paths, line numbers or timings are printed, because those vary between machines.</p></div><div class="page" hidden><h3>Pin the legacy behaviour first</h3>
+<p>The legacy function has two quirks: the bulk factor applies to the whole order at quantity <strong>10</strong>, and a negative quantity is clamped to zero. The tests record both, at and below the threshold.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="29" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import io, unittest
+
+# Legacy behaviour, quirks included: bulk discount applies to the
+# whole order, and a negative quantity is quietly treated as zero.
+def legacy_total(price, quantity):
+    if quantity &lt; 0:
+        quantity = 0
+    total = price * quantity
+    if quantity &gt;= 10:
+        total = total * 0.9
+    return round(total, 2)
+
+class CharacterisationTests(unittest.TestCase):
+    def test_single_item(self):
+        self.assertEqual(legacy_total(5.0, 1), 5.0)
+    def test_bulk_discount_at_ten(self):
+        self.assertEqual(legacy_total(5.0, 10), 45.0)
+    def test_no_discount_at_nine(self):
+        self.assertEqual(legacy_total(5.0, 9), 45.0)
+    def test_negative_quantity_clamped(self):
+        self.assertEqual(legacy_total(5.0, -3), 0.0)
+    def test_zero_quantity(self):
+        self.assertEqual(legacy_total(5.0, 0), 0.0)
+
+suite = unittest.TestLoader().loadTestsFromTestCase(CharacterisationTests)
+result = unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+print(&quot;legacy tests run:&quot;, result.testsRun)
+print(&quot;legacy tests passed:&quot;, result.wasSuccessful())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>legacy tests run: 5
+legacy tests passed: True</pre>
+<p><code>legacy_total</code> clamps, multiplies, conditionally applies the factor, and rounds to <strong>2</strong> decimal places. Each test pins one observed behaviour; nine and ten items both cost <code>45.0</code>, a coincidence recorded without judging. <code>loadTestsFromTestCase</code> collects the methods, <code>TextTestRunner(stream=io.StringIO())</code> runs them with the runner's report sent to memory for deterministic output, <code>testsRun</code> counts them and <code>wasSuccessful()</code> reports the verdict. In a real project, let the runner print normally.</p></div><div class="page" hidden><h3>Refactor, keeping the same tests green</h3>
+<p>Now the shape improves — named constants, <code>max</code> for the clamp, a clearer local name, a docstring — while every pinned expectation stays identical. Only the function name inside the tests changes, because the new name is the point of the exercise.</p>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="31" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import io, unittest
+
+BULK_THRESHOLD = 10
+BULK_FACTOR = 0.9
+
+def total(price, quantity):
+    &quot;&quot;&quot;Order total; bulk orders get the bulk factor on everything.&quot;&quot;&quot;
+    quantity = max(quantity, 0)
+    amount = price * quantity
+    if quantity &gt;= BULK_THRESHOLD:
+        amount *= BULK_FACTOR
+    return round(amount, 2)
+
+class CharacterisationTests(unittest.TestCase):
+    def test_single_item(self):
+        self.assertEqual(total(5.0, 1), 5.0)
+    def test_bulk_discount_at_ten(self):
+        self.assertEqual(total(5.0, 10), 45.0)
+    def test_no_discount_at_nine(self):
+        self.assertEqual(total(5.0, 9), 45.0)
+    def test_negative_quantity_clamped(self):
+        self.assertEqual(total(5.0, -3), 0.0)
+    def test_zero_quantity(self):
+        self.assertEqual(total(5.0, 0), 0.0)
+
+suite = unittest.TestLoader().loadTestsFromTestCase(CharacterisationTests)
+result = unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+print(&quot;refactored tests run:&quot;, result.testsRun)
+print(&quot;refactored tests passed:&quot;, result.wasSuccessful())
+print(&quot;sample total:&quot;, total(5.0, 10))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>refactored tests run: 5
+refactored tests passed: True
+sample total: 45.0</pre>
+<p>Parameters: <code>price</code> is the unit price and <code>quantity</code> the item count; neither has a default, so callers must supply both, and raising either raises the total, except that any negative <code>quantity</code> is clamped to the same result as zero. <code>BULK_THRESHOLD</code> and <code>BULK_FACTOR</code> are module constants, not parameters: raising the threshold delays the discount to larger orders, and raising the factor towards <code>1.0</code> shrinks the discount. Changing either constant is a behaviour change, and the pinned tests would rightly fail — try <code>BULK_FACTOR = 0.8</code> mentally: the ten-item test would expect <code>45.0</code> but get <code>40.0</code>.</p></div><div class="page" hidden><h3>Inspect source with ast, without running it</h3>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="34" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import ast
+
+source = &quot;&quot;&quot;
+import math
+
+def area(radius):
+    return math.pi * radius ** 2
+
+def report(radius):
+    print(round(area(radius), 2))
+&quot;&quot;&quot;
+
+tree = ast.parse(source)
+functions = []
+calls = []
+names = set()
+for node in ast.walk(tree):
+    if isinstance(node, ast.FunctionDef):
+        functions.append(node.name)
+    elif isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Name):
+            calls.append(func.id)
+        elif isinstance(func, ast.Attribute):
+            calls.append(func.attr)
+    elif isinstance(node, ast.Name):
+        names.add(node.id)
+
+print(&quot;node type:&quot;, type(tree).__name__)
+print(&quot;functions:&quot;, sorted(functions))
+print(&quot;calls:&quot;, sorted(calls))
+print(&quot;names:&quot;, sorted(names))
+print(&quot;dump starts:&quot;, ast.dump(tree)[:40])</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>node type: Module
+functions: [&#x27;area&#x27;, &#x27;report&#x27;]
+calls: [&#x27;area&#x27;, &#x27;print&#x27;, &#x27;round&#x27;]
+names: [&#x27;area&#x27;, &#x27;math&#x27;, &#x27;print&#x27;, &#x27;radius&#x27;, &#x27;round&#x27;]
+dump starts: Module(body=[Import(names=[alias(name=&#x27;m</pre>
+<p>Observed on CPython 3.12.3: <code>ast.parse</code> returns a <code>Module</code> node without executing the source, <code>ast.walk</code> visits every node, a plain call has a <code>Name</code> node as <code>func</code> with the name in <code>id</code>, and an attribute call carries its name in <code>attr</code>. Sorting makes output deterministic. <code>ast.dump</code> renders the tree as text; only <strong>40</strong> characters print here. Note <code>pi</code> is an attribute, not a <code>Name</code>, so it is absent from <code>names</code>: static checks see exactly what you ask about.</p></div><div class="page" hidden><h3>Deprecate with a warning wrapper</h3>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="23" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import warnings
+
+def old_total(price, quantity):
+    warnings.warn(
+        &quot;old_total is deprecated; use total instead&quot;,
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return round(price * quantity, 2)
+
+def total(price, quantity):
+    return round(price * quantity, 2)
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter(&quot;always&quot;)
+    value = old_total(5.0, 3)
+
+print(&quot;value:&quot;, value)
+print(&quot;warnings caught:&quot;, len(caught))
+print(&quot;category:&quot;, caught[0].category.__name__)
+print(&quot;message:&quot;, str(caught[0].message))
+print(&quot;new value:&quot;, total(5.0, 3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>value: 15.0
+warnings caught: 1
+category: DeprecationWarning
+message: old_total is deprecated; use total instead
+new value: 15.0</pre>
+<p>The wrapper warns, then still returns the correct value: deprecation is a migration path, not a punishment. <code>stacklevel=2</code> attributes the warning to the caller of <code>old_total</code>; <code>1</code> would point inside the wrapper, larger values further up the chain <span class="src">[S198]</span>. <code>catch_warnings(record=True)</code> captures warnings into a list, and <code>simplefilter("always")</code> records this one despite <code>DeprecationWarning</code> being ignored by default outside <code>__main__</code> <span class="src">[S198]</span>. Only category and message print, deliberately.</p>
+<p>What changes with the filter action? This program was also run on CPython 3.12.3:</p>
+<div class="ex lab" data-k="4"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import warnings
+for action in [&quot;always&quot;, &quot;ignore&quot;, &quot;error&quot;]:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter(action)
+        try:
+            warnings.warn(&quot;demo&quot;, DeprecationWarning, stacklevel=2)
+            outcome = f&quot;recorded {len(caught)}&quot;
+        except DeprecationWarning:
+            outcome = &quot;raised as error&quot;
+    print(action, &quot;-&gt;&quot;, outcome)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>always -&gt; recorded 1
+ignore -&gt; recorded 0
+error -&gt; raised as error</pre>
+<p>Filters can ignore warnings or turn them into errors <span class="src">[S198]</span>. Warnings-as-errors in your suite makes your own deprecations impossible to ignore, but also fails on library warnings you do not control, so teams scope filters by category or module.</p></div><div class="page" hidden><h3>Score a review checklist</h3>
+<p>A checklist becomes harder to wave away when it is explicit. This scoring function is a teaching model, not a standard: weights are a team choice.</p>
+<div class="ex lab" data-k="5"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="24" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def review_score(checks):
+    &quot;&quot;&quot;Score a change from a dict of named True/False checks.&quot;&quot;&quot;
+    weights = {
+        &quot;tests_cover_change&quot;: 3,
+        &quot;no_public_api_break&quot;: 3,
+        &quot;names_are_clear&quot;: 2,
+        &quot;change_is_focused&quot;: 2,
+    }
+    earned = sum(w for name, w in weights.items() if checks.get(name))
+    possible = sum(weights.values())
+    missing = sorted(name for name in weights if not checks.get(name))
+    return earned, possible, missing
+
+ready = {
+    &quot;tests_cover_change&quot;: True,
+    &quot;no_public_api_break&quot;: True,
+    &quot;names_are_clear&quot;: True,
+    &quot;change_is_focused&quot;: False,
+}
+earned, possible, missing = review_score(ready)
+print(&quot;earned:&quot;, earned, &quot;of&quot;, possible)
+print(&quot;missing:&quot;, missing)
+print(&quot;verdict:&quot;, &quot;approve&quot; if earned == possible else &quot;request changes&quot;)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>earned: 8 of 10
+missing: [&#x27;change_is_focused&#x27;]
+verdict: request changes</pre>
+<p><code>checks.get(name)</code> treats a missing key as not done, so a checklist cannot pass by omission, and sorting <code>missing</code> keeps output deterministic. A real team might approve with a recorded exception, but should record it, not silently lower the bar.</p></div><div class="page" hidden><h3>Common errors</h3>
+<p>Parsing broken source raises instead of returning a tree. Caught and printed by category and message only:</p>
+<div class="ex lab" data-k="6" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="6" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import ast
+try:
+    ast.parse(&quot;def broken(:\n    pass\n&quot;)
+except SyntaxError as e:
+    print(type(e).__name__, &quot;:&quot;, e.msg)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>SyntaxError : invalid syntax</pre>
+<p>A warning filter set to <code>"error"</code> raises the warning category as an exception:</p>
+<div class="ex lab" data-k="7"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="8" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import warnings
+try:
+    with warnings.catch_warnings():
+        warnings.simplefilter(&quot;error&quot;, DeprecationWarning)
+        warnings.warn(&quot;old name&quot;, DeprecationWarning, stacklevel=2)
+except DeprecationWarning as e:
+    print(type(e).__name__, &quot;:&quot;, e)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>DeprecationWarning : old name</pre>
+<p>And a characterisation test written from expectation rather than observation fails against the real behaviour, which is the method protecting you:</p>
+<div class="ex lab" data-k="8" data-err><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="9" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import io, unittest
+class T(unittest.TestCase):
+    def test_wrong_expectation(self):
+        self.assertEqual(round(5.0 * 10 * 0.9, 2), 50.0)
+suite = unittest.TestLoader().loadTestsFromTestCase(T)
+r = unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+print(&quot;passed:&quot;, r.wasSuccessful(), &quot;failures:&quot;, len(r.failures))
+print(r.failures[0][1].strip().splitlines()[-1])</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>passed: False failures: 1
+AssertionError: 45.0 != 50.0</pre>
+<p>Fix each by respecting what it tells you: repair the syntax before auditing, decide deliberately whether warnings are errors in your suite, and pin observed behaviour first, arguing about correctness separately.</p></div><div class="page" hidden><h3>Practice examples</h3>
+<p>Practice 1: find the top-level structure of a module with an entry-point guard.</p>
+<div class="ex lab" data-k="9"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="6" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import ast
+src = &quot;def main():\n    run()\n\nif __name__ == &#x27;__main__&#x27;:\n    main()\n&quot;
+tree = ast.parse(src)
+print([n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)])
+print([type(n).__name__ for n in tree.body])</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;main&#x27;]
+[&#x27;FunctionDef&#x27;, &#x27;If&#x27;]</pre>
+<p>Practice 2: rename behind a warning wrapper and confirm equal results.</p>
+<div class="ex lab" data-k="10"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import warnings
+def greet(name):
+    return f&quot;Hello, {name}&quot;
+def greet_user(name):
+    warnings.warn(&quot;greet_user deprecated; use greet&quot;,
+                  DeprecationWarning, stacklevel=2)
+    return greet(name)
+with warnings.catch_warnings(record=True) as c:
+    warnings.simplefilter(&quot;always&quot;)
+    print(greet_user(&quot;Ada&quot;), len(c), c[0].category.__name__)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Hello, Ada 1 DeprecationWarning</pre>
+<p>Practice 3: list every module a file imports, sorted.</p>
+<div class="ex lab" data-k="11"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import ast
+src2 = &quot;import os\nfrom pathlib import Path\nimport json as js\n&quot;
+t = ast.parse(src2)
+mods = []
+for n in ast.walk(t):
+    if isinstance(n, ast.Import):
+        mods += [a.name for a in n.names]
+    elif isinstance(n, ast.ImportFrom):
+        mods.append(n.module)
+print(sorted(mods))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;json&#x27;, &#x27;os&#x27;, &#x27;pathlib&#x27;]</pre>
+<p>Extend each one: add a second function and a call to Practice 1, a <code>FutureWarning</code> variant to Practice 2 and compare categories, and a relative import to Practice 3, predicting the output before you run it.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning: refactoring and fixing in one step</b><p>If a step both reshapes code and fixes a bug, a failing test cannot tell you which half broke, and a reviewer cannot approve the reshape without also approving the behaviour change. Pin, reshape green, then fix separately with its own test change.</p></div>
+<ul>
+<li><strong>Reading top to bottom.</strong> You learn the file's layout, not its promises. Start at entry points, tests and callers, then trace one value.</li>
+<li><strong>Pinning only happy paths</strong> — the routes where everything goes as expected, with valid input and no failures. Characterisation tests that skip zero, empty, thresholds and special cases leave exactly the behaviour most likely to break unpinned.</li>
+<li><strong>Treating a pinned quirk as endorsed.</strong> A characterisation test records; the decision that a quirk is a bug, a contract or a rule is separate and explicit.</li>
+<li><strong>Stacking changes on a red suite.</strong> The last step is the suspect only if it is the only step since green. Fix or undo it before continuing.</li>
+<li><strong>Reviewing taste before correctness.</strong> Spacing comments on a change that breaks a caller waste the author's attention. Correctness, clarity, risk, then style.</li>
+<li><strong>Breaking compatibility for style.</strong> PEP 8 says not to break backwards compatibility just to comply, and project consistency outranks imported perfection <span class="src">[S197]</span>.</li>
+<li><strong>Deprecating silently.</strong> A warning nobody sees — remember <code>DeprecationWarning</code> is ignored by default outside <code>__main__</code> <span class="src">[S198]</span> — or a removal with no stated period is a surprise, not a deprecation. State the replacement and the period, and assert the warning in tests.</li>
+<li><strong>Claiming PEP 387 binds your library.</strong> It is CPython's policy for Python itself <span class="src">[S194]</span>. State your own policy; borrow the mechanism, not the authority.</li>
+<li><strong>Trusting static checks as proof.</strong> An <code>ast</code> audit lists structure, not runtime values. It aims your tests; it does not replace them.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point: the method in one breath</b><p>Read from entry points and trace data flow. Pin current behaviour, quirks included, with characterisation tests. Refactor in one-idea steps, running tests after each, fixing or undoing any red step before continuing. Review for correctness, then clarity, then risk. Use <code>ast</code>, warnings and style as static and runtime checks that aim your judgement. Evolve public APIs additively, and withdraw them by announced deprecation with a stated period, never by surprise.</p></div>
+<ul>
+<li>Refactoring preserves observable behaviour, including side effects and exceptions; anything else is a behaviour change (course working wording <span class="src">[S212]</span>).</li>
+<li>Small steps make failures name their cause and make review fast.</li>
+<li>PEP 8's deepest rules are judgement: project guide first, consistency most, readability counts <span class="src">[S197]</span>.</li>
+<li><code>DeprecationWarning</code> addresses developers and is ignored by default outside <code>__main__</code>; <code>FutureWarning</code> addresses end users <span class="src">[S198]</span>.</li>
+<li>Green tests are evidence about pinned behaviour, never proof that nothing can break.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><h3>Short questions</h3>
+<p><strong>Question 1.</strong> Define a characterisation test and state what it does not assert.</p>
+<details class="written"><summary></summary><p>A characterisation test (course working wording) is a test written against existing code recording what it currently does for chosen inputs, including possibly unintended quirks, so a later change altering that behaviour fails visibly. It does not assert the current behaviour is correct; whether a pinned quirk is a bug or a contract is a separate decision, and fixing it is a separate change.</p></details>
+<p><strong>Question 2.</strong> A colleague renames a public function, reformats the file and fixes a rounding bug in one change, with all tests passing. Give three objections and the remedy for each.</p>
+<details class="written"><summary></summary><p>First, renaming a public name breaks callers, since public names are public API <span class="src">[S194]</span>; remedy, add the new name and deprecate the old with a warning and stated period. Second, reformatting hides the substantive lines from review and PEP 8 values project consistency and judgement over imported perfection <span class="src">[S197]</span>; remedy, split formatting into its own change. Third, mixing a bug fix with refactoring means a failure or a review objection cannot be attributed; remedy, pin behaviour, refactor green, then fix with its own test change. Passing tests do not answer any of these, because they only cover pinned behaviour.</p></details>
+<p><strong>Question 3.</strong> Why can a <code>DeprecationWarning</code> pass unnoticed in a test suite, and how do you make it visible? Distinguish it from <code>FutureWarning</code>.</p>
+<details class="written"><summary></summary><p><code>DeprecationWarning</code> is intended for other Python developers and is ignored by default unless triggered by code in <code>__main__</code> <span class="src">[S198],</span> so library callers and test runs may never display it. Make it visible with a warnings filter, capture it with <code>warnings.catch_warnings(record=True)</code> and <code>simplefilter("always")</code>, or turn it into an error, and assert its category and message. <code>FutureWarning</code> is instead aimed at end users of applications <span class="src">[S198],</span> so the choice of category is a choice of audience.</p></details></div><div class="page" hidden><h3>Long question</h3>
+<p><strong>Question 4.</strong> You inherit an untested module whose public function <code>charge(account, amount)</code> is called by other teams. It silently treats a negative <code>amount</code> as zero, applies a fee above a threshold, and writes a record to a file. You must rename it to <code>charge_account</code>, extract the fee rule into a helper, and you suspect the negative clamp is a bug. Describe, in order, how you proceed, what you test, how you review, and how the rename is rolled out, citing the relevant policies.</p>
+<details class="written"><summary></summary><p>Start by reading, not editing: find entry points and callers of <code>charge</code>, read its signature and any documentation, and trace one amount from argument to return value and file record, noting the side effect separately from the calculation, because side effects are part of public API behaviour <span class="src">[S194]</span>. List open questions, including who relies on the clamp and on the file format.</p></details>
+<p>Next, characterise before changing: write tests pinning a typical charge, zero, a negative amount clamped to zero, amounts just below, at and above the fee threshold, and the record written, observing actual outputs rather than expected ones. These tests record the clamp without endorsing it. Run them green against the untouched code.</p>
+<p>Then refactor in small steps with tests green after each: extract the fee helper, rename internal variables, introduce named constants, one idea per step, fixing or undoing any red step before continuing. The suspected clamp bug is not fixed here. It is raised as a separate question with the callers: if it is a bug, its fix is a later behaviour change whose updated test is the visible centre of that review; if callers rely on it, it is documented as contract.</p>
+<p>Review each step for correctness, clarity and risk in that order: boundary amounts and the file side effect first, names and decomposition second, and who breaks and how it is undone third. Use static checks to aim the work: an <code>ast</code> walk lists internal callers of <code>charge</code>, and style follows the project's guide and consistency rather than a wholesale reformat, since PEP 8 puts project guides first and forbids breaking compatibility merely to comply <span class="src">[S197]</span>.</p>
+<p>Roll out the rename as API evolution, not refactoring: add <code>charge_account</code> with the implementation, keep <code>charge</code> as a wrapper issuing a <code>DeprecationWarning</code> naming the replacement and the removal release, with <code>stacklevel=2</code> so the warning points at callers, and assert the warning in tests using <code>catch_warnings</code>, because the category is ignored by default outside <code>__main__</code> <span class="src">[S198]</span>. State the library's own deprecation period openly; PEP 387's soft and hard deprecation scheme and its at-least-two-minor-versions wait are CPython's policy for Python itself and do not bind this library, though the mechanism is worth borrowing <span class="src">[S194]</span>. After the stated period, remove the wrapper in a release whose notes announce it. Throughout, claim only what the evidence supports: pinned behaviour unchanged, not "nothing can break".</p></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S194</b> "PEP 387: Backwards Compatibility Policy", Benjamin Peterson, Python Enhancement Proposal (Process, Active). <a target="_blank" rel="noopener" href="https://github.com/python/peps/blob/main/peps/pep-0387.rst">Open the source</a></li><li><b>S197</b> "PEP 8: Style Guide for Python Code", Guido van Rossum, Barry Warsaw and Alyssa Coghlan, Python Enhancement Proposal (Process, Active). <a target="_blank" rel="noopener" href="https://peps.python.org/pep-0008/">Open the source</a></li><li><b>S198</b> "warnings: Warning control", Python Software Foundation, Python documentation (development version page as served). <a target="_blank" rel="noopener" href="https://docs.python.org/dev/library/warnings.html#warning-filter">Open the source</a></li><li><b>S212</b> Course guidance and working wording for Module 10 (this course's own definitions and judgement, not an external authority).</li><li><b>S213</b> Observed behaviour run on CPython 3.12.3 (implementation observation, not a guarantee). Type: course run record, 2026-12-29. Supports Module 10 behaviour that no recorded documentation entry covers and that was.</li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>
