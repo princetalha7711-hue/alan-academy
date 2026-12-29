@@ -6,7 +6,8 @@
 // hence the encryption; the key exists only in the COURSE_BANK_KEY env var
 // (base64, 32 bytes) and the local gitignored .course-bank-key file.
 //
-// POST {action:'start', bank}   -> shuffled questions, no answers/explanations
+// POST {action:'start', bank, count?} -> shuffled questions (a shuffled
+//   sample of `count` when given), no answers/explanations
 // POST {action:'submit', sitting, answers:{qid: optionText}}
 //                               -> server-side score + explanations
 // A sitting token binds bank + served question order + user + expiry (2h)
@@ -134,7 +135,15 @@ export default async function handler(req, res) {
       if (!BANK_RE.test(bank || '')) return send(res, 400, { error: 'unknown bank' });
       const questions = await loadQuestions(key, bank);
       if (!questions) return send(res, 404, { error: 'bank not found' });
-      const served = shuffle(questions);
+      // optional sitting size (DL-style tests ask 10/20/30 from a bigger bank);
+      // sampling happens after the shuffle, on the server, every sitting
+      let count = questions.length;
+      if (body.count !== undefined) {
+        if (!Number.isInteger(body.count) || body.count < 1 || body.count > 100)
+          return send(res, 400, { error: 'bad count' });
+        count = Math.min(body.count, questions.length);
+      }
+      const served = shuffle(questions).slice(0, count);
       const sitting = signSitting(key, {
         bank,
         qids: served.map((q) => q.id),
@@ -149,7 +158,7 @@ export default async function handler(req, res) {
         pass_pct: PASS_PCT,
         total: served.length,
         // Deliberately no answer / explanation / why_others_are_wrong / source.
-        // image is a basename; the frontend maps it to /img/nc/<course>/<image>.
+        // image is a basename; the frontend maps it to /preview/<course>/img/<image>.
         questions: served.map((q) => ({
           id: q.id,
           question: q.question,

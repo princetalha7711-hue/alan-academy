@@ -2,7 +2,7 @@
 
 This is the starting point for anyone taking over the project. It explains what the app is, how it is built and run, what changed and why, what is waiting for the owner's decision, and what to do next. The technical notes for coding agents are in CLAUDE.md (architecture details, the full changelog, lessons learned); this file is the plain overview.
 
-Owner: Talha (admin account `talha`). Last updated 26 December 2026.
+Owner: Talha (admin account `talha`). Last updated 29 December 2026.
 
 ## 1. What the app is
 
@@ -40,6 +40,7 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 | Version | What changed | Why |
 |---|---|---|
+| v59 (29 Dec) | **Python and Apache Spark now display like Deep Learning**: course page by module, one lesson per topic with parts/pages, outline and stepper, boxes, figures with captions, quick review and tests inside the lesson, projects/papers/tests at each module end, placement and glossary lessons. Tests still come from the encrypted server banks (shuffled every sitting, marked on the server, answers only after submitting). Old links and old progress still work. | Owner: the courses had display issues; write them like Deep Learning. |
 | v57 (28 Dec) | **Finished courses are now shown as finished.** Home, Courses, the course page and Progress count, open and continue the full lessons of Python, Data Science, Machine Learning and Deep Learning (`whole()` in js/app.js: every lesson of the course in preview/courses.json is open). The old short lessons stay in their own tab; other tracks switch by themselves when their last lesson opens. | Talha looks at it. |
 | v56 (28 Dec) | **Machine Learning is complete: all 25 lessons are open.** New: forecasting, explaining models, Bayesian machine learning, theory and optimisation, capstone. Council passed with 84. | Apache Spark: plan in `course/plan_spark.md`; first the teaching version `minispark`, then lessons 1 to 4. |
 | v55 (28 Dec) | **Deep Learning is complete:** Module 10 projects and test, Section 5 test and papers. All 65 pages are open. | The design with Talha; then Data Science on his word. |

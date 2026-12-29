@@ -8,6 +8,7 @@ const mdl=t=>esc(t).replace(/`([^`]+)`/g,(_,c)=>'<code>'+c.replace(/\*/g,'&#42;'
 const KEY='aa-'+(LMETA.course||'pf')+'-'+LMETA.slug;
 let ST={drills:{},quiz:{},project:false,tests:{},seen:{},pos:{sec:0,page:0},read:{}};
 try{ST=Object.assign(ST,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
+(HOST.passed||[]).forEach(id=>{(ST.tests[id]=ST.tests[id]||{attempts:[],fails:0,lockUntil:0}).passed=true});
 function save(){try{localStorage.setItem(KEY,JSON.stringify(ST))}catch(e){}paint()}
 /* ---------- Python in the browser ---------- */
 let pyP=null;const ps=$('#pystat');if(LMETA.deep&&!LMETA.run)ps.hidden=true;   // nothing runs in the browser in this lesson
@@ -96,6 +97,17 @@ function bankTest(id,kind,n){const mix=a=>{for(let i=a.length-1;i>0;i--){const j
  return mix(qs).map(q=>{const o=mix([0,1,2,3]);return{key:q.id,kind:'mcq',q:q.q,code:q.code,img:q.img,o:o.map(i=>q.o[i]),w:o.map(i=>q.w[i]),a:o.indexOf(q.a),why:q.why}})}
 const fmtT=ms=>{const m=Math.ceil(ms/60e3);return m>=60?`${Math.floor(m/60)} h ${m%60} min`:`${m} min`};
 function testRec(id){return ST.tests[id]||(ST.tests[id]={attempts:[],fails:0,lockUntil:0,passed:false})}
+/* Server-bank tests (Python / Apache Spark): questions and scoring stay on the
+   server (api/course.js). The lesson data holds only the bank id; a sitting is
+   shuffled by the server and answers arrive only in the submit response. */
+async function courseApi(body){const tok=HOST.token?await HOST.token():'';
+ const r=await fetch('/api/course',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},body:JSON.stringify(body)});
+ const d=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error(d.error==='sign in required'?'Sign in to take this test.':'The test could not load. Check your connection and try again.');
+ return d}
+function serverQs(d){return d.questions.map(q=>{let text=q.question,code='';
+  const m=text.match(/```\w*\n([\s\S]*?)```/);if(m){code=m[1].replace(/\n$/,'');text=text.replace(m[0],'').trim()}
+  return{key:q.id,kind:'mcq',q:text,code,img:q.image?(LMETA.imgBase||'')+String(q.image).split('/').pop():'',o:q.options}})}
 function mountTest(el,cfg){ // cfg: {id,title,subs,wait,fixed:{kind,n}|null,counts:[...],intro}
  const R=testRec(cfg.id);
  function home(){const now=Date.now();if(R.lockUntil&&now>=R.lockUntil){R.lockUntil=0;R.fails=0;save()}
@@ -107,22 +119,24 @@ function mountTest(el,cfg){ // cfg: {id,title,subs,wait,fixed:{kind,n}|null,coun
   const hist=R.attempts.length?`<div class="hist">Your attempts: ${R.attempts.slice(-6).map(a=>`<b>${a.score}%</b> (${a.kind==='both'||a.kind==='any'?'mixed':cfg.bank?(a.kind==='mcq'?'theory':'code'):a.kind==='mcq'?'multiple choice':'coding'}, ${a.n} q)`).join(' · ')}${best!==null?` · best <b>${best}%</b>`:''}</div>`:'';
   const status=R.passed?`<div class="fb good" style="display:block"><b>Passed.</b> You can take it again any time for practice; each test has new questions.</div>`:'';
   const locked=R.lockUntil>now;
-  const chooser=cfg.mixed?`<p class="sub">${cfg.fixed.n} questions.</p>`:cfg.fixed?`<p class="sub">${cfg.fixed.n} real-world coding tasks. Write the code for each one; your answers are checked when you finish.</p>`:
+  const chooser=cfg.mixed?`<p class="sub">${cfg.fixed.n} questions, theory and code together.</p>`:cfg.server?
+   `<div class="olab">How many questions?</div><div class="pick">${cfg.counts.map((c,i)=>`<label><input type="radio" name="n-${cfg.id}" value="${c}" ${i===0?'checked':''}>${c}</label>`).join('')}</div>`:cfg.fixed?`<p class="sub">${cfg.fixed.n} real-world coding tasks. Write the code for each one; your answers are checked when you finish.</p>`:
    `<div class="olab">What kind of questions?</div><div class="pick" role="radiogroup">${(cfg.bank?(BANKS[cfg.id].some(q=>q.k==='code')?[['mcq','Theory'],['code','Code'],['both','Both']]:[['mcq','Theory']]):[['mcq','Multiple choice'],['code','Coding'],['both','Both']]).map(([v,l],i,a)=>`<label><input type="radio" name="k-${cfg.id}" value="${v}" ${i===a.length-1?'checked':''}>${l}</label>`).join('')}</div>
     <div class="olab">How many questions?</div><div class="pick">${cfg.counts.map((c,i)=>`<label><input type="radio" name="n-${cfg.id}" value="${c}" ${i===0?'checked':''}>${c}</label>`).join('')}</div>`;
   el.innerHTML=`<div class="card"><h3>${esc(cfg.title)}</h3><p class="sub">${cfg.intro} Pass mark ${PASS}%. ${locked?'':`Tries left: <b>${TRIES-R.fails}</b> of ${TRIES}.`}</p>${status}
    ${locked?`<div class="lock"><b>This test is locked for ${fmtT(R.lockUntil-now)}.</b> You did not reach ${PASS}% in three tries. Go back through the material above, run the examples and do the practice. The test opens again at ${new Date(R.lockUntil).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}.</div>`
    :`${chooser}<div class="row"><button class="btn go">Start the test</button></div>`}${hist}</div>`;
-  const go=$('.go',el);if(go)go.onclick=()=>{const kind=cfg.fixed?cfg.fixed.kind:$(`input[name="k-${cfg.id}"]:checked`,el).value,n=cfg.fixed?cfg.fixed.n:+$(`input[name="n-${cfg.id}"]:checked`,el).value;start(kind,n)}}
+  const go=$('.go',el);if(go)go.onclick=()=>{const kind=cfg.fixed?cfg.fixed.kind:cfg.server?'any':$(`input[name="k-${cfg.id}"]:checked`,el).value,n=cfg.fixed?cfg.fixed.n:+$(`input[name="n-${cfg.id}"]:checked`,el).value;start(kind,n)}}
  el.rehome=home;
  async function start(kind,n){el.innerHTML=`<div class="card"><h3>${esc(cfg.title)}</h3><p class="sub">Building a new test…</p></div>`;
-  let qs;try{qs=cfg.bank?bankTest(cfg.id,kind,n):await pyJSON('json.dumps(make_test(json.loads(_subs),_k,_n,_seed,json.loads(_seen)))',{_subs:JSON.stringify(cfg.subs),_k:kind,_n:n,_seed:Math.floor(Math.random()*1e9),_seen:JSON.stringify(Object.keys(ST.seen))})}
+  let qs,sitting=null;try{if(cfg.server){const d=await courseApi({action:'start',bank:cfg.bankId,count:n});sitting=d.sitting;qs=serverQs(d)}
+   else qs=cfg.bank?bankTest(cfg.id,kind,n):await pyJSON('json.dumps(make_test(json.loads(_subs),_k,_n,_seed,json.loads(_seen)))',{_subs:JSON.stringify(cfg.subs),_k:kind,_n:n,_seed:Math.floor(Math.random()*1e9),_seen:JSON.stringify(Object.keys(ST.seen))})}
   catch(e){el.innerHTML=`<div class="card"><h3>${esc(cfg.title)}</h3><div class="fb bad" style="display:block">${esc(e.message)}</div><div class="row"><button class="btn back">Back</button></div></div>`;$('.back',el).onclick=home;return}
   window.__lastTest=qs;qs.forEach(q=>ST.seen[q.key]=(ST.seen[q.key]||0)+1);save();
   const ans=qs.map(q=>q.kind==='mcq'?null:q.starter);let i=0;
   function render(){const q=qs[i];
    el.innerHTML=`<div class="card"><div class="qn">Question ${i+1} of ${qs.length} · ${q.kind==='mcq'?'Multiple choice':'Coding'}</div>${q.kind==='mcq'
-    ?`<div class="qtext">${mdl(q.q)}</div>${q.img?`<img class="plot" src="${q.img}" alt="Picture for this question">`:''}${q.code?`<pre class="data">${esc(q.code)}</pre>`:''}${q.o.map((o,j)=>`<button class="choice" data-j="${j}" aria-pressed="${ans[i]===j}">${cfg.bank?(o.includes('\n')?`<pre>${esc(o)}</pre>`:mdl(o)):esc(o)}</button>`).join('')}`
+    ?`<div class="qtext">${mdl(q.q).replace(/\n/g,'<br>')}</div>${q.img?`<img class="plot" src="${q.img}" alt="Picture for this question">`:''}${q.code?`<pre class="data">${esc(q.code)}</pre>`:''}${q.o.map((o,j)=>`<button class="choice" data-j="${j}" aria-pressed="${ans[i]===j}">${cfg.bank?(o.includes('\n')?`<pre>${esc(o)}</pre>`:mdl(o)):esc(o)}</button>`).join('')}`
     :`<div class="qtext">${mdl(q.title)}</div><div class="prompt">${mdl(q.prompt)}</div>${q.setup?`<div class="data">${esc(q.setup)}</div>`:''}<textarea class="editor ed" spellcheck="false" aria-label="Your code">${esc(ans[i]||'')}</textarea>
      <div class="row"><button class="btn line sm tryrun">Run my code</button></div><pre class="out" hidden></pre>`}
     <div class="row" style="margin-top:14px"><button class="btn line prev" ${i?'':'disabled'}>Previous</button><button class="btn nextq">${i<qs.length-1?'Next question':'Finish and mark'}</button></div></div>`;
@@ -132,22 +146,31 @@ function mountTest(el,cfg){ // cfg: {id,title,subs,wait,fixed:{kind,n}|null,coun
    $('.prev',el).onclick=()=>{i--;render()};
    $('.nextq',el).onclick=()=>{if(q.kind==='mcq'&&ans[i]==null){$('.nextq',el).textContent='Choose an answer first';setTimeout(()=>$('.nextq',el)&&($('.nextq',el).textContent=i<qs.length-1?'Next question':'Finish and mark'),1300);return}
     if(i<qs.length-1){i++;render()}else mark()}}
-  async function mark(){el.innerHTML=`<div class="card"><h3>Marking…</h3></div>`;const res=[];
-   for(let k=0;k<qs.length;k++){const q=qs[k];if(q.kind==='mcq')res.push({ok:ans[k]===q.a});else{try{const[ok,m]=await pyJSON('json.dumps(grade_code(json.loads(_q),_c))',{_q:JSON.stringify(q),_c:ans[k]||''});res.push({ok,m})}catch(e){res.push({ok:false,m:e.message})}}}
-   const right=res.filter(r=>r.ok).length,score=Math.round(100*right/qs.length),pass=score>=PASS;
+  async function mark(){el.innerHTML=`<div class="card"><h3>Marking…</h3></div>`;const res=[];let right,score,pass;
+   if(cfg.server){let d;try{const answers={};qs.forEach((q,k)=>{if(ans[k]!=null)answers[q.key]=q.o[ans[k]]});
+     d=await courseApi({action:'submit',sitting,answers})}catch(e){
+     el.innerHTML=`<div class="card"><h3>${esc(cfg.title)}</h3><div class="fb bad" style="display:block">${esc(e.message)}</div><div class="row"><button class="btn back">Back</button></div></div>`;$('.back',el).onclick=home;return}
+    const byId={};d.results.forEach(r=>byId[r.id]=r);
+    qs.forEach(q=>{const r=byId[q.key]||{};res.push({ok:!!r.correct,correct:r.correct_answer,why:r.explanation,
+     wrong:Array.isArray(r.why_others_are_wrong)?r.why_others_are_wrong.join(' '):r.why_others_are_wrong&&typeof r.why_others_are_wrong==='object'?Object.values(r.why_others_are_wrong).join(' '):r.why_others_are_wrong})});
+    right=d.score;score=Math.round(d.pct);pass=!!d.passed;
+    if(HOST.setProgress)HOST.setProgress('nc:'+cfg.bankId,pass?'completed':'started',score)}
+   else{for(let k=0;k<qs.length;k++){const q=qs[k];if(q.kind==='mcq')res.push({ok:ans[k]===q.a});else{try{const[ok,m]=await pyJSON('json.dumps(grade_code(json.loads(_q),_c))',{_q:JSON.stringify(q),_c:ans[k]||''});res.push({ok,m})}catch(e){res.push({ok:false,m:e.message})}}}
+    right=res.filter(r=>r.ok).length;score=Math.round(100*right/qs.length);pass=score>=PASS}
    R.attempts.push({t:Date.now(),score,kind,n:qs.length});if(pass){R.passed=true;R.fails=0}else{R.fails++;if(R.fails>=TRIES)R.lockUntil=Date.now()+cfg.wait}save();
    if(cfg.place)$$('.subtest').forEach(e=>e!==el&&e.rehome&&e.rehome());
    const left=cfg.place?0:TRIES-R.fails;
    el.innerHTML=`<div class="card"><div class="score ${pass?'pass':'fail'}">${score}%</div><p class="sub" style="margin-top:6px">${right} of ${qs.length} correct · ${pass?'<b>Passed.</b> Well done.':cfg.place?`Your place to start is Module ${cfg.place}. Have a look at the answers below.`:`<b>Not passed.</b> You need ${PASS}%.`} ${!pass&&left>0?`${left} ${left===1?'try':'tries'} left. The next test has new questions.`:''}${!pass&&left<=0&&!cfg.place?`The test is now locked for ${fmtT(cfg.wait)}. Go back over this material first.`:''}</p>
     <div class="row">${!pass&&left>0?'<button class="btn again">Try again</button>':''}<button class="btn done">${pass?'Continue':'Back to the test page'}</button></div>
     <h3 style="margin-top:18px;font-size:17px">Review your answers</h3>${qs.map((q,k)=>`<div class="rev"><span class="${res[k].ok?'ok':'no'}">${res[k].ok?'Correct':'Wrong'}</span> · <span class="rq">${mdl(q.kind==='mcq'?q.q:q.title)}</span>
-     ${q.kind==='mcq'?`<div>Right answer: <code>${esc(q.o[q.a])}</code>${!res[k].ok&&ans[k]!=null?` · yours: <code>${esc(q.o[ans[k]])}</code>`:''}</div><div style="color:var(--muted)">${q.w?mdl((!res[k].ok&&ans[k]!=null&&q.w[ans[k]]?q.w[ans[k]]+' ':'')+q.why):esc(q.why)}</div>`
+     ${q.kind==='mcq'&&cfg.server?`${q.code?`<pre class="data">${esc(q.code)}</pre>`:''}<div>Right answer: ${res[k].correct&&res[k].correct.includes('\n')?`<pre>${esc(res[k].correct)}</pre>`:`<code>${esc(res[k].correct||'')}</code>`}${!res[k].ok&&ans[k]!=null?` · yours: <code>${esc(q.o[ans[k]])}</code>`:''}</div><div style="color:var(--muted)">${mdl(res[k].why||'')}${!res[k].ok&&res[k].wrong?'<br>'+mdl(res[k].wrong):''}</div>`
+     :q.kind==='mcq'?`<div>Right answer: <code>${esc(q.o[q.a])}</code>${!res[k].ok&&ans[k]!=null?` · yours: <code>${esc(q.o[ans[k]])}</code>`:''}</div><div style="color:var(--muted)">${q.w?mdl((!res[k].ok&&ans[k]!=null&&q.w[ans[k]]?q.w[ans[k]]+' ':'')+q.why):esc(q.why)}</div>`
      :`${res[k].ok?'':`<div style="color:var(--bad)">${esc(res[k].m)}</div>`}<div style="color:var(--muted)">One answer:</div><pre>${esc(q.solution)}</pre>`}</div>`).join('')}</div>`;
    const ag=$('.again',el);if(ag)ag.onclick=()=>start(kind,n);$('.done',el).onclick=()=>{home();if(pass){const si=secs.indexOf(el.closest('section'));if(cfg.id.startsWith('exam')||si===secs.length-1)home();else show(si+1,0)}}}
   render()}
  home();el._home=home}
 const titleOf=id=>secs.find(s=>s.id===id)?.dataset.title||id;
-$$('.subtest').forEach(el=>LMETA.deep?mountTest(el,{id:el.dataset.sub,subs:[el.dataset.sub],bank:1,...LMETA.tests[el.dataset.sub],wait:LMETA.tests[el.dataset.sub].wait==='sub'?WAIT_SUB:WAIT_EXAM,fixed:LMETA.tests[el.dataset.sub].mixed?{kind:'any',n:LMETA.tests[el.dataset.sub].counts[0]}:null}):mountTest(el,{id:el.dataset.sub,title:`Test yourself: ${titleOf(el.dataset.sub)}`,subs:[el.dataset.sub],wait:WAIT_SUB,counts:[3,5,10],
+$$('.subtest').forEach(el=>LMETA.deep?mountTest(el,{id:el.dataset.sub,subs:[el.dataset.sub],bank:1,server:!!LMETA.server,bankId:LMETA.tests[el.dataset.sub].bank,...LMETA.tests[el.dataset.sub],wait:LMETA.tests[el.dataset.sub].wait==='sub'?WAIT_SUB:WAIT_EXAM,fixed:LMETA.tests[el.dataset.sub].mixed?{kind:'any',n:LMETA.tests[el.dataset.sub].counts[0]}:null}):mountTest(el,{id:el.dataset.sub,title:`Test yourself: ${titleOf(el.dataset.sub)}`,subs:[el.dataset.sub],wait:WAIT_SUB,counts:[3,5,10],
  intro:'Choose the kind and number of questions. Every test is built fresh from new real-world situations, so questions do not repeat.'}));
 $$('.exam').forEach(el=>{el.innerHTML='<div class="exA"></div><div style="height:16px"></div><div class="exB"></div>';
  mountTest($('.exA',el),{id:'examA',title:'Exam 1: your choice of questions',subs:SUBS,wait:WAIT_EXAM,counts:[5,10,15],intro:LMETA.exam_intro});

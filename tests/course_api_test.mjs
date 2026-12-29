@@ -112,6 +112,24 @@ assert.equal(bad.json.score, 0);
 assert.equal(bad.json.passed, false);
 console.log('ok submit: all-wrong scores 0% and fails');
 
+// Count: a DL-style sitting samples `count` questions server-side after the
+// shuffle; the sitting token binds only the served questions.
+const sampled = await call({ action: 'start', bank, count: 10 });
+assert.equal(sampled.status, 200);
+assert.equal(sampled.json.questions.length, 10);
+assert.equal(sampled.json.total, 10);
+assert.equal(new Set(sampled.json.questions.map((q) => q.id)).size, 10);
+for (const q of sampled.json.questions)
+  assert.deepEqual(Object.keys(q).sort(), ['id', 'image', 'options', 'question']);
+const sampledGood = await call({ action: 'submit', sitting: sampled.json.sitting,
+  answers: Object.fromEntries(sampled.json.questions.map((q) => [q.id, correctAnswers[q.id]])) });
+assert.equal(sampledGood.json.total, 10);
+assert.equal(sampledGood.json.pct, 100);
+assert.equal(sampledGood.json.passed, true);
+for (const count of [0, -1, 1.5, '10', 101])
+  assert.equal((await call({ action: 'start', bank, count })).status, 400, `count ${count}`);
+console.log('ok start: count samples 10, bad counts rejected');
+
 // Tampered sitting (payload or signature) is rejected.
 const [data, sig] = first.json.sitting.split('.');
 const forgedPayload = Buffer.from(JSON.stringify({
