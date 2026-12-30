@@ -41,12 +41,12 @@ function decryptBank(bank) {
   return JSON.parse(plain.toString('utf8'));
 }
 
-// Rows file sanity: 198 banks, 7840 questions.
-assert.equal(rows.length, 198, 'expected 198 bank rows');
+// Rows file sanity: 297 banks, 11820 questions.
+assert.equal(rows.length, 297, 'expected 297 bank rows');
 const totals = {};
 for (const r of rows) totals[r.body.course] = (totals[r.body.course] || 0) + r.body.count;
-assert.deepEqual(totals, { python: 3980, spark: 3860 });
-console.log('ok rows: 198 banks, python 3980 + spark 3860 = 7840');
+assert.deepEqual(totals, { python: 3980, spark: 3860, mle: 3980 });
+console.log('ok rows: 297 banks, python 3980 + spark 3860 + mle 3980 = 11820');
 
 // Start: shuffled, complete, and free of answer material.
 const bank = 'python:m1:t1:test';
@@ -83,14 +83,18 @@ assert(shuffled, 'two starts returned identical question+option order');
 console.log('ok start: order reshuffled between sittings');
 
 // Placement and Spark banks serve too.
-for (const b of ['python:placement:part1', 'spark:placement:part4', 'spark:m10:module', 'spark:s5:section']) {
+for (const b of ['python:placement:part1', 'spark:placement:part4', 'spark:m10:module', 'spark:s5:section',
+                 'mle:placement:part1', 'mle:m1:t1:review', 'mle:m10:module', 'mle:s5:section']) {
   const r = await call({ action: 'start', bank: b });
   assert.equal(r.status, 200, b);
   assert.equal(r.json.questions.length, decryptBank(b).length, b);
 }
 const placement = await call({ action: 'start', bank: 'python:placement:part1' });
 assert.equal(placement.json.questions.length, 20);
-console.log('ok start: placement (20) and spark banks serve');
+console.log('ok start: placement (20), spark and mle banks serve');
+const mleTitle = await call({ action: 'start', bank: 'mle:m1:t1:test', count: 1 });
+assert.equal(mleTitle.status, 200);
+assert(mleTitle.json.title.startsWith('ML Engineering'), mleTitle.json.title);
 
 // Submit all-correct -> 100%, passed, explanations returned only now.
 const correctAnswers = Object.fromEntries(truth.map((q) => [q.id, q.answer]));

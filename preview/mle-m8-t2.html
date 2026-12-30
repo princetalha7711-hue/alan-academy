@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tracing, guardrails and cost control · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m8-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn to record a <strong>trace</strong> for every language model call, place <strong>guardrails</strong> on input and output, use <strong>caching</strong> and <strong>routing</strong> to control cost without quietly lowering quality, compute <strong>cost per request</strong> and set budgets that bite before the bill arrives, and evaluate any change before release. You need Topic 1 of this module, plus monitoring and alerting from Module 5, rollouts from Module 6 and cost accounting from Module 6. Code again uses a fake model with invented prices, labelled as such, so everything runs in the browser with no key.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A language model feature spends money and takes risks on every call, including the calls nobody looks at. Without records, three questions are unanswerable: why did it say that, what did it cost, and is it getting worse? Tracing answers the first, cost accounting the second, and evaluation before release the third. Guardrails are the fences that keep a bad input or a bad output from becoming a bad action.</p>
+<p>Think of a delivery fleet. Each journey has a log: driver, route, fuel, arrival, incidents. Speed limiters and load limits are guardrails. Reusing a route you have already driven is caching. Sending a bicycle for a letter and a lorry for furniture is routing. The analogy stops here: a repeated delivery is still a journey, but a cached model answer can be served with no model call at all — and can also be wrong in a new context if you cache carelessly.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>If a call is not traced, it did not happen for engineering purposes: you cannot debug it, bill it, evaluate it or prove what the system did.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Trace</b><p>A <strong>trace</strong> is the recorded path of one request through the system, made of timed units of work called <strong>spans</strong>, each with attributes describing what happened. OpenTelemetry documentation describes a span as a unit of work or operation and spans as the building blocks of traces, with attributes and status recorded on each span <span class="src">[S708]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Guardrail</b><p>A <strong>guardrail</strong> is a check or limit, enforced in your code before or after a model call, that blocks, redacts, reroutes or escalates inputs or outputs that break a stated rule. A guardrail that only asks the model nicely is a prompt, not a guardrail.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram shows one request passing input guardrails, cache, router and model, then output guardrails, with a trace written at every step. Notice the budget check sits before the expensive call, not after the invoice.</p>
+<figure class="figure"><img src="/preview/mle/m8/guarded-call.svg" alt="Diagram of a guarded model call: input checks, cache lookup, routing by difficulty, model call, output checks, with trace and budget records" loading="lazy"><figcaption>Caption: Notice that the cheapest safe answer wins: cache first, small model next, large model only when the task earns it. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>Tracing every call</h3>
+<p>Record, for every call: a request id, timestamp, feature name, prompt version, model version, input size, output size, latency, cache hit or miss, route taken, guardrail decisions, validation result, fallback taken, token counts as reported or estimated, and cost computed from your price table. Store a hash of the input and, where lawful and necessary, the input and output themselves with retention limits from Module 7; personal data in traces needs the same minimisation and access control as personal data anywhere. Sensitive information disclosure through logs is still disclosure <span class="src">[S703]</span>.</p>
+<p>Make spans match the wrapper from Topic 1: one span for input checks, one for retrieval if any, one for the model call, one for validation, one for the fallback. OpenTelemetry spans carry attributes and a status, and parent-child links show which operation caused which <span class="src">[S708]</span>; even if you never adopt that tooling, copying its shape means your traces can move to standard tools later. Sample intelligently if volume forces it: keep every error, refusal, guardrail block and fallback, and sample routine successes. Never sample away the failures you most need to see.</p>
+<p>Traces earn their keep in four moments: an incident ("show me every answer from prompt v4 that failed validation"), a cost review ("which feature, user group or route spends the budget"), an evaluation ("replay last week's real inputs against the candidate prompt"), and an audit ("prove which model and prompt produced this letter"). Design the fields for those questions on day one; adding a field later cannot recover last month's calls.</p></div><div class="page" hidden><h3>Guardrails on input and output</h3>
+<p>Input guardrails, before any model call:</p>
+<ul>
+<li><strong>Size and shape limits</strong>: maximum length, allowed file types, language checks. Oversized inputs are a cost and denial-of-service risk; OWASP lists resource-heavy overload as a model denial-of-service risk <span class="src">[S703]</span>.</li>
+<li><strong>Personal data handling</strong>: detect and redact identifiers the feature does not need, before text leaves your system.</li>
+<li><strong>Injection screening</strong>: flag instruction-like text inside data fields. Screening catches clumsy attacks; it does not make injection impossible, so it is one layer among several.</li>
+<li><strong>Authorisation</strong>: the caller may only ask about data they may see. This check is in code, using the caller's identity, never delegated to the model.</li>
+<li><strong>Rate and budget limits</strong>: per user, per feature, per day, enforced before spending.</li>
+</ul>
+<p>Output guardrails, before anything is shown or acted on:</p>
+<ul>
+<li><strong>Validation</strong> of shape, types, ranges and business rules, as in Topic 1 <span class="src">[S702]</span>.</li>
+<li><strong>Content checks</strong>: forbidden claims, personal data that must not appear, citations that must resolve to real sources.</li>
+<li><strong>Action limits</strong>: the model may propose; code disposes. Payments, emails, deletions and record changes need code-side rules and, for irreversible actions, human confirmation. Granting unchecked autonomy is the excessive-agency risk <span class="src">[S703]</span>.</li>
+<li><strong>Escalation</strong>: low confidence, failed checks or sensitive topics route to a person with the trace attached.</li>
+</ul>
+<p>Test guardrails like any other code, with cases that must pass and cases that must block. A guardrail that blocks everything is safe and useless; measure its false-block rate on real traffic slices, including languages and dialects your team does not speak, because a filter can fail unevenly across languages and dialects, and only slice measurements reveal it.</p></div><div class="page" hidden><h3>Caching and routing by difficulty</h3>
+<p><strong>Caching</strong> stores an answer so a repeated request needs no model call. Cache keys must include everything that changes the answer: normalised input, prompt version, model version, and any context such as language or user group. A key that forgets the prompt version serves yesterday's behaviour after today's fix. Set an expiry, because source data changes; a cached summary of a policy that was updated this morning is a wrong answer delivered quickly. Never cache across users when the answer contains personal or permission-dependent content. Measure hit rate and, separately, correctness of hits; a high hit rate with stale answers is a liability with good statistics.</p>
+<p>Some providers may also offer prompt caching for repeated prompt prefixes, which can cut the cost of repeated context. The details, lifetimes and prices are provider-specific and change, so check the provider's current official page before designing around any of them, and never quote a discount from memory.</p>
+<p><strong>Routing</strong> sends easy requests to a cheaper, faster path and hard ones to a stronger model or a human. Difficulty signals can be simple: input length, presence of numbers or legal terms, a small classifier's confidence, or the failure of a first attempt. Routing is a quality decision disguised as a cost decision, so evaluate each route on its own slice of the test set. The classic failure is a router that sends the hardest, most valuable cases to the weakest path because they look short. "Refund?" is two words and a policy decision.</p>
+<p>Combine the levers in order of safety: exact cache, then rules or templates for known cases, then small model, then large model, then human. Each step down that list should be justified by measured quality on that slice, not by hope.</p></div><div class="page" hidden><h3>Cost per request and budgets</h3>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Cost of one model call</b><p>cost = (input tokens × input price + output tokens × output price) / 1,000</p>
+<ul>
+<li><strong>input tokens</strong> and <strong>output tokens</strong>: token counts for the call, as reported by the provider or estimated by your code.</li>
+<li><strong>input price</strong> and <strong>output price</strong>: price per 1,000 tokens from your dated price table.</li>
+</ul>
+<p>All prices in this topic are invented inputs for arithmetic. Real prices must be read from the provider's current official pricing page on the day you design, and recorded with that date.</p></div>
+<p>Cost per call is the wrong headline. Use <strong>cost per successful task</strong>: total spend, including retries, fallbacks, judge calls and human handling, divided by tasks that met the success criteria. A model that is half the price per call but fails validation twice as often can be the expensive option. Add the fixed costs honestly too: evaluation runs, trace storage, and the engineering time of incidents.</p>
+<p>Budgets turn cost from a surprise into a control. Set a daily and monthly budget per feature, alert at stated fractions, and decide in advance what happens at the limit: degrade to the small model, serve cached or template answers, queue non-urgent work, or stop with a clear message. A budget with no agreed behaviour at the limit is a graph, not a control. Watch cost by slice — feature, route, user group, prompt version — because one runaway client or one looping retry can spend a month in an afternoon. Cap retries and total tokens per request in code; resource-heavy overload is a model denial-of-service and cost risk <span class="src">[S703]</span>.</p>
+<p>Worked arithmetic with invented prices: a call uses 800 input tokens and 200 output tokens. At invented prices of 0.20 units per 1,000 input tokens and 0.60 per 1,000 output tokens, cost = (800 × 0.20 + 200 × 0.60) / 1,000 = (160 + 120) / 1,000 = <strong>0.28 units</strong>. At 50,000 such calls a day, that is <strong>14,000 units a day</strong> before retries. If caching serves <strong>30%</strong> of requests, model calls fall to 35,000 and spend to about <strong>9,800 units a day</strong>, provided cached answers are still correct. Every number here is invented to show the method.</p></div><div class="page" hidden><h3>Evaluating changes before release</h3>
+<p>Any change — prompt, model, router threshold, guardrail rule, cache key — goes through the same gate from Topic 1: frozen test set, slice results, cost and latency comparison, then shadow or canary release from Module 6 with guardrail metrics watched live. Anthropic's guidance to define success criteria first and grade with the fastest reliable method applies to every change, not only the first launch <span class="src">[S701]</span>. Compare candidate and current on the same cases, paired, as Module 3 taught; a candidate that wins on easy cases and loses on injection or minority-language slices does not ship.</p>
+<p>Keep a release record: what changed, test-set version, scores per slice, cost per successful task before and after, canary result, and rollback target. When quality dips in production, that record plus traces tell you which change to suspect first. Evaluate guardrail and router changes with the same seriousness as prompt changes; a tightened filter that blocks a dialect is a quality regression with a security accent.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The looping retry</b><p>A validator rejects outputs missing a field. The code retries immediately, forever. One malformed input spends the daily budget in an hour. Fix: at most two retries, then fallback, with the trace showing retry count and an alert on retry rate. The bug was in the wrapper, and the trace proved it.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Cache key that forgot the version</b><p>A team fixes a prompt that gave wrong refund wording, ships it, and users keep seeing the old wording from cache. The key held the question but not the prompt version. Fix: version in the key, short expiry for policy answers, and a purge step in the release checklist.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Routing that paid</b><p>Short factual questions go to a small model, multi-document questions to a large one. Invented result: cost per successful task falls <strong>45%</strong>, pass rate on each slice stays within one point of the all-large baseline, and the human escalation rate is unchanged. The router shipped because slices were measured, not because the average looked fine.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Banks tracing every model-assisted letter for audit, hospitals logging drafting assistance with clinician sign-off, and retailers caching catalogue answers while routing complaints to people all use the same pattern: record, fence, spend deliberately. NIST's generative AI profile aims to improve how trustworthiness is incorporated into the design, development, use and evaluation of AI systems <span class="src">[S704]</span> — ongoing work, not a one-time approval. Illustrative uses, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All code was run on Python 3.12.3; the output is real. Prices are invented cost units, labelled in the code.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="24" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import hashlib, time
+# Invented prices for arithmetic only, in cost units per 1,000 tokens.
+PRICES = {&quot;small&quot;: (0.20, 0.60), &quot;large&quot;: (2.00, 6.00)}
+cache, traces = {}, []
+def route(text):
+    return &quot;large&quot; if len(text.split()) &gt; 12 or &quot;explain why&quot; in text.lower() else &quot;small&quot;
+def fake_call(text):
+    key = hashlib.sha256(text.strip().lower().encode()).hexdigest()[:12]
+    if key in cache:
+        traces.append((key, &quot;cache&quot;, 0, 0.0)); return cache[key]
+    model = route(text)
+    in_tok, out_tok = len(text.split()) * 2, 40
+    pin, pout = PRICES[model]
+    cost = (in_tok * pin + out_tok * pout) / 1000
+    answer = f&quot;[{model}] answer to: {text[:30]}&quot;
+    cache[key] = answer
+    traces.append((key, model, in_tok + out_tok, round(cost, 5)))
+    return answer
+for q in [&quot;Reset my password&quot;, &quot;Reset my password&quot;,
+          &quot;Please explain why the invoice total changed after the plan upgrade last month&quot;]:
+    print(fake_call(q))
+for t in traces: print(&quot;trace&quot;, t)
+print(&quot;total cost units&quot;, round(sum(t[3] for t in traces), 5))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[small] answer to: Reset my password
+[small] answer to: Reset my password
+[large] answer to: Please explain why the invoice
+trace (&#x27;a488074ce8ea&#x27;, &#x27;small&#x27;, 46, 0.0252)
+trace (&#x27;a488074ce8ea&#x27;, &#x27;cache&#x27;, 0, 0.0)
+trace (&#x27;e7b2c6b1cdcb&#x27;, &#x27;large&#x27;, 66, 0.292)
+total cost units 0.3172</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>PRICES</code> is the dated price table in miniature. In production it carries the source and date, and real values come from the provider's official page.</li>
+<li><code>route</code> is a difficulty rule: long or "explain why" requests go large, the rest small. Simple rules are auditable; evaluate them per slice.</li>
+<li>The cache key hashes normalised text. Notice what it forgets: prompt and model version. That is the Example 2 bug, left visible for you to fix in practice.</li>
+<li>Each trace row records key, route, tokens and cost, including the cache hit at zero model cost.</li>
+</ul>
+<p>Parameters in this topic:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Route threshold</td>
+<td>Words above which requests go large</td>
+<td><code>12</code></td>
+<td>Lower sends more to large: higher cost, maybe higher quality</td>
+</tr>
+<tr>
+<td>Output tokens</td>
+<td>Assumed answer size in the fake</td>
+<td><code>40</code></td>
+<td>Larger answers cost more, especially on the large route</td>
+</tr>
+<tr>
+<td>Cache expiry</td>
+<td>How long an answer may be reused</td>
+<td>none in code</td>
+<td>Shorter expiry means fresher answers and fewer hits</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors:</p>
+<ul>
+<li>Caching personalised answers under a shared key, leaking one user's answer to another.</li>
+<li>Alerting on monthly spend only, so a runaway loop is found by the invoice.</li>
+<li>Comparing routes on cost per call instead of cost per successful task.</li>
+</ul>
+<p>Practice examples: add prompt version to the cache key and show the second call missing after a version change; add a daily budget that refuses large-route calls past a limit; add an input guardrail that blocks text containing a fake card number pattern and trace the block.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Logging everything, including secrets and personal data, "for debugging". Traces are a data store with breach value. Minimise, redact, restrict access and expire them.</p></div>
+<ul>
+<li>Guardrails written as prompt sentences with no code enforcement or tests.</li>
+<li>Routing by length alone, sending short dangerous requests to the weakest path.</li>
+<li>Budgets with alerts but no agreed degradation behaviour at the limit.</li>
+<li>Evaluating a cheaper route on the overall average while its slice quietly fails.</li>
+<li>Sampling traces so errors and blocks are discarded with routine successes.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Trace every call with versions, route, guardrail decisions, tokens, latency and cost; spans with attributes follow the OpenTelemetry shape <span class="src">[S708]</span>.</li>
+<li>Guardrails are code-enforced checks on input and output, including authorisation and action limits <span class="src">[S703]</span>.</li>
+<li>Cache keys include prompt and model version; routing is evaluated per slice, not on averages.</li>
+<li>Judge spend by cost per successful task, with budgets that degrade behaviour by agreement, not by surprise.</li>
+<li>Every change passes the frozen test set and a canary before full release <span class="src">[S701]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Why must a cache key include the prompt version?
+</summary><p>Because the prompt determines the answer. Without the version, a fixed prompt still serves answers produced by the old prompt until expiry, so the fix appears not to work.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A cheaper model halves cost per call but doubles validation failures and retries. Is it cheaper?
+</summary><p>Not necessarily. Compare cost per successful task including retries, fallbacks and human handling; the failure rate can erase the per-call saving.</p></details>
+<details class="written"><summary><strong>Long question.</strong> Design cost and safety controls for a model that drafts replies to customer emails at 20,000 emails a day.
+</summary><p>Trace every draft with prompt and model version, route, tokens, cost and guardrail decisions, minimising personal data in storage <span class="src">[S708][S703]</span>. Input guardrails: authorisation, redaction, size limits, injection screening. Output guardrails: validation, forbidden-claim and personal-data checks, human approval before sending, since sending is an irreversible action. Cache only non-personal template answers with versioned keys; route simple cases to a small model and complaints or legal cases to people. Budget per day with alerts and agreed degradation to templates; cap retries. Evaluate any prompt, model or router change on the frozen set per slice, then canary with cost per successful task and escalation rate watched <span class="src">[S701]</span>.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S701</b> "Define success criteria and build evaluations", Claude Platform documentation, Anthropic, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://platform.claude.com/docs/en/test-and-evaluate/develop-tests">Open the source</a></li><li><b>S702</b> "Structured model outputs", OpenAI API documentation, OpenAI, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://developers.openai.com/api/docs/guides/structured-outputs">Open the source</a></li><li><b>S703</b> "OWASP Top 10 for Large Language Model Applications", OWASP project page, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://owasp.org/projects/top-10-for-large-language-model-applications?tab=example">Open the source</a></li><li><b>S704</b> Autio, Schwartz, Dunietz, Jain, Stanley, Tabassi, Hall and Roberts (2024), "Artificial Intelligence Risk Management Framework: Generative Artificial Intelligence Profile", NIST AI 600-1, National Institute of Standards and Technology. <a target="_blank" rel="noopener" href="https://www.nist.gov/publications/artificial-intelligence-risk-management-framework-generative-artificial-intelligence">Open the source</a></li><li><b>S708</b> "Traces", OpenTelemetry documentation (concepts), OpenTelemetry project, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://opentelemetry.io/docs/concepts/signals/traces/">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

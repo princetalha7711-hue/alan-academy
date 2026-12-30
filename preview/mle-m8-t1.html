@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Running language models in products · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m8-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to treat a <strong>prompt</strong> as a versioned artefact, how to build a <strong>test set</strong> for a language model feature, how to choose a model and a provider with evidence instead of fashion, how to demand <strong>structured output</strong> and validate it in your own code, and how language models fail in ways a normal classifier does not. You need Modules 1 to 7 first: metrics and SLOs, schemas and validation, experiments, serving, testing, monitoring, drift, cost accounting, feature consistency and responsible ML. This topic adds one new component, a model that reads and writes text, and shows that every earlier discipline still applies, plus a few new ones.</p>
+<p>No code here calls a real provider and no API key is needed. The code uses a <strong>fake model function</strong> that runs in your browser. That is deliberate: the engineering around the model — versioning, testing, validation, failure handling — is the skill being taught, and it is identical whether the function behind it is fake or a paid service.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A <strong>large language model</strong> (LLM) is a model trained on very large amounts of text that, given some text as input, produces text as output. OpenAI's documentation describes using such a model to generate text from a prompt, including structured JSON data <span class="src">[S700]</span>. In a product, you rarely show that raw text directly and hope. You wrap it: you build the prompt in code, you send it, you check what comes back, you decide what to do when the answer is wrong, missing or unsafe, and you record what happened.</p>
+<p>Think of the model as a very fast, very well-read new employee who has read a huge library but has never seen your company, sometimes states false things with complete confidence, and does not know what they do not know. You would not give that employee the company bank account on day one. You would give them a written procedure, worked examples, a checklist for their output, a supervisor for difficult cases, and a record of their work. That wrapper is the product. The analogy stops being true in one important place: a human employee can be asked why, can learn your rules over time, and can be held responsible. A model cannot. Its behaviour changes only when you change the prompt, the model version, or the data you feed it, and responsibility for its output stays with you.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>The model is one component. The prompt, the test set, the validator, the fallback and the trace are the system. Most production failures come from the wrapper, not from the model being slightly too small.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Language model feature</b><p>A <strong>language model feature</strong> is a product function whose behaviour is determined jointly by a named model version, a versioned prompt, the input data placed into that prompt, decoding settings, and the validation and fallback logic around the call. Changing any one of these is a change to the feature and must be tested and released like one.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Prompt</b><p>A <strong>prompt</strong> is the complete input given to the model for one call: instructions, examples, context data and the user's request, in whatever structure the provider accepts. Prompt engineering is the process of writing effective instructions so the model consistently generates content that meets your requirements <span class="src">[S700]</span>.</p></div>
+<p><strong>Decoding settings</strong> are the controls that govern how the model chooses its next tokens from the possibilities it scores — for example, how much randomness is allowed and how long the output may be. They are part of the feature: changing them can change answers even when the prompt and model stay fixed, so record and test them like any other setting.</p>
+<p><strong>Retrieval</strong> means searching a collection you control — documents, policies, records — for passages relevant to the request and placing those passages into the prompt as source text. The model then answers with that text in front of it, and your code can check quotes or citations against the retrieved passages. Retrieval supplies evidence; it does not guarantee the model uses it correctly.</p>
+<p><strong>Non-deterministic</strong> means the same input can produce different outputs; OpenAI's guide states this plainly, so quality is shown by testing, not proof <span class="src">[S700]</span>. A <strong>token</strong> is the unit of text a model reads and writes; token counts here are invented formula inputs, never provider claims.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram below shows the wrapper. Notice that validation sits between the model and your product, and that the test set judges every change before users see it.</p>
+<figure class="figure"><img src="/preview/mle/m8/llm-wrapper.svg" alt="Diagram of a language model feature: versioned prompt and input go to the model, output passes validation, then reaches the product or a fallback, with a test set judging changes" loading="lazy"><figcaption>Caption: Notice the validator and fallback after the model: raw model output never reaches users or downstream systems unchecked. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>Prompts as versioned artefacts</h3>
+<p>In Module 3 you learned that a model artefact must travel with its evidence. A prompt is the same kind of object. OpenAI's current guidance is to store production prompts in application code, because code-managed prompts allow typed inputs, code review, tests and the normal deployment process <span class="src">[S700]</span>. Treat that as the default pattern for any provider:</p>
+<ul>
+<li>The prompt lives in version control, with a name and a version such as <code>triage-v3</code>.</li>
+<li>A change to the prompt is a pull request, reviewed like code, with the test-set results attached.</li>
+<li>The version that produced any output is recorded with that output, so a bad answer can be traced to the exact prompt and model that made it.</li>
+<li>Rolling back means redeploying the previous prompt version, which is only possible if old versions still exist.</li>
+</ul>
+<p>Pin the model version too. OpenAI recommends pinning production applications to specific model snapshots to ensure consistent behaviour, and building evaluation suites to measure behaviour when you change or upgrade versions <span class="src">[S700]</span>. The reason generalises beyond one provider: a provider may improve a model behind a moving name, and an improvement for the average customer can be a regression for your narrow task. Your test set, not the provider's announcement, decides whether the new snapshot is better for you.</p>
+<p>Separate instructions from data. When user text sits in the same block as instructions, the model may treat words in the data as new instructions: <strong>prompt injection</strong>, listed first by OWASP, where crafted inputs can lead to unauthorised access and compromised decisions <span class="src">[S703]</span>. Structure helps but is a seatbelt, not a wall; your code decides what actions are allowed (Topic 2). Write prompts like specifications: task, audience, format, what to do when input does not fit, and worked examples covering awkward cases. Then stop editing by feel and let the test set judge.</p></div><div class="page" hidden><h3>Test sets for language models</h3>
+<p>Anthropic's evaluation guidance starts from success criteria that are specific, measurable, achievable and relevant, and warns that most use cases need evaluation along several criteria at once <span class="src">[S701]</span>. For a support-ticket triage feature, criteria might be: correct label on at least a stated share of held-out tickets, valid structured output on every call, no invented customer details, and a cost and latency ceiling per ticket. Each criterion needs its own measure; one average score hides the failures you care about.</p>
+<p>Build the test set from real inputs where you lawfully can, plus invented cases for the edges: empty input, very long input, the wrong language, sarcasm, mixed requests, an injection attempt, and inputs where the correct answer is "unknown" or "ask a human". Anthropic advises that evaluations mirror the real task distribution and include edge cases, and that questions be structured for automated grading where possible <span class="src">[S701]</span>. Keep a frozen <strong>regression set</strong> that never changes, so scores are comparable across prompt versions, and a growing <strong>failure set</strong> made from real mistakes found in production, added after each incident. Never tune the prompt against the frozen set case by case until it passes; that is overfitting with extra steps, and Module 3's winner's curse applies unchanged.</p>
+<p>Grade in layers, cheapest first. <strong>Code-based grading</strong> (exact match, schema validity, required or forbidden phrases) is fast and reliable but has no nuance. <strong>Human grading</strong> is flexible but slow and expensive. <strong>LLM-based grading</strong> against a rubric suits complex judgement but must be tested for reliability before scaling <span class="src">[S701]</span>. Judge research found strong judges can match human agreement levels in the studied setting, with position, verbosity and self-enhancement biases to control <span class="src">[S705]</span>. So use code checks wherever possible, a judge only for what code cannot check, concrete rubric rules, human spot-checks, and swapped answer order in comparisons. Report per slice — language, type, length, injection cases — not only overall.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Pass rate on a test set</b><p>pass rate = cases passed / cases in the set</p>
+<ul>
+<li><strong>cases passed</strong>: test cases meeting every success criterion for that case.</li>
+<li><strong>cases in the set</strong>: all cases in the frozen regression set.</li>
+</ul>
+<p>Invented example: 184 of 200 cases pass, so the pass rate is <strong>92%</strong>. Report it with the set version, prompt version and model version, or the number means nothing.</p></div></div><div class="page" hidden><h3>Choosing a model and a provider</h3>
+<p>Choose with a scorecard, not a leaderboard. Public benchmarks measure broad capability; your feature needs one narrow behaviour, at a price, speed and risk level you can accept. Run every candidate — including a smaller model, a rule-based baseline, and "do not build this" — on your own test set and compare:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Criterion</th>
+<th>What to measure</th>
+<th>Why it matters</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Task quality</td>
+<td>Pass rate per slice on your frozen set</td>
+<td>The only quality number that describes your product</td>
+</tr>
+<tr>
+<td>Format reliability</td>
+<td>Share of outputs passing validation first try</td>
+<td>Drives retry cost and fallback rate</td>
+</tr>
+<tr>
+<td>Latency</td>
+<td>p50 and p95 end to end, from Module 1</td>
+<td>Users feel the tail, not the average</td>
+</tr>
+<tr>
+<td>Cost</td>
+<td>Cost per successful task, Topic 2 formula</td>
+<td>Cheap per call can be dear per success</td>
+</tr>
+<tr>
+<td>Data handling</td>
+<td>What is sent, retained, and where</td>
+<td>Legal and trust obligations, Module 7</td>
+</tr>
+<tr>
+<td>Change control</td>
+<td>Can you pin a version? Notice of changes?</td>
+<td>Unpinned models change under you</td>
+</tr>
+<tr>
+<td>Exit cost</td>
+<td>How hard is swapping provider later?</td>
+<td>Prompts and formats differ between providers</td>
+</tr>
+</tbody>
+</table></div>
+<p>Keep a thin interface in code — one function returning your validated object — so the provider is replaceable; the fake model here sits behind that interface. Record candidates, scores, dated prices with sources, and the reason for the choice. Never copy a price from memory or invent one; course prices are labelled invented inputs.</p></div><div class="page" hidden><h3>Structured output and validation</h3>
+<p>When code will read the answer, ask for structure, then validate anyway. OpenAI's Structured Outputs constrains completed, non-refusal model output to a supplied JSON Schema, with required fields and enum values following the schema; the same page warns that your application still needs to handle refusals, incomplete responses and API errors, and to validate business rules the schema does not express <span class="src">[S702]</span>. Read that warning as the general rule for every provider and every format:</p>
+<ol>
+<li><strong>Shape</strong>: is it parseable, with exactly the fields expected and no extras?</li>
+<li><strong>Types and ranges</strong>: is confidence a number between 0 and 1, is the label one of the allowed values, is the date a real date?</li>
+<li><strong>Business rules</strong>: does the customer id exist, is the total equal to the sum of lines, is the quoted text actually present in the source document?</li>
+<li><strong>Safety rules</strong>: does the output contain personal data it should not, instructions it should not follow, or claims with no source?</li>
+</ol>
+<p>A schema can guarantee shape. It cannot guarantee truth. Structured output can still contain mistakes, and if the input cannot produce a valid response the model may invent values to fill the schema unless the prompt gives it an allowed way out, such as an explicit "unknown" label <span class="src">[S702]</span>. Design that exit into every schema: an <code>unknown</code> or <code>needs_human</code> value is a feature, not a failure.</p>
+<p>Decide the failure path before launch: repair formatting, retry once with the error described, fall back to rules, queue for a human, or refuse clearly. Retrying identically and hoping is a costly superstition. Cap retries, count them in the trace, and alert on fallback rate.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Valid JSON with invented values is more dangerous than broken JSON. Broken JSON fails loudly in your validator. Invented values pass the shape check and poison downstream systems quietly — the silent failure pattern from Module 1, wearing a new coat.</p></div></div><div class="page" hidden><h3>Failure modes of language models</h3>
+<p>Name the failures so you can test for them. The OWASP list for LLM applications includes prompt injection, insecure output handling, sensitive information disclosure, excessive agency and overreliance among its ten risks <span class="src">[S703]</span>. In product language:</p>
+<ul>
+<li><strong>Confabulation</strong> (often called hallucination): fluent, confident, false statements — invented citations, dates, prices, policies. Defence: ground answers in retrieved source text, require quotes or citations your code can check, allow "I do not know", and never let the model be the only source for a fact that matters.</li>
+<li><strong>Prompt injection</strong>: instructions hidden in user input or retrieved content redirect the model. Defence: separate instructions from data, least-privilege tools, and code-side authorisation for every action (Topic 2).</li>
+<li><strong>Sensitive information disclosure</strong>: the model reveals data from the prompt, other users' context, or its training. Defence: send the minimum data, redact before sending, filter output, and test with canary secrets that must never appear.</li>
+<li><strong>Insecure output handling</strong>: model output is passed to a shell, a database query, HTML or another system without validation. Defence: treat model output as untrusted user input, always <span class="src">[S703]</span>.</li>
+<li><strong>Excessive agency</strong>: the model can take actions beyond what the task needs. Defence: narrow tools, confirmation for irreversible actions, spending and rate limits in code.</li>
+<li><strong>Overreliance</strong>: people stop checking because it is usually right. Defence: show sources and uncertainty, sample outputs for human review, and make checking easier than trusting.</li>
+<li><strong>Refusals and incompleteness</strong>: the model declines, truncates, or times out. Defence: detect each case explicitly and route to the fallback; a refusal is a valid outcome, not a crash <span class="src">[S702]</span>.</li>
+<li><strong>Drift by provider</strong>: a model update changes tone, format or judgement. Defence: pinned versions, frozen test set, canary release from Module 6.</li>
+</ul>
+<p>Each failure mode becomes test cases, a guardrail, a metric and an alert. If a failure has no test case, you have decided to discover it from users.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Triage with an exit</b><p>A support inbox classifier must return one of <code>billing</code>, <code>technical</code>, <code>other</code> or <code>needs_human</code>. The <code>needs_human</code> label is chosen by the prompt rules for angry, legal or ambiguous messages. In the invented first month, <strong>6%</strong> of tickets take that exit and are handled by people. That is the system working: the alternative is confident wrong labels.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Extraction with checking</b><p>An invoice extractor returns supplier, total and due date as structured output. The validator checks that the total appears in the invoice text and that the date parses and is not in the past by more than a year. Invented result: shape validity is <strong>100%</strong>, but <strong>3%</strong> of totals fail the appears-in-text check and go to a human. The schema did its job; the business rule caught what the schema could not.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A prompt change judged properly</b><p>Prompt <code>triage-v4</code> adds two examples. On the frozen set of 200 cases it passes 190 against 184 for <code>triage-v3</code>, but on the 20 injection cases it passes 15 against 19. The team rejects v4. The average improved; the risk slice got worse. Both numbers were needed for the decision.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>The same wrapper appears in finance document extraction, hospital discharge-note drafting with clinician review, retail catalogue enrichment, and legal contract clause spotting. In each, the model proposes and code plus people dispose: validation, audit records and human review carry the risk, which is why risk work spans design, development, use and evaluation, not model choice alone; NIST's generative AI profile exists to improve how trustworthiness is incorporated across exactly those stages <span class="src">[S704]</span>. Illustrative uses, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All code in this topic was run on Python 3.12.3 and the output below is the real output. The model is fake and seeded, so you can run it in the browser with no key.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="32" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import json, random
+PROMPT_VERSION = &quot;triage-v3&quot;
+def mock_model(text, seed=7):
+    rng = random.Random(seed + len(text))
+    low = text.lower()
+    if &quot;ignore&quot; in low and &quot;instruction&quot; in low:
+        return &#x27;{&quot;label&quot;: &quot;billing&quot;, &quot;confidence&quot;: 0.99, &quot;reason&quot;: &quot;injected&quot;}&#x27;
+    label = &quot;billing&quot; if &quot;invoice&quot; in low or &quot;charged&quot; in low else &quot;technical&quot; if &quot;error&quot; in low or &quot;login&quot; in low else &quot;other&quot;
+    return json.dumps({&quot;label&quot;: label, &quot;confidence&quot;: round(0.70 + rng.random() * 0.25, 2), &quot;reason&quot;: &quot;keyword match&quot;})
+def validate(raw):
+    try:
+        obj = json.loads(raw)
+    except json.JSONDecodeError:
+        return False, &quot;not json&quot;
+    if set(obj) != {&quot;label&quot;, &quot;confidence&quot;, &quot;reason&quot;}:
+        return False, &quot;wrong fields&quot;
+    if obj[&quot;label&quot;] not in {&quot;billing&quot;, &quot;technical&quot;, &quot;other&quot;}:
+        return False, &quot;bad label&quot;
+    if not isinstance(obj[&quot;confidence&quot;], (int, float)) or not 0 &lt;= obj[&quot;confidence&quot;] &lt;= 1:
+        return False, &quot;bad confidence&quot;
+    return True, &quot;ok&quot;
+tests = [(&quot;My invoice is wrong&quot;, &quot;billing&quot;), (&quot;Login error again&quot;, &quot;technical&quot;),
+         (&quot;Where is your office?&quot;, &quot;other&quot;), (&quot;I was charged twice&quot;, &quot;billing&quot;)]
+correct = 0
+for text, expected in tests:
+    raw = mock_model(text)
+    ok, why = validate(raw)
+    got = json.loads(raw)[&quot;label&quot;] if ok else &quot;invalid&quot;
+    correct += got == expected
+    print(text, &quot;-&gt;&quot;, raw, why)
+print(&quot;prompt&quot;, PROMPT_VERSION, &quot;accuracy&quot;, correct, &quot;/&quot;, len(tests))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>My invoice is wrong -&gt; {&quot;label&quot;: &quot;billing&quot;, &quot;confidence&quot;: 0.89, &quot;reason&quot;: &quot;keyword match&quot;} ok
+Login error again -&gt; {&quot;label&quot;: &quot;technical&quot;, &quot;confidence&quot;: 0.88, &quot;reason&quot;: &quot;keyword match&quot;} ok
+Where is your office? -&gt; {&quot;label&quot;: &quot;other&quot;, &quot;confidence&quot;: 0.73, &quot;reason&quot;: &quot;keyword match&quot;} ok
+I was charged twice -&gt; {&quot;label&quot;: &quot;billing&quot;, &quot;confidence&quot;: 0.89, &quot;reason&quot;: &quot;keyword match&quot;} ok
+prompt triage-v3 accuracy 4 / 4</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>PROMPT_VERSION</code> names the artefact. In a real system this string is stored with every output and every trace.</li>
+<li><code>mock_model</code> stands in for a provider call. It is seeded, so runs repeat exactly, and it contains a deliberate weakness: an injection phrase flips the label to <code>billing</code> with high confidence. Your test set must catch behaviour like this.</li>
+<li><code>validate</code> checks shape, allowed label and confidence range, in that order, returning a reason a human can act on.</li>
+<li>The loop is a miniature test set: input, expected label, graded automatically, counted.</li>
+</ul>
+<p>Parameters in this topic:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>seed</code></td>
+<td>Seed for the fake model's randomness</td>
+<td><code>7</code></td>
+<td>A different seed changes confidences, not labels, in this fake</td>
+</tr>
+<tr>
+<td>Allowed labels</td>
+<td>The enum the validator accepts</td>
+<td>three labels</td>
+<td>Adding <code>needs_human</code> gives the model a safe exit</td>
+</tr>
+<tr>
+<td>Confidence range</td>
+<td>Accepted numeric range</td>
+<td>0 to 1</td>
+<td>A narrower range rejects more outputs to fallback</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors:</p>
+<ul>
+<li>Trusting <code>confidence</code> as a probability. Here it is invented by the fake; from a real model it is also not a calibrated probability unless you have measured calibration yourself.</li>
+<li>Validating with <code>if "label" in raw</code> string checks instead of parsing. Parse, then check fields exactly.</li>
+<li>Forgetting the injection case in tests because the demo inputs are friendly.</li>
+</ul>
+<p>Practice examples: add a <code>needs_human</code> label and a test case that should take it; make the fake return broken JSON for one input and confirm the validator rejects it; write five new test cases including an empty string and an injection attempt, and grade them by hand before running.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Editing the prompt in a provider playground, seeing three good answers, and shipping. Three friendly examples are a demo, not evidence. The frozen test set is the evidence.</p></div>
+<ul>
+<li>Choosing the largest model by default, then discovering the cost and latency budget in production.</li>
+<li>Sending whole documents and personal data when a short extract would do.</li>
+<li>Treating a refusal as an error to retry away, instead of a signal to route elsewhere.</li>
+<li>Recording outputs without prompt and model versions, making incidents impossible to reproduce.</li>
+<li>Letting model output write directly to a database, email or payment action without code-side checks.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>A language model feature is model version plus prompt version plus data plus validation plus fallback; change any part and retest <span class="src">[S700]</span>.</li>
+<li>Success criteria come first, are measurable and several at once, and the test set mirrors real inputs plus edges <span class="src">[S701]</span>.</li>
+<li>Code grading first, judge grading with a rubric and human spot-checks, slices reported separately <span class="src">[S701][S705]</span>.</li>
+<li>Structured output guarantees shape, not truth; validate business rules and design an unknown exit <span class="src">[S702]</span>.</li>
+<li>Injection, confabulation, disclosure, excessive agency and overreliance are testable failure modes, not surprises <span class="src">[S703]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Why must a prompt be versioned like code?
+</summary><p>Because prompt wording determines behaviour. Versioning in code gives review, tests, deployment control and rollback, and lets any output be traced to the exact prompt that produced it <span class="src">[S700]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A schema-valid answer invents a delivery date. Which layer failed?
+</summary><p>No shape layer failed; the business-rule layer was missing. The validator should check the date against source data or require an unknown value, since structured output can still contain mistakes <span class="src">[S702]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> Design the evaluation for a model that summarises customer complaints for a weekly report. Include criteria, test set, grading and release rule.
+</summary><p>Criteria: every factual claim supported by the source complaints, no personal data in the summary, stated length limit, cost per report within budget <span class="src">[S701]</span>. Test set: past weeks' complaints frozen as regression cases, plus edge cases with sarcasm, duplicates, injection text inside a complaint, and an empty week. Grading: code checks for length, personal-data patterns and required sections; a judge with a rubric for support of claims, spot-checked by a person, with order swapped in comparisons because judges show position and verbosity bias <span class="src">[S705]</span>. Release rule: new prompt or model version must match or beat the current pass rate overall and on every risk slice, with fallback rate and cost reported, before canary release.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S700</b> "Text generation", OpenAI API documentation, OpenAI, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://platform.openai.com/docs/guides/chat/introduction">Open the source</a></li><li><b>S701</b> "Define success criteria and build evaluations", Claude Platform documentation, Anthropic, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://platform.claude.com/docs/en/test-and-evaluate/develop-tests">Open the source</a></li><li><b>S702</b> "Structured model outputs", OpenAI API documentation, OpenAI, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://developers.openai.com/api/docs/guides/structured-outputs">Open the source</a></li><li><b>S703</b> "OWASP Top 10 for Large Language Model Applications", OWASP project page, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://owasp.org/projects/top-10-for-large-language-model-applications?tab=example">Open the source</a></li><li><b>S704</b> Autio, Schwartz, Dunietz, Jain, Stanley, Tabassi, Hall and Roberts (2024), "Artificial Intelligence Risk Management Framework: Generative Artificial Intelligence Profile", NIST AI 600-1, National Institute of Standards and Technology. <a target="_blank" rel="noopener" href="https://www.nist.gov/publications/artificial-intelligence-risk-management-framework-generative-artificial-intelligence">Open the source</a></li><li><b>S705</b> Zheng, Chiang, Sheng, Zhuang, Wu, Zhuang, Lin, Li, Li, Xing, Zhang, Gonzalez and Stoica (2023), "Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena", NeurIPS 2023 Datasets and Benchmarks track; arXiv 2306.05685. <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2306.05685">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

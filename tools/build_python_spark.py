@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Build the Python and Apache Spark courses into the app's full-lesson pages,
+"""Build the Python, Apache Spark and ML Engineering courses into full-lesson pages,
 the same display as Deep Learning (course/shared/deep.py).
 
-Source: ~/workspace/courses/{python,apache-spark} (expert-course-studio format:
+Source: ~/workspace/courses/{python,apache-spark,ml-engineering} (expert-course-studio format:
 plan.json, overview.md, glossary.md, sources.md,
 section-S/module-M/topic-T.md + projects.md, section-S/papers.md, images/*.svg).
-Output: preview/{python,spark}-*.html + -data.js, preview/{python,spark}/m<M>/*.svg
-(lesson figures), preview/{python,spark}/img/*.svg (quiz pictures, flat),
-and the "python"/"spark" entries of preview/courses.json. Other courses'
+Output: preview/<course>-*.html + -data.js, preview/<course>/m<M>/*.svg
+(lesson figures), preview/<course>/img/*.svg (quiz pictures, flat),
+and that course's entry of preview/courses.json. Other courses'
 entries and files are left untouched.
 
 Question banks are NOT read or written here: they stay encrypted on the server
 (api/course.js). Lesson data carries only bank ids; the lesson engine fetches
 a shuffled sitting from /api/course and the server scores it.
 
-Usage: python3 tools/build_python_spark.py [preview-dir]   (needs: pip install markdown)
+Usage: python3 tools/build_python_spark.py [preview-dir] [course ...]
+       python3 tools/build_mle.py [preview-dir]   (ML Engineering only)
+       (needs: pip install markdown)
 """
 import glob
 import html
@@ -52,6 +54,18 @@ COURSES = {
         plain_label="PySpark code to read, or to run on your own computer",
         code_note="Spark does not run in the browser. The output under each box is real; to run the code yourself, use your own computer with PySpark 4.3.0, as the lesson explains.",
     ),
+    "mle": dict(
+        src="ml-engineering", title="ML Engineering",
+        blurb="ML Engineering from reproducible runs and trusted data to serving, monitoring, rollouts, responsible ML and a capstone production service.",
+        sections=["Foundations", "Intermediate", "Practitioner", "Advanced", "Mastery"],
+        modules=["Foundations of ML engineering", "Data and features you can trust",
+                 "Experiments and model artefacts", "Serving and testing",
+                 "Delivery and monitoring", "Retraining, rollouts, speed and cost",
+                 "Feature stores and responsible ML", "Language models and system design",
+                 "Scale and reliability", "Capstone: a production ML service"],
+        plain_label="Python code to read, or to run on your own computer",
+        code_note="This code is shown with its real output. Run it on your own computer with Python 3.12, NumPy, pandas, SciPy and scikit-learn, as the lesson explains. Tools that cannot run in a browser (Docker, CI, FastAPI, LLM APIs) are plain code to read, never a broken Run button.",
+    ),
 }
 
 # Python topics whose every code box was verified safe to run in the browser
@@ -70,6 +84,13 @@ RUNNABLE = {
     "python-m6-t2", "python-m7-t3",
     "python-m9-t1", "python-m9-t2", "python-m9-t3",
     "python-m10-t1", "python-m10-t2", "python-m10-t3", "python-m10-t4",
+    # ML Engineering audited 2026-12-29: all 45 Python boxes in the 40 topics
+    # execute in order in one shared namespace (Python 3.12 + numpy/pandas/
+    # scipy/scikit-learn; outputs match the printed Output, version strings
+    # aside). Docker/CI/FastAPI/pytest/LLM/distributed snippets are fenced
+    # text/yaml/dockerfile in the source, so they render as plain code to
+    # read with no Run button. Packages are derived from imports in topic().
+    *(f"mle-m{m}-t{t}" for m in range(1, 11) for t in range(1, 5)),
 }
 
 BOX = dict(definition="Definition", key="Key point", formula="Formula", example="Example",
@@ -83,21 +104,37 @@ line = lambda s: re.sub(r"^<p>|</p>$", "", md(re.sub(r"^(\d+)\.", r"\1\\.", s.st
 
 
 def sources(src):
-    """sources.md prose entries: [S#] Title ... https://... Type: ... Supports: ..."""
+    """sources.md entries, in the shapes the three courses use:
+    [S#] Title ... https://... Type: ... Supports: ...   (Python/Spark)
+    - [S#] / - **[S#]** prose ... Link: https://...      (ML Engineering)
+    ## S#  with "- Title:" / "- Link:" bullet fields     (ML Engineering m2/m3)
+    """
     rows = {}
     text = open(os.path.join(src, "sources.md"), encoding="utf8").read()
-    starts = list(re.finditer(r"(?m)^\[(S\d+)\] ", text))
+    starts = list(re.finditer(r"(?m)^(?:- (?:\*\*)?\[|## |\[)(S\d+)\]?(?:\*\*)?[ \n]", text))
     for i, m in enumerate(starts):
         sid = m.group(1)
         if sid in rows:  # later notes that start with a citation are not the entry
             continue
         body = text[m.end(): starts[i + 1].start() if i + 1 < len(starts) else len(text)]
+        body = re.split(r"(?m)^(?:<!-- module|# |## (?!S\d+))", body)[0]
         url = re.search(r"https?://[^\s)]+", body)
-        title = body[: url.start()] if url else body
-        title = re.split(r"\n(?:Type|Supports|Read|Versioned URL|Listed at|Dataset link|Licence):", title)[0]
-        title = re.sub(r"\s+", " ", title).strip(" .,:;")
-        # drop trailing provenance phrases that are not part of the title
-        title = re.sub(r"\s+(Versioned URL|Verified|Dated|Read)[: ].*$", "", title, flags=re.I)
+        title_m = re.search(r"(?m)^- Title:\s*(.+)$", body)
+        if title_m:
+            title = title_m.group(1).strip()
+            author = re.search(r"(?m)^- Authors?:\s*(.+)$", body)
+            year = re.search(r"(?m)^- Year:\s*(\d{4})", body)
+            extra = [x.group(1).strip() for x in (author, year) if x]
+            if extra:
+                title += ", " + ", ".join(extra)
+        else:
+            title = body[: url.start()] if url else body
+            title = re.split(
+                r"\b(?:Type|Supports|Read|Link|Evidence|Institution|Year|DOI|Licence|"
+                r"Date checked|Versioned URL|Listed at|Dataset link):", title)[0]
+            title = re.sub(r"\s+", " ", title).strip(" .,:;")
+            # drop trailing provenance phrases that are not part of the title
+            title = re.sub(r"\s+(Versioned URL|Verified|Dated|Read)[: ].*$", "", title, flags=re.I)
         rows[sid] = (title, url.group(0).rstrip(".,") if url else "")
     return rows
 
@@ -185,7 +222,7 @@ class Renderer:
         h = re.sub(r"((?:\[S\d+\](?:,? (?:and )?)?)+)",
                    lambda m: '<span class="src">' + m[1].strip() + "</span>" + (" " if m[1].endswith(" ") else ""), h)
         return re.sub(r'<a href="(https?://[^"]+)"', r'<a target="_blank" rel="noopener" href="\1"',
-                      re.sub(r"(?<![\"'>=/])(https://[^\s<)\]]+[^\s<)\].,;:])", r'<a href="\1">\1</a>', h))
+                      re.sub(r"(?<![\"'>=/])(https?://[^\s<)\]]+[^\s<)\].,;:])", r'<a href="\1">\1</a>', h))  # linkified so .study .prose a overflow-wrap can break long URLs on phones
 
 
 def split(body):
@@ -264,7 +301,8 @@ def topic(OUT, cid, src, m, t, S, tpl):
     at = next((i for i, s in enumerate(secs) if s[0] == "sources"), len(secs))
     secs.insert(at, review)
     secs.append(("test", "Topic test", ['<div class="subtest" data-sub="test"></div>']))
-    first = re.sub(r"[*`]", "", parts[0][1]).strip()
+    first = re.sub(r"(?ms)^:{3,}\w+[^\n]*\n.*?^:{3,}[ \t]*$", "", parts[0][1])  # callout boxes are not lede text
+    first = re.sub(r"[*`]", "", first).strip()
     first = re.sub(r"\s+", " ", first)
     learn = "About 2 to 3 hours with practice. " + (first if first.endswith(".") else first + ".")
     tests = {
@@ -273,8 +311,15 @@ def topic(OUT, cid, src, m, t, S, tpl):
         "test": dict(title=f"Topic test: {t['title']}", wait="sub", counts=[10, 20, 30],
                      bank=f"{cid}:m{M}:t{T}:test", intro=INTRO),
     }
+    # Browser packages from the runnable code's imports (Pyodide names);
+    # stdlib-only topics need none. Non-runnable topics load nothing.
+    pkg_of = {"numpy": "numpy", "pandas": "pandas", "scipy": "scipy",
+              "matplotlib": "matplotlib", "sklearn": "scikit-learn", "joblib": "joblib"}
+    imports = set(re.findall(r"(?m)^(?:import|from)\s+([a-z_]+)", raw)) if run else set()
+    packages = [pkg_of[k] for k in ("numpy", "pandas", "scipy", "matplotlib", "sklearn", "joblib")
+                if k in imports]
     page(OUT, cid, f"{cid}-m{M}-t{T}", t["title"], secs,
-         dict(subs=["review", "test"], packages=[], run=bool(run), learn=learn, tests=tests), tpl)
+         dict(subs=["review", "test"], packages=packages, run=bool(run), learn=learn, tests=tests), tpl)
 
 
 def end(OUT, cid, src, m, S, tpl):
@@ -340,7 +385,7 @@ def placement(OUT, cid, src, plan, S, tpl):
 
 def glossary(OUT, cid, src, tpl):
     raw = open(os.path.join(src, "glossary.md"), encoding="utf8").read()
-    intro = re.search(r"^# .*\n\n(.*?)\n\n", raw, flags=re.S)
+    intro = re.search(r"^# [^\n]*\n\n(.*?)\n\n", raw, flags=re.S)  # [^\n]*: with re.S, .* would swallow the whole glossary into the intro
     terms = re.findall(r"(?m)^- \*\*(.+?)\*\* — (.+)$", raw)
     if not terms:  # Spark glossary shape: **Term.** definition
         terms = [(a.rstrip("."), b) for a, b in re.findall(r"(?m)^\*\*(.+?)\*\* (.+)$", raw)]
@@ -379,7 +424,27 @@ def build_course(OUT, cid, tpl):
     C = COURSES[cid]
     src = os.path.join(SRC_ROOT, C["src"])
     plan = json.load(open(os.path.join(src, "plan.json"), encoding="utf8"))["modules"]
+    assert len(plan) == 10 and sum(len(m["topics"]) for m in plan) == 40, f"{cid}: plan must be 10 modules / 40 topics"
     S = sources(src)
+    # every [S..] mark in the rendered documents must resolve to a source entry,
+    # and every figure a topic references must exist beside it
+    docs = [os.path.join(src, "overview.md")]
+    for m in plan:
+        d = os.path.join(src, f"section-{m['section']}", f"module-{m['n']}")
+        docs += [os.path.join(d, "projects.md")]
+        if m["n"] % 2 == 0:
+            docs.append(os.path.join(src, f"section-{m['section']}", "papers.md"))
+        for t in m["topics"]:
+            tp = os.path.join(d, f"topic-{t['n']}.md")
+            docs.append(tp)
+            for img in re.findall(r"\]\(images/(\S+?)\)", open(tp, encoding="utf8").read()):
+                assert os.path.exists(os.path.join(d, "images", img)), f"{cid} m{m['n']}t{t['n']}: missing figure {img}"
+    used = set()
+    for dpath in docs:
+        used |= set(re.findall(r"\[(S\d+)\]", open(dpath, encoding="utf8").read()))
+    missing = sorted(used - set(S), key=lambda x: int(x[1:]))
+    assert not missing, f"{cid}: source marks with no sources.md entry: {missing}"
+    print(cid, "sources", len(S), "entries,", len(used), "cited")
     # figures: per-module (lesson pages) and flat (quiz pictures)
     for m in plan:
         d = os.path.join(src, f"section-{m['section']}", f"module-{m['n']}", "images")
@@ -416,14 +481,17 @@ def build_course(OUT, cid, tpl):
     return dict(name=C["title"], desc=desc, levels=levels)
 
 
-def main():
-    OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "preview")
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    OUT = argv[0] if argv else os.path.join(ROOT, "preview")
+    only = argv[1:] or list(COURSES)
+    assert all(c in COURSES for c in only), f"unknown course in {only}; known: {list(COURSES)}"
     os.makedirs(OUT, exist_ok=True)
     tpl = open(os.path.join(ROOT, "course/shared/page.html"), encoding="utf8").read()
     shutil.copy(os.path.join(ROOT, "course/shared/lesson.js"), os.path.join(OUT, "pf-lesson.js"))
     index_path = os.path.join(OUT, "courses.json")
     idx = json.load(open(index_path, encoding="utf8")) if os.path.exists(index_path) else {}
-    for cid in COURSES:
+    for cid in only:  # other courses' entries/files are left untouched
         idx[cid] = build_course(OUT, cid, tpl)
     json.dump(idx, open(index_path, "w", encoding="utf8"), ensure_ascii=False)
     print("courses.json:", {k: sum(len(l["lessons"]) for l in v["levels"]) for k, v in idx.items()})

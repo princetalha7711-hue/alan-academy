@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Request validation and failing safely · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m4-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how a prediction service checks every request before the model sees it, how responses are shaped and versioned, how timeouts, retries and fallbacks behave, why failing safely beats guessing, and what to log for every prediction. The service is still Python logic: a request dictionary in, a validated response dictionary out. Real HTTP appears as code to read, with a note, never as a broken Run button.</p>
+<p>You need Topic 1 of this module, plus Module 2 data validation and Module 3 model versioning. Those ideas now move to the serving boundary, where inputs arrive one at a time from callers you do not control.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A model is like a careful clerk who will happily process any form placed in front of them, including a form with the date in the name box. The clerk does not know the form is wrong. Validation is the person at the door who checks the form first: every required box filled, numbers where numbers belong, values inside sensible limits.</p>
+<p>The analogy stops here: a human door-checker uses judgement and can ask questions. Your validator uses only rules you wrote. If a rule is missing, the bad value passes. So the work is writing complete, explicit rules, and testing them (Topic 3).</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The one-sentence version</b><p>Nothing reaches the model until it has passed explicit checks, and every failure returns a clear, logged error instead of a guessed prediction.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Request validation</b><p>Course definitions (wording ours): <strong>Request validation</strong> is checking an incoming request against a written contract, required fields, types, allowed values and ranges, before any model code runs. A request that breaks the contract is rejected with an error response and is never scored.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Failing safely</b><p>Course definition (wording ours): <strong>Failing safely</strong> means that when a service cannot produce a trustworthy prediction, it returns a clear error or a declared fallback, records what happened, and does not invent a prediction. The caller can then retry, use a safe default process, or ask a human.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Timeout, retry and fallback</b><p>A <strong>timeout</strong> is the longest time a caller will wait for a response. A <strong>retry</strong> is sending the same request again after a failure. A <strong>fallback</strong> is the declared alternative used when the main path fails, such as a simpler model, a stored prediction, or a human process <span class="src">[S308]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram shows the order of operations. Notice that validation sits before the model, not after it. A prediction made from bad input cannot be un-made by checking later.</p>
+<figure class="figure"><img src="/preview/mle/m4/request-validation.svg" alt="Flow diagram: an untrusted request dictionary is validated, clean rows reach the model, and a versioned response is returned" loading="lazy"><figcaption>Caption: Notice the validation box before the model box; bad requests return an error and a log record, never a score. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>Validating requests</h3>
+<p>Check five things, in a fixed order, and collect all errors rather than stopping at the first. A caller who fixes one field at a time through five round trips will hate your service, and may give up and send unvalidated data somewhere else.</p>
+<ol>
+<li><strong>Shape.</strong> The request must be an object, a dictionary here, with exactly the expected fields. Missing fields and unknown fields are both errors. Unknown fields matter: a caller sending <code>distnace_km</code> has a bug, and silently ignoring it means scoring with a missing distance.</li>
+<li><strong>Type.</strong> Numbers must be numbers. The string <code>"25"</code> is not the number <code>25</code>. Decide explicitly whether you convert or reject; this course rejects, because silent conversion hides caller bugs. Booleans need care in Python: <code>True</code> is an instance of <code>int</code>, so a plain <code>isinstance(value, int)</code> check accepts <code>True</code> as <code>1</code>. The code checks for <code>bool</code> first.</li>
+<li><strong>Finiteness.</strong> <code>NaN</code> and infinity are floats, so they pass a type check, then poison arithmetic. Check <code>math.isfinite</code>.</li>
+<li><strong>Range.</strong> Distance cannot be negative; rain cannot be <strong>500 mm</strong> in this contract. Ranges come from the training data and the physical world, from Module 2. A value outside the training range is not automatically wrong, but it is a value the model has never seen, so the contract must say what happens: reject, clip with a flag, or score and warn. Silence is not a policy.</li>
+<li><strong>Cross-field rules.</strong> Some rules involve two fields: arrival after departure, parcels at least one when distance is above zero. Write them down and test them.</li>
+</ol>
+<p>Validation is also a security boundary. Field names, types and sizes are checked before values touch model code, databases or logs. Reject oversized requests early, and never place unvalidated text into a log line where it could forge extra log records.</p></div><div class="page" hidden><h3>Response formats and versions</h3>
+<p>A response is a contract too. Every success response in this module carries the prediction, the label, the <strong>model version</strong> and the <strong>api_version</strong>. Every error response carries a status, a stable error name, human-readable details and the api version. Callers program against field names, so renaming a field is a breaking change.</p>
+<p>Version the API separately from the model. The model can change weekly inside <code>api_version: "v1"</code> as long as the response shape stays the same. When the shape must change, publish <code>v2</code>, run both for a stated period, and tell callers when <code>v1</code> will stop. The model version inside the response tells you which artefact produced a given answer, which is what an audit needs.</p>
+<p>Status codes carry meaning in real HTTP. <strong>200</strong> means success. <strong>422</strong> means the request was well-formed but could not be followed because of semantic errors, which fits validation failure <span class="src">[S306]</span>. <strong>400</strong> means the server will not process the request because of a perceived client error, such as malformed syntax <span class="src">[S306]</span>. <strong>500</strong> means the server hit a situation it does not know how to handle <span class="src">[S306]</span>. <strong>503</strong> means the server is not ready to handle the request, commonly overload or maintenance <span class="src">[S306]</span>. In this module's Python logic the same numbers appear in the <code>status</code> field. That field alone does not set the HTTP status: the deployment wrapper must map it onto the response, for example with <code>JSONResponse(status_code=response["status"], content=response)</code>, or a validation failure would travel as HTTP <strong>200</strong> with an error in the body <span class="src">[S312]</span>. The read-only block below shows that mapping explicitly.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>An error is a response, not an exception thrown at the caller</b><p>Callers need a status, a stable error name and details they can act on. A stack trace helps nobody outside your team and can leak internal details. Log the trace for yourself; return the clean error to the caller.</p></div></div><div class="page" hidden><h3>Timeouts, retries and fallbacks</h3>
+<p>Every remote call needs a timeout. Without one, a slow dependency holds the caller's resources, threads, connections and memory, while it waits, and enough waiting callers can exhaust the service <span class="src">[S308]</span>. Set the timeout from measured latency: long enough that healthy requests almost always finish, short enough that a stuck request fails while the caller can still do something useful. A timeout that is too low causes its own harm, because healthy-but-slow requests fail and get retried, adding load <span class="src">[S308]</span>.</p>
+<p>Retries help with <strong>transient</strong> failures: a brief network fault, a server restarting, one overloaded machine among many. Amazon's Builders' Library describes retries as a way to survive partial and transient failures by sending the same request again <span class="src">[S308]</span>. Retries harm when the failure is caused by overload, because each retry adds load to a system that is already failing <span class="src">[S308]</span>. Three rules keep retries safe:</p>
+<ul>
+<li><strong>Bound them.</strong> A small maximum number of attempts, and a total time budget. Unlimited retries turn a fault into an outage.</li>
+<li><strong>Back off with jitter.</strong> Wait longer between attempts, commonly doubling, cap the wait, and add randomness so many callers do not retry in the same instant <span class="src">[S308]</span>. The code computes a seeded delay plan so you can see the numbers without real sleeping.</li>
+<li><strong>Retry only what is safe to repeat.</strong> A prediction request that only reads is usually safe to repeat. A request that charges money or books a van is not, unless it carries an <strong>idempotency key</strong> that lets the server recognise a repeat and return the first result instead of acting twice <span class="src">[S308]</span>. Do not retry validation errors: the same invalid request will fail again, so fix the request instead. Client errors should not be retried unchanged, while some server errors may succeed later <span class="src">[S308]</span>.</li>
+</ul>
+<p>Layers multiply attempts. If five layers each make up to three attempts in total (the first try plus two retries), the innermost service can receive <strong>243 times</strong> the original load, because attempts at each layer multiply: 3^5 = 243 <span class="src">[S308]</span>. Count attempts, not retries, when you do this arithmetic: three retries after the first try would be four attempts per layer and a far larger multiplier. Retry at one chosen layer, usually the caller closest to the user, and let inner layers fail fast.</p>
+<p>A <strong>fallback</strong> is what happens when retries are exhausted or the model is unavailable. Options, from strongest to weakest: a simpler backup model, the last stored batch prediction with its age declared, a rule-based default, or a clear error that sends the caller to a human process. Google's SRE book describes serving degraded responses under overload, answers that are less accurate or less complete but cheaper to compute, and serving errors when even degraded answers are too expensive <span class="src">[S304]</span>. Whatever you choose, declare it in the response, for example <code>"fallback": "stored_batch"</code>, and log it. A silent fallback is a silent error (Topic 4).</p></div><div class="page" hidden><h3>Failing safely instead of guessing</h3>
+<p>The dangerous failure is not the crash. It is the confident wrong answer. A missing rain value replaced silently with zero, a distance in miles treated as kilometres, a model file from the wrong version loaded without complaint: each produces a normal-looking prediction that nobody questions.</p>
+<p>Failing safely means the opposite habit. If validation fails, return <strong>422</strong> and score nothing. If the model cannot load or its version does not match the expected version, refuse to serve and return <strong>503</strong>, rather than serving whatever loaded. Saved-model loading deserves this care: pickle-based formats can execute code on load, so untrusted files must never be loaded, and loading across library versions is unsupported and can give unexpected results <span class="src">[S302]</span>. If a feature is stale beyond its limit, say so in the response or fail, according to the written policy.</p>
+<p>This feels strict, and callers may complain. The alternative is worse: decisions made from invented inputs, discovered weeks later, with no log showing where the invention happened. A clear error today is cheaper than a silent error found by a customer.</p></div><div class="page" hidden><h3>Logging every prediction</h3>
+<p>Log one structured record per request, success or failure. Structured means named fields, not a sentence, so records can be searched and counted. Include: a <strong>request identifier</strong> the caller can quote, time, status, model version, api version, latency, whether a fallback was used, and the validation errors when there were any. Include the input values or a reference to them when policy allows, because reproducing a disputed prediction needs its inputs.</p>
+<p>Do not log secrets, passwords, tokens or personal data that the prediction did not need. Logs are copied, backed up and read by many people; treat them as a publication inside your organisation. Keep retention deliberate: long enough to audit and to join predictions with late-arriving true labels, which Module 5 uses, and no longer than policy allows.</p>
+<p>Logging is also how silent problems become visible. A rising share of <strong>422</strong> responses after a caller release, a fallback rate creeping up, one model version still answering after it should have retired: each is a count over log records. If it is not logged, it will be discovered by complaint instead.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p><strong>Example 1, simple: the string that looks like a number.</strong> A caller sends <code>parcels: "25"</code>. Validation rejects it with <code>parcels must be a number</code> and status <strong>422</strong>. The caller fixes their serialisation. If the service had converted silently, the same bug would later send <code>"twenty-five"</code> and fail in a stranger place.</p>
+<p><strong>Example 2, realistic: rain gauge failure.</strong> A weather feed starts sending <code>rain_mm: 9999</code>. Range validation rejects those requests. The team sees the <strong>422</strong> rate rise in logs, finds the feed fault, and switches callers to a declared fallback using the last good forecast, flagged in the response. Without range checks, every parcel would have been scored as almost certainly late.</p>
+<p><strong>Example 3, realistic: retry storm.</strong> A model service slows down under load. Every caller makes three attempts immediately, tripling load, and the service falls over completely. With bounded retries, exponential backoff and jitter, retry load spreads out and the service recovers <span class="src">[S308]</span>. The fix is in caller behaviour, agreed in advance, not in bigger machines alone.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked error response</b><p>Request: distance <strong>-4</strong>, parcels <strong>25</strong>, rain missing. Response: status <strong>422</strong>, error <code>invalid_request</code>, details listing both faults, api version <code>v1</code>, and a log record with the request identifier. No probability is returned, because no trustworthy probability exists for that request.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical</b><p>A risk score used during a consultation must fail visibly. If a required measurement is missing, the safe response is an error the clinician can act on, not a score computed from an invented value. The log record then shows exactly what was requested and returned.</p></div>
+<p>In <strong>finance</strong>, a payment-time score that times out needs a declared fallback, such as a rule-based check or a manual review queue, agreed with the business before launch. Retrying a payment request without idempotency can charge twice <span class="src">[S308]</span>.</p>
+<p>In <strong>business and marketing</strong>, validation errors often reveal a broken tracking tag or a renamed field after a website release. The <strong>422</strong> rate by caller is an early-warning signal, cheaper than discovering a week of missing scores.</p>
+<p>In <strong>tech industry</strong> practice, degraded responses under overload are a designed behaviour, not an accident: serve a cheaper answer, or a clear error, rather than collapsing for everyone <span class="src">[S304]</span>.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The probability function here is a small invented rule, labelled as such, standing in for the Topic 1 pipeline so validation logic stays in focus. The delays are computed, not slept through, so the code runs instantly and deterministically with seed <code>11</code>.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="59" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import math, random
+
+LIMITS = {&quot;distance_km&quot;: (0, 200), &quot;parcels&quot;: (1, 100), &quot;rain_mm&quot;: (0, 80)}
+
+def validate(request):
+    errors = []
+    if not isinstance(request, dict):
+        return [&quot;request must be an object&quot;]
+    for name, (low, high) in LIMITS.items():
+        if name not in request:
+            errors.append(f&quot;{name} is missing&quot;)
+            continue
+        value = request[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            errors.append(f&quot;{name} must be a number&quot;)
+        elif not math.isfinite(value):
+            errors.append(f&quot;{name} must be finite&quot;)
+        elif value &lt; low or value &gt; high:
+            errors.append(f&quot;{name} must be between {low} and {high}&quot;)
+    extra = sorted(set(request) - set(LIMITS))
+    if extra:
+        errors.append(&quot;unknown fields: &quot; + &quot;, &quot;.join(extra))
+    return errors
+
+def toy_probability(r):
+    score = -3.0 + 0.05*r[&quot;distance_km&quot;] + 0.06*r[&quot;parcels&quot;] + 0.09*r[&quot;rain_mm&quot;]
+    return 1 / (1 + math.exp(-score))
+
+LOG = []
+def predict_safe(request, request_id):
+    errors = validate(request)
+    if errors:
+        response = {&quot;status&quot;: 422, &quot;error&quot;: &quot;invalid_request&quot;,
+                    &quot;details&quot;: errors, &quot;api_version&quot;: &quot;v1&quot;}
+    else:
+        p = toy_probability(request)
+        response = {&quot;status&quot;: 200, &quot;late_probability&quot;: round(p, 3),
+                    &quot;late&quot;: p &gt;= 0.5, &quot;model_version&quot;: &quot;parcel-late-1.0.0&quot;,
+                    &quot;api_version&quot;: &quot;v1&quot;}
+    LOG.append({&quot;request_id&quot;: request_id, &quot;status&quot;: response[&quot;status&quot;],
+                &quot;model_version&quot;: response.get(&quot;model_version&quot;)})
+    return response
+
+print(predict_safe({&quot;distance_km&quot;: 42, &quot;parcels&quot;: 25, &quot;rain_mm&quot;: 12}, &quot;r-1&quot;))
+print(predict_safe({&quot;distance_km&quot;: 42, &quot;parcels&quot;: &quot;25&quot;, &quot;rain_mm&quot;: 12}, &quot;r-2&quot;))
+print(predict_safe({&quot;distance_km&quot;: -4, &quot;parcels&quot;: 25}, &quot;r-3&quot;))
+print(predict_safe({&quot;distance_km&quot;: float(&quot;nan&quot;), &quot;parcels&quot;: 2, &quot;rain_mm&quot;: 0}, &quot;r-4&quot;))
+print(&quot;log:&quot;, LOG)
+
+# Retry plan: capped exponential backoff with seeded jitter (no real sleeping)
+rng = random.Random(11)
+def retry_delays(max_attempts=4, base=0.1, cap=1.0):
+    delays = []
+    for attempt in range(max_attempts - 1):
+        wait = min(cap, base * 2 ** attempt)
+        delays.append(round(wait + rng.uniform(0, wait * 0.5), 3))
+    return delays
+print(&quot;delays before retries (seconds):&quot;, retry_delays())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>{&#x27;status&#x27;: 200, &#x27;late_probability&#x27;: 0.843, &#x27;late&#x27;: True, &#x27;model_version&#x27;: &#x27;parcel-late-1.0.0&#x27;, &#x27;api_version&#x27;: &#x27;v1&#x27;}
+{&#x27;status&#x27;: 422, &#x27;error&#x27;: &#x27;invalid_request&#x27;, &#x27;details&#x27;: [&#x27;parcels must be a number&#x27;], &#x27;api_version&#x27;: &#x27;v1&#x27;}
+{&#x27;status&#x27;: 422, &#x27;error&#x27;: &#x27;invalid_request&#x27;, &#x27;details&#x27;: [&#x27;distance_km must be between 0 and 200&#x27;, &#x27;rain_mm is missing&#x27;], &#x27;api_version&#x27;: &#x27;v1&#x27;}
+{&#x27;status&#x27;: 422, &#x27;error&#x27;: &#x27;invalid_request&#x27;, &#x27;details&#x27;: [&#x27;distance_km must be finite&#x27;], &#x27;api_version&#x27;: &#x27;v1&#x27;}
+log: [{&#x27;request_id&#x27;: &#x27;r-1&#x27;, &#x27;status&#x27;: 200, &#x27;model_version&#x27;: &#x27;parcel-late-1.0.0&#x27;}, {&#x27;request_id&#x27;: &#x27;r-2&#x27;, &#x27;status&#x27;: 422, &#x27;model_version&#x27;: None}, {&#x27;request_id&#x27;: &#x27;r-3&#x27;, &#x27;status&#x27;: 422, &#x27;model_version&#x27;: None}, {&#x27;request_id&#x27;: &#x27;r-4&#x27;, &#x27;status&#x27;: 422, &#x27;model_version&#x27;: None}]
+delays before retries (seconds): [0.123, 0.256, 0.585]</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>LIMITS</code> is the contract in data: each field with its lowest and highest allowed value. Changing a limit is a reviewed change, not a code hunt.</li>
+<li><code>validate</code> collects every error. Note the <code>bool</code> check before the number check, and the finite check before the range check, because comparisons with <code>NaN</code> are always false and would slip past a range test.</li>
+<li>Unknown fields are reported by name, sorted so messages and tests are stable.</li>
+<li><code>predict_safe</code> scores only when the error list is empty. Both paths append a log record with request identifier, status and model version.</li>
+<li><code>retry_delays</code> doubles the wait each attempt, caps it at <code>cap</code>, and adds seeded jitter up to half the wait. Four attempts mean three delays: about <strong>0.123</strong>, <strong>0.256</strong> and <strong>0.585 seconds</strong> in this seeded run.</li>
+</ul>
+<p>Parameters that matter:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>If it rises</th>
+<th>If it falls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Range limits</td>
+<td>Allowed values per field</td>
+<td>From <code>LIMITS</code></td>
+<td>More requests accepted, more unseen territory scored</td>
+<td>More rejections, callers must fix data</td>
+</tr>
+<tr>
+<td><code>max_attempts</code></td>
+<td>Total tries including the first</td>
+<td><code>4</code></td>
+<td>Better chance on transient faults, more load</td>
+<td>Faster failure, less load</td>
+</tr>
+<tr>
+<td><code>base</code></td>
+<td>First backoff wait in seconds</td>
+<td><code>0.1</code></td>
+<td>Gentler on the failing service, slower recovery for caller</td>
+<td>Faster retry, more pressure</td>
+</tr>
+<tr>
+<td><code>cap</code></td>
+<td>Longest single wait</td>
+<td><code>1.0</code> second</td>
+<td>Longer total wait before giving up</td>
+<td>Gives up sooner</td>
+</tr>
+<tr>
+<td>Timeout</td>
+<td>Longest caller wait</td>
+<td>Set by caller policy</td>
+<td>Fewer false timeouts, resources held longer <span class="src">[S308]</span></td>
+<td>More false timeouts and retries <span class="src">[S308]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors:</p>
+<ul>
+<li><strong>Converting silently.</strong> Accepting <code>"25"</code> today teaches callers that types do not matter, until a value arrives that cannot be converted.</li>
+<li><strong>Filling missing values with zero.</strong> Zero rain and unknown rain are different facts. Reject, or use a declared imputation with a flag in the response and log.</li>
+<li><strong>Retrying validation errors.</strong> The request is wrong; sending it again unchanged cannot succeed <span class="src">[S308]</span>.</li>
+<li><strong>Logging the whole request without thought.</strong> Tokens and personal data end up in backups. Log named, needed fields.</li>
+<li><strong>Returning 200 with an error inside.</strong> Callers and monitors key on status. A failure wearing a success status is a silent error.</li>
+</ul>
+<p>Practice examples:</p>
+<ol>
+<li>Send <code>{"distance_km": 42, "parcels": True, "rain_mm": 12}</code>. Predict the error before running: the <code>bool</code> check should reject it.</li>
+<li>Add an unknown field <code>driver_name</code>. The response should name it as unknown, and score nothing.</li>
+<li>Call <code>retry_delays(max_attempts=2)</code>. There should be exactly one delay.</li>
+<li>Raise <code>cap</code> to <code>0.2</code> and explain why later delays stop growing.</li>
+</ol>
+<p>Real HTTP code, to read only. A framework can enforce much of the contract before your handler runs, and its test client can assert status codes and bodies <span class="src">[S303]</span>. This block will not run in the browser; it shows where the same logic sits in deployment.</p>
+<p>The new names, explained. <strong>pydantic</strong> is the validation library FastAPI uses for request bodies. A class inheriting from <code>BaseModel</code> declares the contract as fields with types: each line below says a field name, its type, and its rules. <code>Field(ge=0, le=200)</code> attaches numeric constraints to a field: <code>ge</code> means greater than or equal to, and <code>le</code> means less than or equal to, so values outside the range are rejected before your handler runs <span class="src">[S310]</span>. Range constraints are not a finiteness check: state <code>allow_inf_nan=False</code> on float fields so <code>NaN</code> and infinity are rejected explicitly, matching the <code>math.isfinite</code> rule above, rather than relying on comparisons that <code>NaN</code> always fails <span class="src">[S310]</span>. <code>model_dump()</code> converts a validated model instance back into a plain dictionary, which is what <code>predict_safe</code> expects <span class="src">[S310]</span>. Two settings make the framework match this course's contract instead of its defaults: <code>extra="forbid"</code> rejects unknown fields rather than ignoring them (the default is to ignore extra data), and <code>strict=True</code> applies strict validation to every field, rejecting values of the wrong type (such as the string <code>"25"</code>) rather than converting them silently <span class="src">[S311]</span>. Without those settings, framework defaults would quietly break two rules taught above, so always state them. The request identifier arrives in a header and is passed through to the log; it is never hardcoded, because identical identifiers make requests impossible to trace.</p>
+<pre># Code to read only: real deployment shape, not runnable here.
+from fastapi import FastAPI, Header
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+class PredictRequest(BaseModel):
+    model_config = ConfigDict(extra=&quot;forbid&quot;, strict=True)
+    distance_km: float = Field(ge=0, le=200, allow_inf_nan=False)
+    parcels: int = Field(ge=1, le=100)
+    rain_mm: float = Field(ge=0, le=80, allow_inf_nan=False)
+
+app = FastAPI()
+
+@app.post(&quot;/v1/predict&quot;)
+def predict(request: PredictRequest,
+            x_request_id: str = Header(default=&quot;missing-id&quot;)):
+    result = predict_safe(request.model_dump(), request_id=x_request_id)
+    # map the logic&#x27;s status field onto the real HTTP status line
+    return JSONResponse(status_code=result[&quot;status&quot;], content=result)</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>The helpful default</b><p>Replacing a missing value with a mean, a zero or last week's value feels helpful and is usually a silent error. If imputation is the policy, declare it, flag it in the response, log it, and test it.</p></div>
+<ul>
+<li>Validating after scoring, or validating only in the caller, which other callers then bypass.</li>
+<li>One error at a time, forcing callers through many fix-and-retry rounds.</li>
+<li>Retries without backoff, jitter, bounds or idempotency, turning overload into outage <span class="src">[S308]</span>.</li>
+<li>Fallbacks that are not declared in the response or counted in logs.</li>
+<li>Error responses with no stable error name, so callers must parse sentences.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Remember</b><ul>
+<li>Validate shape, type, finiteness, range and cross-field rules before scoring; collect all errors.</li>
+<li>Responses are contracts: status, prediction or error, model version and api version, every time.</li>
+<li><strong>422</strong> fits validation failure, <strong>503</strong> fits not-ready or overloaded, <strong>500</strong> is the unknown server fault <span class="src">[S306]</span>.</li>
+<li>Timeouts bound waiting; retries need bounds, backoff, jitter and safety to repeat <span class="src">[S308]</span>.</li>
+<li>Fail safely: clear error or declared fallback, never an invented prediction.</li>
+<li>Log every request as structured fields, without secrets.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short question 1.</strong> Why must <code>NaN</code> be checked explicitly when a range check already exists?</p>
+<details class="written"><summary></summary><p>Comparisons with <code>NaN</code> are false, so <code>value &lt; low or value &gt; high</code> does not trigger for <code>NaN</code>. Without a finite check, <code>NaN</code> passes validation and poisons the score. The code checks <code>math.isfinite</code> before range.</p></details>
+<p><strong>Short question 2.</strong> A caller retries a <strong>422</strong> response five times. What is wrong?</p>
+<details class="written"><summary></summary><p>A validation error means the request itself is wrong; resending it unchanged cannot succeed and only adds load. Client errors should not be retried unchanged; the caller must fix the request <span class="src">[S308]</span>.</p></details>
+<p><strong>Long question.</strong> Design the failure behaviour for a booking-time late-risk service: validation, timeout, retry, fallback and logging.</p>
+<details class="written"><summary></summary><p>Validate required fields, types, finiteness, ranges and unknown fields before scoring, returning <strong>422</strong> with all details and scoring nothing on failure <span class="src">[S306]</span>. Set a caller timeout from measured p95 or p99 latency, long enough for healthy requests and short enough to protect the booking page <span class="src">[S308]</span>. Retry only transient server failures, at one layer, with a small attempt bound, capped exponential backoff and jitter; prediction is read-only so repeats are safe, while any booking action needs an idempotency key <span class="src">[S308]</span>. On exhaustion, use a declared fallback, such as the stored overnight score with its age shown, or a clear <strong>503</strong> that lets booking continue without a warning, and flag the fallback in the response <span class="src">[S304][S306]</span>. Log every request with identifier, status, model and api versions, latency and fallback use, excluding secrets, so error and fallback rates can be monitored.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S302</b> Model persistence. scikit-learn documentation, version 1.4.2 page as opened. <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.4/model_persistence.html">Open the source</a></li><li><b>S303</b> Testing. FastAPI documentation. <a target="_blank" rel="noopener" href="https://fastapi.tiangolo.com/tutorial/testing/">Open the source</a></li><li><b>S304</b> Handling Overload, in Site Reliability Engineering. Google SRE book. Authors: Google SRE team. <a target="_blank" rel="noopener" href="https://sre.google/sre-book/handling-overload/">Open the source</a></li><li><b>S306</b> HTTP response status codes. MDN Web Docs. <a target="_blank" rel="noopener" href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status">Open the source</a></li><li><b>S308</b> Timeouts, retries, and backoff with jitter. Marc Brooker, Amazon Builders' Library. <a target="_blank" rel="noopener" href="https://d1.awsstatic.com/builderslibrary/pdfs/timeouts-retries-and-backoff-with-jitter.pdf">Open the source</a></li><li><b>S310</b> Fields. Pydantic documentation, validation 2.6. <a target="_blank" rel="noopener" href="https://pydantic.dev/docs/validation/2.6/concepts/fields/">Open the source</a></li><li><b>S311</b> Configuration (ConfigDict). Pydantic documentation, validation latest API docs. <a target="_blank" rel="noopener" href="https://pydantic.dev/docs/validation/latest/api/pydantic/config/">Open the source</a></li><li><b>S312</b> Handling Errors. FastAPI documentation. <a target="_blank" rel="noopener" href="https://fastapi.tiangolo.com/tutorial/handling-errors/">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

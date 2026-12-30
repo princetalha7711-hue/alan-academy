@@ -1,4 +1,4 @@
-"""Walk the Python/Spark full lessons (the Deep Learning display) as a sample student.
+"""Walk the Python/Spark/ML Engineering full lessons (the Deep Learning display) as a sample student.
 
 Run: python3 tests/nc_test.py  (needs playwright + chromium, like app_test.py)
 The quiz API is faked here; api/course.js itself is tested by tests/course_api_test.mjs.
@@ -11,7 +11,7 @@ import json, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from appmock import app
 
-IMG = {'python': 'async-foundations.svg', 'spark': 'aqe-replan-loop.svg'}
+IMG = {'python': 'async-foundations.svg', 'spark': 'aqe-replan-loop.svg', 'mle': 'ml-lifecycle.svg'}
 starts = []
 
 def fake_api(route):
@@ -43,12 +43,13 @@ def walk(width, height, scheme='light'):
         pg.evaluate("""()=>localStorage.setItem('mockprog', JSON.stringify([
           {lesson_id:'nc:python:m1:t1',status:'completed',score:100,updated_at:'2026-12-29'},
           {lesson_id:'nc:python:m1:t1:test',status:'completed',score:90,updated_at:'2026-12-29'},
-          {lesson_id:'nc:spark:m2:module',status:'completed',score:85,updated_at:'2026-12-29'}]))""")
+          {lesson_id:'nc:spark:m2:module',status:'completed',score:85,updated_at:'2026-12-29'},
+          {lesson_id:'study:mle-lifecycle',status:'completed',score:100,updated_at:'2026-12-29'}]))""")
         pg.reload(); pg.wait_for_timeout(600)
         go = lambda h: (pg.goto(pg.base + '/#/' + h), pg.wait_for_selector('#main > *'), pg.wait_for_timeout(500))
         go('courses'); assert 'Python' in pg.locator('#main').inner_text()
         assert 'Python Foundations' not in pg.locator('#main').inner_text()
-        for course in ('python', 'spark'):
+        for course in ('python', 'spark', 'mle'):
             go(f'course/{course}')
             txt = pg.locator('#main').inner_text()
             assert 'Full lesson' in txt and 'Placement test' in txt and 'Glossary' in txt, course
@@ -78,6 +79,13 @@ def walk(width, height, scheme='light'):
             assert pg.locator('#study li').count() > 50, 'glossary terms missing'
         go('course/python')
         assert '1 of 40' in pg.locator('#main').inner_text(), pg.locator('#main').inner_text()[:600]
+        go('course/mle')  # old mle-lifecycle progress counts towards the new course
+        assert '1 of 40' in pg.locator('#main').inner_text(), pg.locator('#main').inner_text()[:600]
+        go('study/mle-m1-t1')
+        assert 'Completed' in pg.locator('#main').inner_text()
+        assert pg.locator('.ex.lab .run').count() >= 1, 'mle code should be runnable'
+        go('study/mle-m5-t2')  # Docker/YAML are code to read: no Run on those boxes
+        assert 'Dockerfile' in pg.locator('#main').inner_text() or 'container' in pg.locator('#main').inner_text().lower()
         go('study/python-m1-t1')
         assert 'Completed' in pg.locator('#main').inner_text()
         pg.evaluate("()=>document.querySelector('.outline a[data-sec=test]').click()")
@@ -98,13 +106,36 @@ def walk(width, height, scheme='light'):
                           ('ncourse/python/glossary', 'study/python-glossary'),
                           ('ncourse/spark/placement', 'study/spark-start'),
                           ('ncourse/python/quiz/python:m2:module', 'study/python-m2-end'),
-                          ('ncourse/spark/quiz/spark:s1:section', 'study/spark-m2-end')]:
+                          ('ncourse/spark/quiz/spark:s1:section', 'study/spark-m2-end'),
+                          ('ncourse/mle/topic/2/3', 'study/mle-m2-t3'),
+                          ('ncourse/mle/glossary', 'study/mle-glossary'),
+                          ('ncourse/mle/placement', 'study/mle-start'),
+                          ('ncourse/mle/quiz/mle:m2:module', 'study/mle-m2-end'),
+                          ('ncourse/mle/quiz/mle:s1:section', 'study/mle-m2-end'),
+                          # old 17-lesson MLE roadmap slugs -> nearest new lesson
+                          ('study/mle-lifecycle', 'study/mle-m1-t1'),
+                          ('study/mle-repro', 'study/mle-m1-t3'),
+                          ('study/mle-data', 'study/mle-m2-t1'),
+                          ('study/mle-pipelines', 'study/mle-m2-t3'),
+                          ('study/mle-experiments', 'study/mle-m3-t1'),
+                          ('study/mle-packaging', 'study/mle-m3-t3'),
+                          ('study/mle-serving', 'study/mle-m4-t1'),
+                          ('study/mle-testing', 'study/mle-m4-t3'),
+                          ('study/mle-cicd', 'study/mle-m5-t1'),
+                          ('study/mle-monitoring', 'study/mle-m5-t3'),
+                          ('study/mle-rollouts', 'study/mle-m6-t2'),
+                          ('study/mle-performance', 'study/mle-m6-t3'),
+                          ('study/mle-features', 'study/mle-m7-t1'),
+                          ('study/mle-responsible', 'study/mle-m7-t3'),
+                          ('study/mle-llmops', 'study/mle-m8-t1'),
+                          ('study/mle-design', 'study/mle-m8-t3'),
+                          ('study/mle-capstone', 'study/mle-m10-t1')]:
             go(old); pg.wait_for_timeout(300)
             assert want in pg.url, (old, pg.url)
         go('study/dl-m1-t1')
         assert pg.locator('.subtest').count() >= 1
         assert not pg.errs, pg.errs
-        print(f'python/spark full lessons fine at {width}px {scheme}')
+        print(f'python/spark/mle full lessons fine at {width}px {scheme}')
 
 walk(390, 844)
 walk(390, 844, 'dark')

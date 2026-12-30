@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Feature stores and consistency · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m7-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn why the same feature can quietly have two different meanings, one in training and one in serving, and how a <strong>feature store</strong> reduces that risk. You will learn what <strong>online</strong> and <strong>offline</strong> stores each hold, why a feature definition should be code with a version, how to measure <strong>freshness</strong> and <strong>staleness</strong>, and when a feature store is more machinery than a team needs.</p>
+<p>You need Modules 1 to 6 first: pipelines and leakage (Module 2), packaging and registry ideas (Module 3), serving and testing (Module 4), monitoring (Module 5), and latency and cost trade-offs (Module 6). This topic does not reteach them. Code uses Python 3.12.3 and pandas 2.2.3, the versions this course pins, and every output below was produced by running the code shown.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a shop with two notebooks. The back office notebook says how many orders each customer made in the last 30 days, counted from the order book. The counter notebook says the same thing, but the person at the counter counts only orders that were delivered, not orders that were cancelled. Both notebooks use the same title, <code>orders_30d</code>. A manager who learns pricing rules from the back office notebook and then applies them at the counter will make strange decisions, and nobody will see an error message, because both notebooks contain plausible numbers.</p>
+<p>That is the whole problem of this topic in miniature. A model learns from features computed one way. In production it receives features computed another way. The values look reasonable, the service returns predictions, and quality falls for a reason that no exception announces. Google's engineering guide names this <strong>training-serving skew</strong> and lists different handling of data in the training and serving pipelines as a cause <span class="src">[S601]</span>.</p>
+<p>A feature store is the shop deciding to keep one definition, written down once, and to fill both notebooks from it. The analogy stops being true in two places. First, a real system also needs history: training needs the value as it was on a past date, not only today's value, which Topic 2 handles. Second, one definition does not guarantee one correct definition. If the single definition is wrong, both sides are now wrong together, consistently. Consistency removes a class of silent disagreement; it does not remove the need to check that the feature means what the team thinks it means.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>The danger is not a crash. The danger is a feature with the same name and a different meaning, producing calm, wrong predictions.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Feature store</b><p>A <strong>feature store</strong> is a system that stores feature definitions and feature values so that the same features can be used consistently for training and for serving. It normally has an <strong>offline store</strong>, which holds historical feature values with timestamps for building training sets, and an <strong>online store</strong>, which holds the latest feature value for each entity for low-latency serving <span class="src">[S600]</span>.</p></div>
+<p>Three words in that definition carry weight. An <strong>entity</strong> is the thing a feature describes: a customer, a driver, a machine, a product. Every feature value belongs to an entity and a time. A <strong>feature definition</strong> is the rule that produces the value from raw data, including its window, its filters and its handling of missing data. <strong>Consistently</strong> means the training path and the serving path use the same definition, not two copies of similar logic maintained by different people.</p>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Training-serving skew</b><p><strong>Training-serving skew</strong> is a difference between training and serving in the data, the feature computation, or the environment the model runs in, which shows up as performance differing from offline results; causes include different data handling in the two pipelines, data changing between training and serving, or a feedback loop between the model and the algorithm <span class="src">[S601]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Freshness age</b><p><code>age = serving_time - feature_timestamp</code></p>
+<ul>
+<li><code>age</code> is how old the feature value is when the model uses it, in seconds or minutes.</li>
+<li><code>serving_time</code> is the time of the prediction request.</li>
+<li><code>feature_timestamp</code> is the time the feature value describes, or the time it was computed, according to the definition. The team must state which one it records.</li>
+</ul>
+<p>A feature is <strong>stale</strong> when its age is larger than the limit the team set for that feature.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Training-serving skew in features</h3>
+<p>Skew enters through ordinary engineering, not carelessness. Training is usually a batch job over a warehouse table, written in SQL or pandas, run once a day, with time to scan history. Serving is a request path with a latency budget, often written in a different language or framework, reading from a cache or a key-value store. Each side is reasonable on its own. The differences that matter are small: a window of 30 days against 28 days, cancelled orders included on one side and excluded on the other, missing values filled with zero in training and with the median in serving, timestamps in local time against UTC, a category written as <code>North</code> in one place and <code>north</code> in the other.</p>
+<p>Because both sides produce numbers in a normal range, validation that only checks ranges will pass. Module 2 taught schema and distribution checks; those checks catch broken data, but a 28-day window and a 30-day window produce distributions that look almost identical. The check that catches skew is a direct comparison: take the same entity and the same moment, compute the feature through the training path and through the serving path, and compare the values. Google's guide makes the same point in another form: save the features used at serving time, and use that log to check consistency with training <span class="src">[S601]</span>.</p>
+<p>Worked by hand: a customer ordered on days 2, 9, 15, 22 and 29 of a 30-day window, and the day 9 order was cancelled. Training counts all five orders, so <code>orders_30d = 5</code>. Serving counts delivered orders only, so <code>orders_30d = 4</code>. The difference is <strong>1 order</strong>, which looks tiny. If the model learned that customers with 5 orders rarely cancel a subscription, this customer is scored as a 4-order customer in production and may receive a retention offer the model would not have sent. Multiply that small shift by every customer with a cancelled order and the served population no longer matches the training population.</p>
+<p>There are three practical defences, in order of strength. First, share the code: one function or one definition used by both paths. Google's guide advises reusing code between training and serving and warns that different languages make sharing nearly impossible <span class="src">[S601]</span>. Second, log served features and compare them with training features for the same entities and times. Third, monitor distributions, as in Module 5, accepting that this catches large shifts and misses small definitional ones. A feature store mainly delivers the first defence as a system, and makes the second easier because values carry timestamps and versions.</p></div><div class="page" hidden><h3>Online and offline feature stores</h3>
+<p>The diagram below shows the standard shape. Notice that there are two stores but one definition: that is the point of the design.</p>
+<figure class="figure"><img src="/preview/mle/m7/feature-store.svg" alt="Diagram of one versioned feature definition feeding an offline store with timestamped history for training and an online store with the latest value per entity for live prediction" loading="lazy"><figcaption>Caption: Notice the single definition on the left. If there were two definitions, the diagram would describe the problem, not the solution. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure>
+<p>The <strong>offline store</strong> holds history. For each entity it keeps many values, each with the time it describes, so a training set can ask what was known on a past date. It is built for large scans and joins, not for answering one request quickly. In Feast, an open-source feature store, the offline store is used for historical feature extraction for training and for materialising values into the online store <span class="src">[S600]</span>.</p>
+<p>The <strong>online store</strong> holds the latest value for each entity, in a store chosen for fast lookup by key. It answers one question quickly: what is this customer's current <code>orders_30d</code>? It normally holds no history, because history would slow it down and cost more <span class="src">[S600]</span>. <strong>Materialisation</strong> is the job that copies the latest values from the offline side into the online store. If materialisation stops, the online store keeps answering with old values. Nothing crashes. That failure mode is why freshness monitoring, below, is not optional decoration.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Offline store</th>
+<th>Online store</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>What does it hold?</td>
+<td>History: many timestamped values per entity</td>
+<td>Latest value per entity</td>
+</tr>
+<tr>
+<td>Who reads it?</td>
+<td>Training and batch scoring jobs</td>
+<td>The live prediction service</td>
+</tr>
+<tr>
+<td>What matters most?</td>
+<td>Correct history and join speed over large data</td>
+<td>Lookup latency and availability</td>
+</tr>
+<tr>
+<td>Typical failure</td>
+<td>A backfill overwrites history wrongly</td>
+<td>Materialisation stalls and values go stale</td>
+</tr>
+</tbody>
+</table></div>
+<p>A batch-only system may need only the offline side. A system that scores requests live, using features that describe the past, needs both sides or an equivalent arrangement. Features computed from the request itself, such as the amount of the current transaction, do not need a store at all; they arrive with the request. The store is for features that must be remembered.</p></div><div class="page" hidden><h3>Feature definitions as code</h3>
+<p>A feature definition kept as code can be reviewed, tested, versioned and rolled back, like any other code in Modules 3 and 4. Feast, for example, provides a Python SDK for defining features, entities and sources <span class="src">[S600]</span>. Whatever the tool, require a catalogue where definitions and their metadata can be inspected; a tool may call this its registry, so check the documented scope of that registry rather than assuming it covers lineage or versioning of data. The exact tool matters less than the properties. A good definition states, in one place:</p>
+<ul>
+<li>the entity key, such as <code>customer_id</code>;</li>
+<li>the source data and the filters applied to it;</li>
+<li>the time window and which timestamp the window uses;</li>
+<li>how missing or late data is handled;</li>
+<li>the owner, who answers questions about the meaning;</li>
+<li>the version, so a change creates a new version instead of silently changing history.</li>
+</ul>
+<p>Versioning deserves emphasis. If <code>orders_30d</code> changes from counting all orders to counting delivered orders, that is a new feature meaning. Models trained on the old meaning and models trained on the new meaning are not comparable, and a training set built across the change mixes two features under one name. The safe pattern from Module 3 applies: immutable versions, a new name or version number for a new meaning, and a record of which version each model was trained and served with.</p>
+<p>Definitions as code also make tests possible. A unit test can feed five orders, one cancelled, and assert the expected value under the stated rule. That test is the contract that both paths must satisfy. Without it, "the same definition" is a hope; with it, a change that alters the meaning fails a test in continuous integration, as in Module 5.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Renaming is cheap; redefining in place is expensive. If the meaning changes, change the version. A silent redefinition corrupts every comparison made across the change.</p></div></div><div class="page" hidden><h3>Freshness and staleness</h3>
+<p>A feature value is a statement about a moment. <strong>Freshness</strong> asks how old that statement is when the model uses it. A fraud feature such as "transactions in the last hour" is useful only if it is minutes old. A feature such as "account age in days" can be a day old without harm. Each feature therefore needs a <strong>staleness limit</strong>: the largest age the team accepts before the value should be treated as missing, replaced by a fallback, or flagged.</p>
+<p>Worked by hand with the formula above: a prediction is made at 10:30 and the feature timestamp is 09:45. The age is <strong>45 minutes</strong>. If the limit for that feature is 15 minutes, the value is stale, even though it is present and plausible. The system must decide in advance what stale means in practice: use the value and log a warning, use a default, refuse to predict, or route to human review. Module 4 taught failing safely; a stale feature is one of the inputs that decision must cover.</p>
+<p>Freshness has two clocks and teams often record only one. The first is when the underlying event happened. The second is when the feature was computed and became available. A value computed at 10:00 from events up to 09:00 is fresh as a computation and an hour old as a description. Topic 2 separates event time from ingestion time properly; here, record both timestamps so the age calculation is honest.</p>
+<p>Monitoring follows from the definition. For each online feature, track the age of values actually served, not only whether the materialisation job succeeded. A job can succeed while writing values that describe yesterday. Alert on the age distribution crossing the limit, using the alert discipline from Module 5: few alerts, each with an action attached.</p></div><div class="page" hidden><h3>When you do not need a feature store</h3>
+<p>A feature store is infrastructure, and infrastructure has a cost: another system to run, secure, monitor and teach to new team members. Feast's own documentation says it is likely not the right tool for an organisation just getting started with ML and unsure of the business impact, and that it is not a general data pipelining system or a database <span class="src">[S600]</span>. That honesty generalises.</p>
+<p>You probably do not need a feature store when there is one model, one team, batch scoring only, and features computed by one pipeline that also scores. In that case a shared, tested feature function plus a versioned training set gives most of the benefit. You probably do need one, or something with the same properties, when several models share features, when training and serving are built by different teams, when live predictions need remembered features within a tight latency budget, or when skew incidents have already cost quality and nobody could prove which definition was live.</p>
+<p>The decision should be written down with numbers: how many models, how many shared features, what latency budget, how often definitions change, and what a skew incident would cost. "Everyone uses one" is not a reason. Neither is "we are small", if the one model makes high-stakes decisions and its features are computed twice.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Buy consistency, not a product. If one tested definition already feeds training and serving, a store may add cost without adding safety.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The 28-day window</b><p>Imagine a subscription model. Training defines <code>logins_30d</code> over 30 days. The serving team, reusing an older cache, computes it over 28 days because that cache was built for a weekly report. Offline evaluation looks strong. In production, active users look slightly less active than they are, so the model overestimates churn risk and sends discounts to users who were not leaving. The fix is not a better model. The fix is one definition, a test that pins the window, and a comparison of served values against training values for the same users.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Materialisation stalls</b><p>Imagine a delivery-time model using <code>driver_trips_today</code>. The materialisation job fails at midnight and nobody is alerted, because the online store still answers every request. By noon, every driver appears to have made zero trips today, because the values describe yesterday's end state reset, or yesterday's totals, depending on the definition. Predictions remain plausible and wrong. A freshness alert on served feature age would have fired within the staleness limit. The lesson: monitor the age of what is served, not only the success of the job that fills the store.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: One model, no store needed</b><p>Imagine a small team scoring a weekly batch report from one warehouse table. The same tested function builds training features and scoring features, the training set is snapshotted with a version, and no live request path exists. Adding an online store would add a second copy of the data to secure and keep fresh, with no latency problem to solve. The team writes the decision down, keeps the shared function and its tests, and revisits the choice if a live product appears. This is a correct engineering decision, not a missing feature.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Feature stores are used where remembered features must be served quickly and consistently: recommendations using historical user and item features, online fraud detection comparing a transaction with historical patterns, churn prediction in batch, and credit scoring using precomputed historical features <span class="src">[S600]</span>. In a hospital, the same pattern appears as a patient's recent laboratory summary served to a risk model, where a stale value is a safety issue, not only a quality issue. In finance, a feature definition change without a version change can make two months of model decisions impossible to compare during an audit, which is why Topic 4 returns to records. These are illustrative uses of the pattern, with the named use cases taken from the Feast documentation <span class="src">[S600]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The code below measures skew directly and computes a freshness age. It is deliberately small: the production version would read logged served features and training features, but the comparison is the same. All data is invented for teaching. Seed setting is shown because this course always seeds, even when the example itself is deterministic.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="25" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import random
+
+import numpy as np
+import pandas as pd
+
+random.seed(7)
+np.random.seed(7)
+
+# Invented teaching data: orders_30d for five customers.
+training_values = [3, 5, 2, 8, 4]
+serving_values = [3, 5, 2, 8, 4]          # same definition
+buggy_serving = [value * 7 for value in serving_values]  # weekly count bug
+
+def mean_abs_difference(left, right):
+    return sum(abs(a - b) for a, b in zip(left, right)) / len(left)
+
+print(&quot;skew, correct serving:&quot;, mean_abs_difference(training_values, serving_values))
+print(&quot;skew, buggy serving:&quot;, mean_abs_difference(training_values, buggy_serving))
+
+serving_time = pd.Timestamp(&quot;2026-01-01 10:30&quot;)
+feature_time = pd.Timestamp(&quot;2026-01-01 09:45&quot;)
+age_minutes = (serving_time - feature_time).total_seconds() / 60
+print(&quot;age minutes:&quot;, age_minutes)
+print(&quot;stale if limit is 15 minutes:&quot;, age_minutes &gt; 15)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>skew, correct serving: 0.0
+skew, buggy serving: 26.4
+age minutes: 45.0
+stale if limit is 15 minutes: True</pre>
+<p>What each part does, line by line: the imports bring in <code>random</code>, NumPy and pandas. The two seed lines fix randomness for reproducibility, as in Module 1. The three lists hold the same five customers under training, correct serving and a buggy serving definition that multiplies a weekly count by seven. The function <code>mean_abs_difference</code> averages the absolute gap between paired values, so a value of <strong>0.0</strong> means the two paths agree exactly on these customers. The buggy path disagrees by <strong>26.4 orders</strong> on average, which no range check would necessarily catch if the model had seen large counts in training. The last block builds two timestamps, subtracts them, converts seconds to minutes, and compares the age with a 15-minute staleness limit.</p>
+<p>Parameters and choices to understand:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Meaning</th>
+<th>Default in this code</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Seed <code>7</code></td>
+<td>Fixes random draws</td>
+<td><code>7</code></td>
+<td>A different seed changes random data, not the logic; this example is deterministic, so output is unchanged</td>
+</tr>
+<tr>
+<td>Staleness limit <code>15</code> minutes</td>
+<td>Largest accepted feature age</td>
+<td><code>15</code></td>
+<td>A larger limit accepts older values and fewer fallbacks; a smaller limit is safer and refuses more often</td>
+</tr>
+<tr>
+<td>Mean absolute difference</td>
+<td>Average gap between paired values</td>
+<td>No threshold set</td>
+<td>Adding a threshold turns the measure into an alert; set it from the feature's scale, not from habit</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors: comparing unpaired lists, where customer order differs between training and serving extracts, which manufactures skew that is not real; comparing distributions only, which misses definitional differences with similar shapes; recording the computation time as the feature timestamp, which hides how old the underlying events are; and treating a present value as a fresh value.</p>
+<p>Practice examples: change the buggy multiplier to a 28-day approximation and see how small the mean difference becomes; add a sixth customer whose serving value is missing and decide how the comparison should count it; set the staleness limit to 60 minutes and state, in one sentence, what risk the team just accepted.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>"The feature store is installed, so we are consistent" is false. If teams can still compute features outside the store, or redefine a feature in place, skew returns through the side door.</p></div>
+<ul>
+<li>Treating the online store as a database of record. It holds latest values for serving; history and truth live in the offline side and the source systems <span class="src">[S600]</span>.</li>
+<li>Monitoring job success instead of served feature age.</li>
+<li>Sharing a feature name while changing its window, filters or missing-value rule.</li>
+<li>Building an online store for a batch-only problem, then paying to keep it fresh and secure.</li>
+<li>Logging predictions without the feature values and versions that produced them, so skew cannot be investigated later.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Training-serving skew is a difference between training and serving in the data, the feature computation, or the environment the model runs in, which shows up as performance differing from offline results; causes include different data handling, changing data, or feedback loops <span class="src">[S601]</span>.</li>
+<li>A feature store keeps one definition and fills an offline history store and an online latest-value store from it <span class="src">[S600]</span>.</li>
+<li>Definitions belong in versioned, tested code; a meaning change is a new version.</li>
+<li>Every online feature needs a staleness limit and a decided fallback.</li>
+<li>One model, one team and batch scoring may not need a store at all.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Define training-serving skew and give two causes.
+</summary><p>It is a difference between training and serving in the data, the feature computation, or the environment the model runs in, which shows up as performance differing from offline results <span class="src">[S601]</span>. Causes include different data handling in the training and serving pipelines, data changing between training and serving, and a feedback loop between model and algorithm; any two are acceptable.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A feature timestamp is 09:45, serving time is 10:30, and the staleness limit is 15 minutes. Is the value stale? Show the calculation.
+</summary><p>Age = 10:30 − 09:45 = <strong>45 minutes</strong>, which is greater than 15 minutes, so the value is stale and the agreed fallback applies.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A team has one batch model, one shared tested feature function, and no live serving. A vendor proposes a feature store. Argue for and against, and state what evidence would change your decision.
+</summary><p>Against: the main benefit, one definition feeding training and low-latency serving <span class="src">[S600],</span> is already achieved by the shared function; there is no online latency problem; a store adds a system to secure, monitor and keep fresh, and Feast's own guidance warns it is likely not the right tool for teams just starting or unsure of impact <span class="src">[S600]</span>. For: a catalogue of definitions, point-in-time history and shared features become valuable if more models or teams arrive, and adopting early may be cheaper than untangling copies later. Evidence that would change the decision: a live product needing remembered features, a second team computing the same features differently, a skew incident, or a measured cost of maintaining the current arrangement that exceeds the store's running cost. The decision and its numbers should be recorded either way.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S600</b> "Feast: the Open Source Feature Store", Feast project documentation, v0.41 branch, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://docs.feast.dev/v0.41-branch/~gitbook/pdf?page=I1CugjMq8KhxMYeyVg8o&amp;only=yes&amp;limit=100">Open the source</a></li><li><b>S601</b> Zinkevich, Martin, "Rules of Machine Learning", Google for Developers, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://developers.google.com/machine-learning/guides/rules-of-ml">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

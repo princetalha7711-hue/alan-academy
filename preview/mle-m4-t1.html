@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Batch and online serving · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m4-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn the two main ways a trained model gives predictions to people: <strong>batch prediction</strong>, where many records are scored together in advance, and <strong>online prediction</strong>, where one request is scored when it arrives. You will learn how to choose between them, how <strong>latency</strong> and <strong>throughput</strong> describe speed, and how to write a small prediction service in Python.</p>
+<p>You need Modules 1 to 3 first: a fitted scikit-learn <code>Pipeline</code>, seeds and configuration, data validation, and model packaging and versioning. This topic does not reteach those ideas. It uses them.</p>
+<p>One course rule for this module. Serving is taught here as Python logic that runs in your browser: a request <strong>dictionary</strong> goes in, and a validated response dictionary comes out. Real HTTP and web-framework code appears later in this topic as plain code to read, with a note. It is never presented as a Run button that would fail in the browser.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Think of a bakery. Batch prediction is baking forty loaves before the shop opens, because you know roughly who will come. Online prediction is baking one loaf when a customer asks, because the customer wants something specific.</p>
+<p>The analogy helps with timing, and then it stops being true. Bread goes stale in hours; a stored prediction can become wrong in minutes if the world changes, or stay useful for a week if nothing changes. Also, a bakery cannot bake a loaf it has never seen a recipe for, but an online model can score a brand-new combination of features it has never seen before. That difference, coverage of new inputs, is one of the main reasons teams choose online serving <span class="src">[S300]</span>.</p>
+<p>Google's production ML course uses two other names for the same split. <strong>Static inference</strong> is batch prediction: predictions are made in advance and cached. <strong>Dynamic inference</strong> is online prediction: predictions are made on demand, for example when a client requests one <span class="src">[S300]</span>. You will meet both pairs of words in job adverts and papers, so learn them as synonyms.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The one-sentence version</b><p>Batch scores known records early and stores the answers. Online scores each new request when it arrives and makes the caller wait for the answer <span class="src">[S300]</span>.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Batch prediction and online prediction</b><p><strong>Batch prediction</strong> (static or offline inference) is scoring a set of known records together, usually on a schedule, and storing the predictions for later use. <strong>Online prediction</strong> (dynamic or real-time inference) is scoring one request, or a small number of requests, at the moment it arrives, and returning the prediction to the caller who is waiting <span class="src">[S300]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Latency and throughput</b><p>Course definitions (wording ours, consistent with <span class="src">[S300]</span>): <strong>Latency</strong> is the time one request takes from arrival to response, usually measured in milliseconds. <strong>Throughput</strong> is how many requests the system completes in a unit of time, usually requests per second. A system can have good throughput and poor latency, or the reverse, so both must be measured.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Throughput from latency, one worker</b><p>If one worker handles requests one at a time and each request takes $L$ milliseconds, throughput is about $1000 / L$ requests per second. Here $L$ is latency per request in milliseconds, and $1000$ is the number of milliseconds in one second. With $W$ identical workers working in parallel, throughput is about $W \times 1000 / L$, until some shared resource becomes the limit.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram shows the batch path. Notice the stored-results box: in batch serving, scoring and using the prediction happen at different times, and that gap is where staleness enters.</p>
+<figure class="figure"><img src="/preview/mle/m4/batch-vs-online.svg" alt="Flow diagram: many known records go to a scheduled batch job, results are stored, then a decision uses them later" loading="lazy"><figcaption>Caption: Notice that the decision reads stored results, so the age of those results is part of the design. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>Batch prediction</h3>
+<p>A batch job reads records that are already known: all current customers, all parcels booked for tomorrow, all patients with an appointment next week. It scores them together, writes the predictions to a table or file with the model version and the time, and stops. Later, another system looks the predictions up <span class="src">[S300]</span>.</p>
+<p>Batch has three strengths. First, cost is easier to control, because the job runs when you choose and can use cheaper, slower machines. Second, you can <strong>check predictions before anyone uses them</strong>: count them, look at the distribution, compare with yesterday, and stop the release if something looks wrong. Google calls this post-verification, and lists it as an advantage of static inference <span class="src">[S300]</span>. Third, lookup is fast, because the expensive work is already done.</p>
+<p>Batch has two weaknesses. It can only serve predictions for records it scored, so a brand-new customer or an unusual input may have no stored answer <span class="src">[S300]</span>. And predictions age. Google notes that update latency for static inference is likely measured in hours or days <span class="src">[S300]</span>. If a parcel is re-routed at 09:00 and the batch ran at 06:00, the stored late-risk score describes a journey that no longer exists.</p>
+<p>A good batch job therefore records, for every prediction: the record identifier, the prediction, the <strong>model version</strong>, the time it was scored, and ideally the input values or a reference to them. Without the version and time, you cannot answer the first question after a complaint: which model said this, and when?</p></div><div class="page" hidden><h3>Online prediction</h3>
+<p>An online service waits for requests. Each request carries the feature values for one case. The service validates them (Topic 2), builds one row in the exact feature order the pipeline expects, calls <code>predict_proba</code> or <code>predict</code>, and returns a response while the caller waits <span class="src">[S300]</span>.</p>
+<p>Online serving covers new inputs. Any combination of feature values that passes validation can be scored, including rare ones that a batch job would never have pre-scored. Google calls this handling the long tail <span class="src">[S300]</span>. The price is that the model, its pipeline and its dependencies must be loaded, healthy and fast at the moment of the request, every time. Monitoring needs are more intensive, because failures happen in front of users <span class="src">[S300]</span>.</p>
+<p>Online does not mean the model learns online. That is a different idea, sometimes called online learning, where the model updates as data arrives. In this course, online prediction means only that scoring happens on demand. The model itself is still the packaged, versioned artefact from Module 3.</p></div><div class="page" hidden><h3>Choosing between batch and online</h3>
+<p>Ask four questions, in this order.</p>
+<ol>
+<li><strong>When is the prediction needed, and when are the inputs known?</strong> If inputs are known hours before the decision, batch is possible. If inputs exist only at the moment of decision, such as the contents of a basket at checkout, online is required.</li>
+<li><strong>How fresh must the answer be?</strong> If a prediction from last night is still useful, batch is simpler. If the answer must reflect the last minute, online, or a much more frequent batch, is needed.</li>
+<li><strong>How many possible inputs are there?</strong> A fixed list of known customers suits batch. Free-form or endless combinations suit online <span class="src">[S300]</span>.</li>
+<li><strong>What happens when serving fails?</strong> A failed batch job can often be rerun before the decision deadline. A failed online service fails in front of the caller, so it needs timeouts, fallbacks and careful error responses (Topic 2).</li>
+</ol>
+<p>Many real systems mix both. A common pattern is batch features with an online model: slow-changing features are computed overnight, fast-changing values arrive in the request, and the online service combines them. Another pattern is batch first, online as backup: serve the stored prediction when it exists and is fresh, and score online only for missing or stale cases. Naming the mixture clearly matters, because each part has its own failure mode.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Do not choose by fashion</b><p>Online serving is not automatically more advanced. If a nightly batch answers the business question, building an always-on service adds cost, on-call duty and new ways to fail, for no gain. Choose the simplest serving shape that meets the freshness and coverage need.</p></div></div><div class="page" hidden><h3>Latency and throughput in serving</h3>
+<p>Latency is what one caller feels. Throughput is what the system completes. They are linked but not identical. One slow worker gives poor latency and poor throughput. Many workers can give high throughput while each caller still waits a long time, if every request is slow. A queue makes this worse: requests wait before work even starts, and that waiting is part of latency.</p>
+<p>Report latency as <strong>percentiles</strong>, not only as a mean. Module 1 introduced percentiles; here is why they matter in serving. Suppose most requests take about <strong>15 milliseconds</strong>, but a few take <strong>90</strong> or <strong>120 milliseconds</strong> because a feature lookup was slow. The mean is pulled up by the slow few, yet still hides how bad the worst experience is. The <strong>p50</strong> is the median: half of requests are faster. The <strong>p95</strong> is the value that <strong>95%</strong> of requests beat; the slowest <strong>5%</strong> are worse. The code section computes these from a small invented timing list so you can see the gap with real numbers.</p>
+<p>Throughput planning starts from demand. If <strong>10,000 requests</strong> arrive in a peak minute, average demand is about <strong>167 requests per second</strong> in that minute. If one worker completes <strong>50 requests per second</strong>, you need at least four workers for that peak, before allowing for failures, deployments and growth. These are planning estimates, not promises: measure with load that resembles real traffic, because request cost varies.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Measure the tail</b><p>A mean latency can look healthy while the slowest users have a bad service. Report p50, p95 and p99, and set your latency budget on a percentile, not on the mean.</p></div></div><div class="page" hidden><h3>A small prediction service in Python</h3>
+<p>The service in the code section is a function, <code>predict_one(request)</code>, plus a batch partner, <code>batch_predict(requests)</code>. That is deliberate. The hard parts of serving, feature order, validation, response shape, model version and error behaviour, all live in this logic. HTTP is a transport layer around it. When you later wrap the same function in a web framework, the logic should not change; only the way requests arrive and responses leave changes.</p>
+<p>Notice what the function returns: not a bare number, but a dictionary with the probability, the label at a stated threshold, and the model version. A bare number cannot be audited. A versioned response can.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p><strong>Example 1, simple: nightly churn list.</strong> A subscription company scores all current customers every night and stores a churn-risk score. The retention team works from the list next morning. Inputs are known, freshness of one day is acceptable, and the team can inspect the list before calling anyone. Batch is the right shape. The main risks are a failed night job and a customer who cancelled after scoring, so the list must carry its scoring time.</p>
+<p><strong>Example 2, realistic: parcel late-risk at booking.</strong> A courier wants a late-risk warning while a customer books, using distance, parcels on the van and forecast rain. The inputs exist only at booking time, and the customer is waiting. This needs online prediction, with a latency budget the booking page can afford. The same company also scores tomorrow's known parcels overnight so planners can add vans early. That is the mixed pattern: batch for planning, online for booking.</p>
+<p><strong>Example 3, realistic: hospital appointment risk.</strong> A hospital scores next week's appointments each evening to find patients who may not attend, so staff can send reminders. Batch fits: appointments are known, and a human reviews the list. If the same score were used at the door to decide who is seen first, the inputs and the stakes change, and the design, validation and fallback would need to be rebuilt for that use. Serving shape follows the decision, not the model.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked choice</b><p>A fraud team asks for a score during card payment. Inputs exist only during payment, the caller waits, and new cards must be covered. That is online, even though it is harder. The same team's overnight review of yesterday's payments is batch, because the records are known and analysts inspect results before acting.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance</b><p>Payment fraud scoring is the classic online case: the decision is needed during the transaction, and waiting for a nightly batch would mean the money has already moved. Overnight batch scoring still supports investigations and rule tuning.</p></div>
+<p>In <strong>medical</strong> settings, batch scoring often supports planning and reminders, where a clinician or administrator reviews a list. Online scoring appears where a result is needed during a consultation, and then validation, fallback and audit logging carry extra weight because a person is waiting.</p>
+<p>In <strong>business and marketing</strong>, nightly batch scores drive email and retention lists, while online scores personalise a page or an offer during a visit. The business question decides: a list for tomorrow does not need an always-on service.</p>
+<p>In <strong>tech industry</strong> practice, the model is usually a small part of the serving system. Validation, feature fetching, logging, monitoring and release machinery surround it, which is why this module treats serving as engineering, not as calling <code>predict</code> once <span class="src">[S309]</span>.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The data in this code is <strong>invented for teaching and labelled as such</strong>. A seeded generator creates parcel journeys, so every run gives the same data and the same output. The pipeline is the Module 2 pattern: scaling travels with the model, so serving code passes raw feature values in a fixed order.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="49" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
+rng = np.random.default_rng(7)
+n = 400
+distance = rng.uniform(1, 60, n)          # km
+parcels = rng.integers(1, 40, n)          # parcels on the van
+rain = rng.uniform(0, 20, n)              # mm of rain
+score = -3.0 + 0.05*distance + 0.06*parcels + 0.09*rain
+prob = 1 / (1 + np.exp(-score))
+y = (rng.uniform(size=n) &lt; prob).astype(int)   # 1 = late
+X = np.column_stack([distance, parcels, rain])
+
+model = Pipeline([(&quot;scale&quot;, StandardScaler()),
+                  (&quot;clf&quot;, LogisticRegression(max_iter=1000))])
+model.fit(X, y)
+
+FEATURES = [&quot;distance_km&quot;, &quot;parcels&quot;, &quot;rain_mm&quot;]
+
+def predict_one(request):
+    row = np.array([[request[name] for name in FEATURES]], dtype=float)
+    p = float(model.predict_proba(row)[0, 1])
+    return {&quot;late_probability&quot;: round(p, 3), &quot;late&quot;: p &gt;= 0.5,
+            &quot;model_version&quot;: &quot;parcel-late-1.0.0&quot;}
+
+def batch_predict(requests):
+    rows = np.array([[r[name] for name in FEATURES] for r in requests], dtype=float)
+    probs = model.predict_proba(rows)[:, 1]
+    return [{&quot;late_probability&quot;: round(float(p), 3), &quot;late&quot;: bool(p &gt;= 0.5)}
+            for p in probs]
+
+one = {&quot;distance_km&quot;: 42, &quot;parcels&quot;: 25, &quot;rain_mm&quot;: 12}
+print(&quot;online:&quot;, predict_one(one))
+batch = [one,
+         {&quot;distance_km&quot;: 5, &quot;parcels&quot;: 3, &quot;rain_mm&quot;: 0},
+         {&quot;distance_km&quot;: 55, &quot;parcels&quot;: 35, &quot;rain_mm&quot;: 18}]
+for result in batch_predict(batch):
+    print(&quot;batch :&quot;, result)
+
+timings_ms = [12, 15, 14, 18, 22, 16, 15, 90, 14, 17,
+              13, 15, 16, 19, 14, 15, 120, 16, 14, 15]
+arr = np.array(timings_ms, dtype=float)
+print(&quot;mean ms:&quot;, round(float(arr.mean()), 1))
+print(&quot;p50 ms:&quot;, round(float(np.percentile(arr, 50)), 1))
+print(&quot;p95 ms:&quot;, round(float(np.percentile(arr, 95)), 1))
+print(&quot;throughput at 20 ms each, 1 worker (req/s):&quot;, 1000 // 20)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>online: {&#x27;late_probability&#x27;: 0.842, &#x27;late&#x27;: True, &#x27;model_version&#x27;: &#x27;parcel-late-1.0.0&#x27;}
+batch : {&#x27;late_probability&#x27;: 0.842, &#x27;late&#x27;: True}
+batch : {&#x27;late_probability&#x27;: 0.06, &#x27;late&#x27;: False}
+batch : {&#x27;late_probability&#x27;: 0.971, &#x27;late&#x27;: True}
+mean ms: 24.5
+p50 ms: 15.0
+p95 ms: 91.5
+throughput at 20 ms each, 1 worker (req/s): 50</pre>
+<p>The same request gives <strong>0.842</strong> online and in batch, because both paths use the same pipeline and feature order. That agreement is a test you should keep (Topic 3).</p>
+<p>What each part does:</p>
+<ul>
+<li>The seeded generator makes invented training data. Seed <code>7</code> means the same data every run, so the output above is reproducible.</li>
+<li><code>Pipeline</code> fits scaling and logistic regression together. Serving passes raw values; the pipeline applies the fitted scaling itself.</li>
+<li><code>FEATURES</code> fixes the order. Dictionaries do not promise the order you want, so the code builds each row by name, in list order.</li>
+<li><code>predict_one</code> builds a one-row array, takes the probability of class <code>1</code>, and returns a versioned response dictionary.</li>
+<li><code>batch_predict</code> builds all rows at once and scores them in one <code>predict_proba</code> call, which is usually faster per record than looping one by one.</li>
+<li>The timing block shows mean <strong>24.5 ms</strong>, p50 <strong>15.0 ms</strong> and p95 <strong>91.5 ms</strong> on the same invented timings. The mean describes almost nobody: most requests are near <strong>15 ms</strong>, and the slow tail is near <strong>90 ms</strong> and above.</li>
+</ul>
+<p>Parameters that matter:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>If it rises</th>
+<th>If it falls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Threshold <code>0.5</code></td>
+<td>Probability at or above which <code>late</code> is true</td>
+<td><code>0.5</code></td>
+<td>Fewer late warnings, more missed late parcels</td>
+<td>More warnings, more false alarms</td>
+</tr>
+<tr>
+<td>Seed <code>7</code></td>
+<td>Fixes invented data</td>
+<td><code>7</code></td>
+<td>Different invented data and output</td>
+<td>Same effect: any change changes data</td>
+</tr>
+<tr>
+<td><code>max_iter=1000</code></td>
+<td>Logistic regression iteration limit</td>
+<td><code>1000</code> in code</td>
+<td>More time to converge</td>
+<td>May stop before converging</td>
+</tr>
+<tr>
+<td>Latency budget</td>
+<td>Slowest acceptable percentile</td>
+<td>Not set in code</td>
+<td>Easier to meet, worse caller wait</td>
+<td>Harder to meet, may need a simpler model</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors:</p>
+<ul>
+<li><strong>Feature order swapped.</strong> The model still returns a number, so nothing crashes. This is a silent error. Building rows by name from <code>FEATURES</code> prevents it.</li>
+<li><strong>Scaling again at serving time.</strong> If you scale raw values yourself and the pipeline scales again, predictions drift silently. Let the pipeline do its own preprocessing.</li>
+<li><strong>Returning a bare float.</strong> Callers cannot tell which model produced it. Return the version with every response.</li>
+<li><strong>Loading the model inside <code>predict_one</code>.</strong> Loading is slow and can fail per request. In a real service, load once at start-up, check it, then serve. Saved models also carry version and trust risks: never load an untrusted pickle or joblib file, and expect trouble when library versions differ <span class="src">[S302]</span>.</li>
+</ul>
+<p>Practice examples. Change one thing at a time and predict the output before running:</p>
+<ol>
+<li>Score <code>{"distance_km": 42, "parcels": 25, "rain_mm": 0}</code>. The probability should fall, because rain contributed to risk.</li>
+<li>Raise the threshold to <code>0.9</code>. The first request, at <strong>0.842</strong>, stops being labelled late, while its probability does not change.</li>
+<li>Add a fourth batch record identical to the first. Batch output should repeat <strong>0.842</strong>, showing batch and online agree.</li>
+<li>Replace the two slow timings, <code>90</code> and <code>120</code>, with <code>15</code>. Mean and p95 should move close to p50.</li>
+</ol>
+<p>Real HTTP code, to read only. In a deployed service, a framework such as FastAPI wraps the same logic. This block is plain code to read; it will not run in the browser, because the browser has no server and no FastAPI installed. Notice the handler does <strong>not</strong> call <code>predict_one</code> directly on untrusted input: <code>predict_one</code> assumes a validated request and would raise <code>KeyError</code> on a missing field. The handler first checks the field set and, for a bad shape, returns a <code>JSONResponse</code> whose <code>status_code</code> is <strong>422</strong>, and only then scores. Returning a plain dictionary containing <code>"status": 422</code> would still send HTTP <strong>200</strong>, because the status lives in the response line, not the body; the wrapper must set it explicitly <span class="src">[S312]</span>. Topic 2 builds the full validator (types, finiteness, ranges, unknown fields) that replaces this shape check in a real deployment. FastAPI's testing guide shows tests asserting status codes and JSON bodies <span class="src">[S303]</span>.</p>
+<pre># Code to read only: real deployment shape, not runnable here.
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+app = FastAPI()
+
+@app.post(&quot;/v1/predict&quot;)
+def predict(request: dict):
+    if set(request) != set(FEATURES):
+        body = {&quot;error&quot;: &quot;invalid_request&quot;,
+                &quot;details&quot;: [&quot;fields must be exactly &quot; + &quot;, &quot;.join(FEATURES)]}
+        return JSONResponse(status_code=422, content=body)
+    return predict_one(request)   # validated shape only; full checks in Topic 2</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Serving the notebook version</b><p>A notebook cell that worked once is not a service. A service needs fixed feature order, validation, versioned responses, logging and tests. Without them, the first unusual request finds the gap.</p></div>
+<ul>
+<li>Choosing online serving because it sounds modern, when a nightly batch meets the need.</li>
+<li>Reporting mean latency only, hiding the slow tail that users remember.</li>
+<li>Scoring batch records but storing no model version or scoring time, so results cannot be audited.</li>
+<li>Letting batch and online paths use different preprocessing, so the same case gets two different answers.</li>
+<li>Treating throughput as a promise from one timing. Measure under realistic load, including feature fetching and logging.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Remember</b><ul>
+<li>Batch scores known records in advance and stores answers; online scores each request on arrival <span class="src">[S300]</span>.</li>
+<li>Batch allows checking before release but can be stale and can miss new inputs <span class="src">[S300]</span>.</li>
+<li>Online covers new inputs but must be fast, healthy and monitored while callers wait <span class="src">[S300]</span>.</li>
+<li>Latency is per request; throughput is completions per second. Report latency percentiles.</li>
+<li>Batch and online must share one pipeline and one feature order, and agree on the same input.</li>
+<li>Every response carries the model version.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short question 1.</strong> A team scores all customers at 02:00 and emails the highest-risk group at 09:00. Batch or online, and why?</p>
+<details class="written"><summary></summary><p>Batch. Customers are known in advance, a seven-hour-old score is acceptable for a morning email, and the team can check the list before sending. Online would add an always-on service for no freshness gain.</p></details>
+<p><strong>Short question 2.</strong> Latencies have mean <strong>24.5 ms</strong>, p50 <strong>15.0 ms</strong> and p95 <strong>91.5 ms</strong>. What do you tell a manager?</p>
+<details class="written"><summary></summary><p>The typical request takes about <strong>15 ms</strong>, but the slowest <strong>5%</strong> take about <strong>91.5 ms</strong> or more. The mean, <strong>24.5 ms</strong>, describes neither group well. Agree a budget on p95 or p99 and investigate the slow tail.</p></details>
+<p><strong>Long question.</strong> A courier can score tomorrow's parcels overnight, or score each parcel at booking. Compare the designs and recommend one for a warning shown during booking.</p>
+<details class="written"><summary></summary><p>Overnight batch scores known parcels, allows checks before planners act, and is cheaper to run, but it cannot score a parcel booked after the job and its answers age as routes and weather change <span class="src">[S300]</span>. Booking-time online scoring covers new parcels and uses current inputs, but the customer waits, so latency percentiles, validation, timeouts and fallback become part of the design <span class="src">[S300]</span>. For a warning during booking, online is required because the input exists only then. Keep the overnight batch for planning, share one pipeline and feature order between both paths, return the model version in every response, and test that both paths agree on the same input.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S300</b> Production ML systems: Static versus dynamic inference. Google for Developers, Machine Learning Crash Course. <a target="_blank" rel="noopener" href="https://developers.google.com/machine-learning/crash-course/production-ml-systems/static-vs-dynamic-inference">Open the source</a></li><li><b>S302</b> Model persistence. scikit-learn documentation, version 1.4.2 page as opened. <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.4/model_persistence.html">Open the source</a></li><li><b>S303</b> Testing. FastAPI documentation. <a target="_blank" rel="noopener" href="https://fastapi.tiangolo.com/tutorial/testing/">Open the source</a></li><li><b>S309</b> Hidden Technical Debt in Machine Learning Systems. D. Sculley, Gary Holt, Daniel Golovin, Eugene Davydov, Todd Phillips, Dietmar Ebner, Vinay Chaudhary, Michael Young, Jean-Francois Crespo and Dan Dennison. <a target="_blank" rel="noopener" href="https://proceedings.neurips.cc/paper/2015/file/86df7dcfd896fcaf2674f757a2463eba-Paper.pdf">Open the source</a></li><li><b>S312</b> Handling Errors. FastAPI documentation. <a target="_blank" rel="noopener" href="https://fastapi.tiangolo.com/tutorial/handling-errors/">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

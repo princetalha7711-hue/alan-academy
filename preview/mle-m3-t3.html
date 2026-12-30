@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Packaging and saving models safely · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m3-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what a <strong>saved model</strong> really contains, what must <strong>travel with it</strong> so it can be used and rebuilt, why <strong>pickle and joblib</strong> files are powerful and dangerous, how <strong>version mismatch</strong> failures happen, and how <strong>checksums</strong> protect an artefact from silent change.</p>
+<p>You need to know first: pipelines from Module 2, run records from Topic 2 of this module, and hashing from Module 1. Serving the packaged model is Module 4; this topic is about producing an artefact worth serving.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Saving a model feels like saving a document. It is not. A document contains its meaning on its face. A saved model is closer to a frozen piece of a running program: learned numbers, the structure of the pipeline that produced them, and references to the code classes needed to bring it back to life. Open it in the wrong environment and it may refuse, or worse, appear to work while behaving differently. Open a malicious one and it can run code on your machine before you have predicted anything.</p>
+<p>So packaging is the discipline of turning "a model in my notebook" into an <strong>artefact</strong>: a named, versioned package whose contents are listed, whose integrity can be verified, whose requirements are stated, and whose origin can be traced to a run record. The analogy is shipping a machine part with its specification sheet, serial number and tamper-evident seal, rather than posting a loose part in an envelope. The analogy stops in one place: a machine part cannot execute instructions when unwrapped. A pickle file can <span class="src">[S203]</span>.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>A model artefact is a package: model file, metadata, checksum and model card. Never load a pickle or joblib file from a source you do not trust <span class="src">[S203][S204]</span>.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Model artefact</b><p>A <strong>model artefact</strong> is the complete, versioned package produced by a training run: the saved model (usually the whole fitted pipeline), metadata stating its input features, threshold, library versions and evaluation results, a checksum that detects any change to the bytes, and documentation of intended use and limits. It is identified by name and version and traced to the run that produced it.</p></div>
+<p><strong>Serialisation</strong> is converting an object in memory into bytes that can be stored or sent; <strong>deserialisation</strong> is the reverse. Pickle is Python's built-in serialisation for object structures, converting an object hierarchy into a byte stream and back <span class="src">[S203]</span>.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>What a saved model really is</h3>
+<p>When you fit a scikit-learn pipeline, the fitted object holds everything prediction needs: the scaler's means and scales, the encoder's categories, the model's coefficients or trees, the class labels and their order. Saving the pipeline saves that state. It does not save your training data, your feature-engineering code that lives outside the pipeline, or the decision threshold you chose in Topic 2 — unless you deliberately put them in the package.</p>
+<p>Three consequences follow. First, save the <strong>whole pipeline</strong>, not only the final estimator. A model saved without its preprocessing will receive raw inputs at serving time that look nothing like the transformed inputs it was trained on, and it will usually still produce numbers — silently wrong numbers, the failure mode Module 1 warned about. Second, anything outside the pipeline that prediction depends on — a feature list and its order, category mappings, the threshold, units and scaling conventions — is part of the model in every practical sense and must be packaged as metadata. Third, the saved bytes are tied to code: unpickling imports the classes named in the file, and those class definitions must be importable in the loading environment <span class="src">[S203]</span>. A custom transformer class defined in a notebook cell is a classic trap: the artefact loads only where that exact class definition exists, which is one more reason Module 2 put custom transformers in importable code.</p></div><div class="page" hidden><h3>What must travel with the model</h3>
+<p>Scikit-learn's persistence guidance is explicit: to rebuild a similar model with future versions, save additional metadata alongside the pickled model — a reference to the training data snapshot, the source code used to generate the model, the versions of scikit-learn and its dependencies, and the cross-validation score obtained in training <span class="src">[S204]</span>. Build the package around that list:</p>
+<ul>
+<li><strong>Model file</strong>: the fitted pipeline, saved with joblib or pickle, named with the model name and version.</li>
+<li><strong>Metadata</strong> (JSON is a good choice, because it is readable without loading anything executable): model name and version, run id, feature names in order, target definition, threshold, library versions, training-data identity or hash, evaluation metrics with the folds and metric definition, and the checksum.</li>
+<li><strong>Model card</strong>: intended use, out-of-scope uses, evaluation conditions and limits (Topic 4).</li>
+<li><strong>Rebuild recipe</strong>: the training code version and configuration, so the artefact can be regenerated rather than only loaded.</li>
+</ul>
+<p>Metadata in plain JSON has a safety advantage as well as a clarity one: a person or a program can inspect what an artefact claims to be, check its versions and verify its checksum <em>before</em> deciding whether to load the model file at all. That ordering — inspect, verify, then load — is the habit this topic builds.</p></div><div class="page" hidden><h3>Pickle and joblib: power and danger</h3>
+<p>Pickle can serialise almost any Python object, which is its power. The danger is the mirror image: unpickling reconstructs objects by importing and calling code named in the byte stream, so a crafted file can execute arbitrary code during loading. The Python documentation states this without softening: the pickle module <strong>is not secure</strong>, only unpickle data you trust, malicious pickle data can <strong>execute arbitrary code during unpickling</strong>, and you must never unpickle data that could have come from an untrusted source or that could have been tampered with <span class="src">[S203]</span>. Scikit-learn repeats the warning for models: never unpickle untrusted data, as it could lead to malicious code being executed upon loading <span class="src">[S204]</span>.</p>
+<p>Joblib does not remove this danger. Joblib's <code>dump</code> and <code>load</code> are a replacement for pickle that is more efficient on objects carrying large NumPy arrays, as fitted estimators often do <span class="src">[S204]</span> — but a joblib file is still pickle-based, and loading one from an untrusted source carries the same code-execution risk. The file extension tells you nothing about safety. <code>.joblib</code>, <code>.pkl</code> and <code>.pickle</code> files from strangers are all programs asking to run.</p>
+<p>Practical rules follow. Load model files only from sources you control, through channels you control. Treat a model file received by email, chat or a public download as untrusted code, however friendly the sender. Where models must cross trust boundaries, prefer formats designed for that: scikit-learn points to skops, which avoids pickle and loads only trusted types, and to interoperable formats such as ONNX or PMML for prediction in a different environment <span class="src">[S204]</span>. Even then, verify integrity with a checksum or signature obtained through a separate trusted channel, because a checksum stored next to a tampered file can be tampered with too. Python's documentation suggests signing data with <code>hmac</code> when tampering must be detected <span class="src">[S203]</span>; a checksum detects accidental change and naive tampering, while a signature with a secret key also resists an attacker who can rewrite both file and checksum.</p></div><div class="page" hidden><h3>Version mismatch failures</h3>
+<p>A saved model is a snapshot of objects from particular library versions. Scikit-learn warns that while a model saved with one version might load in another, this is entirely unsupported and inadvisable, and operations on such data could give different and unexpected results <span class="src">[S204]</span>. When the versions differ, unpickling raises an <code>InconsistentVersionWarning</code> naming the original version <span class="src">[S204]</span>. Do not silence that warning and carry on; it is the artefact telling you its requirements are not met.</p>
+<p>Version failures come in three shapes. <strong>Loud failure</strong>: loading raises an error because a class or attribute no longer exists. This is the friendly kind. <strong>Warning failure</strong>: the model loads with an inconsistency warning and predicts, but nobody knows whether the predictions match the evaluated model. <strong>Silent failure</strong>: the model loads and predicts with no warning, while a changed default, a renamed category or a different feature order quietly shifts the outputs. The defences are the same for all three: record the exact library versions in the metadata, pin the serving environment to those versions (Module 1's pinning habit, and containers in Module 5), check versions in code before loading and refuse on mismatch, and keep a small set of <strong>golden predictions</strong> — fixed inputs with their expected outputs from evaluation time — to verify after every load that the artefact still behaves as evaluated.</p>
+<p>The rebuild recipe is the long-term answer. Artefacts are for serving; they are not archives. When libraries move on, the correct move is to retrain from the recorded data snapshot, code and configuration, evaluate the new artefact honestly, and register it as a new version (Topic 4) — not to keep coaxing an old pickle into new environments.</p></div><div class="page" hidden><h3>Checksums for artefacts</h3>
+<p>A <strong>checksum</strong> here is a cryptographic hash, such as SHA-256, computed over the artefact's bytes. Recomputing it later and comparing detects any change: corruption in storage, a truncated copy, a replaced file. The code below computes the checksum at packaging time, stores it in the metadata, and refuses to load when the bytes no longer match. That refusal must happen <em>before</em> <code>joblib.load</code> is called, because loading is the dangerous step <span class="src">[S203]</span>.</p>
+<p>Know what a checksum does not do. It does not prove who made the file, it does not prove the model is good, and it does not make an untrusted file safe: an attacker who can replace the model can usually replace a checksum stored beside it. Its jobs are integrity and identity — "these are exactly the bytes that were evaluated and registered" — and for those jobs it is essential. Pair it with access control on the artefact store, and with signatures where the threat model needs them <span class="src">[S203]</span>.</p>
+<p>The diagram below shows the four parts of the package. Notice that only one of the four is the model file itself.</p>
+<figure class="figure"><img src="/preview/mle/m3/topic-3-artefact-package.svg" alt="Diagram of a model artefact package with four boxes: model file, metadata, checksum and model card" loading="lazy"><figcaption>Caption: Notice that three of the four boxes exist so the first box can be trusted, checked and rebuilt. Original diagram; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The missing scaler</b><p>A team saves only the logistic regression estimator, not the pipeline. In production the service sends raw incomes in the tens of thousands to a model trained on scaled values near zero. No error is raised; the predictions are simply extreme and mostly one class. Packaging the whole pipeline, and listing the feature names and order in metadata, prevents this entire class of silent failure.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The helpful stranger's model</b><p>A forum post offers a ready-made <code>fraud_model.pkl</code> with impressive claimed accuracy. Loading it to "just check" runs whatever code its author embedded, with the checker's own permissions <span class="src">[S203]</span>. The safe responses are to refuse, or to rebuild the idea from described methods on your own data. There is no safe way to peek inside a pickle by loading it.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The upgraded environment</b><p>A model packaged under scikit-learn <strong>1.6.1</strong> is loaded after an environment upgrade. Loading raises an inconsistency warning naming the original version <span class="src">[S204]</span>. The team treats the warning as a stop: they either pin the serving environment back to the recorded versions, or retrain and re-evaluate under the new versions and register a new artefact version. They do not ship predictions from a model whose behaviour under the new library is unknown.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>In a bank, model artefacts move between teams and environments under audit, so the package — versions, checksum, run id, evaluation — is what lets risk and engineering sign the same object. In a hospital, an artefact that cannot state its training data, intended use and limits should not reach a ward, whatever its score. In a small business, the same habits prevent the common disaster of one laptop holding the only copy of "the model", with no record of how it was made. Illustrative settings, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All code in this topic was run on Python 3.12.3 with scikit-learn 1.6.1, and the output below is the real output. The data are <strong>invented teaching data</strong> with a fixed seed. The code works with bytes in memory so it runs in the browser; in a project, the same bytes and metadata would be written to files in the artefact store.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="55" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import hashlib, io, json, pickle, sklearn
+import joblib
+import numpy as np
+from sklearn.datasets import make_classification
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+# Invented teaching data.
+X, y = make_classification(n_samples=300, n_features=6, n_informative=4,
+                           random_state=11)
+model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+model.fit(X, y)
+features = [&quot;age&quot;, &quot;income_k&quot;, &quot;visits&quot;, &quot;debt_k&quot;, &quot;months&quot;, &quot;score&quot;]
+
+buffer = io.BytesIO()
+joblib.dump(model, buffer, compress=3)
+blob = buffer.getvalue()
+checksum = hashlib.sha256(blob).hexdigest()
+metadata = {&quot;model_name&quot;: &quot;risk-demo&quot;, &quot;version&quot;: &quot;1.2.0&quot;,
+            &quot;run_id&quot;: &quot;run-2026-12-29-03&quot;, &quot;code_version&quot;: &quot;git:demo123&quot;,
+            &quot;data_identity&quot;: &quot;invented-seed-11&quot;, &quot;target&quot;: &quot;positive case&quot;,
+            &quot;sklearn_version&quot;: sklearn.__version__,
+            &quot;features&quot;: features, &quot;threshold&quot;: 0.5,
+            &quot;evaluation&quot;: &quot;5-fold CV, balanced accuracy, seed 11&quot;,
+            &quot;model_card&quot;: &quot;risk-demo-1.2.0-card.md&quot;,
+            &quot;sha256&quot;: checksum, &quot;bytes&quot;: len(blob)}
+print(json.dumps({k: (v[:16] + &quot;...&quot; if k == &quot;sha256&quot; else v)
+                  for k, v in metadata.items()}, indent=2))
+
+REQUIRED = {&quot;model_name&quot;, &quot;version&quot;, &quot;run_id&quot;, &quot;code_version&quot;,
+            &quot;data_identity&quot;, &quot;target&quot;, &quot;sklearn_version&quot;, &quot;features&quot;,
+            &quot;threshold&quot;, &quot;evaluation&quot;, &quot;model_card&quot;, &quot;sha256&quot;}
+
+def load_checked(blob, metadata):
+    missing = REQUIRED - set(metadata)
+    if missing:
+        raise ValueError(f&quot;metadata missing fields: {sorted(missing)}&quot;)
+    actual = hashlib.sha256(blob).hexdigest()
+    if actual != metadata[&quot;sha256&quot;]:
+        raise ValueError(&quot;checksum mismatch: do not load this artefact&quot;)
+    if metadata[&quot;sklearn_version&quot;] != sklearn.__version__:
+        raise ValueError(&quot;scikit-learn version mismatch: retrain or pin&quot;)
+    return joblib.load(io.BytesIO(blob))
+
+loaded = load_checked(blob, metadata)
+print(&quot;predictions match:&quot;, bool(np.array_equal(
+    model.predict(X[:5]), loaded.predict(X[:5]))))
+tampered = bytes([blob[0] ^ 1]) + blob[1:]
+try:
+    load_checked(tampered, metadata)
+except ValueError as error:
+    print(&quot;tampered artefact refused:&quot;, error)
+print(&quot;pickle bytes for the same model:&quot;, len(pickle.dumps(model, protocol=5)))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>{
+  &quot;model_name&quot;: &quot;risk-demo&quot;,
+  &quot;version&quot;: &quot;1.2.0&quot;,
+  &quot;run_id&quot;: &quot;run-2026-12-29-03&quot;,
+  &quot;code_version&quot;: &quot;git:demo123&quot;,
+  &quot;data_identity&quot;: &quot;invented-seed-11&quot;,
+  &quot;target&quot;: &quot;positive case&quot;,
+  &quot;sklearn_version&quot;: &quot;1.6.1&quot;,
+  &quot;features&quot;: [
+    &quot;age&quot;,
+    &quot;income_k&quot;,
+    &quot;visits&quot;,
+    &quot;debt_k&quot;,
+    &quot;months&quot;,
+    &quot;score&quot;
+  ],
+  &quot;threshold&quot;: 0.5,
+  &quot;evaluation&quot;: &quot;5-fold CV, balanced accuracy, seed 11&quot;,
+  &quot;model_card&quot;: &quot;risk-demo-1.2.0-card.md&quot;,
+  &quot;sha256&quot;: &quot;c031d132e0df7a5e...&quot;,
+  &quot;bytes&quot;: 1012
+}
+predictions match: True
+tampered artefact refused: checksum mismatch: do not load this artefact
+pickle bytes for the same model: 1268</pre>
+<p>What each part does:</p>
+<ul>
+<li>The fitted object is a <strong>pipeline</strong> (scaler plus logistic regression), so preprocessing travels with the model.</li>
+<li><code>joblib.dump(model, buffer, compress=3)</code> serialises the pipeline into bytes. Joblib is efficient for the NumPy arrays inside fitted estimators <span class="src">[S204]</span>. Compression shrinks the artefact; it does not make it safe to load from untrusted sources.</li>
+<li><code>hashlib.sha256(blob).hexdigest()</code> computes the checksum over the exact bytes. The metadata stores it beside the feature list, threshold and scikit-learn version — the inspect-before-loading record.</li>
+<li><code>load_checked</code> enforces the order of operations: check the full metadata record is present (run id, data identity, evaluation, model card and the rest), verify checksum, verify library version, and only then call <code>joblib.load</code>. Both checks raise before any deserialisation happens.</li>
+<li>The tampered copy flips one bit in the first byte. The checksum check refuses it without loading. In real life the same refusal covers corrupted storage and replaced files.</li>
+<li><code>pickle.dumps(model, protocol=5)</code> shows the same model as pickle bytes. Protocol 5 is available in Python 3.12; the default protocol in Python 3.8–3.13 is 4, and protocol 5 became the default in Python 3.14 <span class="src">[S203]</span>. Higher protocols need more recent Python versions to read, so state the protocol in metadata if you set it explicitly.</li>
+</ul>
+<p>Parameters in this topic:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>joblib.dump(value, filename, ...)</code></td>
+<td><code>compress</code></td>
+<td>Compression level or method for the saved bytes</td>
+<td><code>0</code>: no compression</td>
+<td>Higher levels shrink large artefacts at some CPU cost; the loader must support the method</td>
+</tr>
+<tr>
+<td><code>joblib.dump(...)</code></td>
+<td><code>protocol</code></td>
+<td>Pickle protocol used underneath</td>
+<td><code>None</code>: the default protocol</td>
+<td>A higher protocol may not load on older Python versions <span class="src">[S203]</span></td>
+</tr>
+<tr>
+<td><code>joblib.load(filename, ...)</code></td>
+<td><code>mmap_mode</code></td>
+<td>Memory-map large arrays instead of reading them fully</td>
+<td><code>None</code></td>
+<td>Can speed loading of large models; the file must stay available</td>
+</tr>
+<tr>
+<td><code>pickle.dumps(obj, ...)</code></td>
+<td><code>protocol</code></td>
+<td>Byte format version, 0 to 5</td>
+<td><code>None</code>: default protocol (4 on Python 3.12) <span class="src">[S203]</span></td>
+<td>Higher protocols are newer and more efficient for large arrays; older Pythons cannot read them</td>
+</tr>
+<tr>
+<td><code>hashlib.sha256(data)</code></td>
+<td><code>data</code></td>
+<td>The exact bytes to hash</td>
+<td>Empty if omitted</td>
+<td>Hashing anything other than the stored bytes makes verification meaningless</td>
+</tr>
+</tbody>
+</table></div>
+<p>Defaults were checked by inspecting the installed libraries (joblib 1.6.0, Python 3.12.3) and against the Python documentation <span class="src">[S203]</span>.</p>
+<p>Common errors:</p>
+<ul>
+<li>Saving the estimator without its preprocessing pipeline, then serving raw inputs to a model trained on transformed ones.</li>
+<li>Loading a <code>.pkl</code> or <code>.joblib</code> file from an untrusted source to inspect it. Loading is execution <span class="src">[S203]</span>; inspect the JSON metadata instead.</li>
+<li>Silencing <code>InconsistentVersionWarning</code> and shipping anyway <span class="src">[S204]</span>. Pin the environment or retrain.</li>
+<li>Storing the checksum only inside the same file or folder an attacker can rewrite, then treating a match as proof of origin. A checksum proves integrity against the recorded value, not authorship.</li>
+<li>Defining a custom transformer in a notebook and packaging a pipeline that needs it. The class must be importable where the artefact loads <span class="src">[S203]</span>.</li>
+<li>Forgetting the threshold and feature order in metadata, so the served decision system differs from the evaluated one.</li>
+</ul>
+<p>Practice examples to try: set <code>compress=0</code> and compare the byte count; change one feature name in the metadata and write a check that refuses to predict when input columns do not match; add golden predictions for five fixed rows to the metadata and verify them after loading; save with <code>pickle.dumps(..., protocol=4)</code> and compare sizes.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>"Joblib is the safe alternative to pickle." It is the efficient alternative for NumPy-heavy objects <span class="src">[S204]</span>. For safety it is pickle by another name, and the same trust rules apply to every file it writes.</p></div>
+<ul>
+<li>Naming files <code>model_final_v2_REAL.pkl</code> instead of using a registry with versions (Topic 4). Names typed by hand drift; versions recorded in a system do not.</li>
+<li>Treating the artefact as the archive. Without the data snapshot, code and configuration, an old artefact becomes unloadable and unrebuildable at the same time <span class="src">[S204]</span>.</li>
+<li>Copying artefacts by hand between machines with no checksum verification, so corruption is discovered by users instead of by the loader.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Save the whole fitted pipeline; package feature order, threshold, versions and evaluation as readable metadata <span class="src">[S204]</span>.</li>
+<li>Pickle is not secure: loading untrusted pickle or joblib data can execute arbitrary code <span class="src">[S203][S204]</span>.</li>
+<li>Cross-version loading is unsupported and may change behaviour; treat version warnings as stops <span class="src">[S204]</span>.</li>
+<li>Verify checksum and versions before loading; a checksum proves integrity, not authorship or quality.</li>
+<li>Keep the rebuild recipe — data snapshot, code, configuration — so the artefact can be regenerated.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Why is loading a joblib file from an unknown sender dangerous, even before any prediction is made?
+</summary><p>Joblib files are pickle-based, and unpickling reconstructs objects by importing and calling code named in the byte stream. A crafted file can therefore execute arbitrary code during loading itself <span class="src">[S203][S204]</span>. The danger is in the load, not in the prediction.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Name four things that must travel with a saved model, beyond the model file.
+</summary><p>Feature names and order, the decision threshold, library versions, and evaluation results — also the training-data reference, the generating code version, a checksum and a model card <span class="src">[S204]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A team upgrades scikit-learn in production and the packaged model loads with an <code>InconsistentVersionWarning</code> but still predicts. A manager proposes shipping it because "the predictions look reasonable". Evaluate the proposal and state the correct options.
+</summary><p>The proposal should be rejected. Loading a model saved under a different scikit-learn version is unsupported and may give different, unexpected results, and "looks reasonable" is not an evaluation <span class="src">[S204]</span>. The correct options are to pin the production environment to the versions recorded in the artefact metadata, verifying golden predictions after loading, or to retrain and re-evaluate the model under the new versions, package it with fresh metadata and checksum, and register it as a new version. Shipping untested behaviour to users because it did not crash confuses absence of failure with evidence of correctness.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S203</b> pickle — Python object serialization, Python Software Foundation. <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.14.3/library/pickle.html#module-pickle">Open the source</a></li><li><b>S204</b> Model persistence, scikit-learn developers. <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.3/_sources/model_persistence.rst.txt">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

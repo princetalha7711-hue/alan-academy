@@ -40,6 +40,7 @@ Versions v1 to v14 (21 to 22 December) built the app, the six tracks, the librar
 
 | Version | What changed | Why |
 |---|---|---|
+| v60 (29 Dec, built locally; deployment by the coordinator after council) | **ML Engineering rewritten as a full course** like Python/Spark/Deep Learning: 5 sections, 10 modules, 40 topics, 30 projects, papers, placement, glossary (207 terms), tests inside lessons from encrypted server banks. Old roadmap links redirect to the nearest new lesson and old `mle-lifecycle` progress still counts. Owner review and a real-student pilot are still pending; the course page says so, with no job/certificate promise. | Owner: rewrite ML Engineering following the expert-course-studio skill; the old 17-lesson material failed the audit (`course/review/audit-mle-2026-12-29.md`). |
 | v59 (29 Dec) | **Python and Apache Spark now display like Deep Learning**: course page by module, one lesson per topic with parts/pages, outline and stepper, boxes, figures with captions, quick review and tests inside the lesson, projects/papers/tests at each module end, placement and glossary lessons. Tests still come from the encrypted server banks (shuffled every sitting, marked on the server, answers only after submitting). Old links and old progress still work. | Owner: the courses had display issues; write them like Deep Learning. |
 | v57 (28 Dec) | **Finished courses are now shown as finished.** Home, Courses, the course page and Progress count, open and continue the full lessons of Python, Data Science, Machine Learning and Deep Learning (`whole()` in js/app.js: every lesson of the course in preview/courses.json is open). The old short lessons stay in their own tab; other tracks switch by themselves when their last lesson opens. | Talha looks at it. |
 | v56 (28 Dec) | **Machine Learning is complete: all 25 lessons are open.** New: forecasting, explaining models, Bayesian machine learning, theory and optimisation, capstone. Council passed with 84. | Apache Spark: plan in `course/plan_spark.md`; first the teaching version `minispark`, then lessons 1 to 4. |
@@ -164,7 +165,7 @@ The owner found the lessons too short and vague (all of basic Python was one 263
 
 **One AI continues the whole project from 27 December: read `TAKEOVER.md` first.** The standard for a lesson is `course/WRITING_GUIDE.md`.
 
-**Remaining work, in the owner's order (29 December):** ML Engineering (17 lessons, plan in `course/plan_mle.md`, brief kept by the first chat, which works on it now and on nothing else). Artificial Intelligence is parked: its plan and outline are ready (`course/plan_ai.md`), no lesson is written, and it is given to nobody yet. Another AI has Apache Spark.
+**Remaining work (29 December):** ML Engineering has been rewritten and built locally (v60, see the last section); council, bank upload and live deployment are the coordinator's next steps, then owner review and a real-student pilot. Artificial Intelligence is parked: its plan and outline are ready (`course/plan_ai.md`), no lesson is written, and it is given to nobody yet.
 
 **Expert Course Studio (27 December).** The owner added this skill and wants every course checked and upgraded with it. The website keeps its lesson format; the skill's parts map to it like this: section = level, module = lesson, topic = part of a lesson. New markdown in `build.py`: `!key`, `!formula`, `!warn`, `!real` boxes, `?write | question | answer`, and links. Gaps found by counting (all courses, 27 December): no live lesson (Python 1-27, Data Science 1-22, ML Engineering 1) has a source list, key-point boxes or written exam practice. Thin lessons: `mle-lifecycle` (1,775 words, no charts or explainers) and Python 20-24 (1,500 to 2,000 words). Not in the app yet: module and section tests, placement test, daily review, research papers per level, portfolio, project upload and test for every course.
 Order: 1) Machine Learning level 1 as the pilot, with a separate reviewer and the ten-role council; 2) the rest of Machine Learning; 3) add sources, key points, warnings and exam practice to Data Science, then Python; 4) the new app features. Council votes are made by agents, never present them as real people. Real students' feedback outranks them.
@@ -209,3 +210,48 @@ glossary, placement test (parts = Modules 1-4, 80% to pass a part, stop at first
 - Checks: `node tests/check.mjs`, `node tests/course_api_test.mjs`,
   `python3 tests/nc_test.py` (phone width), `python3 tests/app_test.py` — all pass.
   Not yet verified: live deployment, real phone/dark mode, pilot feedback, owner review.
+
+## 2026-12-29: ML Engineering rewritten (v60, built locally, not yet deployed)
+
+The old ML Engineering material (17-lesson roadmap in `course/plan_mle.md`, one live
+lesson `mle-lifecycle`, untrusted partial drafts in `course/lessons/mle-*`) failed the
+expert-course-studio audit in `course/review/audit-mle-2026-12-29.md` and was rewritten
+from scratch. The new course source is `~/workspace/courses/ml-engineering/`
+(5 sections, 10 modules, 40 topics, 3 projects per module, papers per section,
+placement test for Modules 1-4, glossary of 207 terms, 3,980 questions).
+Owner review and a real-student pilot are still pending; the course page and the
+placement lesson say so honestly and promise no job or certificate.
+
+- Build: `python3 tools/build_mle.py` (wrapper over `tools/build_python_spark.py`,
+  which now also knows the `mle` course; building MLE alone never touches the
+  Python/Spark files or their `preview/courses.json` entries). Output:
+  `preview/mle-start`, `mle-m<M>-t<T>`, `mle-m<M>-end`, `mle-glossary` (52 lessons,
+  Deep Learning display: parts/pages, outline/stepper, callout boxes, figures with
+  captions, collapsible model answers, styled [S..] marks and a Sources part),
+  figures in `preview/mle/m<M>/`, quiz pictures in `preview/mle/img/`, and only the
+  `mle` entry of `preview/courses.json` (10 levels). Do NOT use `course/build.py`
+  for this course: it overwrites `preview/courses.json` from the old roadmap.
+- Code: all 40 topics are browser-runnable (45 Python boxes, shared namespace,
+  packages derived from imports: numpy/pandas/scipy/scikit-learn/joblib as needed).
+  Docker/CI/FastAPI/pytest/LLM/distributed snippets are fenced text/yaml/dockerfile
+  in the source and render as plain code to read with real output, never a Run button.
+- Question banks (3,980) are NOT in this public repo. Lesson data holds bank ids only
+  (`BANKS={}`): `mle:m<M>:t<T>:test|review`, `mle:m<M>:module`, `mle:s<S>:section`,
+  `mle:placement:part<1-4>` (99 banks). `api/course.js` accepts `mle` ids and decrypts
+  AES-256-GCM rows `bank:<bankId>` in Supabase `generated_lessons` server-side,
+  shuffling and scoring there; answers appear only after submitting. Uploading the
+  MLE banks still has to be done by the coordinator (see
+  `course/review/mle-deploy-manifest.md` for the exact command and approvals);
+  `tools/upload_banks.py` now knows `mle` (with a `--course` option) and a
+  local `--course mle --dry-run` passed (99 rows, 3,980 questions, decrypt
+  probe OK). The key file is NOT in this tree; it is only in
+  `~/workspace/alan-academy/.course-bank-key`, so the coordinator must pass
+  `--key-file` pointing there or the tool would generate a new key and orphan
+  the existing Python/Spark banks.
+- App: `mle` joined the server-bank courses in `js/app.js` (course page, catalogue,
+  search, continue/next, placement + glossary links, no short-lessons tab). The 17 old
+  roadmap slugs redirect to the nearest new lesson (`OLD_MLE`), old `#/ncourse/mle/...`
+  links redirect too, and a completed `study:mle-lifecycle` progress row counts as
+  `mle-m1-t1` completed. No progress is deleted; the old drafts and
+  `preview/mle-lifecycle.html` are left in place.
+- `sw.js` cache bumped to `alan-v60`.

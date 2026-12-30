@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Containers and release checklists · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m5-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what a <strong>container</strong> and a container <strong>image</strong> are, what belongs in the image for an ML service, how pinned bases and multi-stage builds make images reproducible, how configuration and secrets are supplied at deployment without ever being baked into the image, and how to write a release checklist that blocks bad releases. You need Topic 1 and Module 3's packaging. The Dockerfile and YAML here are code to read; the manifest-checking logic is Python you can run. No real secret appears anywhere in this topic, and none ever should in yours.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Think of a sealed lunch box prepared in a central kitchen. The box contains the meal, cutlery and a label saying what is inside and when it was made. Any office can serve it without owning a kitchen, and every office serves the same meal. The office still decides local things: which room, what time, who may eat. Those decisions are not cooked into the food.</p>
+<p>A container image is the lunch box for a program: the code, the libraries, the model file and the start command, sealed together. The analogy stops in two places. First, an image can be copied perfectly and checked by a fingerprint, which food cannot. Second, the box is not the meal being eaten: the image is the sealed package, and a container is one running copy of it. Ten containers can run from one image, like ten boxes from one recipe, and stopping a container does not change the image.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Container image and container</b><p>A <strong>container image</strong> is an immutable, layered package containing an application, its dependencies and its start command, identified by a tag and, exactly, by a content digest. A <strong>container</strong> is a running instance of an image, isolated from other processes on the same machine, which can be stopped and destroyed without changing the image. Docker's guidance is that containers should be as ephemeral as possible: stopped, destroyed and replaced with minimum set-up <span class="src">[S402]</span>.</p></div>
+<p><em>Immutable</em> is the load-bearing word. You never edit a released image; you build a new one with a new digest. That is what makes Topic 1's "build once, promote the same artefact" possible: staging and production run the same digest, so they run the same thing.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>What a container is</h3>
+<p>The diagram below separates what is sealed in the image from what is supplied at start. Notice that secrets sit outside the image.</p>
+<figure class="figure"><img src="/preview/mle/m5/container-layers.svg" alt="Diagram of image contents from base image to runtime, with configuration and secrets outside" loading="lazy"><figcaption>Caption: Notice the last box: configuration and secrets are supplied when the container starts. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure>
+<p>A container runs your process with its own view of files, network and resources, while sharing the host machine's operating system kernel. It is lighter than a virtual machine, which carries a whole guest operating system. For ML serving, the practical point is sameness: the Python version, library versions and system libraries inside the image are the ones you tested, whatever machine runs it. The "works on my laptop" argument ends, because the laptop's environment is no longer part of the system.</p>
+<p>Each container should have one concern — one service — so it can be scaled, replaced and reasoned about on its own <span class="src">[S402]</span>. For an ML service that usually means one container serves predictions; training, feature computation and the database are separate concerns with separate images or managed services.</p></div><div class="page" hidden><h3>What goes in the image</h3>
+<p>For a prediction service, the image should contain exactly what running needs:</p>
+<ul>
+<li>the application code and the feature pipeline code,</li>
+<li>pinned dependencies, installed from the requirements file,</li>
+<li>the model artefact, or a precise reference to it with its checksum,</li>
+<li>a non-root user to run as,</li>
+<li>the start command, in exec form so the process receives stop signals directly,</li>
+<li>labels recording the source commit and model version.</li>
+</ul>
+<p>And it must not contain: secrets of any kind, training data, notebooks, test data with personal information, build tools and compilers, or a <code>.env</code> file copied by accident. Docker's best-practice guidance is to choose a small, trusted base image, avoid unnecessary packages, and use a <code>.dockerignore</code> file to exclude files that are not relevant to the build <span class="src">[S402]</span>. A smaller image is not only faster to move; it has fewer parts that can contain vulnerabilities.</p>
+<p>Here is a Dockerfile to read. It cannot run in the browser; every line is explained below.</p>
+<pre>FROM python:3.12.3-slim AS build
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir --target /app/deps -r requirements.txt
+
+FROM python:3.12.3-slim
+WORKDIR /app
+RUN useradd --create-home appuser
+COPY --from=build /app/deps ./deps
+COPY app.py model.joblib ./
+ENV PYTHONPATH=/app/deps MODEL_PATH=/app/model.joblib LOG_LEVEL=info
+USER appuser
+CMD [&quot;python&quot;, &quot;app.py&quot;]</pre>
+<p>The first stage, named <code>build</code>, installs dependencies. The second stage starts again from the slim base and copies in only the installed dependencies, the code and the model. Build tools and caches stay behind in the first stage: multi-stage builds separate building from the final output so the image contains only files needed to run <span class="src">[S402]</span>. <code>COPY requirements.txt</code> comes before copying code, so changing code does not reinstall every dependency; Docker reuses cached layers until an instruction or its inputs change <span class="src">[S402]</span>. <code>USER appuser</code> means the process does not run as root, so a fault in the app has less power over the machine. <code>CMD</code> in list form runs Python directly as the main process. The <code>ENV</code> line sets ordinary configuration only — a path and a log level. There is no key, token or password in this file, and there must never be: build arguments and environment variables persist in the final image, so Docker directs you to secret mounts instead <span class="src">[S403]</span>.</p></div><div class="page" hidden><h3>Reproducible images and pinned bases</h3>
+<p>A tag such as <code>python:3.12.3-slim</code> is a name, and names can be moved. Image tags are mutable: a publisher can update a tag to point at a new image, so rebuilding later may not give the same base <span class="src">[S402]</span>. Pinning by <strong>digest</strong> — the content fingerprint, written <code>python:3.12.3-slim@sha256:&lt;digest&gt;</code> — guarantees the same base image every build, even if the tag moves <span class="src">[S402]</span>. The digest in your real Dockerfile comes from your registry; it is shown here as a placeholder, never invented.</p>
+<p>Pinning has a cost: a pinned base does not receive security fixes by itself. The answer is not to float on <code>latest</code>; it is to rebuild regularly with updated, reviewed pins, so each update is a deliberate, recorded change with CI evidence <span class="src">[S402]</span>. Reproducibility and freshness are both duties; pinning plus scheduled rebuilds gives you both, while <code>latest</code> gives you neither control nor a record.</p>
+<p>The same logic applies inside the image: pinned requirements (Module 1), a pinned model artefact with checksum (Module 3), and labels tying the image to the commit that built it. Given a digest, a stranger should be able to answer: what code, what libraries, what model, built when, by which pipeline run?</p></div><div class="page" hidden><h3>Configuration and secrets in deployment</h3>
+<p>Configuration is everything that differs between environments: model path, log level, feature flags, service addresses, thresholds. Secrets are the confidential subset: passwords, tokens, keys. Both are supplied when the container starts, never baked into the image. Kubernetes states the principle directly: separate configuration from code, so the same image can be tested and then run in production <span class="src">[S404]</span>.</p>
+<p>In Kubernetes terms, ordinary configuration goes in a <strong>ConfigMap</strong>, non-confidential key-value data that pods consume as environment variables, arguments or files; confidential data goes in a <strong>Secret</strong>, intended for passwords, tokens and keys <span class="src">[S404]</span>. A ConfigMap provides no secrecy or encryption, so a secret placed in one is simply published to anyone who can read it <span class="src">[S404]</span>. The YAML below is code to read; note that it references a secret by name and contains no secret value.</p>
+<pre>apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: risk-model
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: risk-model}
+  template:
+    metadata:
+      labels: {app: risk-model}
+    spec:
+      containers:
+        - name: model
+          image: registry.example/risk-model@sha256:&lt;digest&gt;
+          env:
+            - name: LOG_LEVEL
+              valueFrom:
+                configMapKeyRef: {name: risk-config, key: log_level}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: risk-secrets, key: db_password}</pre>
+<p>Read it as: run two copies of this exact image digest; take the log level from a ConfigMap; take the database password from a Secret object that an administrator created outside the repository. The repository holds names, never values. If this file is leaked, no credential leaks with it. Build-time secrets follow the same rule: a secret mount makes a secret temporarily available to one build instruction without persisting it in the image <span class="src">[S403],</span> for example to fetch a private package. Deleting a secret file in a later image layer does not remove it from the earlier layer, so "we removed it before release" is not a defence; the image must be rebuilt and the secret rotated.</p></div><div class="page" hidden><h3>The release checklist</h3>
+<p>A checklist turns memory into evidence. Each item is either checked by a machine in CI/CD or signed by a named human, and the completed checklist is stored with the audit trail from Topic 1.</p>
+<p>Before release:</p>
+<ul>
+<li>[ ] Candidate passed CI: unit, data, smoke-training and quality gates, with values recorded.</li>
+<li>[ ] Image digest recorded; the same digest ran in staging.</li>
+<li>[ ] Image scan passed, or every finding has a written, dated exception.</li>
+<li>[ ] Model card and evaluation report match this artefact's checksum.</li>
+<li>[ ] Configuration for production reviewed; no secret value in any file or image layer.</li>
+<li>[ ] Rollback target named: previous digest, and the command or switch that restores it.</li>
+<li>[ ] Monitoring and alerts for this service are live before traffic arrives (Topics 3 and 4).</li>
+<li>[ ] Approver named, on-call named, release window agreed.</li>
+</ul>
+<p>After release:</p>
+<ul>
+<li>[ ] Prediction volume, positive rate, latency and error rate watched for the first agreed period.</li>
+<li>[ ] Audit record completed: who, what digest, when, replacing which version.</li>
+<li>[ ] Checklist filed where the next releaser will actually find it.</li>
+</ul>
+<p>A checklist item that is always ticked without looking is worse than no item, because it manufactures confidence. Keep the list short enough to do honestly, and automate every item a machine can check.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The same digest in staging and production</b><p>Staging runs <code>risk-model@sha256:&lt;digest-A&gt;</code> for a day with production-like traffic. Production then runs the identical digest with production configuration. If production misbehaves, the difference is configuration, data or traffic — not the code or model, which are proven identical.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: A secret found in an image</b><p>A scan finds a <code>.env</code> file copied into an image layer. The correct response is to treat the secret as exposed: rotate it, rebuild the image without the file, add <code>.env</code> to <code>.dockerignore</code>, and add a CI check that fails if secret-like files enter the build. Deleting the file in a new layer alone leaves it readable in the old layer.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A base image update</b><p>A scheduled rebuild proposes a new pinned base with security fixes. CI reruns every gate on the new image, staging runs it, and only then is the new digest promoted. The update is a normal release with evidence, not a surprise inside an unrelated change.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>A bank's fraud model, a hospital's readmission model and a retailer's ranking model all face the same release questions: which exact artefact is serving, what configuration surrounds it, where do its secrets come from, and how do we go back? Containers and checklists answer those questions the same way in each domain, which is why platform teams standardise them. Illustrative patterns, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The Dockerfile and YAML above are code to read. The checklist logic — is this image manifest acceptable? — is Python you can run. Run on Python 3.12.3; output is real.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="29" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">manifest = {
+    &quot;base&quot;: &quot;python:3.12.3-slim&quot;,
+    &quot;digest_pinned&quot;: True,
+    &quot;user&quot;: &quot;appuser&quot;,
+    &quot;files&quot;: [&quot;app.py&quot;, &quot;model.joblib&quot;, &quot;requirements.txt&quot;],
+    &quot;env_names&quot;: [&quot;MODEL_PATH&quot;, &quot;LOG_LEVEL&quot;],
+}
+
+def check_image(m):
+    problems = []
+    if &quot;latest&quot; in m[&quot;base&quot;]:
+        problems.append(&quot;base uses latest&quot;)
+    if not m[&quot;digest_pinned&quot;]:
+        problems.append(&quot;base not digest-pinned&quot;)
+    if m[&quot;user&quot;] == &quot;root&quot;:
+        problems.append(&quot;runs as root&quot;)
+    for f in m[&quot;files&quot;]:
+        if f in {&quot;.env&quot;, &quot;id_rsa&quot;} or f.endswith(&quot;.pem&quot;):
+            problems.append(f&quot;secret-like file: {f}&quot;)
+    for name in m[&quot;env_names&quot;]:
+        if any(word in name for word in (&quot;KEY&quot;, &quot;TOKEN&quot;, &quot;PASSWORD&quot;, &quot;SECRET&quot;)):
+            problems.append(f&quot;secret name in image config: {name}&quot;)
+    return problems or [&quot;image manifest passes these checks&quot;]
+
+print(check_image(manifest))
+bad = dict(manifest, base=&quot;python:latest&quot;, user=&quot;root&quot;,
+           files=[&quot;app.py&quot;, &quot;.env&quot;])
+print(check_image(bad))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;image manifest passes these checks&#x27;]
+[&#x27;base uses latest&#x27;, &#x27;runs as root&#x27;, &#x27;secret-like file: .env&#x27;]</pre>
+<p>What each part does: <code>manifest</code> describes the image as data, the way a registry or CI job would report it. <code>check_image</code> applies one rule per block and returns every problem, so a single CI run lists all fixes needed. Note what it checks: names and structure, never secret values — a checker that needs the secret value to check it has already spread the secret too far. The <code>bad</code> manifest shows three faults caught at once.</p>
+<p>Parameters to notice: the secret-name word list is a policy. Adding <code>CREDENTIAL</code> or <code>AUTH</code> catches more names and may flag innocent ones; a false alarm costs a review, a missed secret costs a rotation and an incident, so bias towards flagging. The file list works the same way: <code>.pem</code> and <code>.env</code> are starting points, not a complete catalogue.</p>
+<p>Common errors:</p>
+<ul>
+<li><code>COPY . .</code> as the first instruction, which copies the whole repository — including local secret files — into the build and breaks layer caching. Copy requirements first, code later, and keep <code>.dockerignore</code> current <span class="src">[S402]</span>.</li>
+<li>Passing a token as a build argument "just for the build". It persists in image metadata; use a secret mount <span class="src">[S403]</span>.</li>
+<li>Running as root because file permissions were easier that way. Fix the permissions; do not widen the process's power.</li>
+</ul>
+<p>Practice: extend <code>check_image</code> to flag a missing model checksum and an image with no source-commit label; write the <code>.dockerignore</code> list for a project containing <code>.git</code>, <code>data/raw</code>, notebooks and <code>.env</code>.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Base64 is not encryption. A Kubernetes Secret's value is stored encoded, and anyone permitted to read the object can decode it. Secrets still need access control, encryption at rest where available, and rotation; the object type alone does not make a value safe <span class="src">[S404]</span>.</p></div>
+<ul>
+<li>Tagging releases <code>latest</code> and being unable to say what is actually serving.</li>
+<li>Baking environment configuration into separate staging and production images, destroying the same-artefact guarantee.</li>
+<li>A release checklist kept in a chat thread, ticked from memory after the release.</li>
+<li>Forgetting that the model file is part of the release: an image rebuilt with a newer model is a new release needing the full gate.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>An image is immutable and identified exactly by digest; a container is one running copy <span class="src">[S402]</span>.</li>
+<li>Multi-stage builds, small trusted bases and <code>.dockerignore</code> keep the image to what running needs <span class="src">[S402]</span>.</li>
+<li>Pin bases by digest and rebuild on a schedule for security fixes <span class="src">[S402]</span>.</li>
+<li>Configuration comes from ConfigMaps, secrets from Secret objects or secret mounts — never from image layers, <code>ARG</code> or <code>ENV</code> <span class="src">[S403][S404]</span>.</li>
+<li>The release checklist is evidence: machine-checked where possible, signed where human, filed with the audit trail.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Why is deleting a secret file in a later image layer not enough?
+</summary><p>Earlier layers remain in the image and can be read; the secret must be treated as exposed, rotated, and the image rebuilt without it <span class="src">[S403]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> What does pinning a base image by digest guarantee that a tag does not?
+</summary><p>The same base image content on every build, even if the publisher moves the tag to a newer image <span class="src">[S402]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> Design the image and deployment configuration for a prediction service that must run unchanged in staging and production, explaining where configuration and secrets live and how the release is checked.
+</summary><p>Build one image with a multi-stage Dockerfile from a small, trusted, digest-pinned base: install pinned dependencies in a build stage, copy only dependencies, code and the checksummed model into the final stage, run as a non-root user, and label the image with the source commit and model version. Exclude secrets, training data and build tools with <code>.dockerignore</code>, and use secret mounts for any build-time credential so nothing persists in layers or metadata <span class="src">[S402][S403]</span>. Promote the identical digest through staging to production. Supply environment-specific configuration from a ConfigMap and confidential values from a Secret object referenced by name, so the repository and image contain no secret values <span class="src">[S404]</span>. Gate release on a checklist: CI gates and image scan passed with recorded values, same digest proven in staging, model card matching the artefact checksum, rollback digest named, monitoring live, approver and on-call named; after release, watch volume, positive rate, latency and errors, and file the completed checklist with the audit record.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S402</b> "Building best practices", Docker Docs, Docker, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://docs.docker.com/build/building/best-practices">Open the source</a></li><li><b>S403</b> "Build secrets", Docker Docs, Docker, updated 2026-05-19. <a target="_blank" rel="noopener" href="https://docs.docker.com/build/building/secrets/">Open the source</a></li><li><b>S404</b> "Configuration", Kubernetes documentation, Kubernetes project, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/configuration/_print/">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Build the pipeline and validation · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m10-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will build the capstone exactly as designed in Topic 1: data checks that fail loudly, a leakage-free feature pipeline, a fair experiment against baselines, calibration and group checks, a registry record with a model card, and tests and quality gates that block a bad release. The data are <strong>invented and seeded</strong> (seed 7), labelled as such in every output. Methods only: no real patients and no medical advice. Modules 1 to 9 are assumed.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><h3>Data checks for the capstone</h3>
+<p>Building a production model is like assembling a machine on a test bench before it is allowed near the real floor. Every part is checked on the bench: the inputs fit their sockets, the moving parts travel together, the gauges read honestly, and a written plate on the machine says what it is, what it was tested on, and where it must not be used. The analogy stops at one point: a bench test can prove a machine works today, but a model faces a changing population, so bench success is a gate to careful rollout, not a guarantee.</p>
+<p>Data checks come first because bad data are silent. A model will happily score a record with age 250, a missing medicines count quietly filled with zero, or an admission type it has never seen. Each check therefore has three parts: the rule, the action on failure, and the evidence logged. For training data, a failed check stops the build. For serving data, a failed check rejects that request to human review rather than guessing. The schema names required columns, types, ranges and allowed categories; value checks catch impossible ages and labels outside {0, 1}; distribution checks compare a new batch with a reference batch for missingness and category shares. In the code, assertions enforce the contract and the first printed line reports rows, prevalence and missing count, so a changed dataset cannot slip through unnoticed.</p>
+<p>Notice the missing-value decision. About <strong>3%</strong> of <code>n_medicines</code> values are made missing in the invented data — <strong>121 of 4,000</strong> rows. The pipeline imputes the training median inside the pipeline, so the same rule applies in training and serving and the median is learnt from training rows only. Imputing with a whole-dataset median before splitting would leak test information into training; scikit-learn's pitfalls guide warns that transformations must be learnt from training data and recommends pipelines to prevent exactly this leakage <span class="src">[S902]</span>.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Leakage-free validation</b><p><strong>Leakage-free validation</strong> estimates future performance by ensuring that nothing used to fit the model — preprocessing statistics, feature selection, thresholds or the model itself — is learnt from the evaluation rows or from information unavailable at prediction time, and that no patient appears on both sides of the split.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Brier score</b><p>For $n$ held-out cases with predicted probabilities $p_i$ and outcomes $y_i \in {0,1}$, the Brier score is $\dfrac{1}{n}\sum_{i=1}^{n}(p_i - y_i)^2$. Lower is better <span class="src">[S909]</span>; a prevalence-only forecast is the baseline every model must beat.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Feature pipeline without leakage</h3>
+<p>The diagram shows the build order. Notice that preprocessing sits inside the pipeline, after the group split.</p>
+<figure class="figure"><img src="/preview/mle/m10/validation-flow.svg" alt="Diagram of validation without leakage: invented seeded data, group split by patient, pipeline with imputation scaling encoding and model, held-out checks, and a registry record" loading="lazy"><figcaption>Caption: Notice the split happens before any fitting, and the registry record is an output of the build. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure>
+<p>The feature list is the design contract: age, prior admissions in the past year, length of stay, number of medicines, emergency admission, and admission type. The audit-only <code>sex_audit</code> column and the <code>patient_id</code> are excluded from features. Numeric columns pass through median imputation and standard scaling; the categorical column passes through one-hot encoding with <code>handle_unknown="ignore"</code>, so an unseen category at serving time produces all-zero indicators instead of a crash — while request validation in Topic 3 still rejects unknown categories explicitly, because silently ignoring a new code can hide an upstream change. Both behaviours are deliberate and documented; choosing one without writing down why is the mistake.</p>
+<p>The split uses <code>GroupShuffleSplit</code> on <code>patient_id</code> with <strong>25%</strong> held out, and an assertion proves no patient appears on both sides: <strong>2,989 training rows</strong> and <strong>1,011 test rows</strong> from the invented data. Prevalence is <strong>0.1383</strong>, close to the Topic 1 planning value, which is a useful sanity check that the generator behaves as intended. In a real project you would add a time-based check — train on earlier discharges, test on later ones — because the service always predicts the future, and you would report both estimates rather than choosing the prettier one.</p></div><div class="page" hidden><h3>Experiments and model selection</h3>
+<p>Experiment discipline from Module 3 applies unchanged: baseline first, one change at a time, same split for every candidate, and a pre-chosen primary metric. Here the candidates are logistic regression and histogram gradient boosting, judged on ROC-AUC, PR-AUC and Brier score together. The prevalence baseline Brier score is <strong>0.1215</strong>. Logistic regression reaches ROC-AUC <strong>0.7241</strong>, PR-AUC <strong>0.3466</strong> and Brier <strong>0.1089</strong>. The boosting model is worse on this invented data: ROC-AUC <strong>0.6039</strong>, PR-AUC <strong>0.2352</strong>, Brier <strong>0.1259</strong>, worse even than the prevalence baseline on Brier. The lesson is general and worth stating plainly: the more complex model is not automatically better, especially when the true pattern is smooth and additive, as the invented generator is. Model selection follows held-out evidence, not fashion.</p>
+<p>Calibration is checked in bins: mean predicted risk against observed readmission rate. The bins track closely — predicted <strong>0.067</strong> against observed <strong>0.062</strong> in the lowest large bin, <strong>0.140</strong> against <strong>0.143</strong>, <strong>0.240</strong> against <strong>0.268</strong>, <strong>0.380</strong> against <strong>0.353</strong> — with small counts in the highest bins, so those points are uncertain and must be read with their counts. A model can rank well and still be badly calibrated; since staff will read the output as a probability and the threshold is a probability, calibration is a release gate, not a nicety.</p>
+<p>The chart plots those bins with their counts. Notice the highest bin (<strong>n=12</strong>) is far weaker evidence than the lowest (<strong>n=452</strong>), however close its two bars look.</p>
+<figure class="figure"><img src="/preview/mle/m10/calibration-bins.svg" alt="Bar chart of calibration bins with counts: predicted versus observed 0.067 vs 0.062 (n=452), 0.140 vs 0.143 (n=356), 0.240 vs 0.268 (n=123), 0.380 vs 0.353 (n=68), 0.569 vs 0.583 (n=12), invented seeded data" loading="lazy"><figcaption>Caption: Notice predicted and observed rates track closely in large bins and the top bin has only <strong>12 cases</strong>; invented seeded data, bars from zero, code in <code>images/make_images.py</code>.</figcaption></figure>
+<p>Group checks at the invented threshold <strong>0.25</strong> show flag rates <strong>0.111</strong> and <strong>0.135</strong>, true positive rates <strong>0.315</strong> and <strong>0.443</strong>, and false positive rates <strong>0.078</strong> and <strong>0.083</strong> for the two audit groups, with group sizes <strong>521</strong> and <strong>490</strong>. The true positive gap looks large, but positives per group are few, so the estimate is noisy. Fairlearn's guidance makes both points: demographic parity compares selection rates, equalised odds compares true and false positive rates, and small slices are noisy with multiple-comparison risks <span class="src">[S906]</span>. The correct response is investigation with counts and uncertainty — check prevalence by group, data quality, and whether a different threshold or more data changes the picture — not an instant claim of fairness or unfairness from one split. Record the finding and the follow-up in the model card either way.</p></div><div class="page" hidden><h3>Packaging, registry and model card</h3>
+<p>Packaging means the fitted pipeline, its feature list, threshold, library versions and validation summary travel together as one versioned artefact. A registry gives that artefact an immutable version number and movable aliases: in MLflow, a registered model contains versions, an alias such as <code>champion</code> is a mutable named reference to one version, and tags can record validation status <span class="src">[S903]</span>. The code builds the same idea in plain Python: a registry record naming the model, version <strong>1</strong>, alias, data provenance ("invented seeded teaching data, seed 7"), features, threshold, validation method and ROC-AUC, plus a SHA-256 hash of the record so later edits are detectable. Never load model files from untrusted sources, and record library versions because a saved pipeline may not load identically under different versions (Module 3).</p>
+<p>The model card is the human-readable plate on the machine. For this capstone it states: intended use (flagging discharges for human review in a teaching system), out-of-scope uses (diagnosis, treatment, any real patient), training and evaluation data (invented, seeded, prevalence, split rule), metrics with counts (ranking, Brier, calibration bins, group table), threshold and its capacity justification, known limits (no external validation, no real-user pilot, group estimate uncertainty), and the owners and review date. A stranger should be able to decide from the card alone whether the model may be used for a new purpose — usually the answer is no, and the card should make that easy to see.</p></div><div class="page" hidden><h3>Tests and quality gates</h3>
+<p>Tests protect the build from silent change. Data tests assert schema, ranges, label values, prevalence within a sane band and missingness within limits. Pipeline tests assert that a known input row produces a probability in [0, 1], that unseen categories do not crash encoding, that the feature list excludes audit and identifier columns, and that refitting on the same seed reproduces the same metrics. Model quality gates assert held-out minima chosen before the run: for this teaching build, ROC-AUC above a floor, Brier below the prevalence baseline, calibration bins within a tolerance where counts allow, and group metrics reported. Serving-contract tests, built in Topic 3, assert rejection of malformed requests. A gate that fails blocks promotion; it is never edited after the run to make the run pass. If a gate itself is wrong, change it in a reviewed commit with a reason, then rerun everything.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The complex model loses</b><p>On identical held-out rows, logistic regression beats histogram gradient boosting on ROC-AUC (0.7241 against 0.6039) and Brier score. Interpretation: with a smooth additive pattern and modest data, the simpler model generalises better. Selection follows evidence.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Calibration with counts</b><p>The bin with mean prediction 0.569 contains only 12 cases, so its observed rate 0.583 is weak evidence. The large bins, with 452 and 356 cases, carry the calibration judgement. Always print counts beside rates.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A group gap that needs investigation</b><p>True positive rates 0.315 and 0.443 at threshold 0.25, from small positive counts. The honest output is a flagged investigation with uncertainty, not a verdict. More data, a time split and prevalence-by-group checks come next.</p></div>
+<p>A fourth example: change one thing and watch the gates. If a new feature recorded after discharge is added, offline AUC jumps and every metric gate passes — which is why the feature-availability review is a human gate in the design, not a metric. Tests catch broken code; review catches broken assumptions.</p></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>The same build discipline serves a fraud-flagging service at a bank, a machine-inspection service in a factory, and a student-support flagging service at a university: schema checks, group-aware splits where entities repeat, baselines, calibration where probabilities are shown, group tables with counts, a registry record and gates that block promotion. Illustrative patterns, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Invented seeded data (seed 7). Run with the course Python and scikit-learn; output below is the real output.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="94" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run"># Topic 2: build pipeline + validation on INVENTED seeded data.
+# Methods only. No real patients, no medical advice.
+import hashlib, json
+import numpy as np
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
+from sklearn.model_selection import GroupShuffleSplit
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+rng = np.random.default_rng(7)
+n = 4000
+patient_id = rng.integers(0, 3200, n)          # some patients repeat
+age = np.clip(rng.normal(68, 14, n), 18, 100)
+prior = rng.poisson(0.7, n)                    # admissions in past year
+los = np.clip(rng.gamma(2.0, 2.2, n), 1, 21)   # length of stay, days
+meds = np.clip(rng.poisson(8, n), 0, 30)
+emergency = rng.binomial(1, 0.55, n)
+admission_type = rng.choice([&quot;emergency&quot;, &quot;elective&quot;, &quot;transfer&quot;], n, p=[.55, .35, .10])
+sex_audit = rng.choice([&quot;F&quot;, &quot;M&quot;], n)          # audit only, never a feature
+logit = -4.6 + 0.02 * age + 0.55 * prior + 0.06 * los + 0.05 * meds + 0.35 * emergency
+p_true = 1 / (1 + np.exp(-logit))
+y = rng.binomial(1, p_true)
+df = pd.DataFrame({&quot;patient_id&quot;: patient_id, &quot;age_years&quot;: age,
+                   &quot;prior_admissions_1y&quot;: prior, &quot;length_of_stay_days&quot;: los,
+                   &quot;n_medicines&quot;: meds, &quot;emergency_admission&quot;: emergency,
+                   &quot;admission_type&quot;: admission_type, &quot;sex_audit&quot;: sex_audit,
+                   &quot;readmitted_30d&quot;: y})
+df.loc[rng.random(n) &lt; 0.03, &quot;n_medicines&quot;] = np.nan   # invented missingness
+
+# --- data checks (fail loudly, never guess) ---
+required = [&quot;patient_id&quot;, &quot;age_years&quot;, &quot;prior_admissions_1y&quot;,
+            &quot;length_of_stay_days&quot;, &quot;n_medicines&quot;, &quot;emergency_admission&quot;,
+            &quot;admission_type&quot;, &quot;readmitted_30d&quot;]
+assert set(required) &lt;= set(df.columns)
+assert df[&quot;age_years&quot;].between(0, 120).all()
+assert df[&quot;readmitted_30d&quot;].isin([0, 1]).all()
+print(&quot;rows:&quot;, len(df), &quot;prevalence:&quot;, round(df.readmitted_30d.mean(), 4),
+      &quot;missing n_medicines:&quot;, int(df.n_medicines.isna().sum()))
+
+FEATURES_NUM = [&quot;age_years&quot;, &quot;prior_admissions_1y&quot;, &quot;length_of_stay_days&quot;,
+                &quot;n_medicines&quot;, &quot;emergency_admission&quot;]
+FEATURES_CAT = [&quot;admission_type&quot;]
+X, yv, groups = df[FEATURES_NUM + FEATURES_CAT], df[&quot;readmitted_30d&quot;], df[&quot;patient_id&quot;]
+split = GroupShuffleSplit(n_splits=1, test_size=0.25, random_state=7)
+tr, te = next(split.split(X, yv, groups))
+assert not set(groups.iloc[tr]) &amp; set(groups.iloc[te])   # no patient both sides
+print(&quot;train/test rows:&quot;, len(tr), len(te))
+
+def make_pre():   # fresh preprocessor per pipeline: no shared fitted state
+    return ColumnTransformer([
+        (&quot;num&quot;, Pipeline([(&quot;imp&quot;, SimpleImputer(strategy=&quot;median&quot;)),
+                          (&quot;sc&quot;, StandardScaler())]), FEATURES_NUM),
+        (&quot;cat&quot;, OneHotEncoder(handle_unknown=&quot;ignore&quot;), FEATURES_CAT)])
+
+def evaluate(name, model):
+    pipe = Pipeline([(&quot;pre&quot;, make_pre()), (&quot;model&quot;, model)])
+    pipe.fit(X.iloc[tr], yv.iloc[tr])
+    prob = pipe.predict_proba(X.iloc[te])[:, 1]
+    print(name, &quot;ROC-AUC&quot;, round(roc_auc_score(yv.iloc[te], prob), 4),
+          &quot;PR-AUC&quot;, round(average_precision_score(yv.iloc[te], prob), 4),
+          &quot;Brier&quot;, round(brier_score_loss(yv.iloc[te], prob), 4))
+    return pipe, prob
+
+base = np.repeat(yv.iloc[tr].mean(), len(te))
+print(&quot;baseline Brier&quot;, round(brier_score_loss(yv.iloc[te], base), 4))
+pipe_lr, prob_lr = evaluate(&quot;logistic&quot;, LogisticRegression(max_iter=1000))
+pipe_gb, prob_gb = evaluate(&quot;hist-gb&quot;, HistGradientBoostingClassifier(random_state=7))
+
+# calibration bins + group check at threshold 0.25 (invented teaching value)
+test = df.iloc[te].copy(); test[&quot;prob&quot;] = prob_lr
+test[&quot;bin&quot;] = pd.cut(test.prob, [0, .1, .2, .3, .5, 1.0])
+print(test.groupby(&quot;bin&quot;, observed=True).agg(
+    n=(&quot;readmitted_30d&quot;, &quot;size&quot;), mean_pred=(&quot;prob&quot;, &quot;mean&quot;),
+    observed=(&quot;readmitted_30d&quot;, &quot;mean&quot;)).round(3).to_string())
+for g, sub in test.groupby(&quot;sex_audit&quot;):
+    flag = sub.prob &gt;= 0.25
+    tpr = flag[sub.readmitted_30d == 1].mean(); fpr = flag[sub.readmitted_30d == 0].mean()
+    print(&quot;group&quot;, g, &quot;n&quot;, len(sub), &quot;flag_rate&quot;, round(flag.mean(), 3),
+          &quot;TPR&quot;, round(tpr, 3), &quot;FPR&quot;, round(fpr, 3))
+
+record = {&quot;model&quot;: &quot;readmission-risk&quot;, &quot;version&quot;: 1, &quot;alias&quot;: &quot;champion&quot;,
+          &quot;data&quot;: &quot;invented seeded teaching data, seed 7&quot;,
+          &quot;features&quot;: FEATURES_NUM + FEATURES_CAT,
+          &quot;threshold&quot;: 0.25, &quot;validation&quot;: &quot;group split by patient_id&quot;,
+          &quot;roc_auc&quot;: round(float(roc_auc_score(yv.iloc[te], prob_lr)), 4)}
+record[&quot;record_hash&quot;] = hashlib.sha256(
+    json.dumps(record, sort_keys=True).encode()).hexdigest()[:16]
+print(json.dumps(record, indent=1))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rows: 4000 prevalence: 0.1383 missing n_medicines: 121
+train/test rows: 2989 1011
+baseline Brier 0.1215
+logistic ROC-AUC 0.7241 PR-AUC 0.3466 Brier 0.1089
+hist-gb ROC-AUC 0.6039 PR-AUC 0.2352 Brier 0.1259
+              n  mean_pred  observed
+bin                                 
+(0.0, 0.1]  452      0.067     0.062
+(0.1, 0.2]  356      0.140     0.143
+(0.2, 0.3]  123      0.240     0.268
+(0.3, 0.5]   68      0.380     0.353
+(0.5, 1.0]   12      0.569     0.583
+group F n 521 flag_rate 0.111 TPR 0.315 FPR 0.078
+group M n 490 flag_rate 0.135 TPR 0.443 FPR 0.083
+{
+ &quot;model&quot;: &quot;readmission-risk&quot;,
+ &quot;version&quot;: 1,
+ &quot;alias&quot;: &quot;champion&quot;,
+ &quot;data&quot;: &quot;invented seeded teaching data, seed 7&quot;,
+ &quot;features&quot;: [
+  &quot;age_years&quot;,
+  &quot;prior_admissions_1y&quot;,
+  &quot;length_of_stay_days&quot;,
+  &quot;n_medicines&quot;,
+  &quot;emergency_admission&quot;,
+  &quot;admission_type&quot;
+ ],
+ &quot;threshold&quot;: 0.25,
+ &quot;validation&quot;: &quot;group split by patient_id&quot;,
+ &quot;roc_auc&quot;: 0.7241,
+ &quot;record_hash&quot;: &quot;6fc4f09625eb8723&quot;
+}</pre>
+<p>What each part does: the generator creates labelled invented discharges with repeated patients and audit-only group values. Assertions enforce the data contract. <code>GroupShuffleSplit</code> holds out whole patients. <code>ColumnTransformer</code> routes numeric and categorical features through their own preprocessing inside one pipeline. <code>evaluate</code> fits on training rows only and reports ranking and Brier scores on held-out rows. Calibration bins and the group loop expose probability quality and group behaviour with counts. The registry record and its hash make the artefact identifiable and tamper-evident.</p>
+<p>Parameters in this topic:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Value here</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>test_size</code></td>
+<td>Held-out share in the group split</td>
+<td>0.25</td>
+<td>Larger test set: steadier estimates, less training data</td>
+</tr>
+<tr>
+<td><code>random_state</code> / seed</td>
+<td>Fixes invented data and split</td>
+<td>7</td>
+<td>Different seed: different sample, metrics move within noise</td>
+</tr>
+<tr>
+<td><code>handle_unknown</code></td>
+<td>Unseen category behaviour</td>
+<td><code>"ignore"</code></td>
+<td><code>"error"</code> crashes serving on new codes instead</td>
+</tr>
+<tr>
+<td><code>threshold</code></td>
+<td>Flag cut-off on probability</td>
+<td>0.25</td>
+<td>Higher: fewer flags, lower TPR, higher PPV</td>
+</tr>
+<tr>
+<td><code>max_iter</code></td>
+<td>Logistic solver iteration cap</td>
+<td>1000</td>
+<td>Too low risks non-convergence warnings</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors: imputing or scaling before the split; including <code>patient_id</code> or the audit column as features; comparing models on different splits; reporting calibration without counts; editing a gate after a failure. Practice examples: change the seed and watch metric movement; add a time-style split by row order and compare; raise the threshold to 0.35 and recompute flag rates by group; break the schema on purpose and confirm the assertion fires.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>A beautiful offline score from a leaky split is worse than an honest modest score, because it sends a false promise into rollout. Split by patient, fit preprocessing inside the pipeline, and keep audit fields out of features <span class="src">[S902]</span>.</p></div>
+<ul>
+<li>Selecting the complex model because it is complex, against held-out evidence.</li>
+<li>Judging calibration from tiny bins without counts.</li>
+<li>Declaring fairness or unfairness from one noisy group split <span class="src">[S906]</span>.</li>
+<li>Registering a model without data provenance, threshold and validation method <span class="src">[S903]</span>.</li>
+<li>Weakening a quality gate to let a failing build through.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Data checks fail loudly; serving rejects to human review instead of guessing.</li>
+<li>Group split by patient; preprocessing fitted inside the pipeline <span class="src">[S902]</span>.</li>
+<li>Baselines first; logistic regression beat boosting on this invented data.</li>
+<li>Calibration bins and group rates always carry counts <span class="src">[S906]</span>.</li>
+<li>Registry record: immutable version, alias, provenance, threshold, hash <span class="src">[S903]</span>.</li>
+<li>Gates block promotion; they are changed by review, never after a failure.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Why is the median imputed inside the pipeline rather than on the whole dataset?
+</summary><p>A whole-dataset median uses test rows to fit preprocessing, leaking information and flattering the estimate. Inside the pipeline the median is learnt from training rows only and applied unchanged to test and serving rows <span class="src">[S902]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> The boosting model's Brier score is worse than the prevalence baseline. What does that mean?
+</summary><p>Its probabilities are, on held-out rows, worse than predicting the training prevalence for everyone, whatever its ranking. It must not be promoted on this evidence.</p></details>
+<details class="written"><summary><strong>Long question.</strong> Describe the full validation and packaging evidence you would require before this model may enter shadow deployment, and justify each item.
+</summary><p>Data contract checks with logged results; group split by patient with no overlap, plus a time check in a real project; baselines and candidates on the same split; ROC-AUC, PR-AUC and Brier against the prevalence baseline; calibration bins with counts; threshold behaviour against review capacity; group flag, true positive and false positive rates with counts and an investigation plan for gaps; a registry record with immutable version, alias, provenance, features, threshold and hash; a model card stating intended use, out-of-scope uses and limits; and passing data, pipeline and quality-gate tests. Each item blocks a known failure: leakage, miscalibration, capacity overload, uneven group harm, untraceable artefacts or silent code change.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S902</b> "Common pitfalls and recommended practices", scikit-learn documentation (dev version as opened), checked 2026-12-29. <a target="_blank" rel="noopener" href="https://scikit-learn.org/dev/common_pitfalls.html">Open the source</a></li><li><b>S903</b> "MLflow Model Registry", MLflow documentation 3.0.1, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://mlflow.org/docs/3.0.1/model-registry">Open the source</a></li><li><b>S906</b> "Common fairness metrics", Fairlearn documentation (main, 0.17.0.dev0 as opened), checked 2026-12-29. <a target="_blank" rel="noopener" href="https://fairlearn.org/main/user_guide/assessment/common_fairness_metrics.html">Open the source</a></li><li><b>S909</b> "Metrics and scoring: quantifying the quality of predictions", scikit-learn documentation 1.8.0, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.8/modules/model_evaluation.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

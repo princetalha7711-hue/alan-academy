@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Serve, monitor and roll out · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m10-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will turn the validated capstone model into a running service: a prediction function with request validation and safe failure, shadow deployment, a canary rollout with guardrails, drift and late-label monitoring, a retraining decision rule, and an incident drill with rollback. Data are <strong>invented and seeded</strong> (seed 11); methods only, no medical advice. Modules 1 to 9 are assumed.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><h3>The prediction service</h3>
+<p>A validated model in a notebook is a recipe in a drawer. A service is the kitchen that cooks it the same way every time, checks every order before cooking, writes down what was served, and can stop serving and return to the old menu within minutes. The analogy stops where models differ from meals: the customers change over time, the truth about quality arrives 30 days late, and a bad dish here is a wrong flag on a person, so human review and audit matter more, not less.</p>
+<p>The prediction service has a contract. Input: one discharge record with the named features. Validation: required fields present, types and ranges sane, category known. Output: status, model version, risk probability, and the flag for human review. Failure: a rejected status with named errors and <code>human_review: True</code>, never a guessed score. Logging: every request, score, flag, version and rejection reason, retained under the privacy rules from Topic 1 — minimisation, purpose and storage limits, accountability <span class="src">[S908]</span>. The version in every response is what makes later audit possible: without it, nobody can prove which model flagged a given patient.</p>
+<p>In the code, a valid invented request returns risk <strong>0.3818</strong>, version <strong>1</strong>, flagged at threshold <strong>0.25</strong>. The same request with age 250 is rejected with the named error and routed to human review. That pair of behaviours — score the valid, reject the invalid loudly — is the serving contract in miniature, and both sides need tests.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Shadow and canary deployment</b><p>In <strong>shadow deployment</strong>, a candidate version scores copies of live requests while only the current version's output is used. In a <strong>canary deployment</strong>, a small, time-limited share of live traffic uses the candidate while the remainder is the control, and evaluation of the canary decides whether rollout proceeds <span class="src">[S901]</span>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Population Stability Index</b><p>For bins $i = 1..k$ with reference shares $r_i$ and new shares $q_i$, $\mathrm{PSI} = \sum_i (q_i - r_i)\ln(q_i / r_i)$. PSI is 0 when distributions match and grows as they separate. This formula and any numeric alert level are a <strong>course convention</strong> for teaching (no external source is claimed for a universal PSI threshold); set alert levels locally, as a policy choice.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Shadow and canary rollout</h3>
+<p>The diagram shows exposure growing in steps, with monitoring and a rollback path at every step.</p>
+<figure class="figure"><img src="/preview/mle/m10/rollout-drift.svg" alt="Diagram of shadow deployment, a five percent canary, monitoring with PSI KS errors and late labels, a promote hold or roll back decision, and aliases pointing to fixed versions" loading="lazy"><figcaption>Caption: Notice that rollback moves the alias; the version itself never changes. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure>
+<p>Shadow first. The challenger scores copies of live requests; its output is logged and compared, never shown. Compare error and rejection rates, latency, mean absolute score difference and flag disagreement. In the code the challenger differs only by stronger regularisation, so mean absolute difference is <strong>0.0019</strong> and flag disagreement <strong>0.0013</strong> — a near-identical candidate, which is itself useful evidence: promotion would change almost nothing, so its benefit must justify its risk. Shadow cannot measure outcome improvement, because the challenger's flags never affect care and labels arrive 30 days late; it measures operational safety and behavioural difference.</p>
+<p>Canary next, if shadow passes. Route a small share of traffic to the challenger by a stable hash of a patient key, so the same patient is consistently routed and the share is controllable: the code routes <strong>50 of 1,000</strong> keys to the challenger at a <strong>5%</strong> canary, and the same key routes the same way twice. Google's SRE Workbook defines canarying as a partial, time-limited deployment plus its evaluation, with the canary compared against the control to decide whether to proceed <span class="src">[S901]</span>. Guardrails are pre-set limits on error rate, rejection rate, flag rate, latency and score distribution; breaching one pauses or rolls back automatically where possible. Compare canary with concurrent control, not with last week, because time itself changes case mix. Grow exposure in steps — for example 5%, then larger shares — with a written decision at each step. In a hospital, canary design also needs clinical and ethics oversight of who is exposed to a change; the engineering pattern does not replace that governance.</p>
+<p>Promotion is an alias move. The registry keeps immutable versions; the <code>champion</code> alias points to the version serving production, and reassigning the alias updates what serves traffic <span class="src">[S903]</span>. That single mechanism gives promotion, canary targeting and rollback the same tested operation.</p></div><div class="page" hidden><h3>Monitoring drift and late labels</h3>
+<p>Monitoring watches three clocks. The <strong>input clock</strong> runs now: feature distributions, missingness, category shares and rejection rates. The <strong>score clock</strong> runs now: risk distribution, flag rate and flag rate by group. The <strong>outcome clock</strong> runs 30 days late: calibration, sensitivity, PPV and group performance on mature cohorts only. A dashboard that mixes mature and immature discharges will understate readmission and flatter the model; label maturity is a correctness issue, not a display choice. In the code, of discharges 5, 20, 31, 45 and 90 days ago, exactly <strong>3 of 5</strong> have mature labels.</p>
+<p>Drift checks compare a reference distribution with a new batch. PSI summarises binned share changes; the Kolmogorov–Smirnov statistic is the largest gap between the two empirical distribution functions, with a p-value for compatibility with identical distributions <span class="src">[S910]</span>. On a same-distribution invented batch, PSI for age is <strong>0.0162</strong> with KS <strong>0.0247</strong> and p <strong>0.827</strong>: no evidence of shift. On a deliberately shifted batch (older, more prior admissions), PSI is <strong>0.3836</strong>, KS <strong>0.2638</strong>, p about <strong>3.48e-39</strong>: clear shift. Read the pair together: PSI gives size, the p-value gives compatibility, and with very large samples tiny, harmless shifts become "significant", while with small samples real shifts hide. Alert levels such as PSI 0.1 or 0.25 are this course's teaching convention, not sourced universal truths; set them from your own baseline variability and the cost of investigation, and record the choice. Drift in inputs does not prove performance decay, and stable inputs do not prove stable performance — concept drift, where the relationship itself changes, is visible only on mature labels. That is why both clocks are monitored.</p>
+<p>The chart shows the same idea as bin shares for an invented example. Notice the new batch has moved toward the oldest bins, giving PSI <strong>0.203</strong> under the course convention above.</p>
+<figure class="figure"><img src="/preview/mle/m10/psi-shares.svg" alt="Bar chart of PSI bin shares, reference 0.20 in each of five age bins versus new shares 0.08, 0.14, 0.20, 0.26 and 0.32, PSI 0.203, invented example" loading="lazy"><figcaption>Caption: Notice share moves from the youngest to the oldest bins; invented example, bars from zero, code in <code>images/make_images.py</code>.</figcaption></figure>
+<p>Group monitoring continues in production: flag rates by group now, and true/false positive rates by group when labels mature, always with counts <span class="src">[S906]</span>. A drift alert, a group gap and a calibration decay are investigation triggers with named owners, not automatic retraining triggers.</p></div><div class="page" hidden><h3>Retraining decision</h3>
+<p>Retraining is justified by evidence, assembled in a decision record. The code's rule is an invented teaching example: investigate and build a candidate if PSI exceeds <strong>0.25</strong>, or if, with at least <strong>500 mature labels</strong>, Brier score has worsened by more than <strong>10%</strong> against the reference. With PSI 0.31 and Brier 0.13 against 0.11, it fires for both reasons; with PSI 0.02 and Brier 0.105, it keeps the champion. Real rules add calibration decay, group performance, data-quality incidents and scheduled review, and they require enough mature labels before judging outcomes at all.</p>
+<p>A retrained candidate is a new version, not an edit. It re-enters the full pipeline: data checks, group-split validation, calibration and group tables, model card update, registry record, shadow, canary, guardrails. Champion–challenger comparison uses the same mature evaluation window for both, and the feedback-loop warning from Topic 1 applies: if flagged patients received extra support, their outcomes reflect the intervention, so naive retraining can learn the wrong lesson. Proving the new model better means pre-chosen metrics on mature data, not a prettier training score.</p></div><div class="page" hidden><h3>Incident drill</h3>
+<p>An incident drill rehearses failure before it happens. Scenario: a promoted version starts rejecting valid requests, or flag rate doubles after an upstream coding change. The drill steps are: detect from guardrail alerts; declare the incident and name an owner; stop the harm by moving the <code>champion</code> alias back to the previous version; verify with a known test request that the old version answers correctly; tell users what changed and what to do meanwhile, including the manual fallback; preserve logs; then review without blame and add the missing test or guardrail. In the code, promotion moves champion to version 2, rollback moves it back to version 1, and the known request again returns risk 0.3818 from version 1. If rollback has never been drilled, it is a hope, not a capability. The NIST frame's manage function — responding to and recovering from realised risk, continuously across the lifecycle — is exactly this discipline <span class="src">[S907]</span>.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Rejection beats guessing</b><p>Age 250 returns a rejected status with a named error and human review. Scoring it anyway would produce a confident number from impossible data. Safe failure protects the patient and exposes the upstream bug.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: A challenger that changes nothing</b><p>Shadow mean absolute difference 0.0019 and flag disagreement 0.0013. Promotion risk is low but benefit is near zero; the honest decision may be to keep the champion and spend effort elsewhere.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Drift with and without shift</b><p>Same-distribution batch: PSI 0.0162, p 0.827. Shifted batch: PSI 0.3836, p about 3.48e-39. The pair of statistics separates "no evidence of change" from "clear change", and neither alone proves performance decay.</p></div>
+<p>A fourth example: flag rate doubles overnight while input drift is flat and errors are normal. Check the threshold configuration and alias target first — an operational change, not a population change, is the likely cause — and roll back the configuration while investigating. Monitoring must cover configuration and versions, not only data.</p></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Banks shadow new fraud models before canarying them to a share of transactions; factories canary inspection models line by line with rollback to the previous version; software teams canary releases against a concurrent control with guardrails <span class="src">[S901]</span>. The capstone copies that exposure discipline into a setting where labels are late and human review is mandatory. Illustrative patterns, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Invented seeded data (seed 11). Run with the course Python, scikit-learn and SciPy; output below is the real output.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="129" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run"># Topic 3: serve, shadow, canary, drift, late labels, rollback.
+# INVENTED seeded data. Methods only; no medical advice.
+import hashlib
+import numpy as np
+import pandas as pd
+from scipy import stats
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+rng = np.random.default_rng(11)
+def make(n, age_mean=68, prior_rate=0.7):
+    age = np.clip(rng.normal(age_mean, 14, n), 18, 100)
+    prior = rng.poisson(prior_rate, n)
+    los = np.clip(rng.gamma(2.0, 2.2, n), 1, 21)
+    meds = np.clip(rng.poisson(8, n), 0, 30).astype(float)
+    emerg = rng.binomial(1, 0.55, n)
+    atype = rng.choice([&quot;emergency&quot;, &quot;elective&quot;, &quot;transfer&quot;], n, p=[.55, .35, .10])
+    logit = -4.6 + 0.02*age + 0.55*prior + 0.06*los + 0.05*meds + 0.35*emerg
+    y = rng.binomial(1, 1/(1+np.exp(-logit)))
+    return pd.DataFrame({&quot;age_years&quot;: age, &quot;prior_admissions_1y&quot;: prior,
+        &quot;length_of_stay_days&quot;: los, &quot;n_medicines&quot;: meds,
+        &quot;emergency_admission&quot;: emerg, &quot;admission_type&quot;: atype,
+        &quot;readmitted_30d&quot;: y})
+
+train, live = make(3000), make(800)
+NUM = [&quot;age_years&quot;, &quot;prior_admissions_1y&quot;, &quot;length_of_stay_days&quot;,
+       &quot;n_medicines&quot;, &quot;emergency_admission&quot;]; CAT = [&quot;admission_type&quot;]
+def make_pre():   # fresh preprocessor per pipeline: no shared fitted state
+    return ColumnTransformer([
+        (&quot;num&quot;, Pipeline([(&quot;imp&quot;, SimpleImputer(strategy=&quot;median&quot;)),
+                          (&quot;sc&quot;, StandardScaler())]), NUM),
+        (&quot;cat&quot;, OneHotEncoder(handle_unknown=&quot;ignore&quot;), CAT)])
+champion = Pipeline([(&quot;pre&quot;, make_pre()), (&quot;m&quot;, LogisticRegression(max_iter=1000))])
+challenger = Pipeline([(&quot;pre&quot;, make_pre()),
+    (&quot;m&quot;, LogisticRegression(max_iter=1000, C=0.1))])
+for pipe in (champion, challenger):
+    pipe.fit(train[NUM+CAT], train.readmitted_30d)
+
+REGISTRY = {&quot;champion&quot;: 1, &quot;challenger&quot;: 2}   # alias -&gt; version
+MODELS = {1: champion, 2: challenger}
+THRESHOLD = 0.25
+
+# Serving contract: every field&#x27;s type and range is checked by name.
+# Ranges are invented teaching limits, stated here so tests can pin them.
+RANGES = {&quot;age_years&quot;: (0, 120), &quot;prior_admissions_1y&quot;: (0, 50),
+          &quot;length_of_stay_days&quot;: (0, 60), &quot;n_medicines&quot;: (0, 100),
+          &quot;emergency_admission&quot;: (0, 1)}
+INT_FIELDS = {&quot;prior_admissions_1y&quot;, &quot;n_medicines&quot;, &quot;emergency_admission&quot;}
+def validate_request(req):
+    if not isinstance(req, dict): return [&quot;request must be an object&quot;]
+    errors = [f&quot;missing {f}&quot; for f in NUM + CAT if f not in req]
+    errors += [f&quot;unknown field {f}&quot; for f in req if f not in NUM + CAT]
+    for f, (lo, hi) in RANGES.items():
+        if f not in req: continue
+        v = req[f]
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            errors.append(f&quot;{f} must be a number&quot;)
+        elif f in INT_FIELDS and not float(v).is_integer():
+            errors.append(f&quot;{f} must be a whole number&quot;)
+        elif not lo &lt;= v &lt;= hi:
+            errors.append(f&quot;{f} out of range&quot;)
+    if &quot;admission_type&quot; in req and req[&quot;admission_type&quot;] not in (
+            &quot;emergency&quot;, &quot;elective&quot;, &quot;transfer&quot;):
+        errors.append(&quot;unknown admission_type&quot;)
+    return errors
+
+def predict_one(req, alias=&quot;champion&quot;):
+    errors = validate_request(req)
+    if errors:
+        return {&quot;status&quot;: &quot;rejected&quot;, &quot;errors&quot;: errors, &quot;human_review&quot;: True}
+    version = REGISTRY[alias]
+    prob = float(MODELS[version].predict_proba(pd.DataFrame([req]))[0, 1])
+    return {&quot;status&quot;: &quot;ok&quot;, &quot;model_version&quot;: version,
+            &quot;risk&quot;: round(prob, 4), &quot;flag_for_review&quot;: prob &gt;= THRESHOLD}
+
+good = {&quot;age_years&quot;: 81, &quot;prior_admissions_1y&quot;: 2, &quot;length_of_stay_days&quot;: 6,
+        &quot;n_medicines&quot;: 12, &quot;emergency_admission&quot;: 1, &quot;admission_type&quot;: &quot;emergency&quot;}
+bad = dict(good, age_years=250)
+print(predict_one(good))
+print(predict_one(bad))
+print(predict_one(dict(good, prior_admissions_1y=-5)))
+print(predict_one(dict(good, n_medicines=&quot;12&quot;)))
+print(predict_one(dict(good, emergency_admission=2)))
+print(predict_one(dict(good, nickname=&quot;extra&quot;)))
+
+# Shadow: challenger scores copies; only champion output is used.
+p_champ = champion.predict_proba(live[NUM+CAT])[:, 1]
+p_chall = challenger.predict_proba(live[NUM+CAT])[:, 1]
+print(&quot;shadow mean |diff|:&quot;, round(float(np.mean(np.abs(p_champ-p_chall))), 4),
+      &quot;flag disagreement:&quot;, round(float(np.mean((p_champ&gt;=THRESHOLD) != (p_chall&gt;=THRESHOLD))), 4))
+
+# Canary: stable hash routing, 5% to challenger (invented teaching value).
+def route(patient_key, canary_pct=5):
+    h = int(hashlib.sha256(str(patient_key).encode()).hexdigest()[:8], 16) % 100
+    return &quot;challenger&quot; if h &lt; canary_pct else &quot;champion&quot;
+routes = pd.Series([route(i) for i in range(1000)]).value_counts()
+print(&quot;canary routes of 1000:&quot;, routes.to_dict(), &quot;same key twice:&quot;, route(42), route(42))
+
+# Drift: PSI + KS on age, reference vs a shifted invented batch.
+def psi(ref, new, bins=10):
+    edges = np.quantile(ref, np.linspace(0, 1, bins+1)); edges[0], edges[-1] = -np.inf, np.inf
+    r = np.histogram(ref, edges)[0] / len(ref); q = np.histogram(new, edges)[0] / len(new)
+    r, q = np.clip(r, 1e-4, None), np.clip(q, 1e-4, None)
+    return float(np.sum((q-r) * np.log(q/r)))
+shifted = make(800, age_mean=78, prior_rate=1.4)
+for name, batch in [(&quot;same-distribution&quot;, live), (&quot;shifted&quot;, shifted)]:
+    ks = stats.ks_2samp(train.age_years, batch.age_years)
+    print(name, &quot;PSI(age)&quot;, round(psi(train.age_years, batch.age_years), 4),
+          &quot;KS&quot;, round(float(ks.statistic), 4), &quot;p&quot;, f&quot;{ks.pvalue:.3g}&quot;)
+
+# Late labels: only discharges at least 30 days ago can be judged.
+days_ago = np.array([5, 20, 31, 45, 90])
+print(&quot;mature labels:&quot;, int((days_ago &gt;= 30).sum()), &quot;of&quot;, len(days_ago))
+
+def retraining_decision(psi_age, mature_n, brier_now, brier_ref):
+    reasons = []
+    if psi_age &gt; 0.25: reasons.append(&quot;large drift&quot;)
+    if mature_n &gt;= 500 and brier_now &gt; brier_ref * 1.10: reasons.append(&quot;worse Brier&quot;)
+    return (&quot;investigate and retrain candidate&quot; if reasons else &quot;keep champion&quot;, reasons)
+print(retraining_decision(0.31, 800, 0.13, 0.11))
+print(retraining_decision(0.02, 800, 0.105, 0.11))
+
+# Incident drill: rollback is moving the alias back, then verifying.
+REGISTRY[&quot;champion&quot;] = 2; print(&quot;after bad promotion:&quot;, REGISTRY)
+REGISTRY[&quot;champion&quot;] = 1; print(&quot;after rollback:&quot;, REGISTRY, predict_one(good))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>{&#x27;status&#x27;: &#x27;ok&#x27;, &#x27;model_version&#x27;: 1, &#x27;risk&#x27;: 0.3818, &#x27;flag_for_review&#x27;: True}
+{&#x27;status&#x27;: &#x27;rejected&#x27;, &#x27;errors&#x27;: [&#x27;age_years out of range&#x27;], &#x27;human_review&#x27;: True}
+{&#x27;status&#x27;: &#x27;rejected&#x27;, &#x27;errors&#x27;: [&#x27;prior_admissions_1y out of range&#x27;], &#x27;human_review&#x27;: True}
+{&#x27;status&#x27;: &#x27;rejected&#x27;, &#x27;errors&#x27;: [&#x27;n_medicines must be a number&#x27;], &#x27;human_review&#x27;: True}
+{&#x27;status&#x27;: &#x27;rejected&#x27;, &#x27;errors&#x27;: [&#x27;emergency_admission out of range&#x27;], &#x27;human_review&#x27;: True}
+{&#x27;status&#x27;: &#x27;rejected&#x27;, &#x27;errors&#x27;: [&#x27;unknown field nickname&#x27;], &#x27;human_review&#x27;: True}
+shadow mean |diff|: 0.0019 flag disagreement: 0.0013
+canary routes of 1000: {&#x27;champion&#x27;: 950, &#x27;challenger&#x27;: 50} same key twice: champion champion
+same-distribution PSI(age) 0.0162 KS 0.0247 p 0.827
+shifted PSI(age) 0.3836 KS 0.2638 p 3.48e-39
+mature labels: 3 of 5
+(&#x27;investigate and retrain candidate&#x27;, [&#x27;large drift&#x27;, &#x27;worse Brier&#x27;])
+(&#x27;keep champion&#x27;, [])
+after bad promotion: {&#x27;champion&#x27;: 2, &#x27;challenger&#x27;: 2}
+after rollback: {&#x27;champion&#x27;: 1, &#x27;challenger&#x27;: 2} {&#x27;status&#x27;: &#x27;ok&#x27;, &#x27;model_version&#x27;: 1, &#x27;risk&#x27;: 0.3818, &#x27;flag_for_review&#x27;: True}</pre>
+<p>What each part does: <code>make</code> generates invented batches, with optional shift. Two pipeline versions are fitted; the registry maps aliases to versions. <code>validate_request</code> enforces the contract, checking every field's type and range (age 0-120, prior admissions 0-50, stay 0-60 days, medicines 0-100, emergency flag 0/1, known admission type, no unknown fields) and naming each error; <code>predict_one</code> rejects or scores with version and flag. Shadow comparison uses live copies without using challenger output. <code>route</code> hashes a key for stable canary assignment. <code>psi</code> and <code>ks_2samp</code> quantify drift. Maturity counting enforces the 30-day label delay. <code>retraining_decision</code> applies the teaching rule with reasons. The drill moves the alias and verifies.</p>
+<p>Parameters in this topic:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Value here</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>canary_pct</code></td>
+<td>Share routed to challenger</td>
+<td>5</td>
+<td>Larger: faster evidence, more exposure to harm</td>
+</tr>
+<tr>
+<td><code>THRESHOLD</code></td>
+<td>Flag cut-off</td>
+<td>0.25</td>
+<td>Higher: fewer flags, lower sensitivity</td>
+</tr>
+<tr>
+<td>PSI alert level</td>
+<td>Drift investigation trigger</td>
+<td>0.25 (teaching)</td>
+<td>Lower: more investigations, more false alarms</td>
+</tr>
+<tr>
+<td><code>mature_n</code> minimum</td>
+<td>Labels needed to judge Brier</td>
+<td>500 (teaching)</td>
+<td>Lower: noisier retraining decisions</td>
+</tr>
+<tr>
+<td>Brier worsening</td>
+<td>Relative decay trigger</td>
+<td>10% (teaching)</td>
+<td>Lower: retrains on smaller, noisier changes</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors: scoring invalid requests; comparing canary with last week instead of concurrent control; judging outcomes on immature labels; treating a tiny p-value on huge samples as proof of important drift; retraining automatically on any alert; never drilling rollback. Practice examples: route with canary 20% and count; shift only prior admissions and compare PSI; set the maturity window to 14 days and explain why that misjudges a 30-day outcome; break the challenger and confirm shadow catches it before canary.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Full rollout on offline evidence alone. Shadow measures operational safety, canary limits exposure against a control, and guardrails decide pause or rollback <span class="src">[S901]</span>. Skipping steps converts a containable defect into a system-wide one.</p></div>
+<ul>
+<li>Returning a score without model version, breaking audit.</li>
+<li>Logging more patient data than the purpose needs, or keeping it indefinitely <span class="src">[S908]</span>.</li>
+<li>Reading outcome dashboards that mix mature and immature cohorts.</li>
+<li>Promoting a challenger whose shadow difference is negligible and benefit unproven.</li>
+<li>Treating drift statistics as performance proof in either direction.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Serving contract: validate, score with version and flag, reject loudly to humans.</li>
+<li>Shadow for safety and difference; canary for limited exposure against control <span class="src">[S901]</span>.</li>
+<li>Promotion and rollback are alias moves to immutable versions <span class="src">[S903]</span>.</li>
+<li>Monitor input, score and mature-outcome clocks separately; labels lag 30 days.</li>
+<li>PSI gives drift size, KS p-value gives compatibility; neither proves decay.</li>
+<li>Retraining needs mature-label evidence and re-enters every gate.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> What can shadow deployment prove, and what can it not prove?
+</summary><p>It proves operational safety and behavioural difference on live inputs — errors, latency, score and flag differences — with no effect on users. It cannot prove outcome improvement, because its flags never affect care and labels arrive late.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Why must outcome monitoring use mature cohorts only?
+</summary><p>Readmission within 30 days is unknown until 30 days after discharge. Including recent discharges understates readmission and flatters calibration and sensitivity.</p></details>
+<details class="written"><summary><strong>Long question.</strong> After promotion, flag rate doubles within a day, input PSI is flat, and error rate is normal. Give an incident response and the checks that distinguish causes.
+</summary><p>Declare an incident with an owner, protect users by rolling the champion alias back to the previous version and verifying with a known request, and notify the review team with the manual fallback. Then distinguish causes: check alias target and threshold configuration changes, upstream coding or category changes hidden by flat PSI on one feature, score distribution by group and site, rejection rates, and whether the canary guardrails should have caught it. Preserve logs, review without blame, and add the missing guardrail or test before any re-promotion through shadow and canary.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S901</b> "Canarying Releases", chapter 16 of The Site Reliability Workbook, Google, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://sre.google/workbook/canarying-releases/">Open the source</a></li><li><b>S903</b> "MLflow Model Registry", MLflow documentation 3.0.1, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://mlflow.org/docs/3.0.1/model-registry">Open the source</a></li><li><b>S906</b> "Common fairness metrics", Fairlearn documentation (main, 0.17.0.dev0 as opened), checked 2026-12-29. <a target="_blank" rel="noopener" href="https://fairlearn.org/main/user_guide/assessment/common_fairness_metrics.html">Open the source</a></li><li><b>S907</b> "AI RMF Core", excerpt from NIST Artificial Intelligence Risk Management Framework 1.0 (2023), National Institute of Standards and Technology, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://airc.nist.gov/airmf-resources/airmf/5-sec-core/">Open the source</a></li><li><b>S908</b> "A guide to the data protection principles", UK Information Commissioner's Office, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/data-protection-principles/a-guide-to-the-data-protection-principles">Open the source</a></li><li><b>S909</b> "Metrics and scoring: quantifying the quality of predictions", scikit-learn documentation 1.8.0, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.8/modules/model_evaluation.html">Open the source</a></li><li><b>S910</b> "scipy.stats.ks_2samp", SciPy documentation 1.16.2, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://docs.scipy.org/doc/scipy-1.16.2/reference/generated/scipy.stats.ks_2samp.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

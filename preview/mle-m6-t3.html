@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Latency budgets, batching and caching · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m6-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to give a prediction service a <strong>latency budget</strong> and spend it deliberately, how <strong>batching</strong> trades waiting time for throughput, how <strong>caching</strong> features and predictions saves work without serving stale answers, how to <strong>profile</strong> before optimising, and how <strong>queues</strong> behave when arrivals approach capacity, including <strong>back-pressure</strong> as the honest response to overload.</p>
+<p>Prerequisites, stated explicitly: Module 1 (latency percentiles and SLOs), Module 4 (online serving, timeouts, failing safely), and Module 5 (monitoring). No queueing theory is assumed; Little's law is stated and used only for averages. This topic is about speed as an engineering budget, not as a race. The fastest model that misses its deadline, or that collapses under load, is not fast in any sense a user cares about.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A user does not experience your model's inference time. The user experiences the whole journey: network, request validation, feature fetching, the model, post-processing, and the reply. If the budget for that journey is <strong>120 milliseconds</strong> and features take <strong>80</strong>, a model twice as fast saves little. Dean and Barroso's well-known point about tail latency is that variability, not the average, dominates what users feel at scale: temporary slow episodes in components become the service's normal experience when many components are involved <span class="src">[S503]</span>. So this topic budgets the end-to-end journey, watches percentiles, and treats queues as part of latency rather than an accident.</p>
+<p>Think of a relay race with a total time target. Each runner gets a split time, and the team keeps a margin for a bad handover. Training only the fastest runner harder does nothing if the slowest handover eats the margin. The analogy stops here: relay runners run one at a time, but a service runs thousands of requests at once, sharing machines, so one slow request can delay others through queues. Concurrency is where most latency surprises live.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Budget the whole journey, measure percentiles, profile before optimising, and remember that a queue is latency you have chosen to store. When arrivals exceed capacity, something must give: speed, quality, or admission. That last sentence is this course's engineering reasoning, not a quotation.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Latency budget, batching, cache, queue, back-pressure</b><p>A <strong>latency budget</strong> is an allocation of a total end-to-end deadline across the stages of a request, with margin kept for variability. <strong>Batching</strong> groups several requests and processes them together, usually to use hardware efficiently <span class="src">[S510]</span>. A <strong>cache</strong> stores a previous result so an identical later request can reuse it instead of recomputing; this is a course definition, and the lifetime/invalidation rules below are design reasoning, not sourced claims. A <strong>queue</strong> holds requests waiting for service. <strong>Back-pressure</strong> is signalling upstream to slow down, shed, or reject work when a system cannot keep up, instead of letting queues grow without limit; bounded queues that turn away excess work are described in <span class="src">[S510]</span>.</p></div>
+<p>Two companion measures matter. <strong>Throughput</strong> is completed requests per second. <strong>Utilisation</strong> is the share of time a resource is busy. A system can have excellent throughput and terrible latency, if it achieves throughput by making every request wait in a large batch or a long queue. Users feel latency; capacity planners watch throughput and utilisation; a good design states targets for all three.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Little's law and the queueing warning</b><p><strong>L = λ × W</strong>, where <strong>L</strong> is the average number of requests in the system, <strong>λ</strong> (lambda) is the arrival rate in requests per second, and <strong>W</strong> is the average time a request spends in the system in seconds.</p>
+<p>Example: at <strong>λ = 800</strong> requests per second and <strong>W = 0.12</strong> seconds, <strong>L = 96</strong> requests are in the system on average. If latency doubles while arrivals stay fixed, the number in flight doubles too, which is why slow services also become memory-hungry services. The law relates long-run averages <span class="src">[S511]</span>; it does not promise any single request a short wait, and finite-window measurements need not satisfy it exactly <span class="src">[S511]</span>.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The chart below shows one invented budget. Notice the model is the largest single slice but still less than half the journey.</p>
+<figure class="figure"><img src="/preview/mle/m6/latency-budget.svg" alt="Stacked bar of an invented 120 millisecond latency budget: network 12, features 35, model 48, post-processing 10, margin 15 milliseconds" loading="lazy"><figcaption>Caption: Notice the margin slice. A budget with no margin is a plan to miss the deadline whenever anything varies. Invented teaching numbers; original chart made for this course, see <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>Latency budgets end to end</h3>
+<p>Start from the user's deadline, derived from the SLO in Module 1: for example, <strong>p95</strong> end-to-end latency under <strong>200 ms</strong> and <strong>p99</strong> under <strong>400 ms</strong>. Then allocate: network and validation, feature fetching, model inference, post-processing, and margin. Measure each stage with the same percentiles, because stage means hide stage tails, and tails add up in the worst requests even when averages look calm. Dean and Barroso argue that keeping the tail short gets harder as systems grow and utilisation rises, and that services should be designed to tolerate latency variability rather than assume it away <span class="src">[S503]</span>. Margin is that tolerance, written as a number.</p>
+<p>Budgets turn arguments into arithmetic. If features take <strong>35 ms</strong> of a <strong>120 ms</strong> budget and the model takes <strong>48 ms</strong>, halving model time saves at most <strong>24 ms</strong>, while caching features could save most of <strong>35 ms</strong>. If a proposed feature adds <strong>60 ms</strong> of fetching for a tiny accuracy gain, the budget says no before the meeting starts. When a stage exceeds its allocation, the choices are explicit: optimise that stage, take budget from another stage, raise the deadline with the product owner's agreement, or drop the feature. Silent overrun is the only forbidden option, because it spends the margin that protects the tail.</p>
+<p>Set timeouts per stage from the budget, as Module 4 taught. A feature fetch that has not answered within its allocation should trigger the agreed fallback, such as a cached value or a missing-value path the model was trained to handle, rather than consuming the whole deadline. A late correct answer and a fast fallback are different products; the budget states which one you are selling.</p></div><div class="page" hidden><h3>Batching requests</h3>
+<p>Batching waits a short time to collect several requests, then processes them together. Batching can be important for performance and for unlocking accelerator throughput <span class="src">[S510]</span>. In the invented timings below, a batch of <strong>16</strong> costs much less than sixteen times one request, because fixed overheads are shared; measure your own hardware rather than assuming that ratio. Throughput rises. But each request waits for the batch to form and then for the whole batch to finish, so individual latency rises too. Batching is a trade, not a free win.</p>
+<p>The code below uses invented timings: a batch of size <em>b</em> takes <strong>6 + 2.5 × b</strong> milliseconds. One request alone takes <strong>8.5 ms</strong>. A batch of <strong>8</strong> takes <strong>26 ms</strong> for eight requests, about <strong>308</strong> requests per second, but each request waits up to <strong>26 ms</strong> plus forming time. A batch of <strong>32</strong> reaches about <strong>372</strong> per second while making each request wait <strong>86 ms</strong>. Throughput gains flatten while latency keeps growing; the right batch size is where the curve bends, inside your budget, not the largest batch the hardware accepts.</p>
+<p>Control batching with two limits: a maximum batch size, which governs the throughput/latency trade-off, and a maximum wait (batch timeout), which reins in tail latency <span class="src">[S510]</span> — for example "up to <strong>16</strong> requests or <strong>5 ms</strong>, whichever comes first". The wait limit protects latency when traffic is thin; the size limit protects it when traffic is heavy. Batching suits throughput-oriented work, such as scoring a catalogue, and busy online services with tight forming windows. It harms sparse, deadline-critical traffic, where waiting to fill a batch is pure delay. Also batch fairly: one huge request should not make many small ones miss their deadlines, so consider size-aware grouping or separate lanes for large inputs.</p></div><div class="page" hidden><h3>Caching features and predictions</h3>
+<p>A cache reuses a previous result. <strong>Feature caching</strong> stores computed or fetched features, such as a customer's recent transaction summary, so repeated requests do not refetch them. <strong>Prediction caching</strong> stores the model's answer for an identical input, useful when the same item is scored repeatedly, such as a popular product in a ranking service. Both convert repeated work into a lookup.</p>
+<p>Every cache needs four decisions written down. The <strong>key</strong>: exactly what identity makes two requests the same, including model version and feature version, because a cached prediction from the champion must never be served as the challenger's during a rollout. The <strong>lifetime</strong>: how long an entry may live before it is stale; a price feature cached for an hour is a bug with good latency. <strong>Invalidation</strong>: what event clears entries early, such as a model promotion or a data correction. And <strong>capacity</strong>: how many entries, with what eviction rule, because an unbounded cache is a memory leak that eventually takes the service down.</p>
+<p>Measure hit rate and staleness together. A <strong>90%</strong> hit rate with entries up to an hour old may be worse than a <strong>60%</strong> hit rate with entries a minute old, depending on how fast the underlying facts change. The code below shows the simplest honest cache in Python, <code>functools.lru_cache</code>, and its <code>cache_info</code> counters. In production the same ideas apply at larger scale, with the extra danger that many servers each hold their own cache and can disagree; versioned keys and short lifetimes keep that disagreement bounded and visible.</p>
+<p>Never cache what must be fresh or personal without thought. A cached prediction that ignores a user's just-changed state, or a shared cache entry that leaks one user's data to another because the key omitted the user, are correctness and privacy failures, not performance features. When in doubt, cache features with lifetimes, and treat prediction caching as a product decision.</p></div><div class="page" hidden><h3>Profiling before optimising</h3>
+<p><strong>Profiling</strong> means measuring where time actually goes before changing anything; this is a course definition and working rule, not a sourced empirical claim. Intuition about bottlenecks can mislead: teams optimise model code while feature fetching, serialisation, or a chatty database call eats the budget. The budget chart is the first profile; stage timings at p50, p95, and p99 usually name the culprit.</p>
+<p>Profile under realistic load and realistic inputs. A model that is fast on short inputs and slow on long ones will look fine in a toy benchmark and breach p99 in production. Include cold starts, cache misses, and downstream slowness, because users experience those too. Then optimise the measured bottleneck, re-measure end to end, and keep the before-and-after numbers with the change. An optimisation without a measurement is a rumour; an optimisation that speeds a stage outside the critical path changes nothing users feel.</p>
+<p>Watch for the classic traps. Optimising the mean while the tail grows. Benchmarking on an idle machine while production shares hardware with neighbours. Removing validation or logging to gain speed, trading silent errors (Module 4) for milliseconds. And micro-optimising Python loops when the real cost is a network call. The order is always: budget, measure, fix the biggest slice, measure again.</p></div><div class="page" hidden><h3>Queues and back-pressure</h3>
+<p>When requests arrive faster than they can be served, a queue forms. Queues are not evil: a short queue absorbs bursts. But queueing delay grows sharply as utilisation approaches <strong>100%</strong>, because there is no spare capacity to drain a burst. That mechanism is reasoning from the queue definition; <span class="src">[S503]</span>'s abstract supports only the broader claim that tail latency gets harder as systems scale and utilisation rises, so queueing is not attributed to it. A service running at <strong>95%</strong> utilisation can have far worse tail latency than the same service at <strong>70%</strong>, even with identical code. Headroom is a latency feature, and its cost belongs in Topic 4's accounting.</p>
+<p>Little's law from the formula box turns this into planning numbers. If <strong>800</strong> requests per second arrive and each spends <strong>0.12 s</strong> in the system, <strong>96</strong> are in flight on average. If a downstream slowdown doubles time in system, in-flight requests double, memory and connections grow, and timeouts begin to fire, whose retries add more arrivals. That spiral, where overload creates more overload, is why unbounded queues and aggressive retries are dangerous.</p>
+<p><strong>Back-pressure</strong> is the disciplined alternative: bounded queues, admission control, and load shedding. When the queue is full, reject or degrade new work quickly with a clear signal, such as a fast error or a cheaper fallback model, rather than accepting it into a queue where it will time out anyway after consuming resources. Prioritise: interactive requests before batch jobs, small before huge, paying customers or critical paths before optional ones, according to rules agreed with the product owner. Back-pressure feels rude and is actually honest: it protects the requests you can serve well from the flood you cannot.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The budget settles an argument</b><p>Imagine a team debating a new feature that needs a <strong>60 ms</strong> external lookup, in a service with a <strong>120 ms</strong> budget already allocated as in the chart. The budget shows the feature cannot fit without removing something or raising the deadline. The team caches the lookup with a <strong>5-minute</strong> lifetime, bringing its typical cost near zero, and accepts staleness explicitly. The argument ended with arithmetic, not seniority. Invented example.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Batching at the bend of the curve</b><p>Imagine invented timings where batch 1 gives <strong>118</strong> requests per second at <strong>8.5 ms</strong>, batch 8 gives <strong>308</strong> per second at <strong>26 ms</strong>, and batch 32 gives <strong>372</strong> per second at <strong>86 ms</strong>. Moving from 8 to 32 gains about a fifth more throughput for more than three times the wait. With a <strong>50 ms</strong> model-stage allocation, batch 16 at <strong>46 ms</strong> fits and batch 32 does not. The budget chooses the batch size. Invented example, computed in the code below.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A queue spiral, stopped by shedding</b><p>Imagine arrivals of <strong>800</strong> per second against capacity of <strong>750</strong> per second during a campaign. The queue grows by <strong>50</strong> requests every second; within a minute, waiting time alone exceeds deadlines, clients retry, and arrivals climb further. Bounded queues with fast rejection of low-priority work keep admitted requests inside budget, and the campaign team gets a clear signal to add capacity. Accepting everything would have failed everyone slowly instead of some requests quickly. Invented example.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>A payments service budgets fraud scoring inside the checkout deadline, caches customer features with short lifetimes, and sheds optional enrichment calls under load rather than delaying payments. A hospital alerting service keeps utilisation headroom because tail latency is a safety property, and batches only its offline reports. A retailer batches catalogue scoring overnight, where throughput matters and latency does not, while keeping online ranking unbatched and cached by product. A transport service profiles feature fetching before touching its model, and finds the timetable lookup, not inference, eating the budget. Illustrative uses, not claims about named organisations; the tail-latency reasoning follows Dean and Barroso <span class="src">[S503]</span>.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>This code computes the budget total, batching trade-offs with invented timings, Little's law, a small cache with hit counters, and a seeded queue simulation. Run it with the course Python.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="38" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from functools import lru_cache
+
+parts = {&quot;network&quot;: 12, &quot;features&quot;: 35, &quot;model&quot;: 48, &quot;post&quot;: 10, &quot;margin&quot;: 15}
+print(&quot;budget total ms&quot;, sum(parts.values()))
+
+for batch in (1, 4, 8, 16, 32):
+    t = 6 + 2.5 * batch  # invented milliseconds per batch
+    print(&quot;batch&quot;, batch, &quot;ms&quot;, round(t, 1),
+          &quot;per second&quot;, round(batch / (t / 1000)),
+          &quot;ms each&quot;, round(t / batch, 2))
+
+lam, W = 800, 0.12
+print(&quot;in flight L =&quot;, lam * W)
+
+calls = 0
+@lru_cache(maxsize=128)
+def feature(k):
+    global calls
+    calls += 1
+    return k * k
+
+values = [feature(k % 20) for k in range(200)]
+print(&quot;computed&quot;, calls, &quot;times;&quot;, feature.cache_info())
+
+rng = np.random.default_rng(3)
+arrivals = np.cumsum(rng.exponential(1 / 90, 2000))   # 90 per second
+service = rng.exponential(1 / 100, 2000)              # capacity 100 per second
+finish = np.zeros(2000)
+clock = 0.0
+for i in range(2000):
+    clock = max(arrivals[i], clock)
+    finish[i] = clock + service[i]
+    clock = finish[i]
+wait_ms = (finish - arrivals - service) * 1000
+print(&quot;queue wait mean ms&quot;, round(float(wait_ms.mean()), 2),
+      &quot;p95 ms&quot;, round(float(np.percentile(wait_ms, 95)), 2))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>budget total ms 120
+batch 1 ms 8.5 per second 118 ms each 8.5
+batch 4 ms 16.0 per second 250 ms each 4.0
+batch 8 ms 26.0 per second 308 ms each 3.25
+batch 16 ms 46.0 per second 348 ms each 2.88
+batch 32 ms 86.0 per second 372 ms each 2.69
+in flight L = 96.0
+computed 20 times; CacheInfo(hits=180, misses=20, maxsize=128, currsize=20)
+queue wait mean ms 64.44 p95 ms 182.74</pre>
+<p>The batch lines show throughput rising from <strong>118</strong> to <strong>372</strong> per second while batch time rises from <strong>8.5</strong> to <strong>86 ms</strong>.</p>
+<p>What each part does:</p>
+<ul>
+<li>The budget dictionary sums to <strong>120 ms</strong>, matching the chart. Changing any slice forces a conversation about the total.</li>
+<li>The batch loop shows the trade directly: throughput gains flatten, wait keeps growing.</li>
+<li>Little's law gives <strong>96</strong> requests in flight on average at the stated rate and latency.</li>
+<li>The cache computes each of <strong>20</strong> distinct keys once across <strong>200</strong> calls; <code>cache_info</code> reports hits and misses so hit rate is measured, not assumed.</li>
+<li>The queue simulation has arrivals at <strong>90</strong> per second against capacity <strong>100</strong> per second, utilisation <strong>90%</strong>. Mean wait is about <strong>64 ms</strong> and p95 wait about <strong>183 ms</strong>, although mean service time is only <strong>10 ms</strong>. That gap is queueing, and it is why utilisation headroom matters.</li>
+</ul>
+<p>Parameters you can change:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>batch timing <code>6 + 2.5 × b</code></td>
+<td>Invented fixed plus per-request cost</td>
+<td>6 ms fixed</td>
+<td>A larger fixed cost makes batching more attractive; zero fixed cost makes it pointless</td>
+</tr>
+<tr>
+<td><code>maxsize=128</code></td>
+<td>Cache capacity in entries</td>
+<td>128</td>
+<td>Smaller than the key count causes evictions and recomputation; <code>None</code> risks unbounded growth</td>
+</tr>
+<tr>
+<td>arrival rate <code>90</code></td>
+<td>Requests per second offered</td>
+<td>90</td>
+<td>Raise it towards 100 and watch p95 wait explode; above 100 the queue never drains</td>
+</tr>
+<tr>
+<td>service rate <code>100</code></td>
+<td>Capacity per second</td>
+<td>100</td>
+<td>Raising capacity lowers utilisation and waits fall sharply, at Topic 4's cost</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors:</p>
+<ul>
+<li>Budgeting the mean and being surprised by p99. Budgets and measurements use percentiles <span class="src">[S503]</span>.</li>
+<li>Batching with a size limit but no wait limit, so thin traffic waits forever to fill a batch.</li>
+<li>Cache keys that omit model or feature version, serving the old model's answers after promotion.</li>
+<li>Unbounded queues and unbounded caches, both of which convert overload into collapse.</li>
+<li>Optimising before profiling, especially optimising the model when features or network dominate.</li>
+</ul>
+<p>Practice examples: rerun the queue at arrival rates <strong>70</strong>, <strong>90</strong>, and <strong>98</strong> and compare p95 waits; set cache <code>maxsize=8</code> and watch misses rise; reallocate the budget so features get <strong>20 ms</strong> and margin grows, and state what product choice that implies.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Throughput is not latency. A system can complete more requests per second than ever while every user waits longer, if batching or queueing is doing the work. State both targets and measure both.</p></div>
+<ul>
+<li>Quoting model inference time as if it were user latency.</li>
+<li>Running at near <strong>100%</strong> utilisation to save money, then paying in tail latency and incidents <span class="src">[S503]</span>.</li>
+<li>Caching without lifetime, invalidation, or versioned keys.</li>
+<li>Letting retries multiply arrivals during overload.</li>
+<li>Removing validation, logging, or guardrails to buy speed.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Allocate an end-to-end latency budget with margin; measure stages at percentiles, because tails dominate user experience at scale <span class="src">[S503]</span>.</li>
+<li>Batching trades wait for throughput; cap both batch size and forming wait, and choose size inside the budget.</li>
+<li>Caches need key, lifetime, invalidation, and capacity, with hit rate and staleness measured together.</li>
+<li>Profile first, optimise the measured bottleneck, re-measure end to end.</li>
+<li>Queues store latency; near full utilisation waits explode. Bounded queues and back-pressure protect admitted work.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Arrivals are 500 requests per second and average time in system is 0.2 s. How many requests are in flight on average, and what happens if latency doubles?
+</summary><p>By Little's law, L = 500 × 0.2 = <strong>100</strong>. If latency doubles to 0.4 s at the same arrival rate, L doubles to <strong>200</strong>, with matching growth in memory and connections.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Why can raising utilisation from 70% to 95% hurt p95 latency far more than the extra work suggests?
+</summary><p>Queueing delay grows sharply as utilisation approaches 100%, because spare capacity to drain bursts disappears. Waits, not service time, dominate the tail <span class="src">[S503]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A service misses its p95 deadline. The model takes 20 ms; features take 90 ms with high variance; utilisation is 96%. Give a plan.
+</summary><p>Profile stage percentiles under realistic load to confirm the split. The budget shows features, not the model, are the problem: cache features with a stated lifetime and versioned keys, set a feature-fetch timeout with a trained fallback, and consider precomputing expensive features. Reduce utilisation with added capacity or load shedding of low-priority work, bounded queues, and retry limits, because 96% utilisation inflates queueing tails. Re-measure end to end at p95 and p99, keep margin in the budget, and record cost of headroom for the accuracy–speed–cost decision.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S503</b> Dean, J. and Barroso, L. A. (2013), "The Tail at Scale", <em>Communications of the ACM</em>, 56, pp. 74–80. <a target="_blank" rel="noopener" href="https://research.google/pubs/the-tail-at-scale/">Open the source</a></li><li><b>S510</b> "TensorFlow Serving Batching Guide", TensorFlow Serving project, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://raw.githubusercontent.com/tensorflow/serving/master/tensorflow_serving/batching/README.md">Open the source</a></li><li><b>S511</b> Whitt, W. (2015), "Notes on Little's Law: L = λW", Columbia University IEOR 4615 course notes, 27 January 2015, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://www.columbia.edu/~ww2040/4615S15/LittlesLawNotes012715.pdf">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

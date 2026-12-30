@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Designing ML systems · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m8-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn a repeatable method for system design: turn a vague wish into requirements, estimate scale with numbers, draw the system, choose data, model and serving options with reasons, and state risks, fallbacks and trade-offs plainly. This is the skill behind design interviews and, more importantly, behind real projects that survive contact with users. You need the whole course so far; this topic assembles it. Code is estimation arithmetic with invented inputs, run in the browser.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Most failed ML projects do not fail because the model was five points too weak. They fail because nobody agreed what decision the system supports, the data arrived too late, the latency budget was imaginary, or there was no plan for the day the model is wrong. System design is the discipline of making those decisions on purpose, in writing, with numbers, before building.</p>
+<p>Think of designing a bridge. You do not start by choosing the paint. You ask what crosses, how much weight, how often, what happens in a storm, and what a failure costs. Only then do materials and shape follow. The analogy stops here: a bridge's load is mostly known in advance, while an ML system's inputs drift, its users adapt to it, and its own outputs become future training data. Design must include monitoring and change, not only launch.</p>
+<p>Google's Rules of Machine Learning, drawn from production experience, make the same point in engineering order: do not be afraid to launch without ML, design and implement metrics first, keep the first model simple and get the infrastructure right, and test the infrastructure independently from the machine learning <span class="src">[S707]</span>. This topic turns those rules into a design method.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>A design is a set of decisions with reasons and numbers. If a choice has no number, no alternative considered and no failure plan, it is a preference, not a design.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>ML system design</b><p>An <strong>ML system design</strong> is a documented set of decisions covering the decision supported, users, requirements and constraints, data sources and labels, model and baseline, serving pattern, latency and cost budgets, evaluation, monitoring, fallbacks, risks and trade-offs, each with the evidence or estimate behind it.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Requirement</b><p>A <strong>requirement</strong> is a testable statement about the system: who needs what, by when, how well, and how you will know. "Fast and accurate" is a wish. "p95 latency under 200 ms at peak load, measured at the API" is a requirement.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram shows the design flow. Notice that requirements and estimates come before components, and that fallbacks and monitoring are drawn in, not added after an incident.</p>
+<figure class="figure"><img src="/preview/mle/m8/design-flow.svg" alt="Diagram of ML system design flow: requirements, scale estimates, architecture drawing, data and model choices, risks and fallbacks, then evaluation" loading="lazy"><figcaption>Caption: Notice the loop back from evaluation to requirements: a design is revised by evidence, not defended by pride. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>From a vague wish to requirements</h3>
+<p>Start with questions, and write the answers down:</p>
+<ol>
+<li><strong>Decision</strong>: What decision or action does the output drive? Who acts, and what happens if the output is wrong, late or missing?</li>
+<li><strong>Users and volume</strong>: Who uses it, how many, how often, at what peak? Which groups must it work for, from Module 7's group checks?</li>
+<li><strong>Success metric</strong>: The business outcome, the model metric that proxies it, and guardrail metrics that must not worsen. Rules of ML: design and implement metrics before formalising what the system will do <span class="src">[S707]</span>.</li>
+<li><strong>Constraints</strong>: Latency, cost per decision, data you may lawfully use, freshness, availability, human review capacity, deadline and team size.</li>
+<li><strong>Baseline</strong>: What happens today — a rule, a spreadsheet, a person, nothing? Launching without ML first is often right, because a heuristic gives data, metrics and a floor to beat <span class="src">[S707]</span>.</li>
+<li><strong>Non-goals</strong>: What the system will explicitly not do. Non-goals prevent scope creep and excessive agency.</li>
+</ol>
+<p>Turn each answer into testable requirements with numbers and owners. Separate <strong>functional</strong> requirements (what it does) from <strong>non-functional</strong> ones (how fast, how available, how private, how auditable). Mark which numbers are measured, which are estimated, and which are invented for planning; a design that hides its guesses cannot be reviewed.</p>
+<p>Ask what "good" costs. A model that is right slightly more often but needs a human to check every output may be worse than a simpler one people trust. Human review capacity is a hard constraint: if reviewers can handle 300 cases a day, a design that escalates 3,000 is not a design, it is a queue.</p></div><div class="page" hidden><h3>Estimating scale with numbers</h3>
+<p>Estimation is arithmetic with stated assumptions. Three estimates cover most designs.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Average and peak request rate</b><p>average requests per second = users per day × requests per user / 86,400
+peak requests per second = average × peak factor</p>
+<ul>
+<li><strong>86,400</strong>: seconds in a day.</li>
+<li><strong>peak factor</strong>: how much busier the busiest period is than average; invented or measured, always stated.</li>
+</ul>
+<p>Invented example: 200,000 users × 5 requests = 1,000,000 requests a day, about <strong>11.6 per second</strong> on average. With a peak factor of 4, plan for about <strong>46 per second</strong>.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Storage for records kept</b><p>storage = records per day × record size × days kept</p>
+<p>Invented example: 1,000,000 records a day × 2 KB × 90 days = <strong>180 GB</strong> before indexes, replicas and backups. State those multipliers separately instead of hiding them.</p></div>
+<p>Latency is a budget you divide, from Module 6: network, feature fetching, model, rules, margin. If the total requirement is 200 ms at p95, every component gets a slice and the slices sum to less than 200, leaving margin for the tail. Throughput follows from latency and concurrency: a worker that answers in 50 ms can, in simple arithmetic, handle about 20 requests a second if it does one at a time; batching and parallelism change that, which is why estimates state their model of the world.</p>
+<p>Estimate the label flow too. How many labelled examples arrive per week, how late, and at what cost? A design needing daily retraining on labels that arrive monthly is fiction. Estimate human work: reviews per day, minutes each, staff needed. Estimate money: cost per thousand predictions from Module 6, multiplied by volume, plus storage, plus evaluation, plus on-call. Round estimates to one or two significant figures; false precision is a warning sign in review.</p>
+<p>Sensitivity matters more than the point estimate. Show what breaks first if volume is ten times larger, if latency halves, or if the positive class is ten times rarer. A design that degrades gracefully — queues, caches, simpler fallback model — beats one that is optimal at exactly the guessed load.</p></div><div class="page" hidden><h3>Drawing the system</h3>
+<p>Draw boxes and arrows that a new team member can follow. Every box is a component with an owner; every arrow is data with a format, a rate and a freshness. A complete drawing shows:</p>
+<ul>
+<li><strong>Inputs</strong>: user requests, events, files, reference data, and where each is validated (Module 2).</li>
+<li><strong>Offline path</strong>: data storage, feature computation, training, evaluation, registry (Modules 2, 3 and 7).</li>
+<li><strong>Online path</strong>: API, feature fetching, model, rules, response, with latency slices (Modules 4 and 6).</li>
+<li><strong>Feedback path</strong>: logging of inputs, outputs and outcomes, label joining with point-in-time correctness (Modules 5 and 7).</li>
+<li><strong>Control path</strong>: monitoring, alerts, dashboards, rollout and rollback, incident response (Modules 5, 6 and 7).</li>
+<li><strong>Human path</strong>: review queues, override, appeal, and what the human sees.</li>
+</ul>
+<p>Label each arrow with volume and freshness: "events, 50 per second, under 1 minute old" is design; an unlabelled arrow is decoration. Mark trust boundaries: where untrusted input enters, where personal data flows, where a model output becomes an action. Mark single points of failure and say what happens when each box dies. If the drawing needs a legend longer than the drawing, simplify the system.</p>
+<p>Keep the first version small. Rules of ML advise a simple first model with solid infrastructure, because the first model gives the biggest boost and infrastructure problems will be more numerous than expected <span class="src">[S707]</span>. A thin end-to-end slice — real data in, simple model, real users, real monitoring — teaches more than a grand architecture that launches in a year.</p></div><div class="page" hidden><h3>Data, model and serving choices</h3>
+<p>Choose data before model. What is the label, exactly, and when is it known? Which features exist at decision time, with what freshness and missing rate? Point-in-time correctness from Module 7 decides whether offline results mean anything. Prefer features that are stable, explainable and cheap to keep correct over clever features that leak or rot.</p>
+<p>Choose the model family by constraints, not fashion: data size, latency, interpretability duties, update frequency, team skill. Start from the baseline and the simplest model that could work; earn complexity with measured gains on the decision metric, per Module 3's fair comparison. State the objective in decision terms: ranking by expected value, probability with a threshold from error costs, or a language model feature with the wrapper from Topics 1 and 2.</p>
+<p>Choose serving by freshness and latency: batch when decisions are periodic, online when a user waits, streaming when events drive action, on-device when privacy or connectivity demands it (Module 9 goes deeper). Precompute when the answer changes slowly and requests repeat; compute live when context matters. Every choice names its cost: batch is cheap and stale, online is fresh and must meet the tail latency at peak.</p>
+<p>Write the evaluation plan into the design: offline metric and slices, shadow or canary plan, guardrails, success and rollback criteria, and who decides. A design without a decision rule for launch is a hope with diagrams.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Ask first</th>
+<th>Common trap</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Label</td>
+<td>When is truth known, and for whom?</td>
+<td>Training on outcomes only the old system allowed</td>
+</tr>
+<tr>
+<td>Features</td>
+<td>Available at decision time, how fresh?</td>
+<td>Leakage from the future, Module 7</td>
+</tr>
+<tr>
+<td>Model</td>
+<td>Simplest that meets the requirement?</td>
+<td>Largest model, smallest evidence</td>
+</tr>
+<tr>
+<td>Serving</td>
+<td>Who waits, and for how long?</td>
+<td>Online serving for a daily decision</td>
+</tr>
+<tr>
+<td>Fallback</td>
+<td>What happens when it fails?</td>
+<td>Retrying forever, or silent wrong answers</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Risks, fallbacks and trade-offs</h3>
+<p>List risks by failure mode, likelihood and cost, with a mitigation and an owner for each: data outage, drift, label delay, provider change, abuse, privacy breach, feedback loop, and the model being right on average and harmful to one group. By analogy only — NIST's profile <span class="src">[S704]</span> is about generative AI, not ML system design in general — treat risk work the same way here, as continuing management rather than a launch checklist.</p>
+<p>Design fallbacks as first-class paths: cached answer, simpler model, rules, human queue, or an honest "unavailable" with a retry time. Each fallback has a trigger, a metric and an alert, and is tested by deliberately breaking the main path in staging. Degraded and honest beats confident and wrong.</p>
+<p>State trade-offs in one sentence each, with the number that decided: "We accept 1 point lower recall to keep p95 under 200 ms, because the decision is worthless after the user leaves." Trade-offs usually trade among quality, latency, cost, freshness, interpretability, privacy and operational complexity. Naming what you gave up is what makes a design reviewable — and what interviewers, in Topic 4, are listening for.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Wish to requirement</b><p>"Make support faster with AI" becomes: suggest a reply draft for agents on billing tickets; agent edits and sends; success is median handling time down <strong>15%</strong> with no rise in reopened tickets; p95 draft latency under <strong>3 seconds</strong>; no draft sent without a human; cost per draft under a stated ceiling. Now it can be built and judged.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Estimation kills a design, kindly</b><p>A design scores every catalogue item live for each user. Invented numbers: 2,000,000 items, 46 peak requests a second, 1 microsecond per score in optimistic arithmetic gives 2 seconds of scoring per request. The estimate forces a two-stage design: retrieve hundreds of candidates cheaply, then rank those. Topic 4 builds it.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Fallback that saved the launch</b><p>A feature store outage makes online features stale. The design's fallback serves the batch-computed scores from that morning, flags responses as degraded, and alerts. Users see slightly older recommendations; nobody sees errors. The fallback was drawn, built and tested before it was needed.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>The same method designs a fraud check that must answer inside a payment flow, a hospital risk score that must fit nurse workflow, and a retail forecast that runs nightly. The components differ; the questions — decision, metric, scale, freshness, fallback, owner — do not. Google's production guidance stresses infrastructure and metrics before model complexity for exactly this reason <span class="src">[S707]</span>. Illustrative uses, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All code was run on Python 3.12.3; the output is real. Inputs are invented planning numbers.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="12" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def estimate(users_per_day, requests_per_user, peak_factor, record_kb, days_kept):
+    avg_qps = users_per_day * requests_per_user / 86400
+    peak_qps = avg_qps * peak_factor
+    storage_gb = users_per_day * requests_per_user * record_kb * days_kept / 1_000_000
+    return round(avg_qps, 2), round(peak_qps, 2), round(storage_gb, 2)
+print(&quot;avg qps, peak qps, storage GB:&quot;, estimate(200_000, 5, 4, 2, 90))
+budget = {&quot;network&quot;: 30, &quot;features&quot;: 40, &quot;model&quot;: 80, &quot;rules&quot;: 20, &quot;margin&quot;: 30}
+print(&quot;latency budget ms:&quot;, sum(budget.values()), budget)
+for name, qps in [(&quot;small&quot;, 50), (&quot;medium&quot;, 500), (&quot;large&quot;, 5000)]:
+    workers = -(-qps // 120)  # invented: one worker serves 120 qps
+    print(name, qps, &quot;qps needs&quot;, workers, &quot;workers at 120 qps each&quot;)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>avg qps, peak qps, storage GB: (11.57, 46.3, 180.0)
+latency budget ms: 200 {&#x27;network&#x27;: 30, &#x27;features&#x27;: 40, &#x27;model&#x27;: 80, &#x27;rules&#x27;: 20, &#x27;margin&#x27;: 30}
+small 50 qps needs 1 workers at 120 qps each
+medium 500 qps needs 5 workers at 120 qps each
+large 5000 qps needs 42 workers at 120 qps each</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>estimate</code> turns users and requests into average and peak rate, and records into storage. Every input is an assumption to state and challenge.</li>
+<li>The latency budget divides 200 ms among components and keeps 30 ms of margin. If one slice grows, another must shrink or the requirement changes.</li>
+<li>The worker loop uses ceiling division, <code>-(-qps // 120)</code>, because 4.2 workers means 5 workers. Capacity always rounds up.</li>
+</ul>
+<p>Parameters in this topic:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>peak_factor</code></td>
+<td>Peak rate divided by average rate</td>
+<td><code>4</code></td>
+<td>Higher factor means more capacity bought for short peaks</td>
+</tr>
+<tr>
+<td><code>days_kept</code></td>
+<td>Retention for records</td>
+<td><code>90</code></td>
+<td>Longer retention grows storage and privacy exposure</td>
+</tr>
+<tr>
+<td>Worker rate</td>
+<td>Requests one worker serves per second</td>
+<td><code>120</code> invented</td>
+<td>Halving it doubles the worker count</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors:</p>
+<ul>
+<li>Designing for average load and meeting the peak in production.</li>
+<li>Storage estimates that forget indexes, replicas, backups and logs.</li>
+<li>Latency budgets with no margin, so the tail breaks the requirement daily.</li>
+</ul>
+<p>Practice examples: re-estimate with ten times the users and name what breaks first; cut the latency requirement to 100 ms and redivide the budget; add a label-delay estimate for weekly retraining when labels arrive after 30 days.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Starting the design with the model architecture. The model is one box. Requirements, data timing, serving, feedback and fallback decide whether the box matters.</p></div>
+<ul>
+<li>Metrics chosen because they are easy to compute, not because they track the decision.</li>
+<li>No baseline, so "the model works" has no comparison.</li>
+<li>Diagrams with unlabelled arrows: no volume, freshness or owner.</li>
+<li>Human review assumed infinite, then the queue becomes the product.</li>
+<li>Risks listed with no mitigation, trigger or owner.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Requirements are testable statements with numbers; wishes are not requirements.</li>
+<li>Estimate rate, storage, latency, labels, human work and money, with assumptions stated and sensitivity shown.</li>
+<li>Draw offline, online, feedback, control and human paths, with volume and freshness on every arrow.</li>
+<li>Baseline and simple model first; infrastructure and metrics before complexity <span class="src">[S707]</span>.</li>
+<li>Fallbacks are designed, tested paths, and trade-offs are stated with the deciding number.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Why design metrics before the model?
+</summary><p>Because the metric defines what "better" means and lets you measure the current system, set a baseline and judge every later choice. Rules of ML put metric design before formalising the system <span class="src">[S707]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Average load is 12 requests a second and the peak factor is 5. What rate must the design handle?
+</summary><p>About 60 requests a second at peak, plus margin, because capacity must meet the peak, not the average.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A city wants "AI to reduce bus delays". Turn this into a design outline.
+</summary><p>Decision: which buses to hold, reroute or add at stated times, acted on by controllers. Metric: passenger delay minutes, with guardrails on missed connections and driver hours. Requirements: prediction horizon, update freshness, latency for the controller screen, fallback to the current timetable rules. Data: vehicle positions, timetables, weather, events, with point-in-time correctness and label delay stated. Baseline: current heuristic dispatch. Estimate: buses, updates per second, storage, peak during events. Serving: streaming features, batch-trained model, online scoring, human controller approves actions. Evaluation: offline by route and time slice, shadow mode against controllers, canary on few routes, rollback criteria. Risks: sensor outage, special events, feedback loops, group effects by neighbourhood, each with mitigation and owner.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S704</b> Autio, Schwartz, Dunietz, Jain, Stanley, Tabassi, Hall and Roberts (2024), "Artificial Intelligence Risk Management Framework: Generative Artificial Intelligence Profile", NIST AI 600-1, National Institute of Standards and Technology. <a target="_blank" rel="noopener" href="https://www.nist.gov/publications/artificial-intelligence-risk-management-framework-generative-artificial-intelligence">Open the source</a></li><li><b>S707</b> Zinkevich, M., "Rules of Machine Learning", Google for Developers, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://developers.google.com/machine-learning/guides/rules-of-ml">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

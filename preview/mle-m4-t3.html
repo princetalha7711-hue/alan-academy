@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Testing ML systems · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m4-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn four kinds of test that an ML system needs: unit tests for feature code, data tests, model quality tests, and tests for the serving contract. You will also learn how to choose test data that catches real faults instead of merely passing. Code here runs in the browser as plain Python assertions; a real project would run the same checks under a test runner such as pytest, shown as code to read.</p>
+<p>You need Topics 1 and 2 of this module, Module 2 validation and pipelines, and Module 3 experiment comparison. Testing reuses those ideas and turns them into checks that run every time something changes.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Testing ordinary software asks: does the code do what the specification says? Testing an ML system must also ask: does the data still look like the data the model was built for, does the model still beat a simple baseline, and does the service still keep its contract with callers?</p>
+<p>Think of a restaurant. Unit tests check each recipe step. Data tests check the ingredients arriving at the door. Model quality tests taste the finished dish against a known standard. Contract tests check that the menu, the plate and the bill match what customers were promised. Passing one check does not excuse failing another.</p>
+<p>The analogy stops at taste: a dish is judged by a person, while model quality is judged by numbers on held-out data, and those numbers have uncertainty. Module 3 taught fair comparison; this topic turns it into a repeatable gate.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The one-sentence version</b><p>Test the feature code, the data, the model quality and the serving contract separately, because each catches faults the others cannot see.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Unit test, data test, quality test, contract test</b><p>Course definitions (wording ours, consistent with <span class="src">[S301]</span>): a <strong>unit test</strong> checks one small piece of code against known inputs and expected outputs. A <strong>data test</strong> checks that a dataset or batch satisfies written expectations about schema, ranges and completeness. A <strong>model quality test</strong> checks that a model's measured performance on held-out data meets a stated bar, such as beating a baseline by a stated margin. A <strong>contract test</strong> checks that a service response keeps its promised shape, types, status behaviour and versions.</p></div>
+<p>Google's deployment-testing guidance lists the same spread: validating input data, feature engineering, quality of new model versions, serving infrastructure, and integration between pipeline components <span class="src">[S301]</span>. A test suite that covers only model accuracy leaves the other four unguarded.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram shows the four layers. Notice that data tests sit before model quality: if the data is wrong, a quality number computed from it means little.</p>
+<figure class="figure"><img src="/preview/mle/m4/testing-layers.svg" alt="Diagram of four test layers: feature code unit tests, data tests, model quality tests and serving contract tests" loading="lazy"><figcaption>Caption: Notice that each layer has its own fault type; a green quality test cannot excuse a red data test. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>Unit tests for feature code</h3>
+<p>Feature code is ordinary code with exact expected outputs, so test it exactly. For a feature function, test: a known value computed by hand, boundary values such as zero and the clipping limit, behaviour just inside and outside each boundary, and <strong>properties</strong> that must always hold, such as "more rain never lowers the rush index" or "output stays between <strong>0</strong> and <strong>100</strong>".</p>
+<p>Property checks catch faults that single examples miss. A sign error in one term may still pass one known-value test if the example was chosen badly, but it breaks monotonicity across a sweep of values. Sweep small grids of inputs in tests; they are cheap and deterministic.</p>
+<p>Keep unit tests fast and independent. Each test sets up its own inputs, asserts one idea, and does not depend on another test running first, on the clock, on the network or on unseeded randomness. A test that needs the real model file or a live service is not a unit test; it belongs in a slower layer, clearly labelled.</p>
+<p>In a real project, pytest runs functions named <code>test_*</code> and reports plain <code>assert</code> failures with the values involved <span class="src">[S303]</span>. Its parametrize feature runs one test function over many argument sets, which suits boundary tables: each row becomes its own reported case <span class="src">[S305]</span>. Parameter values are passed as they are, without copying, so a test that mutates a shared list or dictionary can affect later cases <span class="src">[S305]</span>. Build fresh inputs inside the test when mutation is possible.</p></div><div class="page" hidden><h3>Data tests</h3>
+<p>Data tests apply Module 2 validation as repeatable checks on training data, on each new batch, and on serving inputs in aggregate. Check schema: required columns present, types correct, no unexpected columns. Check values: ranges, allowed categories, missing rates, duplicate identifiers, freshness of timestamps. Check relationships: arrival after departure, totals matching parts.</p>
+<p>A data test needs a stated action on failure, from Module 2: warn, block, quarantine or fall back. A test that only prints a warning nobody reads is decoration. For training data, failure should block training, because training on bad data produces a model that must later be withdrawn. For a serving batch, failure can quarantine the bad records and score the rest, with counts logged.</p>
+<p>Compare new data with a reference. A column that was <strong>2%</strong> missing in training and is <strong>40%</strong> missing today has changed, even if every present value is in range. Distribution checks belong to Module 5 in depth; here, the habit matters: expectations are written down, checked automatically, and failures have owners.</p></div><div class="page" hidden><h3>Model quality tests</h3>
+<p>A quality test asks whether this model is good enough to serve, on data it did not train on. Three comparisons matter. Against a <strong>simple baseline</strong>, such as always predicting the majority class or yesterday's value, because a complex model that cannot beat a trivial rule earns nothing. Against the <strong>current champion</strong> model, because replacing a serving model with a worse one is a regression even if both beat the baseline. Against a <strong>fixed threshold</strong>, because slow degradation across many small releases can pass each champion comparison while drifting below an acceptable level. Google recommends checking both sudden degradation against the previous version and slow degradation against a fixed threshold on a validation set <span class="src">[S301]</span>.</p>
+<p>Quality tests need care with uncertainty. A difference of <strong>0.002</strong> in accuracy on <strong>150</strong> test rows is noise, not evidence. Module 3 covered paired comparison and the winner's curse; apply them here. State the metric, the dataset version, the margin and the slice checks in the test itself, so a failure message explains what bar was missed.</p>
+<p>Check <strong>slices</strong> as well as the overall number: rural and urban, new and returning customers, each device type. Overall accuracy can rise while one group gets much worse, because the group is small in the test set. Topic 4 turns slice checks into a release gate.</p>
+<p>One warning from Google's guidance: test-driven development is tricky for the model itself, because the achievable loss is discovered during development, then later versions are tested against it <span class="src">[S301]</span>. Write exact tests for code and contracts first; set quality bars from measured baselines, and revisit them deliberately, not silently.</p></div><div class="page" hidden><h3>Tests for the serving contract</h3>
+<p>Contract tests call the service logic the way a caller does, with request dictionaries, and assert the response contract from Topic 2: success status and fields, probability between <strong>0</strong> and <strong>1</strong>, label matching the stated threshold, model and api versions present, and error behaviour for invalid requests. Test the unhappy paths on purpose: missing field, wrong type, <code>NaN</code>, unknown field, out-of-range value. Each should return the declared error and score nothing.</p>
+<p>Also test agreement between paths. The same input scored online and in batch must give the same probability, as Topic 1 showed with <strong>0.842</strong>. Disagreement means preprocessing or feature order has diverged, a classic silent fault.</p>
+<p>In deployment, FastAPI's test client sends requests to the application and asserts status codes and JSON bodies under pytest <span class="src">[S303]</span>. The browser version of the same idea calls <code>predict_safe</code> directly and asserts on the returned dictionary. The contract being tested is identical; only the transport differs.</p>
+<p>Integration tests run components together end to end: raw records in, features built, model scored, response returned, log record written. Google recommends running integration tests continuously and when new model or software versions are pushed, using subsets or simpler models to keep them fast enough <span class="src">[S301]</span>. Keep a small, fast integration test in the main suite and a fuller one on a schedule.</p></div><div class="page" hidden><h3>Test data that catches real faults</h3>
+<p>Good test data is chosen to break things. Include: boundary values at and just beyond each limit; missing, empty and wrongly typed values; <code>NaN</code> and infinity; duplicated identifiers; categories never seen in training; records in the wrong order; timestamps at midnight, month ends and daylight-saving changes where relevant (daylight-saving is the twice-yearly clock change in some regions: clocks jump forward in spring, so one local hour never occurs, and fall back in autumn, so one local hour occurs twice; timestamp features and freshness checks can break at those edges); and the exact inputs from past incidents, kept forever as regression cases (Topic 4).</p>
+<p>Avoid test data that is only clean, average and convenient. A suite built from the same generator settings as training data, with the same seed habits, can pass while real data fails. Keep a small hand-written set of nasty cases beside any generated set, and label invented data as invented.</p>
+<p>Size matters in both directions. Too few quality-test rows and the result is noise. Too much data in every unit test and the suite becomes slow, so people stop running it, which Topic 4 addresses. Use the smallest data that can catch the fault at each layer, and larger data in scheduled quality and integration runs.</p>
+<p>Seed everything random in tests, and record the seed. Google's reproducibility guidance for model updates includes deterministic seeding and fixed initialisation order <span class="src">[S301]</span>. A test that fails only sometimes is flaky, and flaky tests teach teams to ignore red results; Topic 4 covers detection and handling.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p><strong>Example 1, simple: boundary unit test.</strong> A rush-index feature clips at <strong>100</strong>. Tests assert zero inputs give <strong>0.0</strong>, a hand-computed case gives <strong>29.0</strong>, and extreme inputs give exactly <strong>100.0</strong>. If clipping is removed by a later edit, the third test fails immediately.</p>
+<p><strong>Example 2, realistic: data test catches a unit change.</strong> A supplier starts sending distance in metres instead of kilometres. Values pass a "positive number" check but break the range expectation and the reference comparison. The batch is quarantined before scoring, instead of every parcel being predicted late.</p>
+<p><strong>Example 3, realistic: contract test catches a renamed field.</strong> A refactor renames <code>late_probability</code> to <code>probability</code>. Model quality tests still pass, because the model did not change. The contract test fails, because callers were promised <code>late_probability</code>. The rename is either reverted or released as a new api version with notice.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked quality bar</b><p>Held-out accuracy is <strong>0.700</strong>. The majority-class baseline is computed from the <strong>training</strong> labels, where the common class makes up <strong>0.647</strong> of rows, so the stated bar is baseline plus <strong>0.05</strong>, that is <strong>0.697</strong>. The model passes, but only just. Computing the baseline from the test labels instead would leak the answer key into the bar itself: the baseline must be knowable before the held-out set is opened. The bar, the dataset and the margin are written in the test, so a future failure says which promise broke.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance</b><p>A fraud model's quality test must include slices by channel and region, and a contract test on the payment-time response. A model that is accurate overall but slow or malformed in response still blocks payments.</p></div>
+<p>In <strong>medical</strong> settings, data tests on incoming measurements and contract tests on the response protect clinicians from scores computed on broken feeds. Quality bars are set with clinical stakeholders, not by engineers alone.</p>
+<p>In <strong>business and marketing</strong>, a nightly scoring job needs data tests on the customer table and a check that row counts match expectations, so a truncated table does not silently halve the campaign.</p>
+<p>In <strong>tech industry</strong> practice, deployment testing spans data, features, model quality, serving infrastructure and pipeline integration <span class="src">[S301]</span>. The surrounding system, not only the model, is what gets tested <span class="src">[S309]</span>.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The first block is a tiny test runner using plain assertions, so it runs anywhere. In a real project these checks would be pytest functions; the assertions would be the same. Data is invented and labelled; the quality block uses a seeded generator.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="53" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import math
+
+def rush_index(distance_km, parcels, rain_mm):
+    &quot;&quot;&quot;Feature: combined pressure on the driver, roughly 0 to 100.&quot;&quot;&quot;
+    raw = 0.6 * distance_km + 0.8 * parcels + 1.5 * rain_mm
+    return min(100.0, max(0.0, raw))
+
+def check(name, condition):
+    print((&quot;PASS&quot; if condition else &quot;FAIL&quot;), name)
+    return condition
+
+results = []
+# unit tests for feature code
+results.append(check(&quot;zero inputs give zero&quot;, rush_index(0, 0, 0) == 0.0))
+results.append(check(&quot;known value&quot;, rush_index(10, 10, 10) == 29.0))
+results.append(check(&quot;clipped at 100&quot;, rush_index(200, 100, 80) == 100.0))
+results.append(check(&quot;more rain never lowers it&quot;,
+                     rush_index(20, 10, 15) &gt;= rush_index(20, 10, 5)))
+
+# data test
+rows = [{&quot;distance_km&quot;: 12, &quot;parcels&quot;: 4, &quot;rain_mm&quot;: 0},
+        {&quot;distance_km&quot;: 30, &quot;parcels&quot;: 9, &quot;rain_mm&quot;: 6},
+        {&quot;distance_km&quot;: -2, &quot;parcels&quot;: 3, &quot;rain_mm&quot;: 1}]
+bad = [r for r in rows if r[&quot;distance_km&quot;] &lt; 0 or r[&quot;parcels&quot;] &lt; 1 or r[&quot;rain_mm&quot;] &lt; 0]
+results.append(check(&quot;data test finds the bad row&quot;, len(bad) == 1))
+
+# serving-contract test on a response dict
+response = {&quot;status&quot;: 200, &quot;late_probability&quot;: 0.843, &quot;late&quot;: True,
+            &quot;model_version&quot;: &quot;parcel-late-1.0.0&quot;, &quot;api_version&quot;: &quot;v1&quot;}
+results.append(check(&quot;contract keys present&quot;,
+    {&quot;status&quot;, &quot;late_probability&quot;, &quot;late&quot;, &quot;model_version&quot;} &lt;= set(response)))
+results.append(check(&quot;probability in range&quot;, 0.0 &lt;= response[&quot;late_probability&quot;] &lt;= 1.0))
+results.append(check(&quot;label matches threshold&quot;,
+                     response[&quot;late&quot;] == (response[&quot;late_probability&quot;] &gt;= 0.5)))
+print(&quot;passed&quot;, sum(results), &quot;of&quot;, len(results))
+
+# model quality test: candidate must beat a simple baseline on held-out data
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score
+rng = np.random.default_rng(3)
+n = 600
+X = np.column_stack([rng.uniform(1, 60, n), rng.integers(1, 40, n), rng.uniform(0, 20, n)])
+score = -3.0 + 0.05*X[:,0] + 0.06*X[:,1] + 0.09*X[:,2]
+y = (rng.uniform(size=n) &lt; 1/(1+np.exp(-score))).astype(int)
+X_train, X_test, y_train, y_test = X[:450], X[450:], y[:450], y[450:]
+model = LogisticRegression(max_iter=1000).fit(X_train, y_train)
+acc = accuracy_score(y_test, model.predict(X_test))
+baseline = max(y_train.mean(), 1 - y_train.mean())  # majority class in training labels
+print(&quot;model accuracy:&quot;, round(float(acc), 3))
+print(&quot;majority baseline:&quot;, round(float(baseline), 3))
+print(&quot;quality gate (beat baseline by 0.05):&quot;, bool(acc &gt;= baseline + 0.05))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>PASS zero inputs give zero
+PASS known value
+PASS clipped at 100
+PASS more rain never lowers it
+PASS data test finds the bad row
+PASS contract keys present
+PASS probability in range
+PASS label matches threshold
+passed 8 of 8
+model accuracy: 0.7
+majority baseline: 0.647
+quality gate (beat baseline by 0.05): True</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>rush_index</code> is feature code with clipping, exactly the kind of function unit tests pin down.</li>
+<li><code>check</code> prints PASS or FAIL and returns the boolean, so the summary counts real results instead of assuming success.</li>
+<li>The four unit checks cover zero, a hand-computed value (<strong>29.0</strong>), the clip boundary and a monotonicity property.</li>
+<li>The data test scans rows for impossible values and asserts the bad row is found. A data test that cannot fail on known-bad data is worthless, so test the test.</li>
+<li>Contract checks assert keys, probability range and label-threshold agreement on a response dictionary.</li>
+<li>The quality block trains on <strong>450</strong> seeded invented rows, tests on <strong>150</strong> held-out rows, and compares accuracy <strong>0.700</strong> with the training-label majority baseline <strong>0.647</strong> plus a <strong>0.05</strong> margin.</li>
+</ul>
+<p>Parameters that matter:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default here</th>
+<th>If it rises</th>
+<th>If it falls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Quality margin</td>
+<td>Required gain over baseline</td>
+<td><code>0.05</code></td>
+<td>Stronger evidence demanded, more good models blocked</td>
+<td>Weaker bar, trivial models may pass</td>
+</tr>
+<tr>
+<td>Test-set size</td>
+<td>Held-out rows for quality</td>
+<td><code>150</code></td>
+<td>Less noise in the estimate, slower test</td>
+<td>Noisier pass and fail decisions</td>
+</tr>
+<tr>
+<td>Clip limit</td>
+<td>Highest rush index</td>
+<td><code>100.0</code></td>
+<td>Feature range widens; downstream tests must change</td>
+<td>More cases saturate at the limit</td>
+</tr>
+<tr>
+<td>Seed</td>
+<td>Fixes invented data</td>
+<td><code>3</code></td>
+<td>Different data; numbers change</td>
+<td>Same effect: any change changes data</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors:</p>
+<ul>
+<li><strong>Testing on training data.</strong> Accuracy looks wonderful and means nothing. Quality tests use held-out data only.</li>
+<li><strong>Asserting exact probabilities from a retrained model.</strong> Small library or data changes break the test without indicating a fault. Assert ranges, labels on clear cases, and quality bars instead. Exact values belong to unit tests of deterministic feature code.</li>
+<li><strong>One giant test.</strong> When it fails, nobody knows which promise broke. One idea per test, named for the promise.</li>
+<li><strong>Shared mutable test data.</strong> Parametrized values are passed without copying, so mutation leaks between cases <span class="src">[S305]</span>. Build fresh inputs.</li>
+<li><strong>No unhappy-path contract tests.</strong> Error responses are part of the contract and break just as easily.</li>
+</ul>
+<p>Practice examples:</p>
+<ol>
+<li>Add a unit check that <code>rush_index(0, 0, 10)</code> equals <strong>15.0</strong>. Compute by hand first.</li>
+<li>Add a data row with <code>parcels</code> equal to <code>0</code> and confirm the data test still finds exactly the bad rows you expect; update the expected count deliberately.</li>
+<li>Change the response probability to <code>1.4</code> and watch the contract check fail. That failure is the test doing its job.</li>
+<li>Raise the quality margin to <code>0.20</code> and explain, from the printed numbers, why the gate now fails.</li>
+</ol>
+<p>pytest code, to read only. In a real repository the same checks live in test files, boundary tables use parametrize <span class="src">[S305], and</span> API tests use a test client asserting status and body <span class="src">[S303]</span>. This will not run in the browser, which has no pytest or server.</p>
+<pre># Code to read only: real project shape, not runnable here.
+import pytest
+
+@pytest.mark.parametrize(&quot;distance,parcels,rain,expected&quot;, [
+    (0, 0, 0, 0.0),
+    (10, 10, 10, 29.0),
+    (200, 100, 80, 100.0),
+])
+def test_rush_index(distance, parcels, rain, expected):
+    assert rush_index(distance, parcels, rain) == expected</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Green suite, broken system</b><p>A suite can be fully green while the system is broken, if the tests check the wrong things: training accuracy, clean data only, happy paths only. Ask of every test: what fault would make this fail? If none, rewrite it.</p></div>
+<ul>
+<li>Treating model accuracy as the only test, leaving data, features and contract unguarded <span class="src">[S301]</span>.</li>
+<li>Setting quality bars after seeing results, so the bar always passes.</li>
+<li>Deleting a failing test instead of fixing the fault or the test, with a recorded reason.</li>
+<li>Letting tests depend on order, clock, network or unseeded randomness.</li>
+<li>Keeping incident inputs out of the suite, so the same fault returns next quarter.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Remember</b><ul>
+<li>Four layers: feature unit tests, data tests, model quality tests, serving contract tests <span class="src">[S301]</span>.</li>
+<li>Unit tests pin exact values, boundaries and properties of feature code.</li>
+<li>Data tests enforce written expectations, with a stated action on failure.</li>
+<li>Quality tests compare against baseline, champion and a fixed threshold, on held-out data, with slices <span class="src">[S301]</span>.</li>
+<li>Contract tests cover success and error responses, versions and batch-online agreement.</li>
+<li>Test data must include nasty cases, and randomness must be seeded.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short question 1.</strong> A refactor renames a response field. Which test layer should fail, and why do quality tests stay green?</p>
+<details class="written"><summary></summary><p>The contract test should fail, because the promised response shape changed. Quality tests measure model performance on held-out data; the model did not change, so they correctly stay green. Each layer guards a different promise.</p></details>
+<p><strong>Short question 2.</strong> Why compare a candidate against a fixed threshold as well as against the champion?</p>
+<details class="written"><summary></summary><p>Champion comparison catches sudden degradation in one release. A fixed threshold catches slow degradation across many releases, each slightly worse than the last <span class="src">[S301]</span>.</p></details>
+<p><strong>Long question.</strong> Design a test suite for the parcel late-risk service, layer by layer, with example cases.</p>
+<details class="written"><summary></summary><p>Unit tests: hand-computed feature values, zero and clip boundaries, monotonicity in rain and distance, fresh inputs per case. Data tests: schema and types, ranges for distance, parcels and rain, missing and duplicate checks, freshness, and comparison of missing rates with a reference, blocking training and quarantining bad serving records. Quality tests: held-out accuracy or the Module 3 chosen metric against the majority baseline plus a stated margin, against the champion, and against a fixed threshold, with rural and urban slices and uncertainty respected <span class="src">[S301]</span>. Contract tests: success fields, probability range, label-threshold agreement, model and api versions, every invalid-request class returning the declared error, and batch-online agreement on identical inputs. Integration: raw record to logged response end to end, run continuously and on new model or software versions <span class="src">[S301]</span>. Test data includes boundaries, <code>NaN</code>, unknown categories and past incident inputs, with all randomness seeded.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S301</b> Production ML systems: Deployment testing. Google for Developers, Machine Learning Crash Course. <a target="_blank" rel="noopener" href="https://developers.google.com/machine-learning/crash-course/production-ml-systems/deployment-testing">Open the source</a></li><li><b>S303</b> Testing. FastAPI documentation. <a target="_blank" rel="noopener" href="https://fastapi.tiangolo.com/tutorial/testing/">Open the source</a></li><li><b>S305</b> How to parametrize fixtures and test functions. pytest documentation, 8.4.x. <a target="_blank" rel="noopener" href="https://docs.pytest.org/en/8.4.x/how-to/parametrize.html">Open the source</a></li><li><b>S309</b> Hidden Technical Debt in Machine Learning Systems. D. Sculley, Gary Holt, Daniel Golovin, Eugene Davydov, Todd Phillips, Dietmar Ebner, Vinay Chaudhary, Michael Young, Jean-Francois Crespo and Dan Dennison. <a target="_blank" rel="noopener" href="https://proceedings.neurips.cc/paper/2015/file/86df7dcfd896fcaf2674f757a2463eba-Paper.pdf">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

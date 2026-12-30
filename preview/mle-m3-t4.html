@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Versioning, registry and model cards · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m3-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how to give models <strong>version numbers that mean something</strong>, why registered versions must be <strong>immutable</strong>, how a <strong>registry</strong> with stages, aliases and promotion rules controls which model serves, how <strong>rollback</strong> works when a release misbehaves, and how to write a <strong>model card</strong> a stranger can trust.</p>
+<p>You need to know first: run tracking from Topic 2 and artefact packaging from Topic 3 of this module. Rollouts to live traffic are Module 6; this topic builds the registry discipline those rollouts depend on.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A folder of files named <code>model.pkl</code>, <code>model_v2.pkl</code> and <code>model_final.pkl</code> answers none of the questions that matter in production. Which one is serving? Which one was evaluated, on what data, with what result? If the new one misbehaves tonight, exactly which bytes do we go back to? Who approved the change, and on what evidence?</p>
+<p>A <strong>model registry</strong> is the system that answers those questions. It stores named models, each with numbered versions that never change once registered, and movable labels — <strong>aliases</strong> such as <code>champion</code> — that say which version currently serves <span class="src">[S205]</span>. Promotion is moving the label after checks pass. Rollback is moving it back. Because versions are immutable, rollback returns to exactly the artefact that served before, not to a file somebody may have overwritten. The analogy is a library with numbered editions and a "currently recommended" sticker: editions are never reprinted under the same number, and moving the sticker does not alter any book. The analogy stops at enforcement: a library sticker is advice, while a registry alias is read by serving code, so moving it is a production change and must be controlled like one.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Versions are immutable and numbered. Aliases are movable pointers. Promotion and rollback move the pointer; they never edit a version <span class="src">[S205]</span>.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Model registry</b><p>A <strong>model registry</strong> is a centralised store that manages the lifecycle of models: named registered models, each containing immutable numbered versions with lineage to the run that produced them, plus aliases, tags and annotations that organise deployment <span class="src">[S205]</span>. A <strong>model card</strong> is a short document accompanying a trained model that reports its intended use, evaluation conditions and results, and limits <span class="src">[S206]</span>.</p></div>
+<p><strong>Lineage</strong> means the recorded chain from a model version back to the experiment run, data snapshot and code that produced it <span class="src">[S205]</span>. Without lineage, a version number is only a label; with it, the version is evidence.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Version numbers that mean something</h3>
+<p>Two numbering habits work well together. The registry assigns each registered model a simple increasing integer version — the first model registered under a name is version 1, and each new registration under the same name increments the number <span class="src">[S205]</span>. That number means "the <em>n</em>th artefact registered under this name", nothing more, and its honesty is its virtue.</p>
+<p>For the artefact package itself, a semantic version such as <code>1.2.0</code> can carry meaning about compatibility. Semantic Versioning defines <code>MAJOR.MINOR.PATCH</code>: increment MAJOR for incompatible changes, MINOR for backward-compatible added functionality, and PATCH for backward-compatible bug fixes, resetting lower numbers when a higher one increments <span class="src">[S207]</span>. Adapted to models, a sensible local convention is: MAJOR when the input contract changes (features added, removed or redefined, so callers must change), MINOR when the model is retrained or improved under the same contract, PATCH for a packaging or metadata correction that does not change predictions. The convention must be written down where the team can find it, because a version number only means something if everyone reads it the same way.</p>
+<p>What version numbers must never do is lie about identity. The same version must always be the same bytes, verified by the checksum from Topic 3. Semantic Versioning states the general rule: once a versioned package has been released, its contents must not be modified; any modification must be released as a new version <span class="src">[S207]</span>. A "small fix" applied in place under the same version destroys rollback, audit and trust in one move.</p></div><div class="page" hidden><h3>Immutable model versions</h3>
+<p>Immutability means that after registration, a version's artefact, metadata and evaluation record do not change. Corrections create a new version. Annotations and tags may be added as knowledge grows — registries support tags and descriptions for exactly this <span class="src">[S205]</span> — but the artefact bytes and the recorded results stay fixed, so any decision made about that version can be re-examined against the same evidence.</p>
+<p>Immutability is enforced, not intended. The registry refuses to register over an existing version, the artefact store refuses overwrites, and checksums detect change if something slips through. The code below implements the refusal in a few lines: registering the same name and version twice raises an error. That tiny rule is the difference between a registry and a folder.</p>
+<p>Keep old versions. Deleting the previous champion to save space deletes the rollback target and the audit trail. Storage for model artefacts is usually cheap compared with the cost of being unable to answer "what served last Tuesday, and how was it evaluated?" Archiving — marking a version retired while keeping it retrievable — is the registry concept for this <span class="src">[S205]</span>.</p></div><div class="page" hidden><h3>Registry stages and promotion rules</h3>
+<p>A version's journey needs states and gates. In MLflow's registry, each version can carry a stage such as Staging, Production or Archived, and tags such as <code>validation_status:approved</code> record review outcomes <span class="src">[S205]</span>. Whatever the tool, the pattern is: a new version enters as a candidate, passes checks in a staging state, and is promoted to production only when written <strong>promotion rules</strong> are satisfied.</p>
+<p>Promotion rules should be explicit, checkable and agreed before a candidate exists. A practical set for this course:</p>
+<ul>
+<li>The artefact checksum verifies, and library versions match the serving environment (Topic 3).</li>
+<li>The primary metric on the agreed evaluation is at least as good as the current champion's, within a stated tolerance, with paired differences reported (Topic 1).</li>
+<li>Guardrail metrics have not worsened beyond their stated limits (Topic 2).</li>
+<li>The model card is complete, including intended use, evaluation conditions and limits.</li>
+<li>A named person approves, and the approval is recorded with the version.</li>
+</ul>
+<p>Rules that live in code, like the <code>promotion_ok</code> function below, can be tested and audited. Rules that live in chat messages cannot. Note the shape of the example: version 1.3.0 has the best score and still fails promotion, because its model card is incomplete. A registry that lets the highest score bypass documentation teaches the team that documentation is optional, and the lesson will be learned.</p></div><div class="page" hidden><h3>Aliases and rollback targets</h3>
+<p>An <strong>alias</strong> is a mutable named reference to a particular version: <code>champion</code> might point to version 1.2.0 today and to 1.4.0 next week, and serving code that loads by alias picks up whichever version the alias currently names <span class="src">[S205]</span>. This separation is what makes promotion and rollback small, reversible operations. Promotion reassigns the alias to the approved version. Rollback reassigns it back to the previous version, which is still there, immutable and verified. Neither operation rebuilds, retrains or edits anything.</p>
+<p>Design aliases around roles, not versions: <code>champion</code> for the version serving most traffic, <code>challenger</code> for the candidate being evaluated, perhaps one alias per environment. Keep a written record of every alias move: who moved it, when, from which version to which, and on what evidence. That log is the deployment history, and in an incident it is the first thing anyone should read.</p>
+<p>Rollback must be rehearsed before it is needed. The previous champion is the rollback target only if it can still run: its artefact verifies, its library versions are available, and its input contract matches what callers now send. If a release changed the input contract (a MAJOR change), rollback may require caller changes too, which is why contract changes deserve extra caution and why Module 6 treats rollouts as their own discipline. Decide the rollback trigger in advance — which metric, over what window, decided by whom — so the decision at 3 a.m. is execution, not debate.</p></div><div class="page" hidden><h3>Model cards a stranger can trust</h3>
+<p>A model card is a short document that accompanies a trained model, reporting benchmarked evaluation under relevant conditions, the intended-use context, the evaluation procedures and other relevant information, so the model is not used in contexts it is not suited for <span class="src">[S206]</span>. The stranger test is the standard: could a competent person who has never met the team decide, from the card alone, whether this model is appropriate for their use, and what its results do and do not claim?</p>
+<p>A trustworthy card contains, in plain language:</p>
+<ul>
+<li><strong>Identity</strong>: model name, version, date, owners, and the run and data snapshot it came from.</li>
+<li><strong>Intended use</strong>: the decision it supports, who should use it, and explicit out-of-scope uses.</li>
+<li><strong>Inputs and outputs</strong>: features with units, the score's meaning, and the threshold with its cost reasoning (Topic 2).</li>
+<li><strong>Training data</strong>: source, period, size, and known gaps or biases in coverage.</li>
+<li><strong>Evaluation</strong>: folds or test design, primary metric and guardrails, baseline comparison, results with uncertainty, and performance under relevant conditions or subgroups where that matters <span class="src">[S206]</span>.</li>
+<li><strong>Limits and risks</strong>: where performance is weak or unmeasured, what would make the model invalid, and what monitoring watches for it.</li>
+<li><strong>Artefact facts</strong>: checksum, library versions, and how to rebuild or roll back.</li>
+</ul>
+<p>Two habits make cards trustworthy rather than decorative. First, report the evaluation you actually ran, including the baseline and the number of candidates tried, not the evaluation you wish you had run. Second, update the card by issuing a new version of the model or a dated addendum, never by silently editing history — the same immutability rule as the artefact itself. A card that only lists strengths is marketing; a card that states limits is engineering.</p>
+<p>The diagram below shows the relationship between versions and the champion alias. Notice that the alias is the only part designed to move.</p>
+<figure class="figure"><img src="/preview/mle/m3/topic-4-registry-aliases.svg" alt="Diagram of immutable model versions 1.1.0, 1.2.0 and 1.3.0 with a movable champion alias pointing at version 1.2.0" loading="lazy"><figcaption>Caption: Notice the arrow: promotion and rollback move the alias between fixed versions. Original diagram; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: A version number that carries a warning</b><p>A fraud model moves from <code>1.4.0</code> to <code>2.0.0</code> because a feature is redefined from "transactions in the last day" to "transactions in the last hour". Under the team's written convention, the MAJOR increment tells every caller: your inputs must change, and rollback to 1.4.0 requires sending the old feature again <span class="src">[S207]</span>. The number did communication work before anyone read the release notes.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The best score that must not ship</b><p>Version 1.3.0 scores balanced accuracy <strong>0.83</strong>, better than the champion's <strong>0.80</strong>, but its model card is incomplete and its evaluation conditions are unstated. Promotion rules block it, as in the code below. The team finishes the card, re-checks the evaluation, and promotes through the same gate as everyone else. The delay is small; the precedent — scores do not bypass evidence — is the point.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Rollback in one move</b><p>A promoted version begins flagging far more cases than its evaluation predicted. The on-call engineer checks the alias log, confirms the previous champion version, and reassigns <code>champion</code> back to it. Serving code loads the earlier immutable artefact, whose checksum verifies, and the incident becomes an investigation instead of an outage. No retraining, no file hunting, no guessing which bytes served yesterday <span class="src">[S205]</span>.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>In a bank, registry lineage and promotion approvals are what auditors ask for when a model affects lending or fraud decisions. In a hospital, a model card stating intended use, evaluation population and limits is part of deciding whether a model belongs in a particular ward at all <span class="src">[S206]</span>. In a growing business, aliases let a small team promote and roll back models without redeploying serving code each time <span class="src">[S205]</span>. Illustrative settings, not claims about named organisations.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All code in this topic was run on Python 3.12.3, and the output below is the real output. The registry is a small in-memory version of the concepts in <span class="src">[S205],</span> so it runs in the browser. For readability it keys versions by their semantic-version strings (<code>1.2.0</code>); a real registry also assigns its own increasing integer version (1, 2, 3) at registration, and the two numbers answer different questions — order registered versus contract compatibility. a real team would use a shared registry service with the same rules. The model records are <strong>invented teaching data</strong>.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="60" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import copy
+
+class Registry:
+    def __init__(self):
+        self.versions = {}   # (name, version) -&gt; record, never overwritten
+        self.aliases = {}    # (name, alias) -&gt; version, movable pointer
+    def register(self, name, version, record):
+        key = (name, version)
+        if key in self.versions:
+            raise ValueError(f&quot;{name} {version} already exists: versions are immutable&quot;)
+        self.versions[key] = copy.deepcopy(record)
+    def set_alias(self, name, alias, version):
+        if (name, version) not in self.versions:
+            raise KeyError(f&quot;unknown version {name} {version}&quot;)
+        self.aliases[(name, alias)] = version
+    def resolve(self, name, alias):
+        version = self.aliases[(name, alias)]
+        return version, copy.deepcopy(self.versions[(name, version)])
+
+def promotion_ok(record, champion):
+    return (record[&quot;checksum_ok&quot;] and record[&quot;model_card_complete&quot;]
+            and record[&quot;guardrails_ok&quot;] and record[&quot;approved_by&quot;]
+            and record[&quot;paired_diff&quot;] &gt;= -0.005
+            and record[&quot;balanced_accuracy&quot;] &gt;= champion[&quot;balanced_accuracy&quot;] - 0.005
+            and record[&quot;cost_per_1000&quot;] &lt;= champion[&quot;cost_per_1000&quot;])
+
+reg = Registry()
+reg.register(&quot;risk-demo&quot;, &quot;1.1.0&quot;, {&quot;balanced_accuracy&quot;: 0.80,
+             &quot;cost_per_1000&quot;: 320, &quot;checksum_ok&quot;: True,
+             &quot;model_card_complete&quot;: True, &quot;guardrails_ok&quot;: True,
+             &quot;paired_diff&quot;: 0.01, &quot;approved_by&quot;: &quot;A. Reviewer&quot;})
+reg.register(&quot;risk-demo&quot;, &quot;1.2.0&quot;, {&quot;balanced_accuracy&quot;: 0.81,
+             &quot;cost_per_1000&quot;: 300, &quot;checksum_ok&quot;: True,
+             &quot;model_card_complete&quot;: True, &quot;guardrails_ok&quot;: True,
+             &quot;paired_diff&quot;: 0.01, &quot;approved_by&quot;: &quot;A. Reviewer&quot;})
+reg.register(&quot;risk-demo&quot;, &quot;1.3.0&quot;, {&quot;balanced_accuracy&quot;: 0.83,
+             &quot;cost_per_1000&quot;: 290, &quot;checksum_ok&quot;: True,
+             &quot;model_card_complete&quot;: False, &quot;guardrails_ok&quot;: True,
+             &quot;paired_diff&quot;: 0.01, &quot;approved_by&quot;: &quot;A. Reviewer&quot;})
+reg.set_alias(&quot;risk-demo&quot;, &quot;champion&quot;, &quot;1.1.0&quot;)
+_, champion = reg.resolve(&quot;risk-demo&quot;, &quot;champion&quot;)
+for version in [&quot;1.2.0&quot;, &quot;1.3.0&quot;]:
+    record = reg.versions[(&quot;risk-demo&quot;, version)]
+    print(version, &quot;promotion ok:&quot;, promotion_ok(record, champion))
+reg.set_alias(&quot;risk-demo&quot;, &quot;champion&quot;, &quot;1.2.0&quot;)      # promote
+print(&quot;champion now:&quot;, reg.resolve(&quot;risk-demo&quot;, &quot;champion&quot;)[0])
+reg.set_alias(&quot;risk-demo&quot;, &quot;champion&quot;, &quot;1.1.0&quot;)      # rollback
+print(&quot;after rollback:&quot;, reg.resolve(&quot;risk-demo&quot;, &quot;champion&quot;)[0])
+try:
+    reg.register(&quot;risk-demo&quot;, &quot;1.1.0&quot;, {&quot;balanced_accuracy&quot;: 0.99})
+except ValueError as error:
+    print(&quot;overwrite refused:&quot;, error)
+
+def bump(version, kind):
+    major, minor, patch = (int(part) for part in version.split(&quot;.&quot;))
+    if kind == &quot;major&quot;: return f&quot;{major + 1}.0.0&quot;
+    if kind == &quot;minor&quot;: return f&quot;{major}.{minor + 1}.0&quot;
+    return f&quot;{major}.{minor}.{patch + 1}&quot;
+print([bump(&quot;1.2.3&quot;, kind) for kind in [&quot;major&quot;, &quot;minor&quot;, &quot;patch&quot;]])</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1.2.0 promotion ok: True
+1.3.0 promotion ok: False
+champion now: 1.2.0
+after rollback: 1.1.0
+overwrite refused: risk-demo 1.1.0 already exists: versions are immutable
+[&#x27;2.0.0&#x27;, &#x27;1.3.0&#x27;, &#x27;1.2.4&#x27;]</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>versions</code> maps each <code>(name, version)</code> pair to its record. <code>register</code> refuses a key that already exists, which is immutability enforced in code, and stores a deep copy so later edits to the caller's dictionary cannot rewrite history.</li>
+<li><code>aliases</code> maps <code>(name, alias)</code> to a version string. <code>set_alias</code> checks the target version exists before pointing at it, so an alias can never dangle. This mirrors registry aliases as mutable named references to a version <span class="src">[S205]</span>.</li>
+<li><code>resolve</code> returns the version an alias currently names, with a copy of its record — the lookup serving code performs.</li>
+<li><code>promotion_ok</code> encodes the full promotion-rules list above: checksum verified, model card complete, guardrails within limits, a named approver recorded, paired difference and primary metric not worse than the champion's beyond a tolerance of <strong>0.005</strong>, and cost not higher. Version 1.3.0 fails on the incomplete card despite the best score.</li>
+<li>Promotion and rollback are the same operation, <code>set_alias</code>, with different targets. Nothing is rebuilt or edited.</li>
+<li><code>bump</code> implements the Semantic Versioning increments: MAJOR resets MINOR and PATCH, MINOR resets PATCH <span class="src">[S207]</span>.</li>
+</ul>
+<p>Parameters in this topic:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+<th>Default or starting point</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>version</code> in <code>register(...)</code></td>
+<td>Immutable identity of one artefact</td>
+<td>Must be new for that model name</td>
+<td>Reusing a version is refused; corrections need a new version <span class="src">[S207]</span></td>
+</tr>
+<tr>
+<td><code>alias</code> in <code>set_alias(...)</code></td>
+<td>Movable role pointer, such as <code>champion</code></td>
+<td>No alias until set</td>
+<td>Reassigning it changes what alias-based loading serves <span class="src">[S205]</span></td>
+</tr>
+<tr>
+<td>tolerance <code>0.005</code> in <code>promotion_ok</code></td>
+<td>How much worse than the champion a candidate may be on the primary metric</td>
+<td>A team-agreed value, stated in advance</td>
+<td>Larger tolerance promotes more easily; it must reflect measurement uncertainty, not hope</td>
+</tr>
+<tr>
+<td><code>checksum_ok</code>, <code>model_card_complete</code></td>
+<td>Gate evidence recorded with the version</td>
+<td>Must be true to promote</td>
+<td>False blocks promotion regardless of score</td>
+</tr>
+<tr>
+<td><code>kind</code> in <code>bump(...)</code></td>
+<td>Which version component increments</td>
+<td>Chosen by the written convention</td>
+<td><code>major</code> signals an incompatible contract change <span class="src">[S207]</span></td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors:</p>
+<ul>
+<li>Overwriting a registered version with a "fixed" file. The version must stay identical; register the fix as a new version <span class="src">[S207]</span>.</li>
+<li>Serving by file path instead of by alias, so promotion requires redeploying code and rollback requires finding the old file.</li>
+<li>Letting promotion rules live in conversation. Encode them, test them, and record approvals with the version.</li>
+<li>Deleting old versions, including the rollback target, to tidy the store. Archive instead of deleting <span class="src">[S205]</span>.</li>
+<li>Writing a model card that lists only strengths, with no intended-use boundary, evaluation conditions or limits <span class="src">[S206]</span>.</li>
+</ul>
+<p>Practice examples to try: add a <code>challenger</code> alias pointing at 1.3.0 and resolve it; make <code>promotion_ok</code> also require a guardrail field and watch a candidate fail; register version 1.2.1 as a metadata correction and bump it from 1.2.0 with <code>bump(..., "patch")</code>; try setting an alias to a version that was never registered and read the error.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>"Latest" is not a version. Serving code that loads whatever is newest promotes every registration to production automatically, including mistakes, and makes rollback a search problem. Serve by alias, promote deliberately, and keep the alias log <span class="src">[S205]</span>.</p></div>
+<ul>
+<li>Using dates as the only version identity. Dates say when, not what changed or whether the contract broke; combine a registry version with a meaningful semantic version <span class="src">[S207]</span>.</li>
+<li>Recording evaluation results in the card that came from a different artefact than the one registered. The card, checksum and run id must describe the same bytes.</li>
+<li>Treating the registry as a backup folder. Its value is the gates, lineage and alias discipline, not the storage <span class="src">[S205]</span>.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Registry versions are immutable and numbered; corrections are new versions <span class="src">[S205][S207]</span>.</li>
+<li>Semantic versions signal contract change: MAJOR incompatible, MINOR compatible addition, PATCH fix <span class="src">[S207]</span>.</li>
+<li>Promotion follows written, checkable rules — metric, guardrails, checksum, model card, named approval.</li>
+<li>Aliases are movable pointers; promotion and rollback move the pointer, never the version <span class="src">[S205]</span>.</li>
+<li>A model card reports intended use, evaluation conditions, results and limits so a stranger can judge fit <span class="src">[S206]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> What is the difference between a model version and an alias?
+</summary><p>A version is an immutable, numbered artefact with its metadata and evaluation record; it never changes after registration. An alias such as <code>champion</code> is a mutable named pointer to one version, reassigned to promote or roll back without editing any version <span class="src">[S205]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> A retrained model uses the same input contract and improves the primary metric. Under the convention in this topic, which version component increments, and why?
+</summary><p>MINOR. The change is backward compatible for callers — same inputs, same outputs — so it is not a MAJOR contract change, and it is more than a PATCH-level correction <span class="src">[S207]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A team ships models by copying the newest file to production. After an incident they cannot say which model served, how it was evaluated, or how to return to the previous one. Describe the registry discipline that prevents each failure.
+</summary><p>Register every artefact as an immutable numbered version with lineage to its run, data snapshot and code, so identity and evaluation are recorded with the bytes <span class="src">[S205]</span>. Serve by alias rather than by newest file, so promotion is a deliberate, logged alias move gated by written rules — checksum, primary metric against the champion with paired differences, guardrails, complete model card and named approval. Keep previous versions, so rollback is reassigning the alias to the earlier verified version. Accompany each version with a model card stating intended use, evaluation conditions, results and limits <span class="src">[S206]</span>. Together these make "what served, on what evidence, and how do we go back" answerable from records instead of memory.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S205</b> MLflow Model Registry, MLflow project. <a target="_blank" rel="noopener" href="https://mlflow.org/docs/2.8.0/model-registry.html">Open the source</a></li><li><b>S206</b> Model Cards for Model Reporting, Margaret Mitchell, Simone Wu, Andrew Zaldivar, Parker Barnes, Lucy Vasserman, Ben Hutchinson, Elena Spitzer, Inioluwa Deborah Raji, Timnit Gebru, 2019. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1810.03993?context=cs">Open the source</a></li><li><b>S207</b> Semantic Versioning 2.0.0, Tom Preston-Werner, 2013. <a target="_blank" rel="noopener" href="https://semver.org/spec/v2.0.0.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

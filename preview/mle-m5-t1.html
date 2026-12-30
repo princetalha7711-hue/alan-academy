@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>CI/CD for ML · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m5-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what <strong>continuous integration (CI)</strong> runs for a machine learning system, what <strong>continuous delivery (CD)</strong> means when the thing delivered is a model and its training pipeline, how code, data and model pipelines differ, how development, staging and production environments are used, and why approvals and audit trails matter. You need Modules 1 to 4: reproducible runs, data validation, experiment tracking, model packaging, serving and testing. The YAML in this topic is code to read, not code to run in the browser; the decision logic inside it is also written as Python that you can run.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a small bakery that sells the same cake every day. Before the shop opens, a checker tastes a slice, checks the oven temperature record, and confirms the ingredients came from the approved supplier. Only then is the cake put on sale. If any check fails, the cake stays in the kitchen and somebody fixes the problem. Nobody argues from memory about whether yesterday's cake was checked, because the checker writes each result in a book.</p>
+<p>CI/CD is that checker and that book, for software and models. Every proposed change is built and tested by a machine, in the same way, before it can reach users. The analogy stops here: a cake is eaten once, but a model keeps making decisions for weeks, and the data it sees can change after release. So ML delivery also needs monitoring after release, which Topics 3 and 4 cover, and retraining decisions, which Module 6 covers.</p>
+<p>Google's MLOps guidance makes the ML difference plain: in ML, CI tests and validates data, data schemas and models as well as code, and CD delivers a training pipeline that deploys a prediction service, not only a single software package <span class="src">[S400]</span>. A third idea, <strong>continuous training (CT)</strong>, retrains and serves models automatically when new data arrives or performance falls <span class="src">[S400]</span>. This topic teaches CI and CD; CT is named here so you do not confuse it with them, and it is taught properly in Module 6.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Continuous integration and continuous delivery for ML</b><p><strong>Continuous integration</strong> is the practice of automatically building and testing every proposed change to code, data definitions and model artefacts before it is merged, so that integration faults are found by a machine rather than by users. <strong>Continuous delivery</strong> is the practice of automatically preparing every change that passes those tests as a releasable artefact — for ML, a versioned model with its pipeline, configuration and evidence — so that release to an environment is a controlled, recorded step, with human approval where the risk requires it <span class="src">[S400][S401]</span>.</p></div>
+<p>Two words in that definition carry weight. <em>Automatically</em> means the same steps run every time, not when somebody remembers. <em>Recorded</em> means a later reader can see what was tested, what passed, who approved, and which exact artefact was released. A pipeline that runs tests but keeps no record is only half a delivery system.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>What continuous integration runs</h3>
+<p>The diagram below shows the whole path. Notice that approval sits after the automatic gates, not instead of them.</p>
+<figure class="figure"><img src="/preview/mle/m5/ci-cd-flow.svg" alt="Flow diagram from change through CI gates, artefact and approval to production" loading="lazy"><figcaption>Caption: Notice the single artefact box: the same artefact is promoted, never rebuilt per environment. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure>
+<p>CI starts when something changes: a pull request is opened, code is pushed, new data lands, or a schedule fires. GitHub Actions, used as the example tool in this topic, triggers workflows on events such as <code>push</code>, <code>pull_request</code> and manual <code>workflow_dispatch</code> <span class="src">[S401]</span>. The workflow file is YAML: plain text that lists jobs and steps. You read it like a checklist.</p>
+<p>For an ML change, a sensible CI run does these jobs, cheapest first so failures arrive early:</p>
+<ol>
+<li><strong>Static checks.</strong> Formatting, linting, and a scan that no secret-like string has been committed. Seconds, and they catch careless mistakes.</li>
+<li><strong>Unit tests.</strong> Feature functions, schema checkers and serving-contract tests from Module 4.</li>
+<li><strong>Data tests.</strong> The training data snapshot matches its schema: columns, types, ranges, freshness (Module 2). CI validates data and schemas, not only code <span class="src">[S400]</span>.</li>
+<li><strong>Training smoke test.</strong> Train on a small fixed sample with a fixed seed and confirm the pipeline finishes and produces a model of the expected shape. This is not the full training run; it proves the code path works.</li>
+<li><strong>Model quality gate.</strong> Evaluate the candidate on a held-out set that training never saw, and compare with the current production model and a fixed floor. A candidate that is worse than the floor, or much worse than the champion, is blocked.</li>
+<li><strong>Image build and scan.</strong> Build the container image (Topic 2) and scan it for known vulnerabilities.</li>
+<li><strong>Artefact recording.</strong> Save the model, its checksum, the data version, the code commit and all test results as one versioned bundle.</li>
+</ol>
+<p>Notice the order. A spelling mistake in code should fail in seconds, not after a two-hour training run. Expensive checks run only after cheap checks pass. This is the same reason Module 4 put quality gates before release: a gate that runs too late is a report, not a gate.</p>
+<p>Here is a workflow to read. It is not run in this course, because the browser cannot run GitHub Actions; every line is explained below it.</p>
+<pre>name: ml-ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: &quot;3.12&quot;
+      - run: pip install -r requirements.txt
+      - run: python -m pytest tests/unit tests/data
+      - run: python train_smoke.py --seed 7 --rows 2000
+      - run: python evaluate_gate.py --floor 0.85</pre>
+<p>Read it top to bottom. <code>name</code> labels the workflow. <code>on</code> lists the triggering events: every pull request, and pushes to <code>main</code>. <code>jobs.test</code> is one job; <code>runs-on</code> chooses a fresh Linux machine provided by GitHub. Each step either uses a ready-made action (<code>uses:</code>) or runs a command (<code>run:</code>). Checkout copies your repository onto the machine; setup-python installs the pinned Python; then dependencies install from the pinned requirements file from Module 1. The last three steps are the ML-specific gates: tests, a seeded smoke training, and the quality gate with its floor written as a number a reviewer can challenge.</p>
+<p>The version numbers on actions (<code>@v4</code>, <code>@v5</code>) are pins, like library pins. An unpinned action can change under you, so a green build today may not mean the same thing next month.</p></div><div class="page" hidden><h3>Continuous delivery for models</h3>
+<p>CD takes the artefact that passed CI and makes release a small, boring, reversible step. For ordinary software, CD delivers a package or service. For ML, the delivered system includes the training pipeline that produces the model and the prediction service that serves it <span class="src">[S400]</span>. That is why a model release is more than copying a file: the release bundle holds the model artefact and checksum, the feature pipeline version, the configuration, the evaluation report, the model card from Module 3, and the image digest from Topic 2.</p>
+<p>A good CD step promotes the <em>same</em> artefact through environments. It does not retrain in staging and again in production, because then the thing tested is not the thing released. Retraining produces a new candidate, which goes through CI again. This one rule — build once, promote the same artefact — prevents a whole class of "it worked in staging" failures.</p>
+<p>CD also prepares the way back. Before release, the pipeline records which artefact is currently serving, so rollback is "point back to the previous version", not "rebuild something similar under pressure". Module 6 teaches shadow, canary and rollback in detail; here, remember that CD must make rollback possible before it makes release easy.</p></div><div class="page" hidden><h3>Pipelines for code, data and models</h3>
+<p>Three pipelines move at different speeds, and confusing them causes most delivery arguments.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Pipeline</th>
+<th>Trigger</th>
+<th>What it proves</th>
+<th>Output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Code pipeline</td>
+<td>Pull request, push</td>
+<td>Code, schemas and contracts are correct</td>
+<td>Tested code, built image</td>
+</tr>
+<tr>
+<td>Data pipeline</td>
+<td>New data arrival, schedule</td>
+<td>New data matches schema and quality rules</td>
+<td>Versioned, validated dataset</td>
+</tr>
+<tr>
+<td>Model pipeline</td>
+<td>New code, new data, schedule, drift alert</td>
+<td>Candidate model beats the floor and the champion fairly</td>
+<td>Versioned model artefact with evidence</td>
+</tr>
+</tbody>
+</table></div>
+<p>The code pipeline is classic CI. The data pipeline applies Module 2 validation to each new batch and either publishes a versioned dataset or quarantines the batch. The model pipeline trains and evaluates; Google's guidance lists triggers such as a schedule, new training data, performance degradation and significant change in the data's statistical properties <span class="src">[S400]</span>. Each pipeline writes its own record, and the records link: this model came from that data version, trained by that code commit, evaluated by that gate.</p>
+<p>A common failure is a model pipeline that silently uses "the latest data" without a version. Then nobody can reproduce the model, and Module 1's run manifest is fiction. Every input to a release must have a name and a version: code commit, data snapshot, configuration, base image.</p></div><div class="page" hidden><h3>Environments: development, staging, production</h3>
+<p>An <strong>environment</strong> is a named deployment target with its own configuration, data and permissions. GitHub describes environments as targets such as <code>production</code>, <code>staging</code> or <code>development</code>, which can require approval, restrict branches and limit access to secrets <span class="src">[S401]</span>.</p>
+<ul>
+<li><strong>Development</strong> is where engineers try things. Data is small or synthetic, secrets are fake or low-value, and breaking things is cheap. Nothing here is evidence about production.</li>
+<li><strong>Staging</strong> imitates production as closely as cost allows: same image, same configuration shape, production-like data volume and shape, but no real users. Its job is to catch integration faults: wrong permissions, missing configuration, a model file too large for the service, latency under realistic load.</li>
+<li><strong>Production</strong> serves real users and real decisions. Changes arrive only as promoted artefacts, with approval, and every release is recorded.</li>
+</ul>
+<p>The same artefact moves through all three; only configuration and secrets differ, supplied by the environment, never baked into the image (Topic 2). If staging uses a different model file from production, staging has tested a different system and its green tick means little.</p></div><div class="page" hidden><h3>Approvals and audit trails</h3>
+<p>Automation decides what <em>can</em> be released; approval decides what <em>may</em> be released now. A job that references an environment with required reviewers waits for approval before starting, and cannot access that environment's secrets until the protection rules pass <span class="src">[S401]</span>. That ordering matters: the secret is not handed over first and checked later.</p>
+<p>Approval is not a rubber stamp. The approver should see, on one page: what changed, the evaluation against the champion, the data version, known risks from the model card, the rollback target, and who is on call if it misbehaves. If approving requires hunting through five tools, people approve blindly, and the gate is theatre.</p>
+<p>The <strong>audit trail</strong> is the permanent record: trigger, commit, data version, test results, gate values, artefact checksum, approver, time, environment, and the previous version replaced. Months later, when a regulator, a customer or a new team member asks "why did the model change on 3 March, and who agreed?", the trail answers without relying on memory or chat logs. Module 7 returns to audit records; the habit starts here.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: A pull request that changes a feature</b><p>A student changes how <code>days_since_last_order</code> is computed. CI runs unit tests for the feature, data tests on the snapshot, the smoke training, and the quality gate. The gate reports candidate quality <strong>0.91</strong> against a floor of <strong>0.85</strong>, so the change may merge. The numbers are invented for teaching; the order of checks is the point.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: New data, no code change</b><p>A nightly data batch arrives with a renamed column. The data pipeline's schema check fails, the batch is quarantined, and no model training starts. Production keeps serving the previous model. The failure is loud in the pipeline and silent for users, which is the correct way round.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: A candidate that is worse than the champion</b><p>Weekly retraining produces a candidate with quality <strong>0.80</strong> while the champion scores <strong>0.88</strong> on the same held-out set. The gate blocks promotion and records both scores. Nobody has to notice a bad model in production, because it never reached production.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>In finance, a credit model's release needs evidence an auditor can read, so the audit trail is a product feature, not paperwork. In a hospital, a risk model's approval step gives clinicians a chance to ask what changed before patients are affected. In a shop, nightly retraining for recommendations can be mostly automatic, with approval only when the quality gate is close to the floor. These are illustrative patterns, not claims about named organisations; the common point is that approval strength should match the harm a bad release can do.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The YAML above is code to read. The gate decision inside it is plain logic, so here it is as Python you can run. All code in this topic was run on Python 3.12.3 and the output is the real output.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="27" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">checks = {
+    &quot;unit_tests&quot;: True,
+    &quot;data_schema&quot;: True,
+    &quot;model_quality&quot;: 0.91,
+    &quot;quality_floor&quot;: 0.85,
+    &quot;image_scan&quot;: &quot;pass&quot;,
+}
+
+def decide(c, approved):
+    reasons = []
+    if not c[&quot;unit_tests&quot;]:
+        reasons.append(&quot;unit tests failed&quot;)
+    if not c[&quot;data_schema&quot;]:
+        reasons.append(&quot;data schema failed&quot;)
+    if c[&quot;model_quality&quot;] &lt; c[&quot;quality_floor&quot;]:
+        reasons.append(&quot;quality below floor&quot;)
+    if c[&quot;image_scan&quot;] != &quot;pass&quot;:
+        reasons.append(&quot;image scan failed&quot;)
+    if reasons:
+        return &quot;BLOCK&quot;, reasons
+    return (&quot;PROMOTE&quot; if approved else &quot;WAIT_FOR_APPROVAL&quot;), reasons
+
+print(decide(checks, False))
+print(decide(checks, True))
+bad = dict(checks, model_quality=0.80)
+print(decide(bad, True))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(&#x27;WAIT_FOR_APPROVAL&#x27;, [])
+(&#x27;PROMOTE&#x27;, [])
+(&#x27;BLOCK&#x27;, [&#x27;quality below floor&#x27;])</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>checks</code> holds the evidence CI collected, as data. Keeping evidence as data, not as scattered print statements, is what lets the audit trail store it.</li>
+<li><code>decide</code> collects <em>all</em> blocking reasons, not only the first, so one CI run tells the author everything to fix.</li>
+<li>Approval is checked only after every automatic gate passes. An approver cannot wave a failing candidate through this function; in a real system, overriding a gate should need a separate, recorded emergency path.</li>
+<li><code>bad</code> copies the checks and lowers quality to <strong>0.80</strong>. Even with approval, the result is <code>BLOCK</code>. Try <code>model_quality</code> exactly <strong>0.85</strong>: the floor is a minimum, so equality passes. Decide that boundary deliberately in your own gates and write it down.</li>
+</ul>
+<p>Parameters to notice: <code>quality_floor</code> is a policy choice, not a fact of nature. Raising it blocks more candidates, including some that might be fine; lowering it lets weaker models through. Set it from the champion's score and the cost of a bad release, and review it when either changes. The smoke-test size (<code>--rows 2000</code>, <code>--seed 7</code> in the YAML) trades speed against coverage: more rows catch more faults and cost more minutes on every pull request.</p>
+<p>Common errors:</p>
+<ul>
+<li>Training the full model on every pull request, so CI takes hours and people stop waiting for it. Use a smoke test in CI and full training in the model pipeline.</li>
+<li>Letting the quality gate evaluate on training data. The score will look wonderful and mean nothing; Module 3's held-out discipline applies inside CI too.</li>
+<li>Putting a secret in the workflow file so a step can reach a database. Secrets belong in the environment's secret store, released only after protection rules pass <span class="src">[S401]</span>.</li>
+</ul>
+<p>Practice: add a <code>data_freshness_hours</code> check with a limit of <strong>26</strong> hours; make <code>decide</code> return every reason when two checks fail; write the audit record as a dictionary with commit, data version, gate values and approver.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>"CI is green" does not mean "the model is good". It means the checks you wrote passed. If no check compares the candidate with the champion, or the held-out set has leaked into training, CI will happily promote a bad model with a green tick.</p></div>
+<ul>
+<li>Retraining separately in each environment, so staging and production run different models.</li>
+<li>Approving from a chat message with no evaluation report attached.</li>
+<li>Treating the audit trail as optional until the first incident, when it is too late to create it.</li>
+<li>Letting every branch deploy to production. Environment branch restrictions exist so only reviewed code can reach users <span class="src">[S401]</span>.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>ML CI tests code, data, schemas and models, not code alone <span class="src">[S400]</span>.</li>
+<li>CD delivers a versioned model with its pipeline and evidence; build once, promote the same artefact.</li>
+<li>Code, data and model pipelines have different triggers and outputs; link their records.</li>
+<li>Development, staging and production differ in configuration and secrets, not in the artefact.</li>
+<li>Approval gates access to production secrets, and the audit trail records who approved what, and why <span class="src">[S401]</span>.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Name two things ML CI validates that ordinary software CI does not.
+</summary><p>Data and data schemas, and the trained model's quality against a floor or champion <span class="src">[S400]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Why must staging and production run the same artefact?
+</summary><p>Because staging is evidence about the released system only if the model, code and image are identical; retraining per environment tests a different system from the one users get.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A team retrains its model by hand each month, copies the file to production, and keeps no records. Using this topic, describe the delivery system they should build and the order in which its checks should run.
+</summary><p>Put training code, feature code and configuration under version control with pinned dependencies. On every pull request, CI runs static checks, unit and data tests, a seeded smoke training, a quality gate on held-out data against a floor and the champion, and an image build and scan, cheapest first. A data pipeline validates each new batch and publishes versioned datasets or quarantines failures. A model pipeline trains on a versioned snapshot and produces a versioned artefact with checksum, evaluation report and model card. CD promotes that same artefact from development to staging to production, changing only environment configuration and secrets, with required-reviewer approval before production and before its secrets are released. Every step writes an audit record linking commit, data version, gate values, approver and the previous version, so rollback is pointing back to a known artefact and any release can be explained months later <span class="src">[S400][S401]</span>.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S400</b> "MLOps: Continuous delivery and automation pipelines in machine learning", Google Cloud Architecture Center, Google, last reviewed 2026-12-09. <a target="_blank" rel="noopener" href="https://docs.cloud.google.com/architecture/mlops-continuous-delivery-and-automation-pipelines-in-machine-learning">Open the source</a></li><li><b>S401</b> "Deploying with GitHub Actions", GitHub Docs, GitHub, undated, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/control-deployments">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

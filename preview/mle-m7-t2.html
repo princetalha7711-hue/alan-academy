@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Point-in-time joins and data over time · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/mle-m7-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how training data can accidentally contain the future, how a <strong>point-in-time correct join</strong> prevents that, and why the time an event happened is not the time your system learned about it. You will build the join by hand first, then with pandas <code>merge_asof</code>, check that both agree, and learn how to backfill and test time-based features without lying to yourself.</p>
+<p>You need Topic 1 of this module, leakage from Module 2, and testing from Module 4. Code uses Python 3.12.3 and pandas 2.2.3. Every output was produced by running the code shown, on invented teaching data.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine marking an exam using an answer key that was corrected after the exam, with notes from students who sat it. The marks would look excellent and mean nothing, because the key contains information that did not exist when the answers were written.</p>
+<p>Training data has the same trap. A training row describes a moment when a prediction would have been made: a customer on 3 January, a transaction at 10:30, a patient on admission. Its features must be what was known at that moment. If the features are joined from today's customer table, the row quietly receives January's later behaviour, February's status, and sometimes the outcome itself in disguise. The model learns from the future, offline scores shine, and production, where the future is unavailable, disappoints.</p>
+<p>The analogy stops being true here: unlike an exam key, future information in training data is rarely inserted on purpose. It arrives through an ordinary join on a customer identifier, with no time condition, written by a careful person in a hurry. That is why the defence is a join pattern and a test, not an exhortation to be careful.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Every training row is a claim: "this is what was known then." A join without a time condition breaks that claim silently.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Point-in-time correct join</b><p>A <strong>point-in-time correct join</strong> attaches to each training event the feature value that was the latest available at or before the event time, for the same entity, and no value from after the event time. Feature stores use this pattern to generate training sets without future values leaking into training <span class="src">[S600]</span>.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Time travel leakage</b><p><strong>Time travel leakage</strong> is leakage in which a training feature contains information that only became true, or only became available, after the moment the prediction would have been made.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The join rule</b><p>For an event <code>e</code> with entity <code>id_e</code> and time <code>t_e</code>, choose the feature row <code>f</code> such that:</p>
+<ul>
+<li><code>id_f = id_e</code> (same entity),</li>
+<li><code>t_f &lt;= t_e</code> (not from the future),</li>
+<li><code>t_e - t_f &lt;= tolerance</code> (not too old, when a limit is set),</li>
+<li>and <code>t_f</code> is the largest time satisfying the conditions above.</li>
+</ul>
+<p>Symbols: <code>e</code> is the event or label row, <code>f</code> is a candidate feature row, <code>id</code> is the entity key, <code>t</code> is time, and <code>tolerance</code> is the maximum accepted age of the feature value. If no row satisfies the conditions, the feature is missing for that event. Missing is an honest answer; a future value is not.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Time travel leakage</h3>
+<p>Leakage through time wears several disguises. The plainest is joining today's feature table to historical labels. A subtler one is a window that includes the event itself: "orders in the last 30 days" computed at the end of January, attached to a 3 January event, includes orders placed after 3 January. Another is a status field that was updated because of the outcome: an account marked <code>closed_after_default</code> joined to events before the default teaches the model to read the consequence as a cause. A fourth is aggregation over a whole dataset, such as a customer's average spend over all their history, attached to their first month.</p>
+<p>The symptom is a model that is too good offline and ordinary online, with the gap concentrated in features that describe the entity's later behaviour. Module 3 taught fair comparison; no comparison is fair if one model's training data contains the future. The first diagnostic question for a suspiciously strong feature is therefore not "is it predictive?" but "when did this value become knowable?"</p>
+<p>Worked by hand, using the chart below. A customer's <code>orders_30d</code> is 3 from day 1, becomes 5 on day 5, and falls to 1 on day 10. An event on day 3 must receive <strong>3</strong>, the latest value at or before day 3. An event on day 6 must receive <strong>5</strong>. Joining today's table gives both events <strong>1</strong>, the day 10 value, which describes a drop in activity that had not happened yet for either event. The model would learn that customers about to stop ordering were already inactive, which is true only with hindsight.</p>
+<p>The chart shows the known value as a step line. Notice that the value changes only on the days a new feature row becomes true, and each event reads the step it stands on.</p>
+<figure class="figure"><img src="/preview/mle/m7/point-in-time.svg" alt="Step chart of orders_30d over January days, with events on day 3 using value 3 and day 6 using value 5, and the day 10 value marked as future for earlier events" loading="lazy"><figcaption>Caption: Notice the day 10 drop. It is real information, but for day 3 and day 6 events it is information from the future. Original chart made for this course from invented data; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>Point-in-time correct joins</h3>
+<p>The correct join has four ingredients, matching the formula: same entity, feature time at or before event time, an optional maximum age, and the latest such row. Each ingredient prevents a named error. Same entity prevents borrowing another customer's history. At-or-before prevents the future. Maximum age prevents a value from last year posing as current. Latest prevents an old value winning over a newer one when both are eligible.</p>
+<p>Two boundary decisions must be made explicitly. First, equality: if a feature row has exactly the event timestamp, was it available? If the feature describes the event itself, such as the amount of the current transaction, it may legitimately be known. If it is an aggregate updated by the event, including it leaks the event into its own feature. There is no universal answer; there is a documented answer per feature. Second, the tolerance: how old may a value be before it counts as missing? That is the staleness limit from Topic 1, applied to training. Training and serving should use the same limit, or the model trains on values fresher than production will supply, which is skew again.</p>
+<p>Missing results need a policy, not an accident. An event before the entity's first feature row has no eligible value. The honest options are to mark the feature missing and let the pipeline handle it as it will in serving, or to drop the event with the reason recorded. Filling it with the entity's first later value is time travel with good intentions.</p></div><div class="page" hidden><h3>Event time versus ingestion time</h3>
+<p>Two timestamps describe every fact. <strong>Event time</strong> is when the thing happened in the world: the order was placed at 09:00. <strong>Ingestion time</strong> is when your system received and could use it: the order reached the warehouse at 15:00 because a partner sends files twice a day. A prediction made at 12:00 could not have used that order, even though the order's event time is earlier.</p>
+<p>This distinction breaks naive point-in-time joins. Joining on event time alone attaches the 09:00 order to a 12:00 event, although nobody could have known about it at 12:00. The correct condition uses availability: the feature must have been ingested, or computable, by the event time. In the code below, a value with event time 2 January and ingestion time 8 January is not available to a decision on 5 January, and the code says so.</p>
+<p>Late data also changes history after the fact. When the partner file arrives, yesterday's feature values change. A training set built today from event times describes a world that was never visible at the time. Teams must choose, and record, which world they train on: the world as it was known then, which matches serving, or the world as later corrected, which may suit some scientific questions but not a production model. For a production model, known-then is the honest choice, and it requires storing ingestion time or snapshots.</p>
+<p>Clocks add smaller traps: time zones, daylight saving changes, and devices with wrong clocks. Store timestamps in UTC, keep the original zone where it matters for meaning, and treat a feature timestamp in the future relative to ingestion as a data quality error, using the checks from Module 2.</p></div><div class="page" hidden><h3>Backfills without lying</h3>
+<p>A <strong>backfill</strong> computes feature values for past dates, usually when a feature is new or its definition changed. Backfills are where time travel most often enters, because the computation runs today with today's data and today's code, and it is tempting to let it use both.</p>
+<p>An honest backfill obeys three rules. First, for each past date, use only source data that was available by that date, or state clearly that availability could not be reconstructed and treat the result as approximate. Second, use the definition version that the backfill claims to produce, and label the output with that version; do not overwrite values produced by an older definition under the same name. Third, never backfill across a known break, such as a source system change, without marking the break, because the model will learn the break as if it were behaviour.</p>
+<p>A common honest limitation: the raw source was overwritten and only current values survive. Then a true historical feature cannot be reconstructed. The options are to start collecting history now and train on the shorter honest window, to use a proxy feature that does have history, or to train without that feature until history exists. Inventing history by copying current values backwards is the one option that must be refused, because it manufactures exactly the leakage this topic exists to prevent. Feast's documentation makes a related boundary clear: it generates point-in-time correct feature sets from stored history, but it does not version-control datasets and labels for you <span class="src">[S600]</span>. The history has to exist and be kept.</p></div><div class="page" hidden><h3>Testing time-based features</h3>
+<p>Time logic needs tests that a reviewer can read. Four tests catch most faults.</p>
+<p>First, a future-row test: add a feature row after the event with a distinctive value, run the join, and assert the event did not receive it. Second, a boundary test: place rows exactly at the event time and exactly at the tolerance limit, and assert the documented behaviour. Third, an entity test: give another entity a tempting recent value and assert it is not borrowed. Fourth, a late-data test: a row with event time before the event but ingestion time after it must not be used, when availability is the rule.</p>
+<p>Property-style checks strengthen these: for every joined row, assert feature time is at or before event time, assert age is within tolerance, and assert the chosen row is the latest eligible one by comparing against a slow, obvious implementation on a small sample. That slow implementation is the by-hand join in the code below. Keeping an obviously correct reference and testing the fast version against it is a pattern worth reusing wherever joins grow complicated.</p>
+<p>Finally, test the training set, not only the join function. Sample joined rows, print entity, event time, feature time, ingestion time and value, and read them as a human. Leakage that survives unit tests often becomes visible in ten printed rows.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>A join that returns no missing values on historical data should make you suspicious, not pleased. Real history has gaps; a join that fills every gap may be filling them from the future.</p></div></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Churn features from today's table</b><p>Imagine churn labels for each month of last year, joined to a customer table refreshed today. <code>days_since_last_order</code> today is large for customers who churned, because they stopped ordering after churning. Attached to last March's label, it tells the model in March who will have stopped by December. Offline accuracy is superb. In production the feature is small for everyone still active, and the model is ordinary. The repair is a point-in-time join against timestamped feature history, after which offline accuracy falls to an honest level and production matches it.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The late partner file</b><p>Imagine a lender whose partner sends repayment data weekly. A repayment made on Monday is ingested the following Monday. Training events during that week must not use the repayment, because the live system could not see it. Joining on event time alone gives training a cleaner picture than serving ever had, so the model learns to trust a feature that is stale in production. Recording ingestion time and joining on availability removes the gap. The model becomes slightly weaker offline and more truthful.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Backfilling a new feature</b><p>Imagine a team adding <code>support_contacts_90d</code>. Raw contact logs with timestamps exist for two years, so the feature can be computed as of each past date using only contacts before that date. The backfill is labelled with the new definition version, tested with a future-row test, and compared against the live computation for recent dates where both exist. Where they disagree, the team investigates before training. This is a backfill without lying: history is reconstructed from timestamped raw data, not copied from the present.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Point-in-time correctness matters wherever labels are historical and features change: fraud models learning from past transactions, credit models learning from past applications, recommendation models learning from past clicks, and hospital risk models learning from past admissions. Feast describes generating point-in-time correct feature sets so future values do not leak into training as a core purpose of a feature store <span class="src">[S600]</span>. In each domain the failure looks the same: strong offline results, weak live results, and a feature whose value could not have been known at decision time. These are illustrative applications of the pattern.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>First the join by hand, in plain pandas, so the rule is visible. Then the same join with <code>merge_asof</code>, which performs a merge by key distance: with <code>direction="backward"</code> it selects, for each left row, the last right row whose key is less than or equal to the left key, optionally within a <code>tolerance</code>, and both frames must be sorted by the merge key <span class="src">[S602]</span>. The <code>by</code> parameter matches entity exactly before searching in time <span class="src">[S602]</span>. Checking that the two agree is the test pattern from this topic, applied to itself.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="56" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import random
+
+import numpy as np
+import pandas as pd
+
+random.seed(7)
+np.random.seed(7)
+
+# Invented teaching data.
+events = pd.DataFrame({
+    &quot;user&quot;: [1, 1, 2, 1],
+    &quot;event_time&quot;: pd.to_datetime(
+        [&quot;2026-01-03&quot;, &quot;2026-01-06&quot;, &quot;2026-01-04&quot;, &quot;2026-01-20&quot;]),
+    &quot;label&quot;: [0, 1, 0, 1],
+})
+features = pd.DataFrame({
+    &quot;user&quot;: [1, 1, 1, 2, 2],
+    &quot;feature_time&quot;: pd.to_datetime(
+        [&quot;2026-01-01&quot;, &quot;2026-01-05&quot;, &quot;2026-01-10&quot;,
+         &quot;2026-01-02&quot;, &quot;2026-01-09&quot;]),
+    &quot;orders_30d&quot;: [3, 5, 1, 2, 9],
+})
+
+def point_in_time_by_hand(events, features, tolerance_days=7):
+    values = []
+    for _, event in events.iterrows():
+        eligible = features[
+            (features[&quot;user&quot;] == event[&quot;user&quot;])
+            &amp; (features[&quot;feature_time&quot;] &lt;= event[&quot;event_time&quot;])
+            &amp; (features[&quot;feature_time&quot;]
+               &gt;= event[&quot;event_time&quot;] - pd.Timedelta(days=tolerance_days))
+        ]
+        if len(eligible) == 0:
+            values.append(np.nan)
+        else:
+            latest = eligible.sort_values(&quot;feature_time&quot;).iloc[-1]
+            values.append(latest[&quot;orders_30d&quot;])
+    return values
+
+print(&quot;by hand:&quot;, point_in_time_by_hand(events, features))
+
+joined = pd.merge_asof(
+    events.sort_values(&quot;event_time&quot;),
+    features.sort_values(&quot;feature_time&quot;),
+    left_on=&quot;event_time&quot;,
+    right_on=&quot;feature_time&quot;,
+    by=&quot;user&quot;,
+    direction=&quot;backward&quot;,
+    tolerance=pd.Timedelta(days=7),
+)
+print(joined.to_string(index=False))
+
+# Event time is not availability: ingested 8 Jan, decision 5 Jan.
+print(&quot;available at decision?&quot;,
+      pd.Timestamp(&quot;2026-01-08&quot;) &lt;= pd.Timestamp(&quot;2026-01-05&quot;))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>by hand: [np.int64(3), np.int64(5), np.int64(2), nan]
+ user event_time  label feature_time  orders_30d
+    1 2026-01-03      0   2026-01-01         3.0
+    2 2026-01-04      0   2026-01-02         2.0
+    1 2026-01-06      1   2026-01-05         5.0
+    1 2026-01-20      1          NaT         NaN
+available at decision? False</pre>
+<p>Read the table by event: user 1 on 3 January receives 3 from 1 January; user 2 on 4 January receives 2 from 2 January; user 1 on 6 January receives 5 from 5 January; user 1 on 20 January receives missing, because the latest value, from 10 January, is <strong>10 days</strong> old and the tolerance is <strong>7 days</strong>. The by-hand list is in the original event order (3, 5, 2, missing), while <code>merge_asof</code> returns rows in sorted event-time order. Same join, different row order: always check which order a function returns before comparing. The <code>np.int64(...)</code> wrappers are how NumPy 2 prints integer values inside a list; the values are 3, 5 and 2.</p>
+<p>Line by line: the seeds fix randomness. The two frames hold events with labels and feature history with timestamps. The by-hand function filters to the same user, feature time at or before the event, and feature time within the tolerance, then takes the latest eligible row or missing. The <code>merge_asof</code> call sorts both frames by time, matches <code>user</code> exactly through <code>by</code>, searches backwards in time, and refuses matches older than seven days. The final comparison shows availability logic in its smallest form.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>direction</code></td>
+<td>Which side to search: <code>"backward"</code>, <code>"forward"</code> or <code>"nearest"</code> <span class="src">[S602]</span></td>
+<td><code>"backward"</code></td>
+<td><code>"forward"</code> and <code>"nearest"</code> can select future rows; for training features that is leakage unless the task truly allows it</td>
+</tr>
+<tr>
+<td><code>tolerance</code></td>
+<td>Maximum accepted distance between keys <span class="src">[S602]</span></td>
+<td><code>None</code>, no limit</td>
+<td>A limit turns very old matches into missing values; no limit lets ancient values pose as current</td>
+</tr>
+<tr>
+<td><code>by</code></td>
+<td>Columns matched exactly before the time search <span class="src">[S602]</span></td>
+<td><code>None</code></td>
+<td>Omitting <code>by="user"</code> borrows other users' values; this is the most dangerous silent error in the function</td>
+</tr>
+<tr>
+<td><code>allow_exact_matches</code></td>
+<td>Whether equal timestamps may match <span class="src">[S602]</span></td>
+<td><code>True</code></td>
+<td><code>False</code> requires a strictly earlier feature row, for features updated by the event itself</td>
+</tr>
+<tr>
+<td>Sorting</td>
+<td>Both frames sorted ascending by the merge key <span class="src">[S602]</span></td>
+<td>Required</td>
+<td>Unsorted input raises an error or, in hand-written joins, silently picks the wrong row</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors: forgetting <code>by</code>, so entities mix; using <code>direction="nearest"</code> because it sounds accurate, which reaches into the future; leaving <code>tolerance</code> unset, so a year-old value matches; joining on event time when availability is the real rule; and filling missing joined values from later rows during cleaning.</p>
+<p>Practice examples: set <code>tolerance</code> to 14 days and predict the 20 January result before running; set <code>allow_exact_matches=False</code> after adding a feature row exactly on an event date; remove <code>by="user"</code> and find which event receives another user's value; write the future-row test for the by-hand function.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p><code>direction="nearest"</code> is not a more accurate point-in-time join. It is a join that is allowed to read the future, which is the fault this topic exists to remove.</p></div>
+<ul>
+<li>Joining historical labels to today's feature table on the entity key alone.</li>
+<li>Aggregating a feature over all history, then attaching it to early events.</li>
+<li>Recording event time but not ingestion time, then training on data nobody could have seen.</li>
+<li>Backfilling by copying current values backwards when raw history does not exist.</li>
+<li>Overwriting feature history when a definition changes, instead of versioning.</li>
+<li>Celebrating zero missing values after a historical join.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>A training row must contain only what was available at its event time.</li>
+<li>The join rule is: same entity, latest feature time at or before the event, within tolerance, else missing <span class="src">[S600][S602]</span>.</li>
+<li>Event time and ingestion time differ; availability is the rule for production models.</li>
+<li>Honest backfills use timestamped raw history and a labelled definition version.</li>
+<li>Test with future rows, boundary rows, other entities and late data.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> A feature history for one user is day 1: 3, day 5: 5, day 10: 1. What value does a point-in-time join give an event on day 6, and why?
+</summary><p><strong>5</strong>, because it is the latest value at or before day 6. The day 10 value is from the future for that event and must not be used <span class="src">[S600]</span>.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> In <code>merge_asof</code>, what do <code>by</code> and <code>tolerance</code> each prevent?
+</summary><p><code>by</code> matches the entity exactly before searching in time, preventing another entity's value being borrowed. <code>tolerance</code> limits the accepted distance between event and feature time, preventing very old values matching as if current <span class="src">[S602]</span>.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A model's offline score is far better than its live score. The strongest feature is <code>account_status</code>, joined from the current customer table to two years of labelled events. Explain the likely fault, how you would prove it, and how you would repair the training set if timestamped status history exists and if it does not.
+</summary><p>The likely fault is time travel leakage: current status, which may have changed because of the outcome, is attached to events before the change, so the model reads consequences as causes. Proof: inspect sampled joined rows with event time and status-change time; rebuild the feature point-in-time and compare offline score, which should fall towards the live score; check whether the feature's predictive strength concentrates in rows whose status changed after the event. Repair with history: join the latest status at or before each event, within a stated tolerance, with future-row and entity tests, and retrain. Repair without history: the historical feature cannot be reconstructed honestly; drop it, replace it with a feature that has history, or collect history from now and train on the shorter honest window. Copying current status backwards would preserve the leakage under a new name.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The marks such as [S1] in this lesson point to this list.</p><ul><li><b>S600</b> "Feast: the Open Source Feature Store", Feast project documentation, v0.41 branch, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://docs.feast.dev/v0.41-branch/~gitbook/pdf?page=I1CugjMq8KhxMYeyVg8o&amp;only=yes&amp;limit=100">Open the source</a></li><li><b>S602</b> "pandas.merge_asof", pandas documentation, checked 2026-12-29. <a target="_blank" rel="noopener" href="https://pandas.pydata.org/pandas-docs/version/2.2/user_guide/merging.html#merge-asof">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>
