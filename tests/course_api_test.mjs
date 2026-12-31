@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
-const keyB64 = readFileSync(join(repo, '.course-bank-key'), 'utf8').trim();
+const keyB64 = readFileSync(process.env.COURSE_BANK_KEY_FILE || join(repo, '.course-bank-key'), 'utf8').trim();
 const rows = JSON.parse(readFileSync(join(repo, 'bank-rows.json'), 'utf8'));
 
 process.env.COURSE_BANK_KEY = keyB64;
@@ -41,12 +41,12 @@ function decryptBank(bank) {
   return JSON.parse(plain.toString('utf8'));
 }
 
-// Rows file sanity: 297 banks, 11820 questions.
-assert.equal(rows.length, 297, 'expected 297 bank rows');
+// Rows file sanity: 594 banks, 23760 questions.
+assert.equal(rows.length, 594, 'expected 594 bank rows');
 const totals = {};
 for (const r of rows) totals[r.body.course] = (totals[r.body.course] || 0) + r.body.count;
-assert.deepEqual(totals, { python: 3980, spark: 3860, mle: 3980 });
-console.log('ok rows: 297 banks, python 3980 + spark 3860 + mle 3980 = 11820');
+assert.deepEqual(totals, { python: 3980, spark: 3860, mle: 3980, ds: 3980, ai: 3980, ml: 3980 });
+console.log('ok rows: 594 banks, python 3980 + spark 3860 + mle 3980 + ds 3980 + ai 3980 + ml 3980 = 23760');
 
 // Start: shuffled, complete, and free of answer material.
 const bank = 'python:m1:t1:test';
@@ -84,17 +84,53 @@ console.log('ok start: order reshuffled between sittings');
 
 // Placement and Spark banks serve too.
 for (const b of ['python:placement:part1', 'spark:placement:part4', 'spark:m10:module', 'spark:s5:section',
-                 'mle:placement:part1', 'mle:m1:t1:review', 'mle:m10:module', 'mle:s5:section']) {
+                 'mle:placement:part1', 'mle:m1:t1:review', 'mle:m10:module', 'mle:s5:section',
+                 'ds:placement:part1', 'ds:m1:t1:review', 'ds:m10:module', 'ds:s5:section',
+                 'ai:placement:part1', 'ai:m1:t1:review', 'ai:m10:module', 'ai:s5:section',
+                 'ml:placement:part1', 'ml:m1:t1:review', 'ml:m10:module', 'ml:s5:section']) {
   const r = await call({ action: 'start', bank: b });
   assert.equal(r.status, 200, b);
   assert.equal(r.json.questions.length, decryptBank(b).length, b);
 }
 const placement = await call({ action: 'start', bank: 'python:placement:part1' });
 assert.equal(placement.json.questions.length, 20);
-console.log('ok start: placement (20), spark and mle banks serve');
+console.log('ok start: placement (20), spark, mle, ds, ai and ml banks serve');
 const mleTitle = await call({ action: 'start', bank: 'mle:m1:t1:test', count: 1 });
 assert.equal(mleTitle.status, 200);
 assert(mleTitle.json.title.startsWith('ML Engineering'), mleTitle.json.title);
+const dsTitle = await call({ action: 'start', bank: 'ds:m1:t1:test', count: 1 });
+assert.equal(dsTitle.status, 200);
+assert(dsTitle.json.title.startsWith('Data Science'), dsTitle.json.title);
+const aiTitle = await call({ action: 'start', bank: 'ai:m1:t1:test', count: 1 });
+assert.equal(aiTitle.status, 200);
+assert(aiTitle.json.title.startsWith('Artificial Intelligence'), aiTitle.json.title);
+// AI shuffle: a fresh start reshuffles questions and options.
+const aiBank = 'ai:m5:t1:test';
+const aiFirst = await call({ action: 'start', bank: aiBank });
+assert.equal(aiFirst.status, 200);
+let aiShuffled = false;
+for (let i = 0; i < 5 && !aiShuffled; i++) {
+  const again = await call({ action: 'start', bank: aiBank });
+  assert.equal(again.status, 200);
+  aiShuffled = orderOf(again) !== orderOf(aiFirst);
+}
+assert(aiShuffled, 'two ai starts returned identical question+option order');
+console.log('ok start: ai title, ai order reshuffled between sittings');
+const mlTitle = await call({ action: 'start', bank: 'ml:m1:t1:test', count: 1 });
+assert.equal(mlTitle.status, 200);
+assert(mlTitle.json.title.startsWith('Machine Learning'), mlTitle.json.title);
+// ML shuffle: a fresh start reshuffles questions and options.
+const mlBank = 'ml:m5:t1:test';
+const mlFirst = await call({ action: 'start', bank: mlBank });
+assert.equal(mlFirst.status, 200);
+let mlShuffled = false;
+for (let i = 0; i < 5 && !mlShuffled; i++) {
+  const again = await call({ action: 'start', bank: mlBank });
+  assert.equal(again.status, 200);
+  mlShuffled = orderOf(again) !== orderOf(mlFirst);
+}
+assert(mlShuffled, 'two ml starts returned identical question+option order');
+console.log('ok start: ml title, ml order reshuffled between sittings');
 
 // Submit all-correct -> 100%, passed, explanations returned only now.
 const correctAnswers = Object.fromEntries(truth.map((q) => [q.id, q.answer]));

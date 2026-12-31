@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build the Python, Apache Spark and ML Engineering courses into full-lesson pages,
+"""Build the Python, Apache Spark, ML Engineering, Data Science, Artificial Intelligence and Machine Learning courses into full-lesson pages,
 the same display as Deep Learning (course/shared/deep.py).
 
-Source: ~/workspace/courses/{python,apache-spark,ml-engineering} (expert-course-studio format:
+Source: ~/workspace/courses/{python,apache-spark,ml-engineering,data-science,ai,ml} (expert-course-studio format:
 plan.json, overview.md, glossary.md, sources.md,
 section-S/module-M/topic-T.md + projects.md, section-S/papers.md, images/*.svg).
 Output: preview/<course>-*.html + -data.js, preview/<course>/m<M>/*.svg
@@ -16,6 +16,9 @@ a shuffled sitting from /api/course and the server scores it.
 
 Usage: python3 tools/build_python_spark.py [preview-dir] [course ...]
        python3 tools/build_mle.py [preview-dir]   (ML Engineering only)
+       python3 tools/build_ds.py [preview-dir]    (Data Science only)
+       python3 tools/build_ai.py [preview-dir]    (Artificial Intelligence only)
+       python3 tools/build_ml.py [preview-dir]    (Machine Learning only)
        (needs: pip install markdown)
 """
 import glob
@@ -66,6 +69,48 @@ COURSES = {
         plain_label="Python code to read, or to run on your own computer",
         code_note="This code is shown with its real output. Run it on your own computer with Python 3.12, NumPy, pandas, SciPy and scikit-learn, as the lesson explains. Tools that cannot run in a browser (Docker, CI, FastAPI, LLM APIs) are plain code to read, never a broken Run button.",
     ),
+    "ds": dict(
+        src="data-science", title="Data Science",
+        blurb="Data Science from answerable questions, tidy tables and honest charts to SQL, experiments, regression, forecasting, causal inference and a decision capstone.",
+        sections=["Foundations", "Intermediate", "Practitioner", "Advanced", "Mastery"],
+        modules=["Questions, workflow and tables", "Cleaning, exploring and charting data",
+                 "Probability, distributions and sampling", "SQL for data analysis",
+                 "Hypothesis testing and experiment design", "Regression and explaining relationships",
+                 "Time series analysis and forecasting", "Causal inference for business and health",
+                 "Analytics in practice", "Storytelling, decisions, delivery and capstone"],
+        plain_label="Python code to read, or to run on your own computer",
+        code_note="This code is shown with its real output. Run it on your own computer with Python 3.12, NumPy, pandas, SciPy, Matplotlib and scikit-learn, as the lesson explains; SQL runs through Python's built-in sqlite3.",
+        hide_marks=True,  # [S..] reviewer marks are hidden in the student view (overview.md)
+    ),
+    "ai": dict(
+        src="ai", title="Artificial Intelligence",
+        blurb="Artificial Intelligence from agents, search, logic and reasoning under uncertainty to reinforcement learning, language models, retrieval, tool-using agents, evaluation, safety and a complete-assistant capstone.",
+        sections=["Foundations", "Intermediate", "Practitioner", "Advanced", "Mastery"],
+        modules=["What AI is and choosing the right tool", "Search, games and optimisation",
+                 "Logic, knowledge and knowledge graphs", "Uncertainty, planning and decisions",
+                 "Reinforcement learning", "Text, embeddings and language models",
+                 "Prompts, retrieval and RAG", "Agents, tools and composite systems",
+                 "Evaluation, safety and responsible AI", "Multimodal AI, production and mastery"],
+        plain_label="Python code to read, or to run on your own computer",
+        code_note="This code is shown with its real output. Run it on your own computer with Python 3.12 and NumPy (scikit-learn for the TF-IDF lesson), as the lesson explains. No API key, paid account or model download is needed: language-model parts use tiny local models and labelled mocks.",
+        hide_marks=True,  # [S..] reviewer marks are hidden in the student view (overview.md)
+    ),
+    "ml": dict(
+        src="ml", title="Machine Learning",
+        blurb="Machine Learning from first models and honest measurement to trees, boosting, tuning, clustering, recommenders, forecasting, explanation, Bayesian models and a capstone study.",
+        sections=["Foundations", "Intermediate", "Practitioner", "Advanced", "Mastery"],
+        modules=["First models and honest measurement", "Probabilities, preparation and generalisation",
+                 "Distance, probability and margin models", "Trees and forests",
+                 "Boosting and strong tabular models", "Tuning, imbalance and trustworthy probabilities",
+                 "Clustering and maps of data", "Anomalies, recommenders and few labels",
+                 "Forecasting, survival, explanation and Bayesian models", "Theory, optimisation and capstone"],
+        plain_label="Python code to read, or to run on your own computer",
+        code_note="This code is shown with its real output. Run it on your own computer with Python 3.12, NumPy, pandas, SciPy and scikit-learn, as the lesson explains. Libraries outside the browser set (XGBoost, LightGBM, CatBoost, UMAP, SHAP) are code to read, never a broken Run button.",
+        hide_marks=True,  # [S..] reviewer marks are hidden in the student view (overview.md)
+        # overview.md: placement cut scores are not yet defined by the owner,
+        # so the placement lesson must present the result as advisory only.
+        placement_advisory=True,
+    ),
 }
 
 # Python topics whose every code box was verified safe to run in the browser
@@ -91,7 +136,36 @@ RUNNABLE = {
     # text/yaml/dockerfile in the source, so they render as plain code to
     # read with no Run button. Packages are derived from imports in topic().
     *(f"mle-m{m}-t{t}" for m in range(1, 11) for t in range(1, 5)),
+    # Data Science audited 2026-12-30: all 96 Python boxes in the 40 topics
+    # execute in order in one shared namespace per topic (pandas/numpy/scipy/
+    # matplotlib/sqlite3 locally; the 7 scikit-learn boxes use the Pyodide
+    # scikit-learn package, as MLE). No input/network/filesystem boxes.
+    *(f"ds-m{m}-t{t}" for m in range(1, 11) for t in range(1, 5)),
+    # Artificial Intelligence audited 2026-12-30: all 72 Python boxes in the
+    # 38 code topics execute in order in one shared namespace per topic
+    # (stdlib + NumPy locally; the one scikit-learn box, ai-m6-t1, uses the
+    # Pyodide scikit-learn package, as MLE/DS). No input/network/filesystem
+    # boxes; language-model parts are tiny local models and labelled mocks,
+    # never a real API. ai-m1-t1 and ai-m10-t3 are theory-only (no boxes).
+    # One printed output (ai-m5-t1) shows np.float64(...) under NumPy 2,
+    # where older NumPy prints the bare number; the values are identical.
+    *(f"ai-m{m}-t{t}" for m in range(1, 11) for t in range(1, 5)),
+    # Machine Learning audited 2026-12-30: 94 of the 95 Python boxes in the
+    # 40 topics execute in order in one shared namespace per topic
+    # (NumPy/pandas/SciPy/scikit-learn, pinned set); the one remaining box
+    # (ml-m7-t4 UMAP) is marked code-to-read in the source and renders plain
+    # with no Run button (see Renderer). XGBoost/LightGBM/CatBoost/SHAP are
+    # prose or hand-reimplemented, never runnable imports. Slow search
+    # topics are labelled in the lesson (SLOW below), not made read-only.
+    *(f"ml-m{m}-t{t}" for m in range(1, 11) for t in range(1, 5)),
 }
+
+# Topics whose runnable search boxes are slow even natively single-threaded
+# (audited 2026-12-30: ml-m6-t2 box 1 ~60s, ml-m6-t1 ~24s+8s, ml-m10-t3
+# ~22s, ml-m10-t4 ~11s; everything else <=6s per box). Pyodide is slower
+# and the lesson engine has no run timeout, so these lessons warn the
+# student before the Code part; the printed output stays the real output.
+SLOW = {"ml-m6-t1", "ml-m6-t2", "ml-m10-t3", "ml-m10-t4"}
 
 BOX = dict(definition="Definition", key="Key point", formula="Formula", example="Example",
            warning="Common mistake", realworld="In the real world")
@@ -111,15 +185,30 @@ def sources(src):
     """
     rows = {}
     text = open(os.path.join(src, "sources.md"), encoding="utf8").read()
-    starts = list(re.finditer(r"(?m)^(?:- (?:\*\*)?\[|## |\[)(S\d+)\]?(?:\*\*)?[ \n]", text))
+    starts = list(re.finditer(r"(?m)^(?:- (?:\*\*)?\[|## \[?|\[)(S\d+)\]?(?:\*\*)?[ \n]", text))
     for i, m in enumerate(starts):
         sid = m.group(1)
-        if sid in rows:  # later notes that start with a citation are not the entry
+        # Later notes that start with a citation are not the entry, but a real
+        # "- [S#]" bullet entry replaces a bare "[S#]" prose mention that
+        # started a wrapped line earlier (AI sources.md preamble, S1000: its
+        # "title" is a lowercase sentence fragment, "range). The same work...").
+        if sid in rows and not (m.group(0).startswith("- ") and not rows[sid][2]
+                                and rows[sid][0][:1].islower()):
             continue
         body = text[m.end(): starts[i + 1].start() if i + 1 < len(starts) else len(text)]
         body = re.split(r"(?m)^(?:<!-- module|# |## (?!S\d+))", body)[0]
         url = re.search(r"https?://[^\s)]+", body)
         title_m = re.search(r"(?m)^- Title:\s*(.+)$", body)
+        if not title_m and re.match(r"[^\n]+\n\n- (?:Authors?|Year):", body):
+            # Data Science shape: "## [S1] Title" then "- Author:"/"- Year:" fields
+            title = body.split("\n", 1)[0].strip()
+            author = re.search(r"(?m)^- Authors?:\s*(.+)$", body)
+            year = re.search(r"(?m)^- Year:\s*(\d{4})", body)
+            extra = [x.group(1).strip() for x in (author, year) if x]
+            if extra:
+                title += ", " + ", ".join(extra)
+            rows[sid] = (title, url.group(0).rstrip(".,") if url else "", m.group(0).startswith("- "))
+            continue
         if title_m:
             title = title_m.group(1).strip()
             author = re.search(r"(?m)^- Authors?:\s*(.+)$", body)
@@ -135,16 +224,19 @@ def sources(src):
             title = re.sub(r"\s+", " ", title).strip(" .,:;")
             # drop trailing provenance phrases that are not part of the title
             title = re.sub(r"\s+(Versioned URL|Verified|Dated|Read)[: ].*$", "", title, flags=re.I)
-        rows[sid] = (title, url.group(0).rstrip(".,") if url else "")
-    return rows
+        rows[sid] = (title, url.group(0).rstrip(".,") if url else "", m.group(0).startswith("- "))
+    return {sid: (title, url) for sid, (title, url, _bullet) in rows.items()}
 
 
-def source_list(used, S):
+def source_list(used, S, hide_marks=False):
     li = ""
     for s in used:
         title, url = S.get(s, ("", ""))
+        if hide_marks:
+            title = re.sub(r"\s*\[S\d+\]", "", title)
         link = f' <a target="_blank" rel="noopener" href="{html.escape(url)}">Open the source</a>' if url else ""
-        li += f"<li><b>{s}</b> {line(title) if title else 'See the course source list.'}.{link}</li>"
+        label = "" if hide_marks else f"<b>{s}</b> "
+        li += f"<li>{label}{line(title) if title else 'See the course source list.'}.{link}</li>"
     return f"<ul>{li}</ul>"
 
 
@@ -154,6 +246,11 @@ class Renderer:
         self.C = COURSES[cid]
 
     def render(self, text, runnable=False, st=None):
+        # a closing fence with prose on the same line (ds m6t3) still closes the box
+        text = re.sub(r"(?m)^``` (?=\S)", "```\n\n", text)
+        if self.C.get("hide_marks"):
+            # reviewer marks, incl. link-reference style "[S1008]:" and "[S904 in sources-m9.md]"
+            text = re.sub(r"\s*\[(?:S\d+(?: in\s[^\]]+)?|S\.\.)\]", "", text)
         st = st if st is not None else {"n": 0}
         keep = []
         # python boxes whose following Output shows an error are deliberate
@@ -171,7 +268,9 @@ class Renderer:
         def code(m):
             lang, src = m[1], m[2].rstrip("\n")
             esc = html.escape(src)
-            if lang == "python" and runnable:
+            if lang == "python" and runnable and "code-to-read only" not in src.lower():
+                # a box the source marks code-to-read (e.g. ML UMAP) stays plain
+                # even in a runnable topic: no Run button, no shared-namespace slot
                 k = st["n"]; st["n"] += 1
                 err = " data-err" if "# error" in src or src in err_srcs else ""
                 return hold(f'<div class="ex lab" data-k="{k}"{err}><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="{src.count(chr(10)) + 2}" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">{esc}</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>')
@@ -209,7 +308,9 @@ class Renderer:
         # written exam practice, list form (Deep Learning) and paragraph form (these courses)
         h = re.sub(r"<li>\s*(?:<p>)?((?:(?!<li>).)*?)(?:</p>)?\s*<p><strong>Model answer:?</strong>:?(.*?)</li>",
                    r'<li class="wq"><details class="written"><summary>\1</summary><p>\2</details></li>', h, flags=re.S)
-        marker = r"(?:<em>Model answer[.:]</em>|<strong>Model answer[.:]</strong>|Model answer:)"
+        h = re.sub(r"<li>\s*((?:(?!<li>).)*?)\s*<em>Model answer(?: outline)?:</em>\s*(.*?)</li>",
+                   r'<li class="wq"><details class="written"><summary>\1</summary><p>\2</p></details></li>', h, flags=re.S)
+        marker = r"(?:<em>Model answer(?: outline)?[.:]</em>|<strong>Model answer(?: outline)?[.:]</strong>|Model answer(?: outline)?:)"
         # question and answer in one paragraph, or answer in the next paragraph;
         # question labels vary (Short question 1. / Question 1. / Long question.)
         h = re.sub(r"<p>((?:(?!</p>).)*?)" + marker + r"\s*((?:(?!</p>).)*?)</p>",
@@ -219,8 +320,11 @@ class Renderer:
         # project hint ladders become a closed details block
         h = re.sub(r"<p><strong>Hint ladder\.?</strong>\s*(.*?)</p>",
                    r'<details class="written"><summary>Hint ladder</summary><p>\1</p></details>', h, flags=re.S)
-        h = re.sub(r"((?:\[S\d+\](?:,? (?:and )?)?)+)",
-                   lambda m: '<span class="src">' + m[1].strip() + "</span>" + (" " if m[1].endswith(" ") else ""), h)
+        if self.C.get("hide_marks"):
+            h = re.sub(r"\s*(?:\[(?:S\d+|S\.\.)\](?:,? (?:and )?)?)+", "", h)
+        else:
+            h = re.sub(r"((?:\[S\d+\](?:,? (?:and )?)?)+)",
+                       lambda m: '<span class="src">' + m[1].strip() + "</span>" + (" " if m[1].endswith(" ") else ""), h)
         return re.sub(r'<a href="(https?://[^"]+)"', r'<a target="_blank" rel="noopener" href="\1"',
                       re.sub(r"(?<![\"'>=/])(https?://[^\s<)\]]+[^\s<)\].,;:])", r'<a href="\1">\1</a>', h))  # linkified so .study .prose a overflow-wrap can break long URLs on phones
 
@@ -258,7 +362,7 @@ def doc_pages(cid, M, path, split_long=False):
     raw = re.sub(r"^# .*\n", "", raw)
     raw = re.sub(r"^## Sources\s*\n.*", "", raw, flags=re.S | re.M)
     # implementer-only delivery requirements in overview.md ("students can skip this")
-    raw = re.sub(r"^## For the website[^\n]*\n.*?(?=^## )", "", raw, flags=re.S | re.M)
+    raw = re.sub(r"^## For the website[^\n]*\n.*?(?=^## |\Z)", "", raw, flags=re.S | re.M)
     chunks = [p for p in re.split(r"^(?=## )", re.sub(r"^\s*---\s*$", "", raw, flags=re.M), flags=re.M) if p.strip()]
     # very long documents (research papers) also page at ### headings,
     # so no single page is a long scroll; short ones keep DL's shape
@@ -284,12 +388,19 @@ def topic(OUT, cid, src, m, t, S, tpl):
     for name, body in parts:
         if name == "Sources":
             used = sorted(set(re.findall(r"\[(S\d+)\]", raw)), key=lambda x: int(x[1:]))
+            intro = ("<p>The sources behind this lesson.</p>" if COURSES[cid].get("hide_marks")
+                     else "<p>The marks such as [S1] in this lesson point to this list.</p>")
             secs.append(("sources", "Sources",
-                         ["<p>The marks such as [S1] in this lesson point to this list.</p>" + source_list(used, S)]))
+                         [intro + source_list(used, S, COURSES[cid].get("hide_marks", False))]))
             continue
         note = ""
         if name == "Code":
-            note = ('<p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. '
+            slow = ('<p class="muted small"><b>Slow in the browser:</b> the search boxes in this lesson '
+                    'can take a minute or more to run here and the page may pause while they work. '
+                    'The printed output under each box is real, so reading it is enough; '
+                    'running the same code on your own computer is faster.</p>'
+                    if f"{cid}-m{M}-t{T}" in SLOW else "")
+            note = (slow + '<p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. '
                     'The printed output comes from an ordinary computer.</p>' if run
                     else f'<p class="muted small">{COURSES[cid]["code_note"]}</p>')
         pages = [r.render(p, run, st) for p in split(body)]
@@ -302,6 +413,8 @@ def topic(OUT, cid, src, m, t, S, tpl):
     secs.insert(at, review)
     secs.append(("test", "Topic test", ['<div class="subtest" data-sub="test"></div>']))
     first = re.sub(r"(?ms)^:{3,}\w+[^\n]*\n.*?^:{3,}[ \t]*$", "", parts[0][1])  # callout boxes are not lede text
+    if COURSES[cid].get("hide_marks"):
+        first = re.sub(r"\s*\[(?:S\d+(?: in\s[^\]]+)?|S\.\.)\]", "", first)
     first = re.sub(r"[*`]", "", first).strip()
     first = re.sub(r"\s+", " ", first)
     learn = "About 2 to 3 hours with practice. " + (first if first.endswith(".") else first + ".")
@@ -344,7 +457,7 @@ def end(OUT, cid, src, m, S, tpl):
         text += open(papers, encoding="utf8").read()
     used = sorted(set(re.findall(r"\[(S\d+)\]", text)), key=lambda x: int(x[1:]))
     if used:
-        secs.append(("sources", "Sources", [source_list(used, S)]))
+        secs.append(("sources", "Sources", [source_list(used, S, COURSES[cid].get("hide_marks", False))]))
     page(OUT, cid, f"{cid}-m{M}-end",
          f"Module {M}: projects and test" + (f", section {s} test" if last else ""), secs,
          dict(subs=subs, packages=[], run=False, tests=tests,
@@ -355,7 +468,10 @@ def end(OUT, cid, src, m, S, tpl):
 def placement(OUT, cid, src, plan, S, tpl):
     C = COURSES[cid]
     overview = doc_pages(cid, 1, os.path.join(src, "overview.md"), split_long=True)
-    how = (f"<p>Do you know some {C['title']} already? This test finds the right place for you to start. "
+    advisory = ("<p><b>Advisory only for now:</b> the exact placement cut scores for this course "
+                "have not been set by the owner yet, so treat any result as a guide, not a ruling. "
+                "If you are unsure, start at Module 1.</p>" if C.get("placement_advisory") else "")
+    how = (advisory + f"<p>Do you know some {C['title']} already? This test finds the right place for you to start. "
            "It is <b>optional</b>: a beginner goes straight to the first lesson.</p><ul>"
            "<li>There are four parts, one for each of Modules 1 to 4, with 20 questions each.</li>"
            "<li>The pass mark is 80%. If you pass a part, you can skip that module and go on to the next part.</li>"
@@ -373,7 +489,7 @@ def placement(OUT, cid, src, plan, S, tpl):
     raw = open(os.path.join(src, "overview.md"), encoding="utf8").read()
     used = sorted(set(re.findall(r"\[(S\d+)\]", raw)), key=lambda x: int(x[1:]))
     if used:
-        secs.append(("sources", "Sources", [source_list(used, S)]))
+        secs.append(("sources", "Sources", [source_list(used, S, COURSES[cid].get("hide_marks", False))]))
     tests = {f"p{k}": dict(title=f"Part {k}: {C['modules'][k - 1]}", wait="exam", mixed=1, place=k,
                            counts=[20], bank=f"{cid}:placement:part{k}",
                            intro=f"This part covers Module {k}. " + INTRO) for k in (1, 2, 3, 4)}
@@ -387,6 +503,9 @@ def glossary(OUT, cid, src, tpl):
     raw = open(os.path.join(src, "glossary.md"), encoding="utf8").read()
     intro = re.search(r"^# [^\n]*\n\n(.*?)\n\n", raw, flags=re.S)  # [^\n]*: with re.S, .* would swallow the whole glossary into the intro
     terms = re.findall(r"(?m)^- \*\*(.+?)\*\* — (.+)$", raw)
+    if not terms:  # Machine Learning glossary shape: - **term** (Module N): definition
+        terms = [(a, f"{b}: {c}") for a, b, c in
+                 re.findall(r"(?m)^- \*\*(.+?)\*\* (\(Module [^)]+\)): (.+)$", raw)]
     if not terms:  # Spark glossary shape: **Term.** definition
         terms = [(a.rstrip("."), b) for a, b in re.findall(r"(?m)^\*\*(.+?)\*\* (.+)$", raw)]
     assert terms, f"no glossary terms parsed for {cid}"

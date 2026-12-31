@@ -1,4 +1,4 @@
-// New-course (Python / Apache Spark / ML Engineering) question banks.
+// New-course (Python / Apache Spark / ML Engineering / Data Science / Artificial Intelligence / Machine Learning) question banks.
 //
 // Answer keys live only inside AES-256-GCM encrypted rows in Supabase
 // `generated_lessons` (lesson_id `bank:<bankId>`), written by
@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { getUser, send, readJson, service } from './_lib.js';
 
-const BANK_RE = /^(python|spark|mle):(?:m\d+:t\d+:(?:test|review)|m\d+:module|s\d+:section|placement:part[1-4])$/;
+const BANK_RE = /^(python|spark|mle|ds|ai|ml):(?:m\d+:t\d+:(?:test|review)|m\d+:module|s\d+:section|placement:part[1-4])$/;
 const PASS_PCT = 80;
 const SITTING_TTL_S = 2 * 60 * 60;
 
@@ -31,7 +31,7 @@ function bankKey() {
 
 function titleFor(bank) {
   const [course, a, b, c] = bank.split(':');
-  const name = course === 'python' ? 'Python' : course === 'mle' ? 'ML Engineering' : 'Apache Spark';
+  const name = { python: 'Python', mle: 'ML Engineering', ds: 'Data Science', ai: 'Artificial Intelligence', ml: 'Machine Learning' }[course] || 'Apache Spark';
   if (a === 'placement') return `${name} placement test, part ${b.replace('part', '')}`;
   if (b === 'module') return `${name} module ${a.slice(1)} test`;
   if (b === 'section') return `${name} section ${a.slice(1)} test`;

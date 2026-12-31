@@ -1,4 +1,4 @@
-"""Walk the Python/Spark/ML Engineering full lessons (the Deep Learning display) as a sample student.
+"""Walk the Python/Spark/ML Engineering/Data Science/Artificial Intelligence/Machine Learning full lessons (the Deep Learning display) as a sample student.
 
 Run: python3 tests/nc_test.py  (needs playwright + chromium, like app_test.py)
 The quiz API is faked here; api/course.js itself is tested by tests/course_api_test.mjs.
@@ -7,11 +7,11 @@ lessons, server-test start/submit inside a lesson, old #/ncourse redirects,
 old nc: progress recognised, no raw markers / broken images / phone overflow,
 and that a Deep Learning lesson still loads after the shared-engine change.
 """
-import json, sys, pathlib
+import json, re, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from appmock import app
 
-IMG = {'python': 'async-foundations.svg', 'spark': 'aqe-replan-loop.svg', 'mle': 'ml-lifecycle.svg'}
+IMG = {'python': 'async-foundations.svg', 'spark': 'aqe-replan-loop.svg', 'mle': 'ml-lifecycle.svg', 'ds': 'workflow.svg', 'ai': 'bandit-regret.svg', 'ml': 'workflow.svg'}
 starts = []
 
 def fake_api(route):
@@ -44,12 +44,14 @@ def walk(width, height, scheme='light'):
           {lesson_id:'nc:python:m1:t1',status:'completed',score:100,updated_at:'2026-12-29'},
           {lesson_id:'nc:python:m1:t1:test',status:'completed',score:90,updated_at:'2026-12-29'},
           {lesson_id:'nc:spark:m2:module',status:'completed',score:85,updated_at:'2026-12-29'},
-          {lesson_id:'study:mle-lifecycle',status:'completed',score:100,updated_at:'2026-12-29'}]))""")
+          {lesson_id:'study:mle-lifecycle',status:'completed',score:100,updated_at:'2026-12-29'},
+          {lesson_id:'study:ds-workflow',status:'completed',score:100,updated_at:'2026-12-29'},
+          {lesson_id:'study:ml-intro',status:'completed',score:100,updated_at:'2026-12-29'}]))""")
         pg.reload(); pg.wait_for_timeout(600)
         go = lambda h: (pg.goto(pg.base + '/#/' + h), pg.wait_for_selector('#main > *'), pg.wait_for_timeout(500))
         go('courses'); assert 'Python' in pg.locator('#main').inner_text()
         assert 'Python Foundations' not in pg.locator('#main').inner_text()
-        for course in ('python', 'spark', 'mle'):
+        for course in ('python', 'spark', 'mle', 'ds', 'ai', 'ml'):
             go(f'course/{course}')
             txt = pg.locator('#main').inner_text()
             assert 'Full lesson' in txt and 'Placement test' in txt and 'Glossary' in txt, course
@@ -62,6 +64,7 @@ def walk(width, height, scheme='light'):
             go(f'study/{course}-m1-t1')
             txt = pg.locator('#main').inner_text()
             assert ':::' not in txt and 'What you will learn' in txt
+            if course in ('ds', 'ai', 'ml'): assert '[S' not in txt, 'reviewer source marks must be hidden'
             assert pg.locator('#study .callout').count() >= 3
             assert pg.locator('#study figure.figure img').count() >= 1
             assert pg.locator('.subtest[data-sub=review]').count() == 1
@@ -83,6 +86,32 @@ def walk(width, height, scheme='light'):
         assert '1 of 40' in pg.locator('#main').inner_text(), pg.locator('#main').inner_text()[:600]
         go('study/mle-m1-t1')
         assert 'Completed' in pg.locator('#main').inner_text()
+        go('course/ds')  # old ds-workflow progress counts towards the new course
+        assert '1 of 40' in pg.locator('#main').inner_text(), pg.locator('#main').inner_text()[:600]
+        go('study/ds-m1-t1')
+        assert 'Completed' in pg.locator('#main').inner_text()
+        assert pg.locator('.ex.lab .run').count() >= 1, 'ds code should be runnable'
+        go('course/ai')  # new course, no old slugs: full course only, honest status
+        txt = pg.locator('#main').inner_text()
+        assert 'Artificial Intelligence' in txt and '0 of 40' in txt, txt[:600]
+        go('study/ai-m1-t1')  # theory-only topic: no Run button, tests still there
+        assert pg.locator('.ex.lab .run').count() == 0
+        assert pg.locator('.subtest[data-sub=test]').count() == 1
+        go('study/ai-m2-t2')
+        assert pg.locator('.ex.lab .run').count() >= 1, 'ai code should be runnable'
+        go('course/ml')  # old ml-intro progress counts towards the new course
+        assert '1 of 40' in pg.locator('#main').inner_text(), pg.locator('#main').inner_text()[:600]
+        go('study/ml-m1-t1')
+        assert 'Completed' in pg.locator('#main').inner_text()
+        assert pg.locator('.ex.lab .run').count() >= 1, 'ml code should be runnable'
+        go('study/ml-m7-t4')  # UMAP is code to read: plain box, no Run on it
+        assert pg.locator('.plainex').count() == 1 and 'Code-to-read only' in pg.locator('.plainex').inner_text()
+        assert pg.locator('.ex.lab .run').count() == 3
+        go('study/ml-m6-t2')  # slow search topic is labelled before the Code part
+        assert 'Slow in the browser' in pg.locator('#main').text_content()  # Code part starts hidden
+        go('study/ml-start')  # placement cut scores undefined: advisory only
+        assert 'Advisory only' in pg.locator('#main').inner_text()
+        go('study/mle-m1-t1')
         assert pg.locator('.ex.lab .run').count() >= 1, 'mle code should be runnable'
         go('study/mle-m5-t2')  # Docker/YAML are code to read: no Run on those boxes
         assert 'Dockerfile' in pg.locator('#main').inner_text() or 'container' in pg.locator('#main').inner_text().lower()
@@ -129,13 +158,45 @@ def walk(width, height, scheme='light'):
                           ('study/mle-responsible', 'study/mle-m7-t3'),
                           ('study/mle-llmops', 'study/mle-m8-t1'),
                           ('study/mle-design', 'study/mle-m8-t3'),
-                          ('study/mle-capstone', 'study/mle-m10-t1')]:
+                          ('study/mle-capstone', 'study/mle-m10-t1'),
+                          # old 22-lesson Data Science slugs -> nearest new lesson
+                          ('study/ds-workflow', 'study/ds-m1-t1'),
+                          ('study/ds-sql', 'study/ds-m4-t1'),
+                          ('study/ds-capstone', 'study/ds-m10-t4'),
+                          ('ncourse/ds/topic/2/3', 'study/ds-m2-t3'),
+                          ('ncourse/ds/quiz/ds:s1:section', 'study/ds-m2-end'),
+                          ('ncourse/ai/topic/2/3', 'study/ai-m2-t3'),
+                          ('ncourse/ai/glossary', 'study/ai-glossary'),
+                          ('ncourse/ai/placement', 'study/ai-start'),
+                          ('ncourse/ai/quiz/ai:m2:module', 'study/ai-m2-end'),
+                          ('ncourse/ai/quiz/ai:s1:section', 'study/ai-m2-end'),
+                          # old 25-lesson Machine Learning slugs -> nearest new lesson
+                          ('study/ml-intro', 'study/ml-m1-t1'),
+                          ('study/ml-linear', 'study/ml-m1-t2'),
+                          ('study/ml-logistic', 'study/ml-m2-t1'),
+                          ('study/ml-tree', 'study/ml-m4-t1'),
+                          ('study/ml-boost', 'study/ml-m5-t1'),
+                          ('study/ml-tuning', 'study/ml-m6-t1'),
+                          ('study/ml-maps', 'study/ml-m7-t4'),
+                          ('study/ml-recommend', 'study/ml-m8-t2'),
+                          ('study/ml-bayesian', 'study/ml-m9-t4'),
+                          ('study/ml-capstone', 'study/ml-m10-t4'),
+                          ('ncourse/ml/topic/2/3', 'study/ml-m2-t3'),
+                          ('ncourse/ml/glossary', 'study/ml-glossary'),
+                          ('ncourse/ml/placement', 'study/ml-start'),
+                          ('ncourse/ml/quiz/ml:m2:module', 'study/ml-m2-end'),
+                          ('ncourse/ml/quiz/ml:s1:section', 'study/ml-m2-end')]:
             go(old); pg.wait_for_timeout(300)
             assert want in pg.url, (old, pg.url)
         go('study/dl-m1-t1')
         assert pg.locator('.subtest').count() >= 1
         assert not pg.errs, pg.errs
-        print(f'python/spark/mle full lessons fine at {width}px {scheme}')
+        print(f'python/spark/mle/ds/ai/ml full lessons fine at {width}px {scheme}')
+
+# OLD_ML must cover every old 25-lesson slug exactly once.
+_app = pathlib.Path(__file__).parent.parent.joinpath('js/app.js').read_text()
+_old_ml = re.findall(r"'(ml-[a-z]+)': '(ml-m\d+-t\d+)'", _app.split('const OLD_ML =')[1].split('};')[0])
+assert len(_old_ml) == 25 and len({o for o, _ in _old_ml}) == 25, _old_ml
 
 walk(390, 844)
 walk(390, 844, 'dark')

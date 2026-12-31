@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Encrypt the new Python / Apache Spark / ML Engineering question banks and
+"""Encrypt the new Python / Apache Spark / ML Engineering / Data Science / Artificial Intelligence / Machine Learning question banks and
 upsert them into Supabase `generated_lessons` as rows `bank:<bankId>`.
 
 Why encrypted: the repo is public and `generated_lessons` is readable by any
@@ -21,11 +21,12 @@ Usage:
                                 [--source-root DIR]
                                 [--key-file FILE] [--rows-file FILE]
 
-Without --course, all courses (python, spark, mle) are collected/uploaded,
-as before for python/spark. Repeat --course (e.g. --course mle) to upload
-only the named course(s); read-back verification still expects every
-course's banks in Supabase (297 rows, 11,820 questions in total), so a
+Without --course, all courses (python, spark, mle, ds, ai, ml) are
+collected/uploaded, as before for python/spark. Repeat --course (e.g.
+--course ai) to upload only the named course(s); read-back verification
+still expects every course's banks in Supabase, so a
 single-course run is for adding/refreshing one course alongside the others.
+(With ml added: 594 rows, 23,760 questions in total.)
 
 Idempotent: re-running re-encrypts (fresh IVs) and upserts the same lesson
 ids. The key file is created once and reused; deleting it orphans every
@@ -50,8 +51,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 COURSES = {"python": "python", "spark": "apache-spark",
-           "mle": "ml-engineering"}  # course id -> source dir
-EXPECTED = {"python": 3980, "spark": 3860, "mle": 3980}
+           "mle": "ml-engineering", "ds": "data-science",
+           "ai": "ai", "ml": "ml"}  # course id -> source dir
+EXPECTED = {"python": 3980, "spark": 3860, "mle": 3980, "ds": 3980, "ai": 3980, "ml": 3980}
 EXPECTED_BANKS_PER_COURSE = 99  # 80 topic + 10 module + 5 section + 4 placement
 REQUIRED_FIELDS = ("id", "topic", "type", "difficulty", "question", "options",
                    "answer", "explanation", "why_others_are_wrong", "source")
@@ -153,7 +155,7 @@ def normalize(q: dict, where: str) -> dict:
         sys.exit(f"{where}: question {q['id']} must have 4 options including the answer")
     q = dict(q)
     if q.get("image"):
-        # Frontend maps the basename to /img/nc/<course>/<basename>.
+        # Frontend maps the basename to /preview/<course>/img/<basename>.
         q["image"] = os.path.basename(q["image"])
     return q
 
@@ -190,6 +192,8 @@ def collect_banks(source_root: Path, selected=None) -> dict:
         for path in sorted(root.rglob("*.json")):
             if path.name == "plan.json":
                 continue
+            if "fix-work" in path.relative_to(root).parts:
+                continue  # scratch copies from council fixes, not banks (ml)
             rel = path.relative_to(root)
             qs = [normalize(q, str(rel)) for q in load_questions(path)]
             found += len(qs)
@@ -262,7 +266,7 @@ def verify(call, key: bytes, banks: dict) -> None:
             break
         offset += 50
     # All courses' banks must be present even on a single-course upload:
-    # 99 banks x 3 courses = 297 rows, 11,820 questions in total.
+    # 99 banks x 6 courses = 594 rows, 23,760 questions in total.
     expected_rows = EXPECTED_BANKS_PER_COURSE * len(COURSES)
     if len(rows) != expected_rows:
         sys.exit(f"verify: expected {expected_rows} bank rows, read back {len(rows)}")
@@ -280,17 +284,22 @@ def verify(call, key: bytes, banks: dict) -> None:
         totals[body["course"]] += body["count"]
     if totals != EXPECTED:
         sys.exit(f"verify: per-course totals {totals} != expected {EXPECTED}")
-    # Decrypt one bank end to end and compare ids with the source.
-    probe_id = ("python:m1:t1:test" if "python:m1:t1:test" in banks
-                else f"{sorted(banks)[0].split(':')[0]}:m1:t1:test")
-    probe = next(r["body"] for r in rows if r["body"]["bank"] == probe_id)
-    plain = crypto_ops(key, [{"op": "decrypt", "iv": probe["iv"],
-                              "tag": probe["tag"], "cipher": probe["cipher"]}])[0]["plaintext"]
-    decrypted = json.loads(plain)
-    if [q["id"] for q in decrypted] != [q["id"] for q in banks[probe_id]]:
-        sys.exit("verify: decrypted probe bank does not match source")
+    # Decrypt every bank collected in this run end to end and compare the
+    # full question list with the source (for a --bank run this is exactly
+    # the changed banks; ids alone would not prove option order).
+    by_bank = {r["body"]["bank"]: r["body"] for r in rows}
+    for bank_id in sorted(banks):
+        body = by_bank.get(bank_id)
+        if body is None:
+            sys.exit(f"verify: bank {bank_id} missing from read-back")
+        plain = crypto_ops(key, [{"op": "decrypt", "iv": body["iv"],
+                                  "tag": body["tag"],
+                                  "cipher": body["cipher"]}])[0]["plaintext"]
+        if json.loads(plain) != banks[bank_id]:
+            sys.exit(f"verify: decrypted bank {bank_id} does not match source")
     print(f"verified: {len(rows)} rows, totals {totals} "
-          f"(sum {sum(totals.values())}), probe bank decrypts and matches source")
+          f"(sum {sum(totals.values())}), {len(banks)} collected bank(s) "
+          "decrypt and match source")
 
 
 def main() -> None:
@@ -304,12 +313,29 @@ def main() -> None:
                     metavar="COURSE",
                     help="upload only this course (repeatable); default: all "
                          "courses. Verification still expects all courses' "
-                         "banks (297 rows) in Supabase")
+                         "banks (594 rows) in Supabase")
+    ap.add_argument("--bank", action="append", metavar="BANK_ID",
+                    help="upload only this bank id, e.g. python:m10:t2:test "
+                         "(repeatable). The whole course is still collected "
+                         "and validated first; verification still expects "
+                         "all 594 rows in Supabase")
+    ap.add_argument("--require-existing-key", action="store_true",
+                    help="refuse to run if --key-file does not exist, "
+                         "instead of generating a new key (which would "
+                         "orphan every previously uploaded bank)")
     args = ap.parse_args()
 
+    if args.require_existing_key and not Path(args.key_file).exists():
+        sys.exit(f"key file not found: {args.key_file}; refusing to "
+                 "generate a new key (it would orphan existing banks)")
     key = load_or_create_key(Path(args.key_file))
     banks = collect_banks(Path(args.source_root),
                           set(args.course) if args.course else None)
+    if args.bank:
+        missing = [b for b in args.bank if b not in banks]
+        if missing:
+            sys.exit(f"unknown bank id(s): {', '.join(missing)}")
+        banks = {b: banks[b] for b in args.bank}
     print(f"collected {len(banks)} banks, "
           f"{sum(len(qs) for qs in banks.values())} questions")
 
@@ -329,16 +355,16 @@ def main() -> None:
     if args.dry_run:
         # Decrypt one row end to end and compare ids with the source, so a
         # dry run proves the key + encryption round-trip without uploading.
-        probe_id = ("python:m1:t1:test" if "python:m1:t1:test" in banks
-                    else f"{bank_ids[0].split(':')[0]}:m1:t1:test")
-        probe = next(r["body"] for r in rows if r["body"]["bank"] == probe_id)
-        plain = crypto_ops(key, [{"op": "decrypt", "iv": probe["iv"],
-                                  "tag": probe["tag"],
-                                  "cipher": probe["cipher"]}])[0]["plaintext"]
-        if [q["id"] for q in json.loads(plain)] != \
-                [q["id"] for q in banks[probe_id]]:
-            sys.exit("dry run: decrypted probe bank does not match source")
-        print(f"dry run: probe bank {probe_id} decrypts and matches source; "
+        for probe in rows:
+            probe_id = probe["body"]["bank"]
+            plain = crypto_ops(key, [{"op": "decrypt",
+                                      "iv": probe["body"]["iv"],
+                                      "tag": probe["body"]["tag"],
+                                      "cipher": probe["body"]["cipher"]}])[0]["plaintext"]
+            if json.loads(plain) != banks[probe_id]:
+                sys.exit(f"dry run: decrypted bank {probe_id} does not "
+                         "match source")
+        print(f"dry run: {len(rows)} bank(s) decrypt and match source; "
               "skipping upload and read-back verification")
         return
     call = supabase_call()
