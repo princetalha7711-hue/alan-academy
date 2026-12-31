@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Learning with few labels · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ml-m8-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will use unlabelled data and scarce labels well: semi-supervised assumptions, self-training with pseudo-labels, label propagation on graphs, active learning that asks for informative labels, and weak supervision from noisy labelling functions. You need classifiers and calibration from Modules 2-6 and clustering/graph ideas from Module 7.</p>
+<p>Code is verified with Python 3.12.3, NumPy 2.0.2, pandas 2.2.3, SciPy 1.14.1, Matplotlib 3.8.4 and scikit-learn 1.6.1, the pinned browser set. Every output below was produced by running the code shown on invented teaching data with fixed seeds, so your run gives the same numbers. Uniform manifold approximation and projection (UMAP), where mentioned, is code-to-read only because it is outside that set.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Labels are often the expensive part: expert diagnosis, fraud confirmation, careful annotation. Unlabelled rows are cheap and plentiful. This topic is about squeezing signal from that imbalance without fooling yourself: borrow structure from unlabelled data, spend human labelling where it teaches most, and combine cheap noisy rules into usable training labels, always keeping a clean labelled test set untouched.</p>
+<p>The apprentice analogy: a trainee labels a few examples with the master, practises on many unlabelled ones, asks about the cases that confuse them, and follows house rules that are usually right. It stops where self-teaching reinforces mistakes: confident wrong pseudo-labels, rules with shared blind spots, and questions chosen from a biased pool can all make the model worse while looking busier.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Unlabelled data help only under smoothness/cluster/manifold assumptions.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Semi-supervised learning</b><p><strong>Semi-supervised learning</strong> trains from a small labelled set plus a large unlabelled set, using unlabelled structure under assumptions such as smoothness, cluster or manifold structure to generalise better than labels alone.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Active learning</b><p><strong>Active learning</strong> lets the learner choose which unlabelled examples an oracle labels next, aiming for greater accuracy with fewer labels than random selection.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Weak supervision</b><p><strong>Weak supervision</strong> creates training labels from multiple noisy, possibly conflicting labelling functions expressing heuristics, denoised by a label model without ground truth, as in Snorkel.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Scores that drive selection</b><ul>
+<li>Least confidence: <code>1 - max_c p(c|x)</code>; margin: <code>p(top1)-p(top2)</code> (small is informative); entropy: <code>-sum_c p(c|x) log p(c|x)</code>.</li>
+<li>Self-training: add pseudo-labels with predicted probability at least threshold tau, retrain, repeat.</li>
+<li>Label propagation: labels diffuse over a similarity graph; LabelPropagation hard-clamps known labels, LabelSpreading relaxes clamping with alpha.</li>
+</ul></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Semi-supervised learning and its assumptions</h3>
+<p>Unlabelled data help only under assumptions. <strong>Smoothness</strong>: nearby points likely share labels. <strong>Cluster assumption</strong>: decision boundaries should lie in low-density regions, so clusters tend to be label-pure. <strong>Manifold assumption</strong>: data lie near a lower-dimensional structure along which labels vary slowly. When these hold, unlabelled points reveal the shape boundaries must respect; when they fail, for example clusters cutting across classes, semi-supervised methods can underperform plain supervised learning on the few labels.</p>
+<p>Design the evaluation first: a labelled validation and test set, sampled representatively and never pseudo-labelled or used for threshold tuning, plus a supervised-only baseline at the same label budget. Report accuracy against number of true labels, because the claim of every method here is label efficiency. Class balance in the tiny labelled set matters enormously; stratify it if you can choose, and record how it was obtained.</p></div><div class="page" hidden><h3>Self-training and pseudo-labels</h3>
+<p>Self-training trains on labelled data, predicts unlabelled rows, adds the most confident predictions as pseudo-labels, and retrains, iterating until a threshold or round limit stops it. scikit-learn's <code>SelfTrainingClassifier</code> wraps any classifier with <code>predict_proba</code>, selecting by probability threshold or k-best, and its documentation stresses that base classifier calibration matters. Threshold too low floods training with errors; too high adds only easy examples the model already knows.</p>
+<p>Confirmation bias is the central risk: wrong confident predictions get reinforced, especially for minority classes the initial model under-predicts. Mitigations are class-balanced selection quotas, high thresholds with gradual lowering, weighting pseudo-labels below true labels, and stopping when validation stops improving. Compare against the supervised baseline at every round; self-training that cannot beat it on clean validation should be switched off, however much unlabelled data it consumed.</p></div><div class="page" hidden><h3>Label propagation on a graph</h3>
+<p>Label propagation builds a similarity graph over labelled and unlabelled points and diffuses label distributions along edges, so points connected through dense paths share labels even if far apart in raw distance, following moons and manifolds. Kernels are RBF similarity, giving a dense graph, or k-nearest-neighbour, giving a sparse graph that scales better. <code>LabelPropagation</code> hard-clamps known labels; <code>LabelSpreading</code> relaxes clamping with alpha and normalises the graph, often more robust to label noise.</p>
+<p>Graph construction is the model: scaling, distance, gamma or neighbour count decide who influences whom, and a few bridge edges between classes can leak labels across. It is transductive for the unlabelled pool it was fitted on; new points need a classifier trained on propagated labels or graph extension. Validate gamma/neighbours on held-out labels, and inspect propagated label balance against expectations.</p></div><div class="page" hidden><h3>Active learning: asking for the right labels</h3>
+<p>Active learning spends labels where they teach most. In pool-based active learning, train on current labels, score the unlabelled pool, query an oracle for the most informative batch, add labels and repeat. Uncertainty sampling queries least-confident, smallest-margin or highest-entropy points; query-by-committee asks where diverse models disagree; density-weighted variants prefer uncertain points in representative regions over outliers.</p>
+<p>Failure modes are practical: cold start from a near-random initial model, uncertainty chasing ambiguous or mislabelled junk, batches of near-duplicate uncertain points, and annotator cost varying by example. Combine uncertainty with diversity (cluster the pool, cap per-cluster queries), include some random queries for unbiased monitoring, and plot learning curves against random selection at equal label counts. The oracle is human time; budget it, measure agreement, and keep queried labels' provenance.</p></div><div class="page" hidden><h3>Weak supervision and noisy labels</h3>
+<p>Weak supervision replaces hand labels with labelling functions: rules, heuristics, distant supervision from knowledge bases, or model outputs, each labelling a subset, possibly wrongly and in conflict. Snorkel-style data programming estimates labelling-function accuracies and correlations without ground truth and combines them into probabilistic training labels for a downstream model. Coverage, overlap and conflict rates are the diagnostics: functions that never fire, always agree, or share a blind spot add little.</p>
+<p>Noisy labels need noise-aware training and clean evaluation: weight examples by label-model confidence, keep a hand-labelled validation/test set, and audit slices where functions disagree. Label noise from random flips differs from systematic rule bias; the latter teaches the rule's prejudice at scale. Weak supervision's win is speed and adaptability when rules change, not freedom from evaluation: the clean test set is non-negotiable.</p>
+<p>The figure below, made by <code>images/topic-4.py</code> from invented seeded data, shows the central behaviour of this topic. Notice how the visual evidence and the numeric checks in the code section tell the same story, and how neither alone would be enough.</p>
+<p><img src="/preview/ml/m8/topic-4.svg" alt="Two moons with only six labelled points marked, beside accuracy of propagation as labelled points per class grow." loading="lazy"></p>
+<p><em>Figure: Few labels on moons and label efficiency. Caption: Two moons with only six labelled points marked, beside accuracy of propagation as labelled points per class grow. Alt text: Two moons with only six labelled points marked, beside accuracy of propagation as labelled points per class grow.</em></p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><h3>Example 1: Moons with six labels</h3>
+<p>Two moons, three labelled points each: nearest-labelled copying fails around the curve, label propagation follows the moon structure through the graph.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 1</b><p>Six labels can suffice when the graph follows the moons; break the scaling and watch propagation leak across classes.</p></div></div><div class="page" hidden><h3>Example 2: Uncertainty batch trap</h3>
+<p>The ten most uncertain pool points are near-duplicates of one ambiguous case; diversity-capped selection labels ten different regions and teaches more.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 2</b><p>Ten most-uncertain points can be near-duplicates. Cap queries per region so one batch teaches about several places.</p></div></div><div class="page" hidden><h3>Example 3: Labelling functions</h3>
+<p>Rules for spam: contains a known phrase, sender domain suspicious, many links. Each is noisy; combined probabilistically with estimated accuracies they label far more data than hand annotation.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 3</b><p>Labelling functions that always agree add little; coverage, overlap and conflict rates show whether the rules carry separate information.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): expert labels are scarce and costly; active learning prioritises cases for clinician review, with clean test sets guarding claims.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): fraud confirmations lag and cover few cases; weak signals from rules plus active review build training data under drift.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): support-ticket routing starts from rules and a few labelled examples, improving as agents correct uncertain cases.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Build the idea in a few lines first, then use scikit-learn as at work. Each block runs as shown in the pinned set; outputs are real runs.</p></div><div class="page" hidden><h3>Self-training against baseline</h3>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="14" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_moons
+from sklearn.linear_model import LogisticRegression
+from sklearn.semi_supervised import SelfTrainingClassifier
+
+X, y = make_moons(n_samples=400, noise=0.25, random_state=0)
+rng = np.random.default_rng(0); idx = rng.permutation(400)
+lab, test = idx[:40], idx[300:]
+y_semi = np.full(400, -1); y_semi[lab] = y[lab]
+base = LogisticRegression(max_iter=1000).fit(X[lab], y[lab])
+semi = SelfTrainingClassifier(LogisticRegression(max_iter=1000), threshold=0.9).fit(X[:300], y_semi[:300])
+print(&#x27;base&#x27;, round(float(base.score(X[test], y[test])),3))
+print(&#x27;semi&#x27;, round(float(semi.score(X[test], y[test])),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>base 0.88
+semi 0.87</pre>
+<p>Unlabelled rows are marked -1. The clean test set decides whether pseudo-labels helped; report label count beside scores.</p></div><div class="page" hidden><h3>Label propagation on moons</h3>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="12" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_moons
+from sklearn.semi_supervised import LabelPropagation
+
+X, y = make_moons(n_samples=300, noise=0.08, random_state=0)
+y_semi = np.full(300, -1)
+for c in (0,1):
+    y_semi[np.where(y==c)[0][:3]] = c
+model = LabelPropagation(kernel=&#x27;knn&#x27;, n_neighbors=7).fit(X, y_semi)
+mask = y_semi==-1
+print(&#x27;labelled&#x27;, int((~mask).sum()), &#x27;acc&#x27;, round(float((model.transduction_[mask]==y[mask]).mean()),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>labelled 6 acc 0.997</pre>
+<p>Six labels, graph structure does the rest when the manifold assumption holds. Break the graph settings and watch accuracy fall.</p></div><div class="page" hidden><h3>Active learning uncertainty picks</h3>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="16" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_blobs
+from sklearn.linear_model import LogisticRegression
+
+X, y = make_blobs(n_samples=400, centers=2, cluster_std=1.5, random_state=0)
+rng = np.random.default_rng(0); idx = rng.permutation(400)
+test, rest = idx[:100], idx[100:]          # clean test: never queried, never trained on
+lab = list(rest[:20]); pool = list(rest[20:])
+for round_ in range(3):
+    clf = LogisticRegression(max_iter=1000).fit(X[lab], y[lab])
+    p = clf.predict_proba(X[pool]).max(axis=1)
+    pick = [pool[i] for i in np.argsort(p)[:10]]   # oracle reveals these 10 labels
+    lab += pick; pool = [i for i in pool if i not in pick]
+    clf = LogisticRegression(max_iter=1000).fit(X[lab], y[lab])  # refit before scoring
+    print(round_, &#x27;labelled&#x27;, len(lab), &#x27;clean-test acc&#x27;, round(float(clf.score(X[test], y[test])),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0 labelled 30 clean-test acc 0.9
+1 labelled 40 clean-test acc 0.88
+2 labelled 50 clean-test acc 0.87</pre>
+<p>Least-confidence querying in batches, scored only on the clean test rows that were never in the pool and never trained on, after refitting with the newly revealed labels. Here extra uncertain labels slightly hurt, a useful warning: compare with random picks at equal label counts before claiming active learning helped, and never score on training or pool rows, whose labels the model has seen or is about to be given.</p></div><div class="page" hidden><h3>Parameters: meaning, defaults and what changes</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<p>| <code>threshold (self-training)</code> | 0.75 default in sklearn | Pseudo-label confidence bar; calibration matters. |</p>
+<p>| <code>kernel / gamma (propagation)</code> | 'rbf' / 20 | Graph similarity; knn kernel scales sparsely. |</p>
+<p>| <code>alpha (LabelSpreading)</code> | 0.2 | Clamping relaxation; higher spreads more freely. |</p>
+<p>| <code>query batch size</code> | chosen | Larger batches need diversity control. |</p>
+<p>| <code>labelling-function coverage</code> | measured | Share labelled per function; overlap/conflict diagnose value. |</p>
+<p>| <code>clean test size</code> | chosen | Never pseudo-labelled; the claim's evidence. |</p>
+<p>Parameter change, run for real:</p>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="13" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_moons
+from sklearn.linear_model import LogisticRegression
+from sklearn.semi_supervised import SelfTrainingClassifier
+
+X, y = make_moons(n_samples=400, noise=0.25, random_state=0)
+rng = np.random.default_rng(0); idx = rng.permutation(400)
+lab, val, test = idx[:40], idx[300:350], idx[350:]  # tune on val; test untouched in this sweep
+y_semi = np.full(400, -1); y_semi[lab] = y[lab]
+for thr in (0.7, 0.9, 0.99):
+    m = SelfTrainingClassifier(LogisticRegression(max_iter=1000), threshold=thr).fit(X[:300], y_semi[:300])
+    print(thr, &#x27;val acc&#x27;, round(float(m.score(X[val], y[val])),3), &#x27;labelled+pseudo&#x27;, int((m.labeled_iter_&gt;=0).sum()))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.7 val acc 0.92 labelled+pseudo 273
+0.9 val acc 0.9 labelled+pseudo 202
+0.99 val acc 0.94 labelled+pseudo 28</pre>
+<p>Read the parameter table with the run: defaults are starting points chosen by the library, not recommendations for your data. Change one parameter at a time, keep the seed fixed while comparing, and judge by the validation or stability check taught in this topic rather than by training fit or by how tidy a plot looks. Record every non-default value in your report, because a result without its parameters cannot be reproduced or challenged.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<ul>
+<li>
+<p><strong>Semi-supervised worse than baseline.</strong> Assumptions fail or threshold floods errors; keep clean validation and switch off.</p>
+</li>
+<li>
+<p><strong>All pseudo-labels one class.</strong> Class imbalance reinforcement; use per-class quotas and balanced thresholds.</p>
+</li>
+<li>
+<p><strong>Label propagation leaks across classes.</strong> Graph bridges from scaling/gamma; tune on held-out labels, try knn kernel.</p>
+</li>
+<li>
+<p><strong>Active learning queries junk.</strong> Uncertainty chasing outliers/ambiguity; add density/diversity and random monitoring queries.</p>
+</li>
+</ul></div><div class="page" hidden><h3>Practice examples</h3>
+<ol>
+<li>
+<p>Plot accuracy against true-label count for supervised, self-training and propagation. Plot metric against true labels spent, with the supervised baseline included.</p>
+</li>
+<li>
+<p>Sweep self-training threshold and record pseudo-label count and validation score; touch the clean test set once, after choosing the threshold. Tune thresholds on validation labels; keep the clean test for the final read.</p>
+</li>
+<li>
+<p>Break label propagation with bad scaling and diagnose the graph. Bad scaling builds bad graphs, and label propagation inherits both.</p>
+</li>
+<li>
+<p>Compare uncertainty, random and diversity-capped active batches at equal labels. Equal label counts make the active-versus-random comparison fair.</p>
+</li>
+</ol>
+<p>Small topic project decision: Small topic project: yes - a label-efficiency study with learning curves fits this topic alone.</p></div><div class="page" hidden><h3>Synthesis: deciding and defending a result</h3>
+<p>Few-label methods make one claim: better decisions per true label. The evidence is a learning curve, accuracy or the task metric against the number of genuine labels spent, with a supervised-only baseline at every budget and a clean labelled test set that was never pseudo-labelled, queried or used to tune thresholds. Without that curve and that test set, a self-training run that consumed a million unlabelled rows has demonstrated effort, not label efficiency.</p>
+<p>Each method spends its assumption differently, so name the assumption you are betting on. Self-training bets that confident predictions are usually right, and confirmation bias is the failure mode when a minority class is under-predicted from the start; class quotas and validation-gated stopping are the controls. Label propagation bets on smoothness along a graph, so scaling, kernel and neighbour count are modelling choices and bridge edges between classes are the leak to inspect. Active learning bets that uncertain pool points are informative rather than ambiguous junk, which is why diversity caps, density weighting and some random queries belong in the batch design. Weak supervision bets that labelling functions err in partly independent ways; shared blind spots make agreement look like truth.</p>
+<p>Budget the human side as carefully as the model. Oracle time, annotator agreement and the provenance of every queried label belong in the report, beside class balance in the tiny labelled seed. Choose thresholds and query rules on validation labels, touch the clean test set for the final comparison, and state the safety limit plainly when the domain is medical or financial: synthetic or historical success does not license deployment. If a method cannot beat supervised learning at the same label count on clean data, switch it off and spend the next labels directly.</p>
+<p>Draw the label budget as a table before running anything: seed labels, validation labels, clean test labels, oracle queries per round, and pseudo-labels accepted per round, with class counts in each. Most few-label failures are visible in that table, such as a seed with almost no minority examples or a test set quietly reused for threshold tuning. Compare methods at equal true-label counts, including the labels spent on validation, because tuning is part of the cost. For active learning, log which points were queried and why, and keep a random query stream so pool bias can be measured; for weak supervision, log each labelling function's coverage and conflicts. Keep a decision record with assumptions, stopping rule, annotator agreement and the safety limit for the domain. If the learning curve crosses the supervised baseline only after spending more labels than the baseline used, the method has not saved anything, whatever its final accuracy.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Evaluating on pseudo-labelled or queried data.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>No supervised baseline at the same label budget.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Thresholds tuned on the test set.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Ignoring class balance in tiny labelled sets.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Labelling functions with shared blind spots treated as independent.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Claiming label efficiency without learning curves.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Unlabelled data help only under smoothness/cluster/manifold assumptions.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Self-training risks confirmation bias; calibration and quotas help.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Label propagation diffuses labels over a similarity graph.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Active learning queries informative, diverse, representative points.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Weak supervision denoises labelling functions; clean tests remain essential.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Question 1.</strong> State three semi-supervised assumptions.</p>
+<details class="written"><summary></summary><p>Smoothness, cluster/low-density separation, and manifold structure linking nearby points to similar labels.</p></details>
+<p><strong>Question 2.</strong> Why can self-training make a model worse?</p>
+<details class="written"><summary></summary><p>Confident wrong pseudo-labels reinforce errors, especially for minority classes; validation against a supervised baseline must gate it.</p></details>
+<p><strong>Question 3.</strong> Uncertainty sampling: three scores and one trap.</p>
+<details class="written"><summary></summary><p>Least confidence, margin, entropy; trap: chasing outliers, ambiguity or duplicate batch points without diversity/density control.</p></details>
+<p><strong>Question 4.</strong> What does a Snorkel-style label model estimate?</p>
+<details class="written"><summary></summary><p>Labelling-function accuracies and correlations without ground truth, combining noisy votes into probabilistic training labels.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Semi-supervised learning (section 1.14), scikit-learn documentation (1.8.0 page opened). <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.8/modules/semi_supervised.html">Open the source</a></li><li>Active Learning Literature Survey. Author: Burr Settles, University of Wisconsin-Madison, Computer Sciences Technical Report 1648, 2009. <a target="_blank" rel="noopener" href="https://research.cs.wisc.edu/techreports/2009/TR1648.pdf">Open the source</a></li><li>Snorkel: Rapid Training Data Creation with Weak Supervision. Authors: Alexander Ratner, Stephen H. Bach, Henry Ehrenberg, Jason Fries, Sen Wu, Christopher Ré. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1711.10160?context=stat">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

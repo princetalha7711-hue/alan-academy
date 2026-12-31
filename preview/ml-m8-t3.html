@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Ranking, recommenders in use and cold start · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ml-m8-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will evaluate ranked lists with precision-at-k, mean average precision (MAP) and normalised discounted cumulative gain (NDCG), distinguish pointwise, pairwise and listwise learning-to-rank, handle cold start for new users and items, reason about exploration and feedback loops, and evaluate recommenders by time rather than shuffle. You need collaborative filtering from Topic 2 and precision-at-k from Module 6.</p>
+<p>Code is verified with Python 3.12.3, NumPy 2.0.2, pandas 2.2.3, SciPy 1.14.1, Matplotlib 3.8.4 and scikit-learn 1.6.1, the pinned browser set. Every output below was produced by running the code shown on invented teaching data with fixed seeds, so your run gives the same numbers. Uniform manifold approximation and projection (UMAP), where mentioned, is code-to-read only because it is outside that set.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A recommender does not output a number; it outputs an ordered short list, and position is value: the first slot is seen, the fiftieth is not. Evaluation must therefore reward putting relevant items early, training losses should care about order, and the system must cope with new users and items that have no history while avoiding trapping everyone in yesterday's tastes.</p>
+<p>Think of a shop window: only a few items fit, order changes what sells, and what sells changes what you stock next week. The analogy captures position and feedback. It stops at measurement: online, every impression and non-click is data with position bias, and offline metrics on logged data only approximate the window's true effect.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Position is value: P@k, MAP and NDCG reward early relevance.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Precision at k</b><p><strong>Precision at k</strong> is the fraction of the top k recommended items that are relevant; recall at k is the fraction of all relevant items captured in the top k.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>MAP</b><p><strong>Mean average precision</strong> averages, over users or queries, the precision at each rank where a relevant item appears, divided by the number of relevant items; it rewards relevant items ranked early throughout the list.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>NDCG</b><p><strong>Normalised discounted cumulative gain</strong> sums graded relevance discounted by log position, divided by the ideal ordering's score, giving a value in [0,1] that rewards highly relevant items near the top.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Ranking measures</b><ul>
+<li><code>P@k = (relevant in top k) / k</code></li>
+<li><code>AP = (sum over relevant ranks r of P@r) / (total relevant)</code>; MAP is its mean over users.</li>
+<li><code>DCG@k = sum_{r=1..k} rel_r / log2(r+1)</code> in the common form; NDCG@k = DCG@k / ideal DCG@k.</li>
+</ul>
+<p>scikit-learn's <code>ndcg_score</code> uses its documented discount; state the variant when reporting.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Ranking measures: precision at k, MAP and NDCG</h3>
+<p>Choose the measure that matches the surface. If ten slots are shown, precision@10 and recall@10 describe the list; MAP summarises the whole ranking with early emphasis; NDCG handles graded relevance such as star ratings or watch completion and discounts by position. Report per-user distributions, not only means: a model can raise the mean by serving heavy users while abandoning light ones. Coverage and diversity measures guard against recommending the same ten items to everyone.</p>
+<p>Three further scikit-learn ranking measures are worth naming. <code>coverage_error</code> is the average depth one must go down the ranked list to cover all relevant items, so lower is better and its scale is list positions. <code>label_ranking_loss</code> is the share of relevant-irrelevant pairs ordered wrongly, averaged over users, so lower is better. <code>label_ranking_average_precision_score</code> (LRAP) averages, per relevant item, the share of items ranked at or above it that are also relevant, so higher is better. All three take a binary relevance matrix and a score matrix of the same shape.</p>
+<p>Relevance definition is part of the metric: held-out purchases, clicks, or ratings above a threshold give different answers, and clicks inherit position bias from the logging system. State k, relevance, candidate pool and whether seen items are excluded, or numbers cannot be compared across experiments. Offline ranking quality is a filter for bad models, not proof of online value.</p></div><div class="page" hidden><h3>Learning to rank: pointwise, pairwise and listwise</h3>
+<p>Learning-to-rank losses differ in what they compare. <strong>Pointwise</strong> methods predict each item's relevance independently, like regression or classification per pair; simple, but they ignore that errors at the top cost more. <strong>Pairwise</strong> methods learn that a relevant item should outscore an irrelevant one for the same user, as in Bayesian personalised ranking (BPR), which trains on triples of a user, an observed item and an unobserved item so the observed item should outrank the unobserved one; order is the target, calibration is not. The pointwise/pairwise/listwise grouping itself is this course's taxonomy for organising losses by what they compare; BPR is the opened source for the pairwise case. <strong>Listwise</strong> methods optimise a list-level objective or a differentiable surrogate of NDCG, weighting swaps by how much they change the metric.</p>
+<p>Features decide the ceiling: collaborative scores, content match, recency, popularity, context and user-item interactions feed a ranker, often gradient-boosted trees from Module 5, over candidates retrieved by cheaper methods. Beware leakage features such as future popularity or post-click signals, and position features that teach the model the old system's bias. Validate with ranking measures on time splits, by user segment.</p></div><div class="page" hidden><h3>Cold start for new users and items</h3>
+<p>Cold start has three faces: new user, known items; known user, new item; both new. Collaborative signals are absent by definition, so fall back in layers: popularity and recency, content-based matching from item features and any user signals such as onboarding choices, demographic or contextual priors used carefully and lawfully, and rapid learning from the first few interactions with models that update incrementally.</p>
+<p>Design for the first session: ask a few high-information preference questions, show diverse popular items to learn from responses, and measure cold users separately or their poor experience hides inside averages dominated by established users. New items need exposure to gather signal; guarantee a small exploration share for fresh catalogue entries and judge them on early response with uncertainty, not raw counts against incumbents with years of history.</p></div><div class="page" hidden><h3>Exploration, feedback loops and filter bubbles</h3>
+<p>A recommender creates its own training data. Items shown get clicked, clicks train the model to show them more, and the catalogue narrows into a feedback loop; users similarly get more of what they once clicked, a filter bubble that can reduce discovery and entrench early accidents. Pure exploitation maximises immediate predicted reward and starves learning about everything else.</p>
+<p>Exploration is the counterweight: epsilon-greedy or bandit-style allocation shows some uncertain or diverse items to learn, at a measured short-term cost. Log impressions and positions so offline evaluation can correct for exposure, keep diversity and coverage metrics beside accuracy, and audit whose content gets surfaced. The modelling point for this course is that logged data are biased by the previous policy; treating them as a random sample of preferences is a selection-bias error.</p></div><div class="page" hidden><h3>Evaluating a recommender by time, not by shuffle</h3>
+<p>Shuffle splits leak the future into recommender evaluation: random held-out interactions let the model train on a user's later behaviour to predict earlier behaviour, and on items' future popularity. Split by time instead: train on events before a cutoff, test on events after, with features computed only from the training window. Rolling cutoffs give several evaluation periods and reveal drift.</p>
+<p>Within the test window, recommend from the catalogue as it existed then, exclude items already consumed before the cutoff where repeat is not the goal, and compare against popularity computed in the training window only. Report metrics by user tenure and item age so cold-start performance is visible. Offline time-split results still cannot measure feedback effects or position bias fully; they earn a model an online experiment, not a victory claim.</p>
+<p>The figure below, made by <code>images/topic-3.py</code> from invented seeded data, shows the central behaviour of this topic. Notice how the visual evidence and the numeric checks in the code section tell the same story, and how neither alone would be enough.</p>
+<p><img src="/preview/ml/m8/topic-3.svg" alt="Precision at k for two orderings of the same relevant items, beside NDCG for graded relevance orderings." loading="lazy"></p>
+<p><em>Figure: Ranking quality by position. Caption: Precision at k for two orderings of the same relevant items, beside NDCG for graded relevance orderings. Alt text: Precision at k for two orderings of the same relevant items, beside NDCG for graded relevance orderings.</em></p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><h3>Example 1: Precision and MAP by hand</h3>
+<p>Relevant items at ranks 1, 3, 4 of 4 relevant total: P@3 = 2/3; AP = (1/1 + 2/3 + 3/4)/4, about <strong>0.60</strong>. Moving the rank-4 item to rank 2 raises AP without changing P@4.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 1</b><p>Precision at k counts relevant items in the shown slots; MAP also rewards how early they appear. Compute both on the same ordering.</p></div></div><div class="page" hidden><h3>Example 2: NDCG intuition</h3>
+<p>Two lists contain the same items; the one with the 5-star item first has higher NDCG because discounting punishes burying high relevance.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 2</b><p>Moving the highest grade from rank 1 to rank 5 lowers NDCG through the log discount, even with the same items present.</p></div></div><div class="page" hidden><h3>Example 3: Cold item exposure</h3>
+<p>A new course with no enrolments cannot win collaborative ranking; a guaranteed exploration slot plus content match gives it measurable early signal.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 3</b><p>New items need guaranteed exposure to gather signal; judge them with uncertainty against incumbents, not raw click counts.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): retail ranking balances relevance, margin and diversity under position bias, with exploration for new products.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): triage or literature ranking must reward the most relevant first and audit feedback loops that bury rare presentations.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): paper and course recommenders face cold items constantly; content features and exploration keep new work discoverable.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Build the idea in a few lines first, then use scikit-learn as at work. Each block runs as shown in the pinned set; outputs are real runs.</p></div><div class="page" hidden><h3>Ranking measures by hand and sklearn</h3>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="10" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.metrics import ndcg_score
+
+rel = np.array([3,2,3,0,1,2])
+scores = np.array([0.9,0.8,0.7,0.6,0.5,0.4])
+order = np.argsort(scores)[::-1]
+print(&#x27;order&#x27;, order.tolist())
+print(&#x27;P@3 relevant&gt;=2&#x27;, float((rel[order[:3]]&gt;=2).mean()))
+print(&#x27;ndcg&#x27;, round(float(ndcg_score([rel],[scores],k=6)),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>order [0, 1, 2, 3, 4, 5]
+P@3 relevant&gt;=2 1.0
+ndcg 0.961</pre>
+<p>ndcg_score compares predicted order with graded relevance, normalised by the ideal order. State k and relevance definition with any reported value.</p></div><div class="page" hidden><h3>Average precision by hand</h3>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="7" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+
+relevant = np.array([1,0,1,1,0,1])  # in ranked order
+precisions = [relevant[:r+1].mean() for r in range(len(relevant)) if relevant[r]]
+ap = sum(precisions)/relevant.sum()
+print([round(p,3) for p in precisions], round(float(ap),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[np.float64(1.0), np.float64(0.667), np.float64(0.75), np.float64(0.667)] 0.771</pre>
+<p>AP averages precision at each relevant rank. MAP is the mean of AP over users or queries.</p></div><div class="page" hidden><h3>Time split, not shuffle</h3>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="9" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+
+events = np.array([(1,10,100),(1,11,120),(2,10,110),(1,12,200),(2,13,210),(3,12,220)])
+cutoff = 150
+train = events[events[:,2] &lt; cutoff]
+test = events[events[:,2] &gt;= cutoff]
+print(len(train), len(test))
+print(&#x27;train items&#x27;, sorted(set(train[:,1].tolist())))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>3 3
+train items [10, 11]</pre>
+<p>Features, popularity and factors come from train only; test interactions are future positives. Shuffling would leak later behaviour into training.</p></div><div class="page" hidden><h3>Parameters: meaning, defaults and what changes</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<p>| <code>k in P@k/NDCG@k</code> | surface size | Match slots actually shown; report several k if unsure. |</p>
+<p>| <code>relevance threshold</code> | chosen | Defines relevant for binary measures; state it. |</p>
+<p>| <code>exploration rate</code> | tuned | Share of slots for uncertain/diverse items. |</p>
+<p>| <code>candidate pool size</code> | system | Ranker quality is capped by retrieval recall. |</p>
+<p>| <code>time cutoff(s)</code> | chosen | Rolling origins reveal drift; one cutoff can mislead. |</p>
+<p>| <code>diversity weight</code> | tuned | Trades immediate relevance against coverage/discovery. |</p>
+<p>Parameter change, run for real:</p>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="7" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.metrics import ndcg_score
+
+rel = np.array([3,2,3,0,1,2])
+for scores in ([0.9,0.8,0.7,0.6,0.5,0.4],[0.4,0.5,0.6,0.7,0.8,0.9]):
+    print(round(float(ndcg_score([rel],[scores],k=6)),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.961
+0.807</pre>
+<p>Read the parameter table with the run: defaults are starting points chosen by the library, not recommendations for your data. Change one parameter at a time, keep the seed fixed while comparing, and judge by the validation or stability check taught in this topic rather than by training fit or by how tidy a plot looks. Record every non-default value in your report, because a result without its parameters cannot be reproduced or challenged.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<ul>
+<li>
+<p><strong>Great offline score, poor launch.</strong> Shuffle leakage or position bias; re-evaluate by time with logged impressions.</p>
+</li>
+<li>
+<p><strong>New items never recommended.</strong> No exploration share; reserve slots and judge early response with uncertainty.</p>
+</li>
+<li>
+<p><strong>Metric improves, users complain.</strong> Mean hides segments/diversity loss; report per-segment and coverage.</p>
+</li>
+<li>
+<p><strong>Ranker uses future popularity.</strong> Leakage feature; recompute all features as of the cutoff.</p>
+</li>
+</ul></div><div class="page" hidden><h3>Practice examples</h3>
+<ol>
+<li>
+<p>Compute P@k, AP and NDCG for two orderings of the same items and compare. State k, relevance and candidate pool beside every ranking metric.</p>
+</li>
+<li>
+<p>Implement pairwise BPR-style updates on a toy implicit matrix. BPR triples pair an observed item with an unobserved one for the same user.</p>
+</li>
+<li>
+<p>Design a cold-start fallback stack and the metrics to judge each layer. Features must be computed as of the cutoff, never from the future.</p>
+</li>
+<li>
+<p>Re-evaluate a toy recommender with shuffle against time split and explain the gap. Cold users and cold items need their own rows in the results table.</p>
+</li>
+</ol>
+<p>Small topic project decision: Small topic project: yes, with Topic 2 as one recommender study including time-split evaluation.</p></div><div class="page" hidden><h3>Synthesis: deciding and defending a result</h3>
+<p>Ranking evaluation is a contract about position. Precision at k asks how much of the shown list was relevant, MAP rewards relevant items appearing early across the whole list, and NDCG adds graded relevance with a logarithmic discount, so swapping a five-star item from first to fifth costs more than swapping two weak items at the bottom. Report the k that matches the surface, the relevance definition, and the candidate pool; a metric without those three companions cannot be compared with anyone else's number.</p>
+<p>Training losses should mirror that contract. Pointwise models predict each item's relevance alone and can rank well while optimising the wrong thing; pairwise methods such as BPR train observed items to outscore unobserved ones for the same user; listwise objectives approximate the list metric directly. None of them repairs biased logs. Items shown in top positions collect clicks partly because of position, new items starve without exploration, and feedback loops narrow the catalogue toward yesterday's winners, so logged data describe the previous policy as much as user taste.</p>
+<p>Evaluate by time with features computed as of the cutoff, then break results out for cold users, cold items and light users instead of letting heavy users dominate the mean. Cold start needs layered fallbacks (popularity, content match, onboarding answers, rapid updates) measured separately, plus a guaranteed exploration share whose short-term cost is reported rather than hidden. Offline NDCG is evidence for a controlled experiment, not proof of online value. A defensible ranking report therefore names the surface, the split, the segments and the exploration policy alongside the metric, and states what online result would overturn the offline conclusion.</p>
+<p>Rehearse the metric arithmetic on one list until it is boring. Precision at 5 counts relevant items among five slots; MAP averages precision at each relevant position; NDCG discounts graded relevance by log position and divides by the ideal ordering. The same ordering can therefore look strong under one measure and weak under another, and the surface decides which question matters. Then examine the logging policy: which items were eligible, what positions they occupied, and how much exploration ran, because those choices bound what offline evaluation can prove. Keep a decision record with cutoff dates, feature-as-of rules, candidate pool, relevance definition, k values, segment breakdowns and exploration share. Rolling cutoffs show whether a win persists as tastes and catalogue drift. If offline gains concentrate in heavy users while cold users regress, the launch decision should weigh that trade explicitly rather than hiding inside a mean.</p>
+<p>Finally, write the launch rule before seeing results. Decide which metric, at which k, on which segments, must improve by how much on rolling time cutoffs to justify an online experiment, and which guardrails (coverage, diversity, cold-user performance, latency) must not regress. That pre-commitment prevents metric shopping after the fact, where the one measure that moved becomes the headline. Keep the experiment itself as the arbiter of online value, with offline ranking evidence as the reason to run it. A ranking change that cannot state its success rule in advance is not ready to ship, however strong a single NDCG number looks.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Reporting ranking metrics without k, relevance or candidate pool.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Shuffling interactions for evaluation.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Optimising clicks without position-bias awareness.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Letting exploitation starve new items and users.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Averaging away cold-start and light-user performance.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Treating offline NDCG as proof of online value.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Position is value: P@k, MAP and NDCG reward early relevance.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Pointwise, pairwise and listwise losses compare different things; BPR is the pairwise example.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Cold start needs layered fallbacks and separate measurement.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Feedback loops bias logged data; exploration buys learning.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Evaluate by time with features as of the cutoff.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Question 1.</strong> Define NDCG and why normalise.</p>
+<details class="written"><summary></summary><p>Discounted graded relevance by position divided by ideal DCG, giving [0,1] comparable across users/lists.</p></details>
+<p><strong>Question 2.</strong> Pairwise against pointwise ranking loss.</p>
+<details class="written"><summary></summary><p>Pointwise predicts each relevance independently; pairwise learns relevant items should outscore irrelevant ones for the same user, matching order directly.</p></details>
+<p><strong>Question 3.</strong> Why do shuffle splits flatter recommenders?</p>
+<details class="written"><summary></summary><p>Future behaviour and popularity leak into training, so the model predicts the past with information unavailable at serving time.</p></details>
+<p><strong>Question 4.</strong> Give a cold-start plan for new items.</p>
+<details class="written"><summary></summary><p>Content matching, popularity/context priors, guaranteed exploration exposure, early-response measurement with uncertainty, separate reporting.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Matrix Factorization Techniques for Recommender Systems. Authors: Yehuda Koren (Yahoo Research), Robert Bell and Chris Volinsky (AT&amp;T Labs-Research).</li><li>Metrics and scoring (section 3.4), scikit-learn documentation (1.5.2 page opened). <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.5/modules/model_evaluation.html">Open the source</a></li><li>BPR: Bayesian Personalized Ranking from Implicit Feedback. Authors: Steffen Rendle, Christoph Freudenthaler, Zeno Gantner, Lars Schmidt-Thieme. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/1205.2618">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

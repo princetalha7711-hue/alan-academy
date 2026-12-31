@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Imbalanced data and threshold decisions · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ml-m6-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn why accuracy collapses as a metric on rare events, how class weights encode asymmetric costs, how resampling and synthetic minority over-sampling technique (SMOTE) must live inside training folds, and how thresholds should be set from costs and operational capacity. You will report precision at k, alerts per day and honest intervals instead of a single flattering number.</p>
+<p>You need first: classification metrics and precision-recall thinking (Module 2), calibrated probabilities in outline (Topic 4 completes them), and pipelines with cross-validation. Data here is <strong>synthetic with fixed seeds</strong>. Code is verified on the pinned set: Python 3.12, NumPy 2.0.2, pandas 2.2.3, SciPy 1.14.1, Matplotlib 3.8.4, scikit-learn 1.6.1. The <code>imbalanced-learn</code> library is outside the pinned set, so SMOTE is hand-coded with NumPy and applied inside training folds only.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>When 1% of transactions are fraudulent, a model that approves everything scores <strong>99% accuracy</strong> and catches nothing. Accuracy rewards the majority class and hides the decision that matters. Imbalanced-data practice replaces that single number with the questions operations actually ask: of the alerts we can afford to review, how many are real? Of the real cases, how many do we catch? What does each kind of mistake cost?</p>
+<p>Three levers shape the answer. <strong>Class weights</strong> make training care more about rare-class errors. <strong>Resampling</strong> changes the training mix, by duplicating, removing, or synthesising minority examples. <strong>Thresholds</strong> convert scores into actions, and belong to costs and capacity rather than to the model's default 0.5. The levers interact: weights and resampling shift scores, so thresholds chosen before them are stale, and probability meaning shifts with training prevalence, which Topic 4's calibration must repair.</p>
+<p>The fishing analogy helps: rare-event detection is fishing for a scarce species with limited net capacity. Accuracy counts empty water correctly ignored. What matters is catch composition per net haul, and how much of the species the fleet lands. The analogy stops at adaptation — fish do not study your nets, while fraudsters do, so thresholds and features decay under adversarial pressure.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Imbalance is not a data defect to repair; it is the decision environment. Costs and capacity define good performance, and every technique — weights, resampling, thresholds — is judged against them on untouched data.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Cost-based thresholding and precision at k</b><p>Given calibrated probability $p$ of the positive class, cost $C_{FN}$ of missing a positive, and cost $C_{FP}$ of a false alert, alerting is worthwhile when $p \cdot C_{FN} &gt; (1-p) \cdot C_{FP}$, giving threshold $t^* = C_{FP} / (C_{FP} + C_{FN})$. Precision at $k$ is the share of true positives among the $k$ highest-scored cases, matching a review capacity of $k$.</p></div>
+<p>The symbols are: $p$ is the model's probability estimate, which must be calibrated for the formula to mean anything; $C_{FN}$ and $C_{FP}$ are decision costs in common units. If missing fraud costs <strong>50</strong> times a false alert, $t^* = 1/51 \approx$ <strong>0.0196</strong>: alert on anything above about 2% probability. Capacity-constrained operations instead fix $k$ alerts per day and take the top $k$ scores, letting the threshold float with score distribution. Both framings beat the default 0.5, which silently assumes equal costs and unlimited capacity.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Rare events and the accuracy trap</h3>
+<p>At 1% prevalence, accuracy differences between useful models hide in the third decimal while recall differences are operationally huge. The code simulates a rare-event problem with class weights 97% and 3%, realised prevalence <strong>3.6%</strong>: predicting the majority class scores accuracy <strong>0.9642</strong> with recall zero. Metrics that respect rarity are precision, recall, F-beta with beta chosen from costs, average precision (area under the precision-recall curve), and precision at capacity k. ROC AUC can look impressive while precision at workable thresholds is poor, because its false-positive axis is diluted by the enormous negative class; precision-recall views expose the alert quality operations will experience.</p>
+<p>Prevalence itself is information. A model trained where positives are 3% and deployed where they are 0.3% will over-alert at any fixed threshold, and its probabilities overstate risk tenfold in odds terms. Record training prevalence, monitor deployment prevalence, and recalibrate when they diverge.</p></div><div class="page" hidden><h3>Class weights and cost-sensitive learning</h3>
+<p><code>class_weight="balanced"</code> weights each class inversely to its frequency, so total weight per class is equal. Explicit dictionaries encode cost ratios directly: weight the positive class by $C_{FN}/C_{FP}$ and training approximates cost-sensitive learning. Weighting changes the fitted boundary and shifts scores upward for the minority class; probabilities afterwards reflect the weighted world, not deployment prevalence, so calibration on representative data must follow before probabilities are quoted.</p>
+<p>Weights are usually preferable to resampling: no duplicated rows, no synthetic points, no discarded majority data, and the effective sample size stays honest. Their limit is that they reweight existing examples; a minority class with very few distinct examples remains information-poor however heavily weighted. In the code, balanced weighting moves recall and precision to precision <strong>0.783</strong> and recall <strong>0.419</strong> with <strong>23</strong> alerts, against plain precision <strong>0.929</strong>, recall <strong>0.302</strong> and <strong>14</strong> alerts at the default threshold, illustrating the trade the threshold will later fine-tune.</p></div><div class="page" hidden><h3>Resampling and SMOTE inside training folds only</h3>
+<p>Random oversampling duplicates minority rows; random undersampling discards majority rows; SMOTE synthesises new minority points by interpolating between a minority example and one of its minority nearest neighbours. All three change training prevalence and therefore score meaning, like weights but with extra artefacts: duplicates invite memorisation, undersampling throws away information, SMOTE interpolates across gaps that may contain majority territory, especially with categorical or heavily skewed features.</p>
+<p>The non-negotiable rule is placement: resampling happens <strong>inside training folds only</strong>, after the split, never before. Resampling before splitting puts duplicates or synthetic neighbours of test rows in training, leaking identity and inflating every metric. The code hand-codes SMOTE inside a training fold: minority count grows from <strong>101</strong> training rows by <strong>200</strong> synthetic points, while the test fold keeps deployment prevalence. Pipelines that resample as a step must ensure the step refits per fold; a resampled full dataset split afterwards is leakage regardless of intent.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Common trap</b><p>Balancing the whole dataset and then cross-validating is the classic imbalance leak. Scores look excellent because test rows have near-copies in training. Split first; resample training folds only; keep evaluation prevalence natural.</p></div></div><div class="page" hidden><h3>Thresholds from costs and capacity</h3>
+<p>Threshold choice is a decision, not a model property. Cost-based thresholds use $t^* = C_{FP}/(C_{FP}+C_{FN})$ on calibrated probabilities. Capacity-based thresholds rank cases and alert the top $k$ the team can review; the implied threshold then varies daily with score mix, which is correct behaviour when staffing is fixed. Thresholds tuned on validation data must be evaluated on separate data, or threshold selection becomes another winner's-curse channel from Topic 2.</p>
+<p>The chart shows precision and recall against threshold on synthetic rare-event scores. Notice precision climbing and recall falling as the threshold rises, with no universally best point — the operating point is chosen by costs and capacity, then defended.</p>
+<figure class="figure"><img src="/preview/ml/m6/topic-3-threshold.svg" alt="Line chart of precision rising and recall falling as the alert threshold increases from 0.05 to 0.9 on synthetic rare-event scores" loading="lazy"><figcaption>Caption: Notice the crossing curves offer no free optimum; costs and capacity pick the point. Original chart from synthetic data; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure>
+<p>In the code, moving the threshold from 0.5 to a cost-derived value changes alerts, precision and recall to at threshold 0.2, <strong>39</strong> alerts with precision <strong>0.615</strong> and recall <strong>0.558</strong>; at threshold 0.05, <strong>73</strong> alerts with precision <strong>0.384</strong> and recall <strong>0.651</strong>. Report the threshold, its derivation, and the alert volume it implies; a threshold without volume is half a decision.</p></div><div class="page" hidden><h3>Precision at k, alerts per day and honest intervals</h3>
+<p>Operational reporting translates scores into workload: alerts per day at the chosen threshold, precision at the review capacity k, recall at that capacity, and expected cost per thousand cases. In the code, precision among the top 50 scored test cases is <strong>0.500</strong>, catching <strong>25</strong> positives. These numbers let staffing and value be planned; AUC alone lets neither.</p>
+<p>Intervals must be honest about small counts. Precision estimated from 50 alerts with 20 true positives is 0.40 with a wide binomial interval; recall from 30 positives is similarly fragile. Report counts alongside rates — "20 of 50 alerts" — and use interval methods that behave at small n. Apparent week-to-week swings in rare-event metrics are often interval-width noise, and chasing them with threshold changes manufactures instability.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Lever</th>
+<th>Changes</th>
+<th>Watch out for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Class weights</td>
+<td>Training emphasis</td>
+<td>Probability shift; recalibrate</td>
+</tr>
+<tr>
+<td>Resampling/SMOTE</td>
+<td>Training mix</td>
+<td>Leakage if before splitting</td>
+</tr>
+<tr>
+<td>Threshold</td>
+<td>Score-to-action rule</td>
+<td>Tune and evaluate on separate data</td>
+</tr>
+<tr>
+<td>Precision at k</td>
+<td>Capacity-matched quality</td>
+<td>Small-count intervals</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>From scores to an operating policy</h3>
+<p>An operating policy is the complete rule that turns scores into actions: the threshold or capacity, who reviews alerts, what happens when alert volume exceeds staffing, and how the rule changes when prevalence drifts. Writing it down exposes decisions that a threshold number alone hides. If reviewers can handle 50 alerts a day and the cost-based threshold generates 300, the policy is not the threshold; it is the ranking plus the capacity, with the remaining 250 cases explicitly accepted as unreviewed risk. That acceptance should be quantified — expected missed positives among the unreviewed — so management owns the trade-off rather than discovering it after an incident.</p>
+<p>Thresholds also interact with score distribution shape. When many cases cluster near the threshold, small calibration drift moves large alert volumes; when scores are well separated, volume is stable. Reporting alert volume at thresholds slightly above and below the chosen point shows how fragile staffing plans are. Capacity-based top-k rules stabilise volume by construction but let the implied threshold float, so precision at k becomes the number to monitor. Cost-based rules stabilise the decision logic but let volume float, so alerts per day becomes the monitored number. Either framing is defensible; mixing them silently, by capping alerts after promising cost-optimal review, is not.</p>
+<p>Finally, labels in rare-event systems are often delayed or selective. Fraud is confirmed weeks later; only investigated cases receive definitive labels; screening outcomes arrive through follow-up that alerted cases receive and unalerted cases may not. Training on such labels without naming the delay and selection mechanism teaches the model to predict who gets caught, not who is positive. The written policy should state label delay, how unreviewed cases are treated in training, and how evaluation avoids crediting the model for outcomes its own alerts created. These are measurement decisions, and they belong in the project record beside the threshold arithmetic.</p>
+<p>Class imbalance also changes what a good validation design looks like. Stratified folds preserve prevalence so precision estimates mean the same thing in every fold; grouped or time structure still takes precedence when rows are not independent, even if that makes fold prevalence uneven. With very few positives, a single fold may contain a handful of positive cases, and fold scores will swing accordingly. Repeating the partition and reporting the spread is more informative than pretending one partition settled the comparison. Where positives are so rare that folds cannot support the metric, pooling out-of-fold predictions across folds and scoring once, with counts shown, is the steadier summary.</p>
+<p>Reporting should let a reader reconstruct the operating point without the code. State prevalence in evaluation data, the threshold or capacity, alerts per thousand cases, true and false alert counts, missed positives, precision and recall with their denominators, and the cost assumption that produced the rule. A compact table with those counts is worth more than a curve alone, because staffing and expected loss can be recomputed from it. When the policy is compared against the current process, use the same evaluation period and capacity for both; a model reviewed at 100 alerts a day against a manual process reviewing 20 is not a comparison, it is a budget change wearing a model's clothes.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p><strong>Example 1 — the 99% model.</strong> At 1% prevalence, always-negative scores 99% accuracy, 0% recall. A useful model at 97% accuracy catching 80% of positives is operationally superior and accuracy-inferior. The metric was the problem.</p>
+<p><strong>Example 2 — cost threshold.</strong> Missing a case costs 50 false alerts. The cost threshold is about 0.0196 on calibrated probabilities. Alert volume will be large; if capacity cannot absorb it, capacity framing with top-k ranking is the honest constraint, and the cost calculation quantifies what capacity limits sacrifice.</p>
+<p><strong>Example 3 — SMOTE leak.</strong> Oversampling before splitting duplicates minority rows into both sides. Validation recall jumps because test positives were memorised. Re-running with resampling inside folds removes the illusion and typically drops scores substantially — the drop measures the leak, not a worse model.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real-world use</b><p>Fraud, safety screening, medical triage and churn teams all staff review queues. Their models are judged by precision at staffing capacity and recall of the events that matter, with thresholds revisited as prevalence and costs drift.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Payment fraud systems alert within investigator capacity and price false declines against fraud losses. Screening programmes balance missed cases against follow-up burden, reporting precision at referral volume. Predictive maintenance ranks assets for inspection crews. In each, prevalence shifts seasonally and adversarially, so thresholds and calibration are monitored as operational parameters, not set once.</p>
+<p>Limits: cost ratios are estimates, sometimes contested; sensitivity analysis over plausible ratios is more honest than a single threshold. Resampling cannot create information the minority sample lacks. And optimising alert metrics can entrench biased historical labels — who was investigated shapes who is found — which needs governance beyond metrics.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All outputs were produced on the pinned set with synthetic seeded data. SMOTE is hand-coded because <code>imbalanced-learn</code> is outside the pinned set.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="23" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_classification
+from sklearn.model_selection import train_test_split
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import accuracy_score, recall_score, precision_score
+
+X, y = make_classification(n_samples=4000, n_features=10, n_informative=6,
+                           weights=[0.97, 0.03], random_state=7)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.3, random_state=7, stratify=y)
+print(&quot;prevalence&quot;, round(float(y.mean()), 4))
+print(&quot;majority accuracy&quot;, round(accuracy_score(y_test, np.zeros_like(y_test)), 4),
+      &quot;recall&quot;, recall_score(y_test, np.zeros_like(y_test)))
+
+plain = HistGradientBoostingClassifier(random_state=7).fit(X_train, y_train)
+weighted = HistGradientBoostingClassifier(class_weight=&quot;balanced&quot;,
+                                          random_state=7).fit(X_train, y_train)
+for name, m in [(&quot;plain&quot;, plain), (&quot;balanced&quot;, weighted)]:
+    pred = m.predict(X_test)
+    print(name, &quot;precision&quot;, round(precision_score(y_test, pred), 3),
+          &quot;recall&quot;, round(recall_score(y_test, pred), 3),
+          &quot;alerts&quot;, int(pred.sum()))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p><strong>Output:</strong></p>
+<pre>prevalence 0.036
+majority accuracy 0.9642 recall 0.0
+plain precision 0.929 recall 0.302 alerts 14
+balanced precision 0.783 recall 0.419 alerts 23</pre>
+<p><code>class_weight="balanced"</code> equalises total class weight. Compare alert counts alongside precision and recall: the weighted model buys recall with workload.</p>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="22" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">def smote(X_min, n_new, k=5, seed=7):
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(n_new):
+        i = rng.integers(len(X_min))
+        d = np.linalg.norm(X_min - X_min[i], axis=1)
+        neighbours = np.argsort(d)[1:k + 1]
+        j = rng.choice(neighbours)
+        lam = rng.random()
+        out.append(X_min[i] + lam * (X_min[j] - X_min[i]))
+    return np.array(out)
+
+X_min = X_train[y_train == 1]
+synthetic = smote(X_min, n_new=200)
+print(&quot;minority train&quot;, len(X_min), &quot;synthetic&quot;, len(synthetic))
+X_aug = np.vstack([X_train, synthetic])
+y_aug = np.concatenate([y_train, np.ones(len(synthetic), dtype=int)])
+smote_model = HistGradientBoostingClassifier(random_state=7).fit(X_aug, y_aug)
+pred = smote_model.predict(X_test)
+print(&quot;smote precision&quot;, round(precision_score(y_test, pred), 3),
+      &quot;recall&quot;, round(recall_score(y_test, pred), 3), &quot;alerts&quot;, int(pred.sum()))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p><strong>Output:</strong></p>
+<pre>minority train 101 synthetic 200
+smote precision 0.783 recall 0.419 alerts 23</pre>
+<p>SMOTE interpolates between a minority point and a minority neighbour. It is applied to the training fold only; the test fold retains natural prevalence, so precision remains operationally meaningful.</p>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="10" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">scores = weighted.predict_proba(X_test)[:, 1]
+for t in [0.5, 0.2, 0.05]:
+    pred = (scores &gt;= t).astype(int)
+    print(&quot;threshold&quot;, t, &quot;alerts&quot;, int(pred.sum()),
+          &quot;precision&quot;, round(precision_score(y_test, pred, zero_division=0), 3),
+          &quot;recall&quot;, round(recall_score(y_test, pred), 3))
+order = np.argsort(-scores)
+top50 = y_test[order[:50]]
+print(&quot;precision at 50&quot;, round(float(top50.mean()), 3), &quot;caught&quot;, int(top50.sum()))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p><strong>Output:</strong></p>
+<pre>threshold 0.5 alerts 23 precision 0.783 recall 0.419
+threshold 0.2 alerts 39 precision 0.615 recall 0.558
+threshold 0.05 alerts 73 precision 0.384 recall 0.651
+precision at 50 0.5 caught 25</pre>
+<p>Thresholds trade alert volume against precision and recall. Precision at 50 answers the staffing question directly: of 50 reviews, how many find a real case?</p>
+<p>Common errors and fixes: resampling before splitting leaks duplicates — split first, resample training folds. Reporting accuracy at low prevalence hides failure — report precision, recall and alert volume. Tuning thresholds on test data selects noise — tune on validation, evaluate separately. Quoting weighted-model probabilities as deployment risks — recalibrate on representative data (Topic 4).</p>
+<p>Practice examples: (1) Sweep prevalence from 0.5 to 0.01 and watch accuracy and precision diverge. (2) Compare weights, oversampling and SMOTE inside folds at matched alert volume. (3) Derive thresholds for cost ratios 5, 20 and 100 and report alert volumes. (4) Bootstrap precision at k to see interval width at small counts.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Accuracy on rare events.</strong> The majority classifier wins it while catching nothing.</li>
+<li><strong>Resampling before splitting.</strong> Duplicates leak across folds and inflate scores.</li>
+<li><strong>Default 0.5 threshold.</strong> It assumes equal costs and unlimited capacity.</li>
+<li><strong>Tuning thresholds on test data.</strong> Selection noise enters the operating point.</li>
+<li><strong>Quoting shifted probabilities.</strong> Weights and resampling change prevalence meaning.</li>
+<li><strong>Rates without counts.</strong> Small denominators hide interval width.</li>
+<li><strong>ROC AUC as the headline.</strong> Precision at capacity is the operational number.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><ul>
+<li>Rare-event quality is precision, recall, alert volume and cost — not accuracy.</li>
+<li>Class weights encode cost asymmetry without fabricating or discarding rows.</li>
+<li>Resampling and SMOTE belong inside training folds only, after splitting.</li>
+<li>Thresholds come from costs, $t^* = C_{FP}/(C_{FP}+C_{FN})$, or from review capacity.</li>
+<li>Precision at k and alerts per day translate scores into staffing reality.</li>
+<li>Small positive counts demand counts and intervals alongside every rate.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Question 1.</strong> Prevalence is 1%. A model has 99% accuracy and zero recall. A second has 97% accuracy and 80% recall. Which is better and why? </summary><p>The second, for any purpose that values catching positives. The first is the majority classifier; accuracy rewards ignoring the rare class.</p></details>
+<details class="written"><summary><strong>Question 2.</strong> Missing a positive costs 50 false alerts. Derive the threshold and its assumption. </summary><p>Alert when $p \times 50 &gt; (1-p) \times 1$, so $t^* = 1/51 \approx 0.0196$. It assumes calibrated probabilities and that capacity can absorb the alert volume.</p></details>
+<details class="written"><summary><strong>Question 3.</strong> A colleague SMOTEs the full dataset, then cross-validates, reporting excellent recall. Diagnose. </summary><p>Synthetic points derived from test-fold minority rows sit in training folds, leaking identity. Split first and resample training folds only; expect scores to fall to honest levels.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>scikit-learn developers. Probability calibration, scikit-learn 1.8.0 documentation. Official documentation. <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.8/modules/calibration.html">Open the source</a></li><li>Chawla, N.V., Bowyer, K.W., Hall, L.O. &amp; Kegelmeyer, W.P. (2002). SMOTE: synthetic minority over-sampling technique. <em>Journal of Artificial Intelligence Research</em> 16, 321–357. Peer-reviewed paper.</li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

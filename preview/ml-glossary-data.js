@@ -1,0 +1,2 @@
+const PY_SRC="", TESTS_PY="", STARTER="", SUBS=[], LMETA={"subs": [], "packages": [], "run": false, "tests": {}, "learn": "About 10 minutes. Every term the Machine Learning course defines, in alphabetical order, each with the module where it is taught.", "slug": "ml-glossary", "title": "Machine Learning glossary", "course": "ml", "deep": 1, "server": 1, "imgBase": "/preview/ml/img/"};
+const BANKS={};

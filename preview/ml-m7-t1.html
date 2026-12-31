@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>k-means clustering · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ml-m7-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will group unlabelled rows by closeness to <strong>centroids</strong>, run Lloyd's assign-and-update loop by hand and with <code>KMeans</code>, seed it with k-means++, choose k with elbow, silhouette and stability checks, and decide whether the groups found are real enough to act on. You need scaling and distance from Modules 2-3 and honest held-out thinking from Module 1; there is no target column anywhere in this topic.</p>
+<p>Code is verified with Python 3.12.3, NumPy 2.0.2, pandas 2.2.3, SciPy 1.14.1, Matplotlib 3.8.4 and scikit-learn 1.6.1, the pinned browser set. Every output below was produced by running the code shown on invented teaching data with fixed seeds, so your run gives the same numbers. Uniform manifold approximation and projection (UMAP), where mentioned, is code-to-read only because it is outside that set.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine sorting a box of mixed screws on a table without labels. You pick a few piles, put each screw with the pile it most resembles, then move each pile's centre to the average of its screws, and repeat until nothing moves. k-means does exactly this with numbers: each row joins its nearest centroid, each centroid becomes the mean of its members, and the loop stops when assignments settle. The result is a partition of the data into k groups that are compact in squared Euclidean distance.</p>
+<p>The analogy stops where the table ends. Screws have an obvious notion of similar; rows do not, until you choose features, scaling and distance, and those choices decide the groups before the algorithm runs. Also, the piles always exist: ask for five clusters in pure noise and k-means returns five tidy-looking groups, so finding clusters is never by itself evidence that groups are real.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>k-means minimises inertia by alternating assignment and centroid updates.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>k-means clustering</b><p><strong>k-means clustering</strong> partitions n rows into a chosen number k of disjoint clusters, each described by its centroid (the mean of its members), so as to minimise the within-cluster sum of squared distances to the centroids.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Inertia</b><p><strong>Inertia</strong> is that minimised quantity: the sum over all rows of the squared distance from the row to its assigned centroid. Lower is more compact, but inertia has no absolute scale and always falls as k grows.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Silhouette value</b><p>For one row, let a be its mean distance to others in its cluster and b its mean distance to the nearest other cluster. Its <strong>silhouette value</strong> is (b-a)/max(a,b), between -1 and 1; near 1 means well matched to its own cluster and far from the next.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Inertia and the update rule</b><p><code>inertia = sum_i min_j ||x_i - mu_j||^2</code></p>
+<ul>
+<li><code>x_i</code> is row i, <code>mu_j</code> is centroid j, and <code>||.||^2</code> is squared Euclidean distance.</li>
+<li>Assignment step: each row takes the label of its nearest centroid.</li>
+<li>Update step: each centroid becomes the mean of the rows assigned to it, which is the point minimising squared distance to those rows.</li>
+</ul></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>The algorithm step by step</h3>
+<p>The loop is Lloyd's algorithm. Start from initial centroids, assign every row to its nearest centroid, recompute each centroid as the mean of its assigned rows, and repeat. Each full step cannot increase inertia: assignment picks the closest centroid for fixed centres, and the mean is the best centre for fixed assignments, so the objective falls or stays until it settles. Convergence is to a local minimum, not a guaranteed global one, which is why the same data with different starts can give different partitions with different inertia.</p>
+<p>Work it by hand once. Points 0, 1, 10, 11 on a line with k=2 and starting centroids 0 and 11: assignments are {0,1} and {10,11}, new centroids are 0.5 and 10.5, assignments do not change, and inertia is 0.25+0.25+0.25+0.25 = <strong>1.0</strong>. Start instead at 0 and 1 and the first assignment puts 0 alone and {1,10,11} together, centroid 7.33, then 1 moves to the first cluster and the good solution is recovered, but with worse-placed starts in higher dimensions the loop can settle into a partition that splits a real group and merges two others. Stopping is by centroid movement below a tolerance or a maximum iteration count, not by proof of optimality.</p></div><div class="page" hidden><h3>Starting points and k-means++</h3>
+<p>Because the answer depends on the start, seeding matters. Random rows as initial centroids can land two seeds inside one dense group and none in another, wasting a cluster. <strong>k-means++</strong> seeds sequentially: pick the first centroid at random, then pick each next centroid with probability proportional to its squared distance from the nearest already-chosen centroid, so seeds spread out over the data. scikit-learn uses <code>init='k-means++'</code> by default and runs the whole algorithm <code>n_init</code> times, keeping the run with lowest inertia. In pinned scikit-learn 1.6.1 the default is <code>n_init='auto'</code>: one run with <code>init='k-means++'</code>, and ten runs with <code>init='random'</code> or a callable initialiser (verified against the installed 1.6.1 signature and docstring).</p>
+<p>Treat <code>n_init</code> as insurance you pay for in time. With well-separated groups one run usually suffices; with overlapping or uneven groups, more restarts find lower inertia more often, but lowest inertia is still only the best local optimum found, not proof the partition is meaningful. Always set <code>random_state</code> so a reported clustering can be reproduced exactly, and report the seed alongside k and scaling, because without them the result cannot be checked.</p></div><div class="page" hidden><h3>Choosing k: elbow, silhouette and stability</h3>
+<p>Choosing k is a judgement supported by evidence, not a parameter the data hands you. The <strong>elbow</strong> method plots inertia against k and looks for the bend where extra clusters stop buying much compactness; inertia always decreases and reaches zero at k=n, so the plot needs a visible bend to mean anything, and often there is none. The <strong>silhouette</strong> score averages silhouette values; higher means rows are closer to their own cluster than to the next, and it can be computed for k from 2 upward.</p>
+<p>Add <strong>stability</strong>: rerun on bootstrap resamples or subsamples and compare partitions with the adjusted Rand index, which scores agreement between two labellings corrected for chance. A k whose clusters reappear under resampling is more trustworthy than one with a slightly better silhouette that dissolves when 10% of rows are removed. Finally weigh usefulness: a segmentation the business can act on at k=4 may beat a statistically tidier k=9 nobody can name. Report all three views, not a single magic number.</p></div><div class="page" hidden><h3>Scaling, distance and cluster shape</h3>
+<p>k-means uses Euclidean distance, so feature scale is feature weight. A feature measured in thousands dominates one measured in fractions unless you scale, and scaling is a modelling decision: standardising gives every feature equal variance, which is right when units are arbitrary and wrong when a feature genuinely varies more because it matters more. The objective also assumes clusters are roughly spherical and similar in size, because squared distance to a centre describes round, equal-variance groups; elongated, curved or very uneven groups get split or merged to satisfy the geometry.</p>
+<p>Outliers pull centroids toward themselves because squared distances punish far points heavily, and a single extreme row can claim its own cluster. Options are clipping or robust scaling before clustering, removing clear errors first, or choosing a density method from the next topic. Correlated features double-count one underlying signal in the distance; PCA before k-means (Topic 4) is one remedy, and it also speeds computation in high dimensions.</p></div><div class="page" hidden><h3>Checking that groups are real and useful</h3>
+<p>Before believing groups, test them. First, profile each cluster in original units: sizes, feature means, and a plain-words name; a cluster you cannot describe differently from its neighbour is not a finding. Second, check stability across seeds and resamples as above. Third, compare against a null: cluster shuffled or simulated structureless data with the same marginals and see whether silhouette and inertia improve as much there; if they do, your groups may be artefacts of the algorithm's insistence on partitioning.</p>
+<p>Then ask whether groups predict or decide anything: do they differ on a held-out outcome not used for clustering, persist next month, or change a decision such as which offer, treatment pathway or maintenance schedule a row receives? Clustering is exploratory; its product is a hypothesis with a description, and the honest report states k, scaling, seed, stability and the null comparison next to any names you give the groups.</p>
+<p>The figure below, made by <code>images/topic-1.py</code> from invented seeded data, shows the central behaviour of this topic. Notice how the visual evidence and the numeric checks in the code section tell the same story, and how neither alone would be enough.</p>
+<p><img src="/preview/ml/m7/topic-1.svg" alt="Scatter of invented blobs coloured by k-means label with centroids marked, beside inertia and silhouette against k." loading="lazy"></p>
+<p><em>Figure: k-means clusters and choosing k. Caption: Scatter of invented blobs coloured by k-means label with centroids marked, beside inertia and silhouette against k. Alt text: Scatter of invented blobs coloured by k-means label with centroids marked, beside inertia and silhouette against k.</em></p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><h3>Example 1: Four points by hand</h3>
+<p>Points 0, 1, 10, 11 with k=2 settle at centroids 0.5 and 10.5 with inertia <strong>1.0</strong>, as worked above. Notice the labels 0 and 1 are arbitrary names; swapping them changes nothing, which is why clusterings are compared with label-free scores such as adjusted Rand.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 1</b><p>Check the hand inertia: each point sits 0.5 from its centroid, so four squared distances of 0.25 sum to 1.0; a different total means the assignment or the squaring went wrong.</p></div></div><div class="page" hidden><h3>Example 2: Customer segments, invented data</h3>
+<p>Imagine a retailer clustering customers on recency, frequency and basket value, all standardised. k=3 might separate frequent small-basket shoppers, rare large-basket shoppers and dormant accounts. The check that matters is not the plot but whether the segments respond differently to a held-out campaign, and whether the same three profiles appear in next quarter's data.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 2</b><p>Ask which segment would change if spend were logged before scaling; if membership moves a lot, the segments describe the transform as much as the customers.</p></div></div><div class="page" hidden><h3>Example 3: Where k-means misleads</h3>
+<p>Two long parallel stripes of points, each a real group, will often be cut across by k-means into left and right halves, because round clusters fit the objective better than long ones. The inertia of the wrong answer can be lower than the right grouping's, a reminder that the objective encodes a shape assumption, not truth.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 3</b><p>Name the shape k-means is forcing here: equal, round groups. Elongated or unequal groups are the case to hand to Topic 2 methods.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): segmentation for offers and service levels is the classic use, with the stability and held-out response checks above deciding whether segments survive contact with a campaign.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): grouping patients by measurements can suggest subtypes for further study, but a cluster is not a diagnosis; it needs validation against outcomes and clinical meaning before any care decision.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): clustering log or usage patterns can surface behaviour groups for product decisions, provided scaling choices are recorded and groups are re-checked as behaviour drifts.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Build the idea in a few lines first, then use scikit-learn as at work. Each block runs as shown in the pinned set; outputs are real runs.</p></div><div class="page" hidden><h3>By hand, then scikit-learn</h3>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="8" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.cluster import KMeans
+
+X = np.array([[0.],[1.],[10.],[11.]])
+km = KMeans(n_clusters=2, n_init=10, random_state=0).fit(X)
+print(sorted(km.cluster_centers_.ravel().round(2)))
+print(round(km.inertia_, 2), km.n_iter_)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[np.float64(0.5), np.float64(10.5)]
+1.0 2</pre>
+<p>The hand-worked answer reappears: centroids 0.5 and 10.5, inertia 1.0. <code>cluster_centers_</code> holds centroids, <code>inertia_</code> the objective, <code>n_iter_</code> the iterations used.</p></div><div class="page" hidden><h3>Choosing k on invented blobs</h3>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="10" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_blobs
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+
+X, _ = make_blobs(n_samples=300, centers=3, cluster_std=0.8, random_state=7)
+for k in range(2, 7):
+    km = KMeans(n_clusters=k, n_init=10, random_state=0).fit(X)
+    print(k, round(km.inertia_,1), round(silhouette_score(X, km.labels_),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>2 3087.7 0.762
+3 367.0 0.832
+4 321.0 0.673
+5 278.3 0.489
+6 239.5 0.329</pre>
+<p>Inertia falls at every k, fastest up to the true 3; silhouette peaks at k=3 here. On real data expect a murkier pattern and use stability too.</p></div><div class="page" hidden><h3>Stability across subsamples</h3>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="13" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_blobs
+from sklearn.cluster import KMeans
+from sklearn.metrics import adjusted_rand_score
+
+X, _ = make_blobs(n_samples=300, centers=3, cluster_std=0.8, random_state=7)
+base = KMeans(n_clusters=3, n_init=10, random_state=0).fit_predict(X)
+rng = np.random.default_rng(0)
+for trial in range(3):
+    idx = rng.choice(300, 240, replace=False)
+    lab = KMeans(n_clusters=3, n_init=10, random_state=trial).fit_predict(X[idx])
+    print(trial, round(adjusted_rand_score(base[idx], lab),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0 1.0
+1 1.0
+2 1.0</pre>
+<p>Adjusted Rand near 1 means the same partition reappears on 80% subsamples. Report this beside silhouette; a fragile k shows much lower values.</p></div><div class="page" hidden><h3>Parameters: meaning, defaults and what changes</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<p>| <code>n_clusters (k)</code> | 8 | Number of clusters; must be chosen by you, larger always lowers inertia. |</p>
+<p>| <code>init</code> | 'k-means++' | Seeding; 'random' picks rows and is usually worse. |</p>
+<p>| <code>n_init</code> | 'auto' | Restarts kept-best by inertia; 'auto' means 1 run for k-means++ seeding and 10 for random seeding in 1.6.1. Set an integer such as 10 when you want extra insurance. |</p>
+<p>| <code>max_iter</code> | 300 | Iteration cap; raise only if convergence warnings appear. |</p>
+<p>| <code>tol</code> | 1e-4 | Centroid-movement stopping tolerance; smaller runs longer. |</p>
+<p>| <code>random_state</code> | None | Set it always for reproducible partitions. |</p>
+<p>Parameter change, run for real:</p>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="9" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_blobs
+from sklearn.cluster import KMeans
+
+X, _ = make_blobs(n_samples=200, centers=4, cluster_std=1.2, random_state=3)
+for n_init in (1, 10):
+    vals = [KMeans(n_clusters=4, n_init=n_init, random_state=s).fit(X).inertia_ for s in range(5)]
+    print(n_init, [round(v,1) for v in vals])</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1 [598.9, 598.9, 598.9, 598.9, 598.9]
+10 [598.9, 598.9, 598.9, 598.9, 598.9]</pre>
+<p>Read the parameter table with the run: defaults are starting points chosen by the library, not recommendations for your data. Change one parameter at a time, keep the seed fixed while comparing, and judge by the validation or stability check taught in this topic rather than by training fit or by how tidy a plot looks. Record every non-default value in your report, because a result without its parameters cannot be reproduced or challenged.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<ul>
+<li>
+<p><strong>Clusters change every run.</strong> Set <code>random_state</code>, state <code>init</code> and <code>n_init</code> explicitly (for example <code>n_init=10</code> for extra restarts beyond the 'auto' default), and report all three.</p>
+</li>
+<li>
+<p><strong>One giant cluster, rest tiny.</strong> Check scaling and outliers; consider density methods (Topic 2) if sizes truly differ.</p>
+</li>
+<li>
+<p><strong>Silhouette error for k=1.</strong> Silhouette needs at least 2 clusters and fewer clusters than rows.</p>
+</li>
+<li>
+<p><strong>Memory or speed trouble at large n.</strong> Use <code>MiniBatchKMeans</code>, which updates centroids from small batches.</p>
+</li>
+</ul></div><div class="page" hidden><h3>Practice examples</h3>
+<ol>
+<li>
+<p>Cluster the blobs data with k=2 and k=5 and profile each cluster's size and centre in words. Profile sizes as well as centres; a tiny cluster may be outliers wearing a segment name.</p>
+</li>
+<li>
+<p>Standardise one feature multiplied by 100 before and after scaling; compare partitions with adjusted Rand. Adjusted Rand near 1 means scaling changed little here; a low value means units were deciding membership.</p>
+</li>
+<li>
+<p>Add 5 far outliers to the blobs and watch centroids and inertia; then clip and rerun. Compare centroid movement with and without clipping to see outlier leverage directly.</p>
+</li>
+<li>
+<p>Run the stability check at k=3 and k=6 and say which you would defend, and why. Defend the k whose groups survive subsampling, not merely the k with the prettiest elbow.</p>
+</li>
+</ol>
+<p>Small topic project decision: Small topic project: yes - a segmentation study with stability and null checks fits this topic alone (see projects.md).</p></div><div class="page" hidden><h3>Synthesis: deciding and defending a result</h3>
+<p>Suppose the deliverable is a set of customer segments a marketing team will spend money on. The defence starts before <code>KMeans</code> is imported: which rows count as customers, which behaviour window defines them, and which columns are allowed to separate them. Spend in pounds and visits per month live on different scales, so the scaler is a weighting decision, not housekeeping; write down who chose it and what changes if spend is logged first. A segment found in unscaled units is mostly a statement about units.</p>
+<p>Evidence then comes in three layers that answer different objections. Inertia and silhouette across k show where extra centroids stop buying compactness, but both reward the spherical shapes k-means prefers, so treat a bend as a suggestion. Stability across subsamples and seeds answers whether the same customers keep landing together; a segment that dissolves when 20% of rows are removed cannot carry a campaign. Held-out response, such as quiz or purchase rate measured after clustering on variables kept out of the features, answers whether segments differ in a way anyone cares about.</p>
+<p>Report each segment as a profile in original units with its size, its nearest neighbouring segment, and the customers near its boundary who could plausibly belong elsewhere. State k, scaling, <code>init</code>, <code>n_init</code> and <code>random_state</code> beside the headline, because changing any of them is a different segmentation. If two values of k both survive stability checks, present the coarser one as the operating segments and the finer split as a hypothesis for a test, rather than merging them into a false consensus. The honest limit to name is shape: elongated or unequal groups will be cut by Voronoi boundaries, and Topic 2 methods are the comparison that would expose that.</p>
+<p>Work the defence once with numbers before trusting a plot. Take the four-point example, move one point far away, and predict what happens to its centroid, to inertia, and to the silhouette of the remaining points; then run the code and reconcile any surprise. Repeat with one feature multiplied by 100, first unscaled and then standardised, and compare partitions with adjusted Rand. These two small experiments teach the two failure modes that ruin real segmentations, outlier leverage and unit dominance, more reliably than any elbow chart. Keep a short decision record beside the notebook: rows included, window, features, scaler, k candidates, stability result, held-out difference, and the date the segments should be re-checked as behaviour drifts. When two defensible scalings disagree, report both segmentations and the customers who switch, because that disagreement is information about which behaviour definition the business actually wants. A segmentation that cannot survive these questions in a meeting will not survive a campaign.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Reporting cluster names as discoveries without stability or null checks.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Choosing k from the elbow alone when no bend exists.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Clustering unscaled features with incompatible units.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Treating label numbers as ordered or meaningful.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Using inertia to compare different scalings or feature sets.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Forgetting that k-means always returns k groups, even in noise.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>k-means minimises inertia by alternating assignment and centroid updates.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>It converges to a local optimum; k-means++ seeding and restarts help.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Choose k with elbow, silhouette, stability and usefulness together.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Scaling is weighting; spherical, equal-size clusters are assumed.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Validate groups by profiling, resampling and held-out differences.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Question 1.</strong> Define inertia and state two reasons it cannot choose k alone.</p>
+<details class="written"><summary></summary><p>Inertia is the sum of squared distances to assigned centroids. It always falls as k rises (zero at k=n) and has no absolute scale, so a bend or other evidence is needed.</p></details>
+<p><strong>Question 2.</strong> Why can two runs of k-means on the same data disagree?</p>
+<details class="written"><summary></summary><p>The objective has local minima and the result depends on initial centroids; k-means++ seeding and multiple restarts reduce but do not remove this.</p></details>
+<p><strong>Question 3.</strong> A colleague clusters income in pounds with age in years, unscaled. What goes wrong?</p>
+<details class="written"><summary></summary><p>Euclidean distance is dominated by income's larger numeric range, so clusters mostly split on income regardless of intent; scaling is a weighting decision that must be made deliberately.</p></details>
+<p><strong>Question 4.</strong> How would you test whether found segments are real?</p>
+<details class="written"><summary></summary><p>Profile them, check stability under resampling with adjusted Rand, compare with clustering structureless null data, and test differences on held-out outcomes not used to cluster.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Clustering (section 2.3), scikit-learn 1.6.1 documentation. <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.6/modules/clustering.html">Open the source</a></li><li>Metrics and scoring (section 3.4), scikit-learn documentation (1.5.2 page opened). <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.5/modules/model_evaluation.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

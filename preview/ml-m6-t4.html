@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Calibration and prediction intervals · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ml-m6-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what a predicted probability should mean, how to diagnose miscalibration with curves, Brier score and log loss, and how Platt scaling and isotonic regression repair it. You will also build split conformal prediction intervals by hand and judge quantile models, so uncertainty statements carry the coverage they claim.</p>
+<p>You need first: classification scores and thresholds (Topic 3), held-out evaluation (Module 2), and quantile loss from Module 5 Topic 1. Data here is <strong>synthetic with fixed seeds</strong>. Code is verified on the pinned set: Python 3.12, NumPy 2.0.2, pandas 2.2.3, SciPy 1.14.1, Matplotlib 3.8.4, scikit-learn 1.6.1.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A weather forecaster who says "70% chance of rain" on many days should be rained on about 70% of those days. That frequency matching is <strong>calibration</strong>: among cases assigned probability $p$, about a fraction $p$ should be positive. Ranking is separate: a model can order cases perfectly while its probabilities are wildly overconfident, and every cost-based threshold from Topic 3 then misfires, because the threshold formula trusts $p$ as a frequency.</p>
+<p>For numeric outcomes the analogue is a <strong>prediction interval</strong>: a range claimed to contain the outcome 90% of the time should do so on fresh data. <strong>Conformal prediction</strong> constructs such intervals with a finite-sample coverage guarantee under exchangeability, using held-out residuals. Quantile models estimate interval endpoints directly. This topic teaches both, plus the discipline of checking claimed coverage on data that played no part in construction.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Scores rank; probabilities and intervals make promises. Calibration and coverage checks verify those promises on held-out data, and recalibration repairs them without changing the ranking.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Calibration and split conformal prediction</b><p>A probability model is calibrated if $P(y = 1 \mid \hat{p} = p) = p$ for all $p$. Split conformal prediction fits a model on a training part, computes absolute residuals $r_i = |y_i - \hat{y}_i|$ on a calibration part of size $n$, takes $\hat{q}$ as the $\lceil (n+1)(1-\alpha) \rceil / n$ quantile of those residuals, and reports intervals $\hat{y} \pm \hat{q}$, which cover fresh exchangeable outcomes with probability at least $1 - \alpha$.</p></div>
+<p>The symbols are: $\hat{p}$ is the predicted probability; $\alpha$ is the tolerated miss rate, so $\alpha = 0.1$ targets <strong>90%</strong> coverage; and the $(n+1)$ adjustment is the finite-sample correction distinguishing conformal quantiles from naive empirical quantiles. With $n = 99$ calibration residuals and $\alpha = 0.1$, the rank is $\lceil 100 \times 0.9 \rceil = 90$, the 90th smallest residual. Coverage is marginal — averaged over cases — not conditional on each subgroup or feature region, a limit to state whenever intervals are reported.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>What a probability should mean</h3>
+<p>A probability is a frequency claim about similar cases, usable in expected-cost arithmetic. Topic 3's threshold $t^* = C_{FP}/(C_{FP}+C_{FN})$ assumed exactly that. Models break the claim in characteristic ways. Boosted trees and forests push probabilities toward extremes or compress them toward the centre depending on depth and shrinkage. Class weighting and resampling shift probabilities toward the weighted prevalence. AdaBoost scores are notoriously uncalibrated. Logistic regression on well-specified data is often near-calibrated by construction, which is one reason it serves as a meta-model and calibrator.</p>
+<p>Calibration and discrimination are independent virtues. A constant model predicting prevalence for everyone is perfectly calibrated and useless for ranking. A sharp ranking model with distorted probabilities is useful for top-k review and dangerous for cost thresholds. Report both: ranking quality (average precision, ROC AUC) and probability quality (calibration curve, Brier score, log loss).</p></div><div class="page" hidden><h3>Calibration curves, Brier score and log loss</h3>
+<p>A <strong>calibration curve</strong> bins predictions, plotting mean predicted probability against observed positive fraction per bin. Points on the diagonal are calibrated; below it, the model overstates risk; above it, understates. Bin counts matter: a bin with 12 cases has a noisy fraction, so curves need counts or intervals per bin. The chart shows an invented overconfident model. Notice predicted probabilities running ahead of observed fractions across the range.</p>
+<figure class="figure"><img src="/preview/ml/m6/topic-4-calibration.svg" alt="Calibration curve with predicted probability on the horizontal axis and observed fraction on the vertical axis, points below the diagonal showing overconfidence" loading="lazy"><figcaption>Caption: Notice points below the diagonal: the model claims more risk than materialises. Original chart from invented bins; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure>
+<p><strong>Brier score</strong> is mean squared error of probabilities, $\mathrm{mean}(\hat{p} - y)^2$; <strong>log loss</strong> penalises confident errors logarithmically. Both are <strong>proper scoring rules</strong>: minimised in expectation by honest probabilities, so they reward calibration and sharpness together. Log loss punishes a confident wrong prediction far more than Brier does; a prediction of 0.99 on a negative contributes about <strong>4.61</strong> to log loss against about <strong>0.98</strong> to Brier. In the code, raw and calibrated models compare as raw Brier <strong>0.0667</strong> and log loss <strong>0.2279</strong>; Platt Brier <strong>0.0664</strong> and log loss <strong>0.2250</strong>; isotonic Brier <strong>0.0664</strong> but log loss <strong>0.2566</strong>, a reminder that flexible calibration can worsen confident-error penalties on a particular test split on Brier and log loss.</p></div><div class="page" hidden><h3>Platt scaling and isotonic regression</h3>
+<p><strong>Platt scaling</strong> fits a logistic regression on the model's score — one feature, two parameters — mapping scores to calibrated probabilities through a sigmoid. It suits sigmoid-shaped distortion and small calibration sets, and cannot represent non-monotonic distortion. <strong>Isotonic regression</strong> fits the best non-decreasing stepwise mapping, flexibly correcting any monotone distortion, at the cost of more parameters: with few calibration cases it overfits steps to noise, and its flat segments assign identical probabilities to ranges of scores.</p>
+<p>Both calibrators must train on data the base model did not fit, or they learn the base model's training-set optimism. <code>CalibratedClassifierCV</code> handles this by cross-validation: base models train on folds, calibrators fit on held-out predictions, and predictions average across folds. In pinned 1.6.1 its defaults are <code>method="sigmoid"</code> and <code>cv=None</code>, meaning 5-fold cross-validation. Calibration preserves ranking within each fold model, since both mappings are monotone; it changes probability values, thresholds and expected costs, not top-k order.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Choosing a calibrator</b><p>With 300 calibration cases and smooth sigmoid distortion, Platt scaling's two parameters are stable. With 20,000 cases and a kinked calibration curve, isotonic regression can trace the shape. Sample size and distortion shape decide; validate the choice on separate data.</p></div></div><div class="page" hidden><h3>Split conformal prediction by hand</h3>
+<p>Split conformal prediction needs three data roles: train the model, calibrate the interval width on held-out residuals, and test coverage on untouched data. The code implements it directly: residuals on a calibration split, the adjusted quantile, intervals on a test split, and empirical coverage <strong>0.915</strong> with interval width <strong>117.55</strong> target units against the 90% target. The guarantee assumes <strong>exchangeability</strong> — calibration and future cases drawn from the same process. Time drift, population shift or adversarial adaptation void it, and coverage must be monitored as conditions change.</p>
+<p>Interval width is constant in the basic absolute-residual version, which wastes precision where outcomes are predictable and undercovers where they are volatile, while still satisfying marginal coverage. Normalised residuals — dividing by a predicted spread — adapt width to difficulty and usually improve conditional behaviour. Classification conformal sets output label sets with coverage guarantees, useful when "uncertain between two classes" is an acceptable answer.</p></div><div class="page" hidden><h3>Quantile models and intervals people can use</h3>
+<p>Quantile regression estimates conditional quantiles directly: a model trained with quantile loss at $\alpha = 0.05$ and another at $0.95$ bracket a nominal 90% interval, with widths adapting to feature regions. Module 5's histogram boosting supports quantile loss natively. In the code, quantile interval coverage and width are coverage <strong>0.715</strong> at median width <strong>111.52</strong> with <strong>0</strong> crossings — narrower than the conformal interval but far below the nominal 90% level on this synthetic split, so it must not be shipped as a 90% interval without repair such as conformalising the quantile scores on calibration data. Failure modes are quantile crossing, where the lower model predicts above the upper in sparse regions, and silent miscoverage when the outcome distribution shifts.</p>
+<p>Intervals people can use are reported with their empirical coverage, width, and the population they were validated on: "90% intervals, 89% coverage on last quarter's cases, median width 14 units" supports decisions. A point prediction with an unvalidated interval is decoration. Where intervals feed staffing or safety margins, conditional coverage by subgroup deserves checking, because marginal coverage can hide systematic undercoverage for a minority group.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Promise</th>
+<th>Data requirement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Platt scaling</td>
+<td>Calibrated probabilities</td>
+<td>Held-out scores; small samples OK</td>
+</tr>
+<tr>
+<td>Isotonic regression</td>
+<td>Calibrated probabilities</td>
+<td>Held-out scores; larger samples</td>
+</tr>
+<tr>
+<td>Split conformal</td>
+<td>Marginal interval coverage</td>
+<td>Calibration residuals; exchangeability</td>
+</tr>
+<tr>
+<td>Quantile models</td>
+<td>Adaptive interval endpoints</td>
+<td>Enough data per quantile; coverage check</td>
+</tr>
+</tbody>
+</table></div></div><div class="page" hidden><h3>Auditing probability and interval promises in use</h3>
+<p>Calibration and coverage are properties of a model meeting a population, so both decay when the population moves. Auditing them in use means scheduled checks on recent labelled outcomes: calibration curve with bin counts, Brier score and log loss against the validation baseline, interval coverage and width against their nominal levels, and the same quantities within important subgroups. A model can remain well calibrated overall while drifting badly for a subgroup that grew or changed; marginal checks alone will miss it, exactly as marginal conformal coverage can hide conditional failure. Alert thresholds from Topic 3 should be re-derived when calibration shifts, because a threshold computed from stale probabilities quietly becomes a different policy.</p>
+<p>Recalibration is maintenance with its own discipline. Fit the new calibrator on recent data the base model did not train on, validate it on a later slice, and keep the previous calibrator available for comparison. Platt scaling suits gradual sigmoid drift and small recent samples; isotonic regression needs enough recent cases to support its steps. For conformal intervals, refreshing the calibration residuals on recent exchangeable cases restores the premise of the guarantee; widening intervals by an ad-hoc factor does not. Every recalibration changes quoted probabilities and therefore expected costs, so downstream thresholds, prices and staffing assumptions that consumed the old probabilities need review at the same time.</p>
+<p>The audit record is part of the deliverable: dates, sample sizes, bin counts, coverage by subgroup, what changed, and what was done. That record converts uncertainty from a modelling claim into an operational commitment. It also sets the honest limit of the whole module: tuning, thresholds and calibration are procedures run on data from the past, and their promises hold only while the future resembles it closely enough. Measuring that resemblance, rather than assuming it, is the practitioner habit this module has been building toward.</p>
+<p>Choosing between probability repair and interval construction depends on the decision. If an action triggers at a probability threshold, calibrated probabilities are the deliverable and interval machinery adds little. If staffing, inventory or safety margins must absorb outcome variation, intervals with measured coverage are the deliverable, and a well-calibrated mean alone is insufficient. Some decisions need both: a calibrated probability that demand exceeds capacity, and an interval for demand itself. Naming which promise the decision consumes prevents the common error of validating the convenient quantity instead of the used one.</p>
+<p>Sample size governs which promises can even be checked. A calibration bin containing 20 cases with 14 positives gives an observed fraction of 0.70 with a wide interval, so apparent miscalibration may be bin noise; merging bins or collecting more calibration data is preferable to aggressive repair. The same arithmetic limits conformal precision: with 99 calibration residuals the adjusted rank is coarse, and coverage estimates on a few hundred test cases carry percentage-point uncertainty. Reporting bin counts, calibration size and test size beside every curve and coverage figure lets readers judge whether a deviation is signal or arithmetic. Small samples argue for simpler calibrators, wider stated uncertainty, and patience.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><p><strong>Example 1 — overconfidence cost.</strong> A model assigns 0.9 to cases that are positive 60% of the time. Topic 3's cost threshold fires far too often, because expected-cost arithmetic trusts 0.9. Platt scaling on held-out scores pulls 0.9 toward 0.6, restoring threshold meaning without changing ranking.</p>
+<p><strong>Example 2 — conformal by hand.</strong> Calibration residuals number 99; target coverage 90%. Rank $\lceil 100 \times 0.9 \rceil = 90$; the 90th smallest residual sets half-width. Fresh exchangeable cases fall inside at least 90% of the time, in the long run and in finite-sample guarantee.</p>
+<p><strong>Example 3 — calibrated but useless.</strong> Predicting prevalence 0.03 for every case is calibrated and ranks nothing. Brier score rewards it modestly; average precision exposes it. Probability quality and ranking quality are separate reports.</p>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real-world use</b><p>Clinical risk scores, credit probabilities and weather forecasts are consumed as frequencies; miscalibration misprices decisions at scale. Conformal intervals appear in demand planning and medical imaging where coverage guarantees, honestly scoped, beat unvalidated error bars.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><p>Hospitals act on risk probabilities for triage thresholds; calibration drift after population change is a patient-safety issue. Insurers price from expected values, so probability bias is revenue bias. Forecasters publish intervals whose coverage is audited publicly. In each setting, recalibration is scheduled maintenance, and coverage monitoring detects drift before decisions degrade.</p>
+<p>Limits: calibration on historical data does not guarantee calibration after shift. Conformal coverage is marginal, not per-subgroup. Isotonic steps can look spuriously precise. None of these methods repairs a model that ranks poorly; they make its uncertainty honest.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>All outputs were produced on the pinned set with synthetic seeded data.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="28" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_classification
+from sklearn.model_selection import train_test_split
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.calibration import CalibratedClassifierCV, calibration_curve
+from sklearn.metrics import brier_score_loss, log_loss
+
+X, y = make_classification(n_samples=3000, n_features=10, n_informative=6, random_state=7)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.3, random_state=7, stratify=y)
+base = HistGradientBoostingClassifier(random_state=7)
+for name, model in [(&quot;raw&quot;, base),
+                    (&quot;platt&quot;, CalibratedClassifierCV(
+                        HistGradientBoostingClassifier(random_state=7),
+                        method=&quot;sigmoid&quot;, cv=5)),
+                    (&quot;isotonic&quot;, CalibratedClassifierCV(
+                        HistGradientBoostingClassifier(random_state=7),
+                        method=&quot;isotonic&quot;, cv=5))]:
+    model.fit(X_train, y_train)
+    p = model.predict_proba(X_test)[:, 1]
+    print(name, &quot;brier&quot;, round(brier_score_loss(y_test, p), 4),
+          &quot;logloss&quot;, round(log_loss(y_test, p), 4))
+p = CalibratedClassifierCV(HistGradientBoostingClassifier(random_state=7),
+                           method=&quot;sigmoid&quot;, cv=5).fit(X_train, y_train).predict_proba(X_test)[:, 1]
+frac, mean_pred = calibration_curve(y_test, p, n_bins=5)
+print(&quot;calibration bins mean_pred&quot;, np.round(mean_pred, 3))
+print(&quot;calibration bins observed&quot;, np.round(frac, 3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p><strong>Output:</strong></p>
+<pre>raw brier 0.0667 logloss 0.2279
+platt brier 0.0664 logloss 0.225
+isotonic brier 0.0664 logloss 0.2566
+calibration bins mean_pred [0.044 0.298 0.491 0.711 0.938]
+calibration bins observed [0.028 0.254 0.46 0.73 0.969]</pre>
+<p><code>CalibratedClassifierCV</code> with <code>cv=5</code> fits calibrators on held-out fold predictions, so calibration never sees base-model training optimism. Compare Brier and log loss, then inspect bin means against observed fractions.</p>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="16" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">from sklearn.datasets import make_regression
+from sklearn.ensemble import HistGradientBoostingRegressor
+
+Xr, yr = make_regression(n_samples=1500, n_features=6, noise=15, random_state=7)
+X_tr, X_rest, y_tr, y_rest = train_test_split(Xr, yr, test_size=0.5, random_state=7)
+X_cal, X_te, y_cal, y_te = train_test_split(X_rest, y_rest, test_size=0.5, random_state=7)
+model = HistGradientBoostingRegressor(random_state=7).fit(X_tr, y_tr)
+resid = np.abs(y_cal - model.predict(X_cal))
+n = len(resid)
+rank = int(np.ceil((n + 1) * 0.9))
+q = np.sort(resid)[min(rank, n) - 1]
+pred = model.predict(X_te)
+coverage = np.mean(np.abs(y_te - pred) &lt;= q)
+print(&quot;calibration n&quot;, n, &quot;rank&quot;, rank, &quot;half-width&quot;, round(float(q), 2))
+print(&quot;conformal coverage&quot;, round(float(coverage), 3), &quot;width&quot;, round(float(2 * q), 2))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p><strong>Output:</strong></p>
+<pre>calibration n 375 rank 339 half-width 58.78
+conformal coverage 0.915 width 117.55</pre>
+<p>Three splits keep training, calibration and testing separate. The rank formula carries the finite-sample correction; coverage is then measured, not assumed.</p>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="10" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">lo = HistGradientBoostingRegressor(loss=&quot;quantile&quot;, quantile=0.05,
+                                   random_state=7).fit(X_tr, y_tr)
+hi = HistGradientBoostingRegressor(loss=&quot;quantile&quot;, quantile=0.95,
+                                   random_state=7).fit(X_tr, y_tr)
+lower, upper = lo.predict(X_te), hi.predict(X_te)
+inside = (y_te &gt;= lower) &amp; (y_te &lt;= upper)
+print(&quot;quantile coverage&quot;, round(float(inside.mean()), 3),
+      &quot;median width&quot;, round(float(np.median(upper - lower)), 2),
+      &quot;crossings&quot;, int(np.sum(lower &gt; upper)))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p><strong>Output:</strong></p>
+<pre>quantile coverage 0.715 median width 111.52 crossings 0</pre>
+<p>Quantile endpoints adapt width to the feature region. Coverage and crossings are checked on test data; nominal 90% is a claim to verify, not a property to assume.</p>
+<p>Common errors and fixes: calibrating on training predictions teaches optimism — use cross-validated calibration. Isotonic regression on tiny calibration sets overfits steps — prefer Platt scaling. Conformal intervals after distribution shift lose coverage — monitor and recalibrate. Reporting intervals without empirical coverage — always measure on untouched data.</p>
+<p>Practice examples: (1) Distort probabilities by squaring and repair with Platt and isotonic calibration. (2) Vary calibration-set size and watch conformal width stability. (3) Check subgroup coverage of marginal conformal intervals. (4) Compare Brier and log loss sensitivity to one confident error.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Treating scores as probabilities.</strong> Ranking quality does not imply frequency meaning.</li>
+<li><strong>Calibrating on training data.</strong> The calibrator learns training optimism.</li>
+<li><strong>Isotonic regression on tiny samples.</strong> Steps overfit calibration noise.</li>
+<li><strong>Thresholding uncalibrated probabilities by cost.</strong> Expected-cost arithmetic needs frequencies.</li>
+<li><strong>Claiming conditional coverage from marginal guarantees.</strong> Subgroups can undercover.</li>
+<li><strong>Intervals without measured coverage.</strong> Nominal levels are claims to verify.</li>
+<li><strong>Ignoring drift.</strong> Calibration and coverage decay as populations shift.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><ul>
+<li>Calibration means predicted probabilities match observed frequencies among similar cases.</li>
+<li>Brier score and log loss are proper scores rewarding honest probabilities.</li>
+<li>Platt scaling fits a sigmoid; isotonic regression fits a monotone step function; both need held-out data.</li>
+<li>Split conformal intervals carry finite-sample marginal coverage under exchangeability.</li>
+<li>Quantile models adapt interval width; coverage and crossings still need checking.</li>
+<li>Report coverage, width and validation population with every interval.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Question 1.</strong> A model ranks perfectly but assigns 0.9 to cases positive 60% of the time. What breaks, and what repair preserves ranking? </summary><p>Cost-based thresholds and expected values break because probabilities overstate frequency. Platt or isotonic calibration on held-out scores repairs values monotonically, preserving order.</p></details>
+<details class="written"><summary><strong>Question 2.</strong> Calibration residuals number 99 and target coverage is 90%. Which residual sets the conformal half-width, and what is guaranteed? </summary><p>Rank $\lceil 100 \times 0.9 \rceil = 90$, the 90th smallest absolute residual. Fresh exchangeable outcomes fall inside with probability at least 90%, marginally over cases.</p></details>
+<details class="written"><summary><strong>Question 3.</strong> Why can isotonic regression be worse than Platt scaling with 200 calibration cases? </summary><p>Isotonic fits many step parameters and overfits calibration noise; Platt's two-parameter sigmoid is stable at small samples when distortion is sigmoid-shaped.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>scikit-learn developers. Probability calibration, scikit-learn 1.8.0 documentation. Official documentation. <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.8/modules/calibration.html">Open the source</a></li><li>Angelopoulos, A.N. &amp; Bates, S. (2022). A gentle introduction to conformal prediction and distribution-free uncertainty quantification. arXiv:2107.07511. Preprint / tutorial. <a target="_blank" rel="noopener" href="https://ar5iv.arxiv.org/html/2107.07511">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

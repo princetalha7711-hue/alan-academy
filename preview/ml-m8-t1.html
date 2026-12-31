@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Anomaly detection · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ml-m8-t1"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will separate outlier detection from novelty detection, score anomalies with isolation forests, local outlier factor, one-class models and Gaussian density, and set alert thresholds from budgets and costs rather than round percentiles. You need density and distance from Module 7 and threshold thinking from Module 6.</p>
+<p>Code is verified with Python 3.12.3, NumPy 2.0.2, pandas 2.2.3, SciPy 1.14.1, Matplotlib 3.8.4 and scikit-learn 1.6.1, the pinned browser set. Every output below was produced by running the code shown on invented teaching data with fixed seeds, so your run gives the same numbers. Uniform manifold approximation and projection (UMAP), where mentioned, is code-to-read only because it is outside that set.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Most rows behave; a few do not, and the few are the point: a failing sensor, a fraudulent transaction, a patient deteriorating. Anomaly detection scores how poorly each row fits the pattern of the rest, then a threshold turns scores into alerts a human or system must handle. The score is a ranking for investigation, not a verdict that something is wrong.</p>
+<p>The security-guard analogy works up to a point: learn what normal foot traffic looks like, flag what does not fit. It stops because normal changes with season, growth and policy, because coordinated anomalies can look normal individually, and because every false alarm spends the attention that real alarms need. Alert budget is therefore part of the model, not an afterthought.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Outlier vs novelty detection differ in training purity.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Outlier detection</b><p><strong>Outlier detection</strong> fits data that already contains outliers, modelling the concentrated region and ignoring deviant rows; anomalies are assumed to lie in low-density regions and not form a dense cluster of their own.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Novelty detection</b><p><strong>Novelty detection</strong> trains on clean, normal data and flags new observations that differ from it; novelties may form a dense cluster provided it lies where training data were sparse.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Contamination</b><p><strong>Contamination</strong> is the assumed proportion of outliers used to set a score threshold in several scikit-learn detectors; it is a decision input, not a quantity the algorithm discovers.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Scores and thresholds</b><ul>
+<li>Isolation forest: shorter average isolation path length means more anomalous.</li>
+<li>Local outlier factor (LOF): ratio of neighbours' local reachability density to the point's; near 1 is normal, well above 1 is locally sparse.</li>
+<li>Gaussian density: low log p(x), equivalently large Mahalanobis distance, is anomalous.</li>
+<li>Alert rule: flag the top B scores per period, where B is the investigation budget, or threshold at a validation quantile chosen from costs.</li>
+</ul></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Outliers against novelty detection</h3>
+<p>The first design question is which problem you have. If training data are already polluted and you must clean or flag within them, that is outlier detection. If you have a trusted normal reference period and must judge new rows, that is novelty detection, and training purity is your asset: do not contaminate it with the very events you hope to catch. The same estimator can serve both, but evaluation differs: outlier detection is checked against known bad rows mixed in, novelty detection against future labelled incidents.</p>
+<p>Labels, when they exist, are usually partial and delayed: confirmed fraud, reviewed alerts, maintenance logs. Use them to compare detectors by precision at the alert budget and recall of known incidents, not by accuracy on a mostly-normal stream. A detector that flags nothing is almost always accurate and completely useless, the Module 6 imbalance trap in new clothes.</p></div><div class="page" hidden><h3>Isolation forests</h3>
+<p>An <strong>isolation forest</strong> isolates rows with random recursive splits: pick a feature, pick a split value between its min and max, repeat until the row is alone. Anomalous rows, being few and different, need fewer splits; the average path length over many trees, normalised, is the score. It scales well, handles high dimensions, and needs no distance metric, which makes it a strong first detector.</p>
+<p>Controls: <code>n_estimators</code> trees (more stabilises scores), <code>max_samples</code> rows per tree (subsampling sharpens isolation and speeds fitting), and <code>contamination</code> for the predict threshold. Prefer <code>score_samples</code> or <code>decision_function</code> rankings with your own budget threshold over the built-in predict labels. Weaknesses: axis-aligned splits can miss anomalies that are only unusual in feature combinations, and dense anomaly clusters can mask each other by being easy to isolate as a group but not individually.</p></div><div class="page" hidden><h3>Local outlier factor and distance methods</h3>
+<p><strong>Local outlier factor</strong> compares a point's local density with its neighbours': if neighbours live in a much denser region than the point does, LOF is well above 1 and the point is a local outlier. This catches points that are unremarkable globally but sparse relative to a nearby tight cluster, exactly where global methods sleep. <code>n_neighbors</code> sets what local means; too small is noisy, too large smooths away small anomalous groups.</p>
+<p>API care matters: by default <code>LocalOutlierFactor</code> is for outlier detection with <code>fit_predict</code> on training data and <code>negative_outlier_factor_</code> scores; for novelty detection set <code>novelty=True</code>, fit on clean data, and score only new rows, never the training rows through predict. Scaling is essential because LOF is distance-based. Distance-to-kth-neighbour scores are a simpler cousin worth benchmarking before reaching for complexity.</p></div><div class="page" hidden><h3>One-class models and Gaussian density</h3>
+<p>One-class models draw a boundary around normal. <strong>OneClassSVM</strong> with an RBF kernel fits a frontier in kernel space; <code>nu</code> bounds the fraction of training points allowed outside and approximates the outlier share, while <code>gamma</code> sets boundary tightness. It is sensitive to scaling and hyperparameters and can overfit polluted training data, so it suits clean novelty problems with tuned settings. Elliptic envelope assumes Gaussian normal data and flags large robust Mahalanobis distances; a Gaussian mixture from Module 7 generalises this to multi-modal normal with log-density scores.</p>
+<p>Choose by normal-data shape: one elliptical cloud, Gaussian methods; several regimes, mixture density; arbitrary shape with clean training, one-class SVM or isolation forest; varying local density, LOF. Always benchmark a simple baseline such as Mahalanobis distance or k-NN distance; a complex detector that cannot beat it at the same alert budget has not earned its complexity.</p></div><div class="page" hidden><h3>Alert budgets, collective anomalies and changing alerts</h3>
+<p>Thresholds are operational decisions. Start from capacity: if reviewers can handle <strong>20 alerts a day</strong>, flag the top 20 scores, and judge detectors by precision and incident recall within that budget. Costs refine it: flag when expected cost of missing exceeds review cost, using calibrated probabilities only if you truly have them; anomaly scores are not probabilities. Report alert volume over time alongside quality, because a detector whose volume doubles has changed even if its ranking has not.</p>
+<p>Collective anomalies break point-wise scoring: a sequence of individually normal readings, a coordinated set of small transactions, or a slow drift can be anomalous together. Add aggregate features over windows, entities and sequences so the unit of scoring matches the unit of concern. Finally, normal drifts: retrain or recalibrate on recent trusted data, monitor score distributions, and keep a labelled incident set to confirm the detector still catches what it exists to catch. Deployment and monitoring systems belong to ML Engineering; the modelling choices here are yours.</p>
+<p>The figure below, made by <code>images/topic-1.py</code> from invented seeded data, shows the central behaviour of this topic. Notice how the visual evidence and the numeric checks in the code section tell the same story, and how neither alone would be enough.</p>
+<p><img src="/preview/ml/m8/topic-1.svg" alt="Invented normal points with planted outliers coloured by isolation-forest score, beside sorted anomaly scores with a budget cut." loading="lazy"></p>
+<p><em>Figure: Anomaly scores and alert budget. Caption: Invented normal points with planted outliers coloured by isolation-forest score, beside sorted anomaly scores with a budget cut. Alt text: Invented normal points with planted outliers coloured by isolation-forest score, beside sorted anomaly scores with a budget cut.</em></p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><h3>Example 1: Budget-first evaluation</h3>
+<p>Two detectors each flag 20 alerts/day; one catches 6 of 10 known incidents with 8 true alerts, the other catches 4 with 5. At equal budget the first wins regardless of their raw score scales.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 1</b><p>Fix the alert budget first, then read precision inside that slice; a threshold chosen after seeing outcomes is not a budget rule.</p></div></div><div class="page" hidden><h3>Example 2: Local against global</h3>
+<p>A point near a tight cluster but in a sparse pocket has ordinary global distance yet high LOF. LOF exists for this geometry.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 2</b><p>A point can be globally ordinary yet locally sparse, or the reverse. State which comparison your detector makes before comparing scores.</p></div></div><div class="page" hidden><h3>Example 3: Collective anomaly</h3>
+<p>Thirty small transfers just under a review limit are individually normal; aggregated per account per day, the pattern is the anomaly. Feature the aggregate, then score.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 3</b><p>Aggregate per entity before scoring: individually small transfers can form a collective pattern no point-wise score will catch.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): transaction monitoring ranks alerts for investigators under a daily budget, judged by confirmed-case precision at that budget.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Medical</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): deterioration scores flag patients for review; false alarms consume ward attention, so thresholds are set with clinical capacity.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): service telemetry detectors flag unusual hosts or deploys, with drift after releases handled by recalibration on trusted periods.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Build the idea in a few lines first, then use scikit-learn as at work. Each block runs as shown in the pinned set; outputs are real runs.</p></div><div class="page" hidden><h3>Isolation forest ranking</h3>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.ensemble import IsolationForest
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(300,2))
+X[:5] += np.array([6.,6.])
+model = IsolationForest(n_estimators=200, contamination=0.02, random_state=0).fit(X)
+scores = -model.score_samples(X)  # higher = more anomalous
+print(np.argsort(scores)[-5:][::-1].tolist())
+print(scores[:5].round(3).tolist())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[3, 1, 2, 0, 4]
+[0.74, 0.748, 0.745, 0.797, 0.739]</pre>
+<p>Negating score_samples gives an anomaly ranking. The five planted outliers should top it; in real work judge by budget precision on known incidents.</p></div><div class="page" hidden><h3>LOF novelty mode</h3>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="12" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.neighbors import LocalOutlierFactor
+from sklearn.preprocessing import StandardScaler
+
+rng = np.random.default_rng(1)
+normal = rng.normal(size=(300,2))
+new = np.array([[0.,0.],[3.,3.],[0.5,-0.5]])
+scaler = StandardScaler().fit(normal)
+lof = LocalOutlierFactor(n_neighbors=20, novelty=True).fit(scaler.transform(normal))
+print(lof.predict(scaler.transform(new)).tolist())
+print(lof.decision_function(scaler.transform(new)).round(3).tolist())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[1, -1, 1]
+[0.53, -2.283, 0.505]</pre>
+<p>novelty=True fits clean data and scores new rows: 1 inlier, -1 outlier, negative decision values anomalous.</p></div><div class="page" hidden><h3>Gaussian density score</h3>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="9" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.mixture import GaussianMixture
+
+rng = np.random.default_rng(2)
+X = np.vstack([rng.normal([0,0],0.6,(200,2)), rng.normal([4,4],0.6,(200,2))])
+gm = GaussianMixture(n_components=2, n_init=3, random_state=0).fit(X)
+pts = np.array([[0.,0.],[2.,2.],[8.,8.]])
+print(gm.score_samples(pts).round(2).tolist())</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[-1.52, -11.19, -45.09]</pre>
+<p>Two normal regimes, one density. Points between or beyond regimes score low; threshold from held-out normal quantiles and budget.</p></div><div class="page" hidden><h3>Parameters: meaning, defaults and what changes</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<p>| <code>contamination</code> | 'auto'/0.1 by estimator | Assumed outlier share for predict threshold; prefer own budget rule. |</p>
+<p>| <code>n_estimators (IF)</code> | 100 | Trees; more stabilises isolation scores. |</p>
+<p>| <code>max_samples (IF)</code> | 'auto' | Rows per tree; subsampling sharpens and speeds. |</p>
+<p>| <code>n_neighbors (LOF)</code> | 20 | Locality scale; too small noisy, too large smooths. |</p>
+<p>| <code>nu (OneClassSVM)</code> | 0.5 | Bounds training fraction outside frontier. |</p>
+<p>| <code>gamma (OneClassSVM)</code> | 'scale' | RBF boundary tightness; tune on clean validation. |</p>
+<p>Parameter change, run for real:</p>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="9" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.ensemble import IsolationForest
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(300,2)); X[:5] += np.array([6.,6.])
+for cont in (0.01, 0.05, 0.2):
+    m = IsolationForest(contamination=cont, random_state=0).fit(X)
+    print(cont, int((m.predict(X)==-1).sum()))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>0.01 3
+0.05 15
+0.2 60</pre>
+<p>Read the parameter table with the run: defaults are starting points chosen by the library, not recommendations for your data. Change one parameter at a time, keep the seed fixed while comparing, and judge by the validation or stability check taught in this topic rather than by training fit or by how tidy a plot looks. Record every non-default value in your report, because a result without its parameters cannot be reproduced or challenged.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<ul>
+<li>
+<p><strong>LOF predict unavailable.</strong> Default is outlier mode; set novelty=True and score new data only.</p>
+</li>
+<li>
+<p><strong>Alert flood after launch.</strong> Threshold set by percentile without budget/drift check; cap by daily budget and monitor volume.</p>
+</li>
+<li>
+<p><strong>Detector flags a whole new segment.</strong> Novelty is not wrongdoing; review whether normal changed legitimately before retraining.</p>
+</li>
+<li>
+<p><strong>Scores compared across detectors raw.</strong> Scales differ; compare rankings at equal alert budget on known incidents.</p>
+</li>
+</ul></div><div class="page" hidden><h3>Practice examples</h3>
+<ol>
+<li>
+<p>Plant outliers in blobs and compare isolation forest, LOF and Mahalanobis at a fixed budget. Precision at the review budget is the operational number to report.</p>
+</li>
+<li>
+<p>Sweep contamination and report alert counts; choose by budget, not by eye. Clean training data is a requirement for novelty mode, not a preference.</p>
+</li>
+<li>
+<p>Build per-entity aggregate features and show a collective anomaly point scores miss. Score direction differs by estimator; verify the sign before ranking alerts.</p>
+</li>
+<li>
+<p>Simulate drift by shifting normal data and watch alert volume at a fixed threshold. Drift after a release calls for recalibration on a trusted period.</p>
+</li>
+</ol>
+<p>Small topic project decision: Small topic project: yes - a detector comparison at fixed alert budget fits this topic alone.</p></div><div class="page" hidden><h3>Synthesis: deciding and defending a result</h3>
+<p>An anomaly detector is an alerting policy wearing a model. Start from capacity: how many alerts can investigators, clinicians or engineers actually review per day, and what does a missed case cost against a false alarm? That budget fixes the threshold more honestly than a contamination guess, and it fixes the evaluation too, since precision among the top budget-sized slice of ranked scores is the number the team will feel. Accuracy on mostly normal data can look superb while the detector flags nothing useful.</p>
+<p>Match the definition of unusual to the failure you fear. Isolation forests reward points that are easy to separate, local outlier factor compares density with neighbours, one-class boundaries enclose the normal region, and Gaussian density flags rows the fitted bells find implausible. These disagree on purpose, so benchmark them against simple baselines such as distance to the k-th neighbour at the same alert budget, on data whose training purity matches the method: novelty detectors need clean training rows, while outlier methods tolerate some contamination. Collective anomalies need aggregate features per merchant, patient or host before any of these scores make sense.</p>
+<p>Deployment details decide whether the score stays meaningful. Record the threshold rule, the review outcome of past alerts, and a recalibration trigger for drift after releases, seasons or policy changes; retraining on unreviewed alerts teaches the detector its own mistakes. Report score distributions over time and precision at budget by segment, because a detector can hold its average while flooding one team. The claim to defend is narrow and operational: at this budget, on this population, these alerts were worth reviewing, and here is the evidence that would make us change the threshold.</p>
+<p>Put numbers on the budget before choosing a detector. If reviewers can clear 20 alerts a day and the stream carries 10,000 events, the operating slice is the top 0.2% of scores, and precision inside that slice, not a global AUC, predicts the working day. Estimate it on labelled history or confirmed cases, with the caveat that past alerts were themselves selected by an older policy. Compare detectors at that same slice size, including a simple distance baseline, and inspect the alerts each method uniquely surfaces; unique alerts reveal what definition of unusual each method bought. Keep a decision record with training window and purity, feature aggregates, score direction, threshold rule, budget, precision at budget by segment, and the recalibration trigger. Review outcomes should feed evaluation, not blind retraining, and a sudden change in alert volume after a release is a drift signal to investigate before it is a fraud wave to announce.</p>
+<p>Finally, rehearse the handover. An investigator receiving an alert needs the score, the threshold it crossed, the features that drove it, and comparable normal cases, or the alert becomes homework rather than help. Sample reviewed alerts each week, label outcomes consistently, and track how precision at budget moves by segment and over time. When the detector is changed, run old and new policies side by side on the same stream before switching, so the comparison is not confounded by a changing population. That operational discipline is part of the model, and a detector without it will decay quietly while its offline score stays framed on the wall.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Judging detectors by accuracy on mostly-normal data.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Treating anomaly scores as probabilities.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Training novelty detectors on polluted data.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Setting thresholds without an alert budget.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Scoring points when the anomaly is collective.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Retraining on unreviewed alerts and teaching the detector its own mistakes.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Outlier vs novelty detection differ in training purity.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Isolation, local density, boundary and density scores define 'unusual' differently.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Benchmark simple baselines at equal alert budget.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Thresholds come from capacity and costs, monitored over time.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Aggregate features catch collective anomalies; drift needs recalibration.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Question 1.</strong> Distinguish outlier and novelty detection.</p>
+<details class="written"><summary></summary><p>Outlier: training data contain outliers to flag within. Novelty: clean normal training, flag new rows; novelties may cluster where training was sparse.</p></details>
+<p><strong>Question 2.</strong> Why is accuracy useless for anomaly detectors?</p>
+<details class="written"><summary></summary><p>Normal rows dominate, so flagging nothing scores near-perfectly while catching nothing; use precision/recall at the alert budget.</p></details>
+<p><strong>Question 3.</strong> When does LOF beat a global density score?</p>
+<details class="written"><summary></summary><p>When a point is sparse relative to a nearby dense cluster but unremarkable globally; LOF compares local densities.</p></details>
+<p><strong>Question 4.</strong> How should a threshold be set in production modelling?</p>
+<details class="written"><summary></summary><p>From investigation capacity and miss/review costs, validated on known incidents, with alert volume monitored for drift.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Novelty and Outlier Detection, scikit-learn documentation source page (dev version opened). <a target="_blank" rel="noopener" href="https://scikit-learn.org/dev/_sources/modules/outlier_detection.rst.txt">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

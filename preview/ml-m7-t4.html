@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Dimensionality reduction and maps · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ml-m7-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will use principal component analysis (PCA) as a model-facing tool, choose components without leaking, read t-distributed stochastic neighbour embedding (t-SNE) maps without believing their distances or cluster sizes, treat uniform manifold approximation and projection (UMAP) as code-to-read outside the pinned browser set, and audit any map before acting on it. You need scaling, pipelines and leakage from Module 2 and clustering from Topics 1-3.</p>
+<p>Code is verified with Python 3.12.3, NumPy 2.0.2, pandas 2.2.3, SciPy 1.14.1, Matplotlib 3.8.4 and scikit-learn 1.6.1, the pinned browser set. Every output below was produced by running the code shown on invented teaching data with fixed seeds, so your run gives the same numbers. UMAP, where mentioned, is code-to-read only because it is outside that set.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>High-dimensional data cannot be looked at directly, so we make maps: fewer coordinates that keep as much structure as possible. PCA keeps directions of greatest variance with a linear projection you can apply to new rows. t-SNE and UMAP keep neighbourhoods: points that were neighbours tend to stay neighbours on the page, at the price of distorting distances, densities and cluster sizes.</p>
+<p>A map analogy helps if you remember map projections: every flat world map preserves something and lies about something else, and the skilled reader asks what this projection preserves. It stops at interactivity: these maps are fitted to one dataset with parameters and randomness, so two runs can draw the same data differently, and a beautiful island may be an artefact of settings rather than a group in the world.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>PCA: orthogonal max-variance directions, applicable to new rows.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Principal component</b><p>A <strong>principal component</strong> is a unit direction in feature space; the first maximises variance of projected data, each next maximises remaining variance subject to being orthogonal to earlier ones. Components are eigenvectors of the covariance matrix, ordered by eigenvalue.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Explained variance ratio</b><p>The <strong>explained variance ratio</strong> of a component is its eigenvalue divided by the sum of all eigenvalues: the share of total variance along that direction.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>t-SNE</b><p><strong>t-SNE</strong> embeds points in low dimensions by matching neighbourhood probabilities: Gaussian similarities in the original space against Student-t similarities in the map, minimising their Kullback–Leibler (KL) divergence; perplexity sets the effective neighbourhood size.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>PCA projection and reconstruction</b><p>Centre X by the training mean. With component matrix V_k (k directions as rows):</p>
+<ul>
+<li>Scores: <code>Z = (X - mean) V_k^T</code>, shape (n, k).</li>
+<li>Reconstruction: <code>X_hat = Z V_k + mean</code>; reconstruction error falls as k grows.</li>
+<li>Explained variance ratio sums to 1 over all components.</li>
+</ul>
+<p>PCA in scikit-learn centres but does not scale features.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>PCA for models: variance, components and reconstruction</h3>
+<p>PCA finds orthogonal directions of maximum variance via singular value decomposition (SVD) of centred data. For models it compresses correlated features, denoises by dropping low-variance directions, and speeds distance methods such as k-means. Loadings (component coefficients) show which original features drive each direction, with sign arbitrary: flipping a component's sign is the same component. Variance is not importance: a low-variance direction can carry the decisive signal, and a high-variance one can be a measurement artefact or an unscaled unit.</p>
+<p>Scale first when units are arbitrary, because PCA chases numeric variance. Whitening additionally scales components to unit variance, removing relative variance information; it can help some downstream methods and hurt others, so treat it as a choice to validate. Reconstruction error per row is also a useful anomaly signal: rows PCA cannot reconstruct live off the main subspace, a Module 8 idea.</p></div><div class="page" hidden><h3>Choosing components and leaking through PCA</h3>
+<p>Choose components by purpose. For visualisation, 2-3. For a model, by cross-validated downstream score inside a pipeline, or by a variance threshold such as <strong>90%</strong> or <strong>95%</strong> as a starting heuristic, checked against performance. Scree plots of explained variance ratio show elbows when a few directions dominate. Passing a float between 0 and 1 as <code>n_components</code> selects enough components for that variance share with the full solver.</p>
+<p>For data too large to hold at once, <code>IncrementalPCA</code> fits PCA in batches through repeated <code>partial_fit</code> calls, updating the components batch by batch; its <code>explained_variance_ratio_</code> is read the same way as ordinary PCA's.</p>
+<p>Leakage through PCA is quiet: fitting PCA on all rows before splitting lets validation rows shape the components, the mean and the scaling, inflating scores exactly as Module 2 warned. Put scaler and PCA inside the pipeline so each fold fits them on training rows only. The same applies to choosing k by looking at test performance repeatedly. Unsupervised does not mean leak-free; any fitted transformation is part of the model.</p></div><div class="page" hidden><h3>t-SNE: neighbours, perplexity and false clumps</h3>
+<p>t-SNE converts distances to neighbourhood probabilities with a per-point Gaussian width set by <strong>perplexity</strong>, roughly the effective number of neighbours considered, typically 5 to 50 and required to be below n. In the map, heavy-tailed Student-t similarities let dissimilar points sit far apart without huge penalty, relieving crowding. Optimisation is non-convex and stochastic; PCA initialisation is more globally stable than random, and different seeds or perplexities can give visibly different maps.</p>
+<p>Read t-SNE for local neighbourhoods only. Distances between clusters, cluster sizes and densities on the page are not quantitative: a big spread island may be one diffuse group, tight islands may be fragments of one group at low perplexity, and apparent clumps can appear in structureless data. There is no <code>transform</code> for new points in scikit-learn's TSNE; refitting redraws the whole map. Reduce to about 50 PCA dimensions first for very wide data, as the documentation recommends.</p></div><div class="page" hidden><h3>UMAP as code-to-read: what it preserves and hides</h3>
+<p>UMAP builds a weighted nearest-neighbour graph in the original space and optimises a low-dimensional layout whose fuzzy neighbourhood structure matches it. Its main controls are <code>n_neighbors</code>, balancing local against broader structure (often 5-50, default 15 in the reference implementation), and <code>min_dist</code>, controlling how tightly points may pack (default 0.1). It often preserves more global arrangement than t-SNE and supports transforming new points in the reference library, but it is <strong>not in the pinned browser set</strong> for this course.</p>
+<p>So UMAP here is code-to-read: the snippet below is shown for reading, with no claimed run output, and no assessed activity requires it. The reading rules still apply: neighbourhoods are the evidence, axis units mean nothing, gaps and island sizes are parameter-dependent, and any group suggested by a map must be confirmed in the original feature space with clustering stability and profiles from Topics 1-3. A map is a hypothesis generator, never the analysis itself.</p></div><div class="page" hidden><h3>Reading maps without believing them</h3>
+<p>Audit every map before believing it. State method, scaling, perplexity or neighbours, seed and sample size on the figure. Run at least two parameter settings and two seeds; structure that survives is candidate signal, structure that appears in one setting is decoration. Measure neighbourhood preservation with trustworthiness, which scores whether map neighbours were neighbours originally, and colour by held-out variables not used to build the map to see whether islands mean anything external.</p>
+<p>Then go back to the original space: cluster there, profile groups in original units, and test stability. Never cluster the t-SNE coordinates and report those clusters as data groups without that check, because the embedding has already distorted density to make islands. For reporting, show PCA and a neighbourhood map side by side when they disagree, and say plainly which claims each can support.</p>
+<p>The figure below, made by <code>images/topic-4.py</code> from invented seeded data, shows the central behaviour of this topic. Notice how the visual evidence and the numeric checks in the code section tell the same story, and how neither alone would be enough.</p>
+<p><img src="/preview/ml/m7/topic-4.svg" alt="Explained variance ratio by principal component beside a t-SNE map of invented blobs coloured by true group for teaching." loading="lazy"></p>
+<p><em>Figure: PCA variance and a t-SNE map. Caption: Explained variance ratio by principal component beside a t-SNE map of invented blobs coloured by true group for teaching. Alt text: Explained variance ratio by principal component beside a t-SNE map of invented blobs coloured by true group for teaching.</em></p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><h3>Example 1: Variance is not signal</h3>
+<p>A sensor feature with huge units dominates PC1 until scaled; after scaling, a quieter correlated pair may define the useful direction. PCA answers the variance question you pose through scaling.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 1</b><p>High explained variance can be a loud nuisance direction. Ask what the first component correlates with before calling it the signal.</p></div></div><div class="page" hidden><h3>Example 2: False clumps</h3>
+<p>t-SNE of pure Gaussian noise at low perplexity can show island-like clumps. The audit is rerunning at other perplexities/seeds and checking trustworthiness and original-space density.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 2</b><p>Change perplexity and seed: clumps that survive both settings earn investigation, clumps that move are map artefacts until profiled in original features.</p></div></div><div class="page" hidden><h3>Example 3: PCA inside a pipeline</h3>
+<p>Scaler, PCA and classifier in one pipeline, cross-validated, gives an honest score; PCA fitted on all data first leaks validation structure into training features.</p>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked check 3</b><p>Fit scaler and PCA inside the training fold only; fitting on all rows lets test data shape the axes it is later judged on.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Research and education</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): single-cell and survey maps use neighbourhood embeddings to suggest groups, which must then be validated with original measurements.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Tech industry</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): embedding maps of users or items guide exploration, while decisions need metrics in the original space, not island sizes.</p></div>
+<div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing</b><p>Imagined setting (no named company case is claimed; the method source supports the technique, not this domain use): customer maps can reveal segments to test, with segment value proven by held-out response, not by visual separation.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Build the idea in a few lines first, then use scikit-learn as at work. Each block runs as shown in the pinned set; outputs are real runs.</p></div><div class="page" hidden><h3>PCA variance and reconstruction</h3>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="14" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_blobs
+from sklearn.decomposition import PCA
+from sklearn.preprocessing import StandardScaler
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(200,6)) @ np.diag([3,2,1,0.5,0.3,0.1])
+Xs = StandardScaler().fit_transform(X)
+pca = PCA(n_components=3, random_state=0).fit(Xs)
+print(pca.explained_variance_ratio_.round(3).tolist(), round(pca.explained_variance_ratio_.sum(),3))
+Z = pca.transform(Xs)
+err = ((Xs - pca.inverse_transform(Z))**2).mean()
+print(Z.shape, round(float(err),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[0.204, 0.191, 0.165] 0.561
+(200, 3) 0.439</pre>
+<p>Ratios sum below 1 because only 3 of 6 components are kept. Reconstruction error is the price of compression, per scaled feature.</p></div><div class="page" hidden><h3>t-SNE with trustworthiness</h3>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.datasets import make_blobs
+from sklearn.manifold import TSNE, trustworthiness
+from sklearn.preprocessing import StandardScaler
+
+X, y = make_blobs(n_samples=120, centers=3, n_features=10, random_state=0)
+Xs = StandardScaler().fit_transform(X)
+for perp in (5, 20):
+    Z = TSNE(n_components=2, perplexity=perp, init=&#x27;pca&#x27;, max_iter=300, random_state=0).fit_transform(Xs)
+    print(perp, Z.shape, round(float(trustworthiness(Xs, Z, n_neighbors=5)),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>5 (120, 2) 0.969
+20 (120, 2) 0.978</pre>
+<p>Perplexity changes the map; trustworthiness summarises neighbourhood preservation, not cluster truth. Compare settings before interpreting islands.</p></div><div class="page" hidden><h3>UMAP as code-to-read (not run here)</h3>
+<div class="lab plainex"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>Python code to read, or to run on your own computer</div><pre># Code-to-read only: umap-learn is outside the pinned browser set.
+# No output is claimed for this snippet.
+# import umap
+# reducer = umap.UMAP(n_neighbors=15, min_dist=0.1, random_state=0)
+# Z = reducer.fit_transform(Xs)  # Xs scaled as above</pre></div>
+<p class="muted small outlabel">Output</p>
+<pre></pre>
+<p>Read the parameters against: n_neighbors sets neighbourhood size, min_dist packing tightness. Assessed work uses PCA/t-SNE in the pinned set.</p></div><div class="page" hidden><h3>Parameters: meaning, defaults and what changes</h3>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Effect of changing it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<p>| <code>n_components (PCA)</code> | None | Count, or float 0-1 for variance share with full solver. |</p>
+<p>| <code>whiten</code> | False | Unit-variance components; removes relative variance scales. |</p>
+<p>| <code>perplexity (t-SNE)</code> | 30.0 | Effective neighbours, 5-50 typical, must be &lt; n. |</p>
+<p>| <code>init (t-SNE)</code> | 'pca' | More globally stable than random initialisation. |</p>
+<p>| <code>n_neighbors (UMAP)</code> | 15 | Local vs broader structure, code-to-read only. |</p>
+<p>| <code>min_dist (UMAP)</code> | 0.1 | Packing tightness in the map, code-to-read only. |</p>
+<p>Parameter change, run for real:</p>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="12" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+from sklearn.decomposition import PCA
+from sklearn.preprocessing import StandardScaler
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(200,6)) @ np.diag([3,2,1,0.5,0.3,0.1])
+Xs = StandardScaler().fit_transform(X)
+for k in (1,2,3,6):
+    p = PCA(n_components=k, random_state=0).fit(Xs)
+    err = ((Xs-p.inverse_transform(p.transform(Xs)))**2).mean()
+    print(k, round(float(p.explained_variance_ratio_.sum()),3), round(float(err),3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>1 0.204 0.796
+2 0.395 0.605
+3 0.561 0.439
+6 1.0 0.0</pre>
+<p>Read the parameter table with the run: defaults are starting points chosen by the library, not recommendations for your data. Change one parameter at a time, keep the seed fixed while comparing, and judge by the validation or stability check taught in this topic rather than by training fit or by how tidy a plot looks. Record every non-default value in your report, because a result without its parameters cannot be reproduced or challenged.</p></div><div class="page" hidden><h3>Common errors and how to fix them</h3>
+<ul>
+<li>
+<p><strong>Perplexity &gt;= n_samples error.</strong> Lower perplexity below n; small data needs small perplexity.</p>
+</li>
+<li>
+<p><strong>PCA dominated by one feature.</strong> Scale features first when units are arbitrary; PCA centres but does not scale.</p>
+</li>
+<li>
+<p><strong>Map changes every run.</strong> Set random_state, use init='pca', and report settings on the figure.</p>
+</li>
+<li>
+<p><strong>Trying to transform new points with TSNE.</strong> No transform exists; refit redraws all coordinates, so do not compare coordinates across fits.</p>
+</li>
+</ul></div><div class="page" hidden><h3>Practice examples</h3>
+<ol>
+<li>
+<p>Scree-plot explained variance for scaled and unscaled data and explain the difference. Reconstruction error shows what compression discarded; variance share alone does not.</p>
+</li>
+<li>
+<p>Run t-SNE at perplexity 5, 15 and 40 on blobs; note what survives. Trust neighbourhoods that persist across perplexities and seeds.</p>
+</li>
+<li>
+<p>Colour a t-SNE map by a held-out variable and judge whether islands mean anything. Profile any island in the original features before naming it.</p>
+</li>
+<li>
+<p>Put PCA in a pipeline and compare honest CV score with the leaky version. Leakage through preprocessing is still leakage, even without labels.</p>
+</li>
+</ol>
+<p>Small topic project decision: Small topic project: yes - a map-audit study comparing PCA and t-SNE settings fits this topic (see projects.md).</p></div><div class="page" hidden><h3>Synthesis: deciding and defending a result</h3>
+<p>Treat a two-dimensional map as an exhibit, not as data. PCA earns a stronger role because its components are directions in the original feature space, it can transform new rows, and reconstruction error tells you what the compression discarded. Even there, explained variance is a statement about spread, not about usefulness: a low-variance direction can carry the signal a classifier needs, and a high-variance direction can be a recording artefact. Choose components by the downstream check, with the scaler and PCA fitted inside each training fold so test rows never influence the axes they are judged on.</p>
+<p>t-SNE and UMAP answer a narrower question: which rows sit near which other rows. Their axes have no units, cluster areas do not measure group sizes, and gaps between islands do not measure distances between groups. A defensible map therefore travels with its settings (perplexity or <code>n_neighbors</code>, <code>min_dist</code> where relevant, seed, scaling, sample size) and with at least one second setting showing which neighbourhoods survive. Groups that appear at one perplexity and vanish at another are prompts for investigation in the original space, never segments to name.</p>
+<p>Close the loop away from the picture. Take any island that looks interesting, return to the unreduced features, and profile those rows against the rest; cluster in the original scaled space with the methods from Topics 1 to 3 and compare memberships. If the island has no profile difference and no stability, the map invented it. UMAP in this course is code-to-read, so a UMAP figure in student work must state the environment that actually ran it. The reportable finding is always a statement about rows and measurements; the map is only how you found where to look.</p>
+<p>Make the map earn its place with a persistence check. Run t-SNE at two perplexities and two seeds, and mark which neighbourhoods appear in every run; run PCA and compare its first components with the original variables through loadings, so the linear view is interpretable rather than merely convenient. Where the map and PCA disagree, the disagreement usually means local neighbourhoods are strong while global linear structure is weak, or the reverse, and either finding should be stated in those terms. Record scaling, sample size, perplexity, initialisation and seed in the figure caption itself, because a screenshot detached from its settings will be quoted as fact. For UMAP, which this course treats as code-to-read, record the library version and environment that produced any figure, and apply the same persistence and profiling checks. The final report should be readable with the map removed: profiles, stability and held-out differences carry the conclusion, and the picture only shows where to look.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Reading t-SNE cluster sizes, densities or inter-cluster distances as quantities.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Clustering map coordinates and reporting them as data groups unchecked.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Fitting PCA/scaler on all data before splitting.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Equating explained variance with predictive importance.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Showing one map with no parameters, seed or second setting.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Mistake</b><p>Claiming UMAP output without running it in a stated environment.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>PCA: orthogonal max-variance directions, applicable to new rows.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Scale deliberately; PCA centres but does not scale.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Fit transformations inside folds or they leak.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>t-SNE/UMAP preserve neighbourhoods, distort distance and density.</p></div>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Audit maps across settings/seeds and confirm groups in original space.</p></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Question 1.</strong> Why must PCA be inside the cross-validation pipeline?</p>
+<details class="written"><summary></summary><p>Its mean, scaling and components are fitted from data; fitting on all rows lets validation information shape training features and inflates scores.</p></details>
+<p><strong>Question 2.</strong> What does perplexity control and what range is typical?</p>
+<details class="written"><summary></summary><p>Effective neighbourhood size in t-SNE, typically 5-50 and below n; larger values consider more neighbours and smoother structure.</p></details>
+<p><strong>Question 3.</strong> Name three things a t-SNE map does not preserve.</p>
+<details class="written"><summary></summary><p>Inter-cluster distances, cluster sizes/densities, and global geometry; only local neighbourhoods are the intended evidence.</p></details>
+<p><strong>Question 4.</strong> Explained variance ratio 0.9 for 3 components: interpret carefully.</p>
+<details class="written"><summary></summary><p>Those directions hold 90% of scaled variance; the remaining 10% may still carry decisive signal, so downstream validation decides sufficiency.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Manifold learning (section 2.2), scikit-learn documentation (1.7.2 page opened). <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.7/modules/manifold.html">Open the source</a></li><li>UMAP: Uniform Manifold Approximation and Projection, project repository README. Authors: Leland McInnes, John Healy, James Melville (paper, arXiv:1802.03426, 2018, as cited in README). <a target="_blank" rel="noopener" href="https://github.com/lmcinnes/umap">Open the source</a></li><li><code>sklearn.decomposition.PCA</code>, scikit-learn documentation (1.0.2 page opened). <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.0/modules/generated/sklearn.decomposition.PCA.html">Open the source</a></li><li><code>sklearn.manifold.TSNE</code>, scikit-learn documentation (1.8.0 page opened 2026-12-30 in the FAIL-fix pass; the earlier record relied on search extracts, which are no longer cited). <a target="_blank" rel="noopener" href="https://scikit-learn.org/1.8/modules/generated/sklearn.manifold.TSNE.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>
