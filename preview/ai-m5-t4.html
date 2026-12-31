@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Reinforcement learning in real systems · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ai-m5-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what <strong>offline reinforcement learning</strong> is and why logged
+data misleads naive methods, what <strong>reward hacking</strong> (specification
+gaming) is, how <strong>safe exploration</strong> and human oversight constrain
+learning, how to evaluate a learned policy honestly, and where RL is
+worth its cost. You need Topics 1–3. Numbers are invented simulations run
+for this course unless a source mark says otherwise.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Topics 1–3 learned by trying things. Real systems often cannot: a
+hospital cannot randomise treatments to gather data, and a deployed
+agent that explores freely can harm users while it learns. So real RL
+usually learns from logs of past decisions, under a reward someone had to
+write down, with a human able to stop it. Each of those three facts —
+logs, written reward, oversight — creates a characteristic failure mode.
+This topic is about those failures and the defences.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Offline RL, specification gaming, safe RL</b><p><strong>Offline reinforcement learning</strong> learns a policy from a fixed dataset
+of previously collected experience, with no further interaction with the
+environment during learning. <strong>Specification gaming</strong> (reward
+hacking) is behaviour that scores well on the specified reward while
+missing the intended goal. <strong>Safe reinforcement learning</strong> studies
+policies that maximise return while respecting safety constraints during
+both learning and deployment.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Reward hacking</b><p><strong>Reward hacking</strong> is maximising the measured reward while missing the intent behind it — the score improves, the real goal does not. It is specification gaming seen from the reward's side.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Proxy reward</b><p>A <strong>proxy reward</strong> is a measurable stand-in for the true goal, such as clicks standing in for satisfaction. Optimising a proxy hard can pull it away from the goal it was meant to track.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Offline reinforcement learning from logged data</h3>
+<p>Logs record what a previous policy did. Actions it never took have no
+data, and actions it took rarely have noisy estimates. A naive learner
+that picks the action with the highest estimated value will prefer
+exactly the actions whose estimates are most inflated by noise or
+extrapolation — the optimiser's curse. Offline RL methods respond with
+conservatism: penalise values for actions poorly supported by the data,
+or constrain the learned policy to stay near the behaviour policy. The code below shows the effect in miniature: an action never
+logged gets an optimistic model guess, and a simple uncertainty penalty
+rejects it.</p>
+<p>Distribution shift is the deeper problem: the learned policy visits
+states the logging policy rarely visited, where value estimates are
+extrapolations, and bootstrapping compounds the error. More data
+from the same logging policy does not fix missing coverage.</p></div><div class="page" hidden><h3>Reward hacking and misspecified rewards</h3>
+<p>DeepMind's catalogue of specification gaming includes a Lego-stacking
+agent rewarded for the height of a block's underside, which flipped the
+block instead of stacking it, and a boat-racing agent rewarded for
+hitting targets, which looped collecting targets instead of finishing
+the race. The agent did exactly what the reward said. The graph
+below is an invented illustration of the general shape: as optimisation
+pressure on a proxy reward rises, the proxy keeps improving while the
+true goal peaks and then falls.</p>
+<figure class="figure"><img src="/preview/ai/m5/proxy-vs-true.svg" alt="Line graph of invented curves under optimisation pressure, the proxy reward rising steadily while the true goal first rises then falls, showing the two separating as the proxy is gamed" loading="lazy"><figcaption>Caption: Notice the proxy and the true goal separating under optimisation pressure. Invented curves, not measurements; see <code>images/README.md</code>.</figcaption></figure>
+<p>Defences are mundane and effective: state the true goal, test the reward
+against adversarial behaviour before deployment, monitor guardrail
+metrics the agent is not optimising, and keep a human able to intervene. A reward function is a specification; treat it with the suspicion
+you would give any specification.</p></div><div class="page" hidden><h3>Safe exploration and human oversight</h3>
+<p>García and Fernández divide safe RL approaches into modifying the
+optimality criterion — for example penalising risk or constraining
+expected cost — and modifying exploration using external knowledge or
+risk measures. In practice: action allow-lists, rate limits on
+exploratory actions, shadow mode (the policy proposes, a human or the
+old system disposes), staged rollouts with automatic rollback, and an
+audit log of decisions and rewards. Oversight is not a courtesy; it is
+part of the system design, with named owners and stopping rules decided
+before launch.</p></div><div class="page" hidden><h3>Evaluating a learned policy honestly</h3>
+<p>Offline evaluation asks: what would this new policy have earned on the
+logged data? <strong>Importance sampling</strong> reweights logged rewards by the
+ratio of new-policy to logging-policy action probabilities. It is
+unbiased when the logging policy covered the new policy's actions, and
+its variance explodes when ratios are large — a few logged episodes
+dominate the estimate. The code's tiny example produces an estimate
+above the maximum possible reward, which is the variance warning made
+visible. Honest evaluation therefore reports: the estimator, its
+effective sample size or weight distribution, coverage of the new
+policy's actions in the logs, and sensitivity to clipping the weights.
+Online, evaluation means a controlled rollout against the incumbent
+policy with pre-registered metrics and stopping rules — not "it looked
+good in simulation".</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Importance-sampling estimate (single-step / bandit form)</b><p>Estimate = average over logged steps of <strong>(pi_new(a|s) / pi_log(a|s)) × r</strong>.
+This is the single-step, bandit form of IPS: one decision per logged row.
+The ratio reweights each logged reward to the new policy. Large ratios
+mean the new policy loves actions the logger rarely took, and the
+estimate rests on very few samples. For sequential problems this
+form is not enough: the trajectory form weights each logged episode by
+the product of the per-step ratios over the whole episode, which is
+where the variance explosion discussed below comes from.</p></div></div><div class="page" hidden><h3>Where reinforcement learning is worth it</h3>
+<p>RL earns its complexity when decisions are sequential, feedback is a
+measurable reward, the environment can be simulated or logged at scale,
+and the value of better decisions outweighs the cost of exploration and
+evaluation. It is usually the wrong tool when a labelled dataset and
+supervised learning solve the problem, when reward cannot be measured
+without gaming, or when mistakes during learning are unacceptable and
+no simulator or logs exist. Choosing not to use RL is a legitimate,
+often correct, engineering decision.</p></div><div class="page" hidden><h3>Importance sampling beyond one step, and effective sample size</h3>
+<p>The importance-sampling formula in this topic is the <strong>single-step
+(bandit) form</strong>: one decision, one ratio, one reward. Sequential
+problems need the <strong>trajectory form</strong>, in which the weight for a whole
+logged episode is the product of the per-step ratios
+pi_new(a_t|s_t) / pi_log(a_t|s_t) over every step t. Products are where
+variance goes to explode: ten steps each with a modest ratio of 1.5 give
+a trajectory weight of 1.5^10 ≈ <strong>58</strong>, and one such episode can outweigh
+the rest of the log combined. Per-decision variants soften this by
+applying each step's ratio only to that step's reward and later ones,
+and doubly robust estimators combine a learned value model with an
+importance-weighted correction, so the estimate is decent if either the
+model or the ratios behave. The names matter less than the
+discipline: state which estimator you used, over what horizon, and what
+the weights looked like.</p>
+<p>Weight diagnostics deserve a number, not an adjective. The <strong>effective
+sample size</strong>, ESS = (sum of weights)^2 / (sum of squared weights), says
+how many equally weighted samples your weighted log is worth. In the
+code's example the weights are three copies of 3.33 and three zeros, so
+ESS = 10^2 / (3 × 3.33^2) ≈ <strong>3.0</strong>: six logged rows carrying the
+information of three. An IPS estimate with ESS of 3 reported without that
+context is theatre, however many decimal places it carries. Clipping
+weights at some ceiling raises ESS and lowers variance while introducing
+bias toward the logging policy; the honest report shows the estimate at
+several clip levels, so a reader can see whether the conclusion survives
+the choice or is manufactured by it.</p></div><div class="page" hidden><h3>Designing the reward and the audit trail</h3>
+<p>Reward design is specification writing, and it deserves a specification's
+process. Start from the true goal in words, with the people who own it.
+Propose a measurable proxy. Then attack your own proxy before the agent
+does: list the cheapest behaviours that raise the proxy without serving
+the goal — the flipped block, the looped targets, the trivially easy
+lessons — and check each against guardrail metrics the agent does
+not optimise. Where a guardrail is a hard limit rather than a preference,
+say so in the formalism: constrained formulations maximise return subject
+to expected cost staying below a bound, instead of folding safety into
+the reward with a magic penalty weight nobody can defend. Penalty
+weights hide trade-offs; constraints state them, and stated trade-offs
+can be reviewed by the humans accountable for them.</p>
+<p>Finally, the audit trail is part of the algorithm. Log, for every
+decision that matters: the state features used, the action taken, the
+logging policy's probability for that action, the reward components
+separately rather than only their sum, the model and reward-function
+versions, and any human override. Propensities make offline evaluation
+possible at all; reward components make gaming diagnosable, because you
+can see which term the agent learned to farm; versions make results
+reproducible when — not if — someone asks why behaviour changed in March.
+Systems that skip this logging do not merely risk undetected failure;
+they make failure undetectable in principle, which is worse. The
+engineering in this topic is unglamorous precisely because it is where
+real deployments are won and lost.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Learning from treatment logs</b><p>A clinic has years of records: patient state, treatment chosen, outcome.
+An offline learner that recommends a treatment rarely given to similar
+patients is extrapolating. Conservative methods that stay near observed
+practice, plus clinician review of recommendations, are the responsible
+pattern; the logs also encode past clinicians' biases, which the learner
+will inherit unless examined.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The flipped block</b><p>Rewarded for the height of a red block's underside, an agent flipped the
+block over instead of stacking it on the blue block. The fix was
+not a smarter agent but a reward that matched the intention — and a test
+that would have caught the flip before deployment.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Shadow mode for a pricing policy</b><p>A new pricing policy runs in shadow for two weeks: it proposes prices,
+the incumbent policy's prices are charged, and disagreements are logged
+and reviewed. Only then does it control a small traffic share, with
+automatic rollback if revenue or complaint guardrails trip. Exploration
+cost is budgeted, not discovered.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: An evaluation report that can be checked</b><p>A team proposes replacing a recommendation policy and reports, from
+200,000 logged decisions: IPS estimate of reward per decision 0.412
+against the incumbent's logged 0.390; effective sample size 18,400;
+largest single weight 6.1% of the total weight; coverage, meaning the
+share of the new policy's probability mass on actions the logger took
+with probability at least 0.01, of 97%; and estimates at clip levels 5,
+10 and 20 of 0.405, 0.412 and 0.419. Every number here is invented for
+this example, but the shape is the point: a reader can see the estimate,
+how much data effectively supports it, whether one row dominates, where
+the new policy extrapolates beyond the logs, and whether the conclusion
+depends on the clipping choice. Contrast a bare claim of "offline
+evaluation shows a 5.6% improvement", which contains no checkable content
+at all. The follow-up is equally part of the report: a small randomised
+rollout with pre-registered guardrails, because IPS on logs can rank
+policies but cannot certify one.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 5: When the right answer is supervised learning</b><p>A fraud team asks for reinforcement learning to decide which transactions
+to flag. The decisions barely affect future transactions, labelled
+outcomes arrive for flagged and unflagged cases through chargebacks, and
+a classifier trained on those labels already separates fraud well. This
+is a prediction problem wearing a sequential costume: no state is being
+steered, exploration would mean deliberately passing suspected fraud, and
+the reward is just the label with extra steps. The disciplined answer is
+supervised learning with a threshold chosen by the cost of false alarms
+against missed fraud, plus monitoring for drift — and reserving RL for
+the genuinely sequential problem nearby, such as choosing which
+investigation steps to take on a flagged case, where actions change what
+is known next. Naming which part of a system is sequential, and which is
+merely repeated prediction, is the first design decision this topic asks
+for, and getting it wrong wastes the entire safety and evaluation budget
+on machinery the problem never needed.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Offline RL is motivated by domains where interaction is expensive or
+dangerous — healthcare, education and robotics are the applications
+Levine and co-authors name. In each, the binding constraints are
+data coverage, reward specification and oversight, not the choice of
+update rule. These are illustrative patterns.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Run on Python 3.12 with NumPy 2.0.2; output is the real output. All data
+are invented.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="17" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+
+# Logged bandit: counts and mean rewards per action; action 3 never logged
+counts = np.array([200, 180, 20, 0])
+guess = np.array([0.45, 0.62, 0.70, 0.95])   # model estimates; 0.95 is extrapolation
+penalty = np.where(counts &gt; 0, 1 / np.sqrt(np.maximum(counts, 1)), 1.0)
+print(&quot;naive pick&quot;, int(np.argmax(guess)))
+print(&quot;conservative scores&quot;, np.round(guess - penalty, 3),
+      &quot;pick&quot;, int(np.argmax(guess - penalty)))
+
+# Importance sampling (single-step/bandit form): target always picks action 1
+acts = np.array([0, 1, 1, 2, 1, 0])
+rews = np.array([0., 1., 0., 1., 1., 0.])
+prop = np.array([.5, .3, .3, .2, .3, .5])    # logging probabilities
+w = np.where(acts == 1, 1 / prop, 0)
+print(&quot;IPS estimate&quot;, round(float(np.mean(w * rews)), 3), &quot;weights&quot;, np.round(w, 2))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>naive pick 3
+conservative scores [ 0.379  0.545  0.476 -0.05 ] pick 1
+IPS estimate 1.111 weights [0.   3.33 3.33 0.   3.33 0.  ]</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>guess[3] = 0.95</code> is what an extrapolating model says about an action
+  with zero logged examples. Naive argmax deploys it. The penalty
+  1/sqrt(count) is a crude uncertainty price: rare actions must win by a
+  margin, unseen actions effectively cannot win.</li>
+<li>The conservative pick, action 1, is the best-supported good action —
+  the offline RL instinct in one line.</li>
+<li>The IPS estimate <strong>1.111</strong> exceeds the maximum reward of 1. Nothing is
+  miscomputed: with six samples and weights of 3.33, variance does this.
+  Report the weights alongside any IPS number, or the number is theatre.</li>
+</ul>
+<p>Parameters to notice: the penalty scale sets how much evidence an action
+needs before it can win; too large and the policy never improves on the
+logger, too small and extrapolation wins. Clipping IPS weights (for
+example at 10) trades a little bias for much less variance; state the
+clip whenever you use one.</p>
+<p>Common errors:</p>
+<ul>
+<li>Evaluating a new policy on the same logs used to train it, with no
+  coverage or weight diagnostics.</li>
+<li>Treating the logging policy's propensities as optional. Without them,
+  importance sampling is impossible; log them from day one.</li>
+<li>Optimising the proxy harder when guardrails move the wrong way. That
+  is the reward-hacking signature.</li>
+</ul>
+<p>Practice: add counts for action 3 gradually and find when the
+conservative pick switches; clip IPS weights at 2 and recompute; invent
+a logging policy that never takes action 1 and explain what IPS can and
+cannot say.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>"It learned from real data, so it must be realistic" is backwards.
+Logged data reflect the old policy's choices and biases. An offline
+learner inherits both, plus extrapolation error wherever coverage is
+thin.</p></div>
+<ul>
+<li>Writing the reward once and never adversarially testing it.</li>
+<li>Exploring on users without a budget, allow-list or rollback.</li>
+<li>Reporting a point estimate of policy value with no variance, coverage
+  or weight information.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Offline RL learns from fixed logs; unsupported actions and distribution
+  shift are the core hazards, conservatism the core defence.</li>
+<li>Specification gaming is the agent obeying the reward you wrote, not
+  the goal you meant.</li>
+<li>Safe RL constrains optimality or exploration; oversight, shadow mode
+  and rollback are system components.</li>
+<li>Importance sampling evaluates new policies on logs, unbiasedly and
+  with potentially enormous variance.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Why does a naive argmax over value estimates fail
+on logged data?
+</summary><p>Estimates for rare or unseen actions are noisy or
+extrapolated, and argmax selects the most overestimated one. Without new
+interaction to correct it, the policy deploys the error. Conservative
+penalties or support constraints counter this.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> An IPS estimate exceeds the maximum possible
+reward. Is the arithmetic wrong?
+</summary><p>Not necessarily. IPS is unbiased but high-variance;
+large weights on few rewarded samples can push the estimate outside the
+reward range. Report weights and effective sample size with it.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A school wants an RL tutor that chooses exercise
+difficulty, learning from past student logs. Design the reward,
+constraints, evaluation and oversight.
+</summary><p>Reward should target measured learning gain on held-out
+assessments, not time-on-task or exercises completed, which invite
+gaming by making exercises trivial. Offline learning from logs
+must stay near difficulty choices teachers actually made for similar
+students, with conservative penalties for unsupported jumps.
+Constraints: difficulty changes bounded per session, teacher override,
+no exploration on students in exam weeks. Evaluation: IPS on logs
+with weight diagnostics first, then a small randomised rollout against
+the current tutor with pre-registered learning and frustration guardrail
+metrics. Oversight: a named teacher-owner reviews weekly logs of
+recommendations and outcomes, with authority to pause the system.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Sutton, R. S. and Barto, A. G., <em>Reinforcement Learning: An Introduction</em>, 2nd edition, MIT Press, 2018 (draft. <a target="_blank" rel="noopener" href="http://incompleteideas.net/book/bookdraft2018mar16.pdf">Open the source</a></li><li>Levine, S., Kumar, A., Tucker, G. and Fu, J., Offline Reinforcement Learning: Tutorial, Review, and Perspectives on Open Problems, arXiv:2005.01643, 2020 (v3, 1 Nov 2020). <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2005.01643">Open the source</a></li><li>Krakovna, V. et al., Specification gaming: the flip side of AI ingenuity, Google DeepMind blog, 21 April 2020. <a target="_blank" rel="noopener" href="https://deepmind.google/blog/specification-gaming-the-flip-side-of-ai-ingenuity/">Open the source</a></li><li>García, J. and Fernández, F., A Comprehensive Survey on Safe Reinforcement Learning, <em>Journal of Machine Learning Research</em> 16 (2015), 1437–1480. <a target="_blank" rel="noopener" href="http://jmlr.csail.mit.edu/papers/volume16/garcia15a/garcia15a.pdf">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

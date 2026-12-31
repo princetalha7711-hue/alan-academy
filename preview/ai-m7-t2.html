@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Retrieval: finding the right passage · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ai-m7-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how a system finds the few passages that matter inside a large collection: how to cut documents into <strong>chunks</strong> without breaking their meaning, how keyword search with <strong>BM25</strong> (short for "Best Matching 25" — a name with a version label, not a count of anything) scores a passage, how <strong>vector search</strong> over embeddings finds passages that mean similar things in different words, how <strong>hybrid search</strong> fuses the two rankings, and why metadata filters and access control must run before ranking, not after it.</p>
+<p>You need Module 6 first: tokens, TF-IDF, embeddings and cosine similarity. You also need Topic 1 of this module, because retrieved text will later enter a prompt, where it must be treated as untrusted data. All code runs in the browser with the standard library on a tiny provided corpus. The embedding vectors in the code are small hand-written teaching vectors, labelled as such; no pretrained embedding is downloaded and no student needs an API key. Real systems learn those vectors from data, as Module 6 explained, but the search mechanics you are learning are identical.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine a librarian who cannot read the whole library for every question. First, the books are cut into labelled index cards, each card holding one idea and a note of where it came from. When you ask a question, the librarian pulls the cards whose words match yours, and also the cards that are about the same thing in different words, merges the two piles into one ranked stack, and hands you the top few. Retrieval is that librarian. The language model in Topic 3 is the person who then writes an answer from the cards — and can only be as good as the cards it was handed.</p>
+<p>The analogy stops in two places. A human librarian understands the question; a retriever only scores similarity, by words or by vectors, and can rank a confidently wrong card first. And a library card does not try to give the librarian orders, while a retrieved passage can contain planted instructions, which is why Topic 1's injection warning follows retrieved text everywhere it goes.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Retrieval decides what the model is allowed to know for this question. If the right passage is not retrieved, no prompt, however clever, can ground the answer in it.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Retrieval</b><p><strong>Retrieval</strong> is the task of selecting and ranking passages from a collection by their estimated relevance to a query, returning the top <em>k</em> passages for a stated <em>k</em>. The classical justification is the probability ranking principle: ordering documents by decreasing probability of relevance gives the best effectiveness available from the data you have.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Chunk</b><p>A <strong>chunk</strong> is a contiguous piece of a document stored as one retrievable unit, together with metadata such as its source document, position, date and access permissions. Chunking choices — size, overlap and boundary rules — decide what a single retrieved passage can and cannot say.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>BM25</b><p><strong>BM25</strong> is a keyword ranking function that scores a document for a query by summing, over query terms, a weight that grows with term frequency in the document but saturates, is larger for rarer terms, and is reduced for documents longer than average. It comes from the probabilistic relevance framework reviewed by Robertson and Zaragoza.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>BM25 term contribution</b><p><code>score contribution = idf(term) × tf × (k1 + 1) / (tf + k1 × (1 − b + b × dl / avgdl))</code></p>
+<ul>
+<li><code>tf</code> is how many times the term occurs in this chunk.</li>
+<li><code>dl</code> is this chunk's length in tokens; <code>avgdl</code> is the average chunk length in the collection.</li>
+<li><code>idf(term)</code> is larger when the term occurs in fewer chunks, so rare, specific words count more than common ones.</li>
+<li><code>k1</code> controls saturation: larger <code>k1</code> lets repeated occurrences keep adding score for longer. The code uses <code>k1 = 1.5</code>.</li>
+<li><code>b</code> controls length normalisation: <code>b = 0</code> ignores length, <code>b = 1</code> normalises fully. The code uses <code>b = 0.75</code>.</li>
+</ul></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Reciprocal rank fusion</b><p><code>RRF(d) = sum over rankings r of 1 / (60 + rank_r(d))</code></p>
+<ul>
+<li><code>d</code> is a document or chunk; <code>rank_r(d)</code> is its position, starting at 1, in ranking <code>r</code>, and contributes nothing if <code>d</code> is absent from that ranking.</li>
+<li>The constant <strong>60</strong> was fixed in the original pilot experiments and mitigates the impact of one system ranking a document unusually highly.</li>
+<li>Only ranks are used, never raw scores, so rankings from systems with incompatible score scales can be fused directly.</li>
+</ul></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Chunking documents without breaking meaning</h3>
+<p>A whole document is usually too long to hand to a model and too mixed to score well: a 40-page policy may contain one relevant paragraph and thirty-nine irrelevant ones, and its average similarity to any query is diluted. Chunking cuts documents into passages small enough to be about one thing. The design questions are size, boundaries and overlap. Size trades precision against context: tiny chunks match queries sharply but may cut away the sentence that defines a term; large chunks keep context but waste the model's context window and blur the score. Boundaries should follow the document's own structure where it exists — headings, paragraphs, list items, table rows — because authors already marked where one idea ends and another begins. Cutting blindly every N words is the fallback, not the ideal.</p>
+<p>Overlap repeats the end of one chunk at the start of the next, so an idea that straddles a boundary survives whole in at least one chunk. The figure below shows the code's example: ten words cut into chunks of six with an overlap of two, so "five six" appears in both chunks. Overlap is not free: it grows the index, and the same passage can be retrieved twice, wasting two of your top-k slots on near-duplicates. A common discipline is modest overlap, then deduplication of near-identical chunks after retrieval.</p>
+<figure class="figure"><img src="/preview/ai/m7/chunk-overlap.svg" alt="Diagram of ten numbered words cut into two chunks of six words each, with a two-word overlap repeating words five and six in both chunks so boundary meaning is kept" loading="lazy"><figcaption>Caption: Notice the repeated words at the boundary — that repetition is the price of not cutting an idea in half. Original diagram; creator and licence in <code>images/README.md</code>.</figcaption></figure>
+<p>Every chunk must carry metadata: source document, section or page, date or version, and who may see it. Metadata is what later lets you cite a passage precisely (Topic 3), filter by date or team, and delete or update one document's chunks without rebuilding the world. A chunk without provenance is an orphan quote: possibly useful, never checkable.</p></div><div class="page" hidden><h3>Keyword search with BM25</h3>
+<p>Keyword search asks which chunks contain the query's words, weighted by how informative each word is. BM25 remains the standard baseline because it is fast, explainable — you can point to the exact terms that produced a score — and strong, especially when queries contain names, codes, error messages or rare technical terms that embeddings may blur. In the BEIR benchmark across <strong>18</strong> diverse datasets, BM25 was a robust baseline that neural methods often failed to beat out of domain. Module 1's rule applies: this is the simple method to beat, and any fancier retriever must prove itself against it on your data.</p>
+<p>Read the formula as three judgements. Rarity: a match on "refund" says more than a match on "the", so inverse document frequency weights rare terms higher. Saturation: the first occurrence of a term is strong evidence, the tenth adds little, so the frequency curve flattens instead of growing without bound — keyword stuffing cannot buy unlimited rank. Length: a long chunk contains more words by chance, so its matches are discounted relative to a short chunk with the same matches, controlled by <code>b</code>.</p>
+<p>The chart below shows the code's BM25 scores for the query "refund damaged parcel" over a five-document teaching corpus. Document d4, "damaged parcel photo evidence for refund claim", scores highest at <strong>2.26</strong> because it matches all three query terms in a short text. Document d3 is a staff-only document that also matches "refund"; remember it when access control arrives below.</p>
+<figure class="figure"><img src="/preview/ai/m7/bm25-scores.svg" alt="Bar chart of BM25 keyword scores for five documents on one query, document d4 highest at 2.26 and the staff-only document d3 scoring 0.5691, which access control must exclude before ranking" loading="lazy"><figcaption>Caption: Notice d3 scores above zero — keyword relevance does not know about permissions. Original chart from the code below; creator and licence in <code>images/README.md</code>.</figcaption></figure>
+<p>Keyword search fails where vocabulary differs. A user asking about "money back for a broken package" shares no content words with "refund for damaged parcel", so BM25 scores the right passage near zero. Synonyms, paraphrases, misspellings and questions phrased as symptoms rather than causes all expose the same gap. That gap is what vector search exists to close.</p></div><div class="page" hidden><h3>Vector search over embeddings</h3>
+<p>Vector search embeds the query and every chunk into the same vector space (Module 6, Topic 2), then ranks chunks by cosine similarity to the query vector. Because embeddings place similar meanings near each other, "money back" can sit close to "refund" even with no shared words. Karpukhin and colleagues showed that dense representations learned from question–passage pairs could beat a strong Lucene-BM25 system by <strong>9%–19%</strong> absolute in top-20 passage retrieval accuracy on their open-domain QA datasets. That is evidence about their datasets and training data, not a promise about yours — which is why Topic 4 teaches measurement before belief.</p>
+<p>The code uses tiny hand-written vectors so every number can be checked by hand: "refund" is <code>[1, 0, 0]</code>, "money back" is <code>[0.9, 0.1, 0]</code>, and their cosine similarity is <strong>0.994</strong>, while "refund" against "parcel" is <strong>0.0</strong>. In a real system those vectors come from a trained encoder, and search over millions of them uses an approximate nearest-neighbour index rather than comparing against every chunk (Module 6, Topic 2, in outline). The mechanics — embed, compare, rank — do not change.</p>
+<p>Vector search has its own failure modes. It can return passages that are topically near but factually wrong for the question, it is weak on exact identifiers unless the encoder was trained for them, and its scores are hard to explain to a user who asks "why this passage?". Embeddings also carry the biases of their training data (Module 6). None of this disqualifies vector search; it argues for combining it with keyword search and measuring both.</p></div><div class="page" hidden><h3>Hybrid search and score fusion</h3>
+<p>Hybrid search runs keyword and vector retrieval side by side and merges the rankings. The merge is the delicate part, because BM25 scores and cosine similarities live on different scales: adding them raw lets whichever scale is numerically larger dominate. Reciprocal rank fusion avoids the problem by discarding scores and using only positions, as the formula above shows. Cormack, Clarke and Büttcher found RRF beat both the Condorcet fusion method and the best individual system by about <strong>4%–5%</strong> on average across their TREC experiments.</p>
+<p>First, what the code's own BM25 actually ranks for "refund damaged parcel": d4 first at <strong>2.26</strong>, d1 second at <strong>1.3104</strong>, then d2 and the staff-only d3. The RRF arithmetic below and in the code uses hand-written input rankings, <code>[d1, d4, d2]</code> and <code>[d4, d1, d5]</code>, invented to make the tie easy to check by hand; they are not the outputs of the two retrievers above (the vector code compares word vectors, it does not rank documents). For those invented inputs, each of d1 and d4 scores 1/61 + 1/62 = <strong>0.03252</strong>, so they tie at the top, ahead of documents appearing in only one list at <strong>0.01587</strong>. The tie is the lesson: if two independent methods did agree that d1 and d4 were the top two, that agreement would be stronger evidence than either method alone, and fusion is how such agreement is counted. When the methods disagree completely, fusion still produces a sane merged list, which is why it is a good default before any learned re-ranker (Topic 4).</p>
+<p>Hybrid search is not automatically better. If one retriever is much weaker on your data, fusing it in can drag good results down; if both retrievers make the same mistake, fusion confidently repeats it. The defence is the same as everywhere in this module: a labelled test set of queries with known relevant passages, scored before and after (Topic 4).</p></div><div class="page" hidden><h3>Metadata, filters and access control</h3>
+<p>Retrieval over a real collection must respect who may see what. The rule is absolute: filter by permission before ranking, inside the retrieval step, never by retrieving everything and hiding forbidden results afterwards. Post-filtering leaks in at least three ways. The count of hidden results can reveal that a document exists. A forbidden passage can occupy a top-k slot and then be removed, silently degrading answers. And worst, in a RAG system the passage may already have entered the model's context before any display filter runs — the model has read what the user may not see, and may repeat it.</p>
+<p>In the code, the staff-only document d3 matches "refund" and scores <strong>0.5691</strong> for the earlier query. Filtering the corpus to public documents before scoring removes d3 from consideration entirely, and the query "refund approval" then ranks public documents only. The same pattern applies to other metadata: date ranges (only current policy versions), language, document type, and tenant or customer boundaries in multi-tenant systems. Each filter is part of the query, tested like the ranking itself, with test cases that specifically try to retrieve across a boundary.</p>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>Access control applied after retrieval is a display setting, not a security boundary. If a passage the user may not see can reach the model's context, assume it can reach the user.</p></div>
+<p>Filters also protect quality, not only security. Restricting to the current version of a policy prevents the model grounding an answer in last year's rules. Restricting to one product's manual prevents cross-product contamination. Metadata discipline at chunking time is what makes these filters possible later; you cannot filter on a field you never stored.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The exact-term query</b><p>A support engineer searches an error code, <code>ERR_4417</code>. Keyword search finds the one chunk containing that exact string immediately. Vector search may return chunks about similar errors without the code. For identifiers, names and codes, BM25 is not the old-fashioned option; it is the right tool.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The paraphrase query</b><p>A customer asks, "How do I get my money back for a broken package?" No content word matches the policy chunk "Refunds for damaged parcels…", so BM25 scores it near zero, while vector search places the question near the policy by meaning. Hybrid fusion keeps both strengths in one list.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The forbidden match</b><p>A public help assistant searches a corpus that also contains internal staff guidance. A query about refund approval limits matches the staff document. Because permission filtering happens before ranking, the staff chunk is never scored, never enters the context, and cannot be quoted back. A post-filter would have let it into the top-k and possibly into the prompt.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Legal and medical search live on exact terminology, where BM25-style keyword ranking and metadata filters by jurisdiction, date or patient cohort carry the safety burden. E-commerce search leans the other way: shoppers describe products in their own words, so vector search and hybrid fusion earn their keep. Internal company search is where access control decides whether the system is deployable at all — one leaked salary document ends the project, however good the ranking is.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The code chunks text with overlap, scores a tiny corpus with BM25, compares hand-written teaching embeddings by cosine similarity, fuses two hand-written input rankings with RRF (labelled as invented inputs, not retriever outputs), and applies an access filter before ranking.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="71" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import math, re
+from collections import Counter, defaultdict
+
+docs = [
+    {&quot;id&quot;: &quot;d1&quot;, &quot;text&quot;: &quot;refund policy for damaged parcels within thirty days&quot;,
+     &quot;team&quot;: &quot;public&quot;},
+    {&quot;id&quot;: &quot;d2&quot;, &quot;text&quot;: &quot;parcel tracking shows delivery delay at depot&quot;,
+     &quot;team&quot;: &quot;public&quot;},
+    {&quot;id&quot;: &quot;d3&quot;, &quot;text&quot;: &quot;staff refund approval limits for managers&quot;,
+     &quot;team&quot;: &quot;staff&quot;},
+    {&quot;id&quot;: &quot;d4&quot;, &quot;text&quot;: &quot;damaged parcel photo evidence for refund claim&quot;,
+     &quot;team&quot;: &quot;public&quot;},
+    {&quot;id&quot;: &quot;d5&quot;, &quot;text&quot;: &quot;holiday opening hours for support desk&quot;,
+     &quot;team&quot;: &quot;public&quot;},
+]
+
+def toks(s):
+    return re.findall(r&quot;[a-z]+&quot;, s.lower())
+
+def chunk(text, size=6, overlap=2):
+    w = text.split(); step = size - overlap
+    return [&quot; &quot;.join(w[i:i + size])
+            for i in range(0, max(len(w) - overlap, 1), step) if w[i:i + size]]
+
+print(chunk(&quot;one two three four five six seven eight nine ten&quot;, 6, 2))
+
+def bm25(query, docs, k1=1.5, b=0.75):
+    N = len(docs)
+    avg = sum(len(toks(d[&quot;text&quot;])) for d in docs) / N
+    df = Counter()
+    for d in docs:
+        df.update(set(toks(d[&quot;text&quot;])))
+    scores = {}
+    for d in docs:
+        tf = Counter(toks(d[&quot;text&quot;])); dl = sum(tf.values()); s = 0.0
+        for term in toks(query):
+            if term not in tf:
+                continue
+            idf = math.log(1 + (N - df[term] + 0.5) / (df[term] + 0.5))
+            s += idf * tf[term] * (k1 + 1) / (tf[term] + k1 * (1 - b + b * dl / avg))
+        scores[d[&quot;id&quot;]] = round(s, 4)
+    return sorted(scores.items(), key=lambda x: -x[1])
+
+print(&quot;bm25 refund damaged parcel&quot;, bm25(&quot;refund damaged parcel&quot;, docs))
+
+# Hand-written teaching vectors, NOT pretrained embeddings.
+emb = {&quot;refund&quot;: [1, 0, 0], &quot;money back&quot;: [0.9, 0.1, 0],
+       &quot;damaged&quot;: [0, 1, 0], &quot;broken&quot;: [0.1, 0.9, 0],
+       &quot;parcel&quot;: [0, 0, 1], &quot;package&quot;: [0, 0.1, 0.9]}
+def cos(a, b):
+    return (sum(x * y for x, y in zip(a, b))
+            / math.sqrt(sum(x * x for x in a) * sum(y * y for y in b)))
+
+print(&quot;cos refund/money back&quot;, round(cos(emb[&quot;refund&quot;], emb[&quot;money back&quot;]), 3),
+      &quot;cos refund/parcel&quot;, round(cos(emb[&quot;refund&quot;], emb[&quot;parcel&quot;]), 3))
+
+def rrf(rankings, k=60):
+    s = defaultdict(float)
+    for ranking in rankings:
+        for rank, doc in enumerate(ranking, 1):
+            s[doc] += 1 / (k + rank)
+    return sorted(s.items(), key=lambda x: -x[1])
+
+# Hand-written input rankings for the RRF arithmetic, NOT the
+# outputs of the BM25 or vector code above (BM25 puts d4 first).
+print(&quot;rrf&quot;, [(d, round(s, 5)) for d, s in rrf([[&quot;d1&quot;, &quot;d4&quot;, &quot;d2&quot;],
+                                                [&quot;d4&quot;, &quot;d1&quot;, &quot;d5&quot;]])])
+
+public = [d for d in docs if d[&quot;team&quot;] == &quot;public&quot;]
+print(&quot;acl-filtered bm25&quot;, bm25(&quot;refund approval&quot;, public))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>[&#x27;one two three four five six&#x27;, &#x27;five six seven eight nine ten&#x27;]
+bm25 refund damaged parcel [(&#x27;d4&#x27;, 2.26), (&#x27;d1&#x27;, 1.3104), (&#x27;d2&#x27;, 0.864), (&#x27;d3&#x27;, 0.5691), (&#x27;d5&#x27;, 0.0)]
+cos refund/money back 0.994 cos refund/parcel 0.0
+rrf [(&#x27;d1&#x27;, 0.03252), (&#x27;d4&#x27;, 0.03252), (&#x27;d2&#x27;, 0.01587), (&#x27;d5&#x27;, 0.01587)]
+acl-filtered bm25 [(&#x27;d4&#x27;, 0.6931), (&#x27;d1&#x27;, 0.6513), (&#x27;d2&#x27;, 0.0), (&#x27;d5&#x27;, 0.0)]</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>chunk</code> slides a window of <code>size</code> words forward by <code>size − overlap</code>, so neighbouring chunks share <code>overlap</code> words.</li>
+<li><code>bm25</code> first counts in how many documents each term appears (<code>df</code>), then scores every document with the formula from the definition box.</li>
+<li><code>cos</code> is cosine similarity from Module 6: 1 means same direction, 0 means unrelated in this teaching space.</li>
+<li><code>rrf</code> adds <code>1 / (60 + rank)</code> for each ranking a document appears in; documents absent from a ranking get nothing from it. Its two input lists here are hand-written examples, so do not read them as this corpus's BM25 or vector rankings.</li>
+<li>The access filter builds the <code>public</code> list before <code>bm25</code> is called, so staff documents are never scored.</li>
+</ul>
+<p>Parameters and what changes:</p>
+<ul>
+<li><code>size</code> and <code>overlap</code> in <code>chunk</code>: larger chunks keep more context but match less sharply and cost more context window later; larger overlap protects boundary ideas but duplicates text and can fill top-k with near-copies. Try <code>size=4, overlap=0</code> and <code>size=8, overlap=4</code> on the ten-word example and count the chunks.</li>
+<li><code>k1</code> in <code>bm25</code>: raising it lets repeated terms keep adding score; lowering it saturates faster. Keyword-stuffed documents benefit from high <code>k1</code>, which is rarely what you want.</li>
+<li><code>b</code> in <code>bm25</code>: at <code>b = 0</code> long and short documents compete on raw matches; at <code>b = 1</code> length is fully normalised. The default 0.75 is a compromise, not a law — measure on your corpus.</li>
+<li><code>k</code> in <code>rrf</code>: smaller <code>k</code> makes top ranks dominate; larger <code>k</code> flattens the difference between ranks. The original work fixed <strong>60</strong> and found the choice not critical in their pilot.</li>
+</ul>
+<p>Common errors and fixes:</p>
+<ul>
+<li>Chunks that start mid-sentence and lose their subject: chunk on paragraph or heading boundaries first, and carry the heading into each chunk's metadata or text.</li>
+<li>The same passage retrieved three times: overlap without deduplication. Deduplicate near-identical chunks before handing top-k to the model.</li>
+<li>Forbidden documents in results: filtering after ranking. Move permission and metadata filters inside retrieval, before scoring.</li>
+<li>Vector search returning plausible but wrong passages: check whether the query needed exact terms; add BM25 hybrid fusion and measure with labelled queries (Topic 4).</li>
+</ul>
+<p>Practice examples to try:</p>
+<ol>
+<li>Add a document d6, "money back guarantee for broken packages", and compare BM25 and cosine rankings for the query "refund damaged parcel".</li>
+<li>Set <code>b = 0</code> and <code>b = 1</code> in <code>bm25</code> and explain which documents move and why.</li>
+<li>Fuse three rankings with <code>rrf</code>, one of them deliberately poor, and observe how much damage it does.</li>
+<li>Add a <code>date</code> field and filter to documents from 2026 before ranking; write a test that fails if an old document is returned.</li>
+</ol>
+<p><strong>Small topic project decision:</strong> no separate project here. Retrieval becomes a complete project inside Topic 3's RAG build, where chunking and ranking choices are judged by grounded answers.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Chunking by fixed size through structure.</strong> Cutting a table or a numbered procedure in half destroys the meaning retrieval is meant to preserve. Respect document boundaries first.</li>
+<li><strong>Skipping the BM25 baseline.</strong> Buying a vector database before measuring keyword search repeats the Module 1 error: no baseline, no evidence.</li>
+<li><strong>Adding raw scores from different retrievers.</strong> BM25 and cosine scales are incompatible; fuse ranks, or normalise with a measured method.</li>
+<li><strong>Filtering permissions after ranking.</strong> Anything retrieved can reach the context and then the user. Filter first, always.</li>
+<li><strong>Hand-waving embedding quality.</strong> Teaching vectors prove mechanics. Real embedding quality is an empirical claim about a trained encoder on your data.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Chunk on meaning, rank with both words and vectors, fuse by rank, and filter by permission before any scoring happens.</p></div>
+<ul>
+<li>BM25 weights rare terms, saturates repetition and discounts length; it is the baseline to beat.</li>
+<li>Vector search closes the vocabulary gap that keyword search cannot.</li>
+<li>RRF merges rankings using positions only, with the constant 60 damping outlier ranks.</li>
+<li>Metadata stored at chunking time enables citation, freshness filters and access control later.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary>Why does BM25 saturate term frequency?</summary><p>The first occurrence is strong evidence of aboutness; later occurrences add progressively less, and saturation stops repetition or keyword stuffing from buying unlimited rank.</p></details></li>
+<li class="wq"><details class="written"><summary>A hybrid system adds BM25 scores to cosine similarities directly. What goes wrong?</summary><p>The scales are incompatible, so whichever produces larger numbers dominates regardless of quality. Rank-based fusion such as RRF uses positions only.</p></details></li>
+<li class="wq"><details class="written"><summary>Why must access filtering precede ranking in a RAG system?</summary><p>Retrieved passages enter the model's context; post-filtering can leak existence, waste top-k slots, and still let forbidden text be read and repeated by the model.</p></details></li>
+</ol>
+<p><strong>Long question</strong></p>
+<details class="written"><summary>Design retrieval for a hospital's internal guideline search, used by clinicians with different departmental permissions, where queries mix exact drug names with symptom descriptions. Cover chunking, ranking, fusion, filters and how you would prove it works.
+</summary><p>Chunk by guideline section with heading and version metadata; BM25 for exact drug names and codes, vector search for symptom paraphrases, RRF fusion; permission and current-version filters applied before ranking; labelled query set with known relevant sections, scored with recall at k and related metrics from Topic 4, BM25-only baseline reported beside hybrid; adversarial tests attempting cross-department retrieval; retrieved text treated as untrusted data in the prompt.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Greshake, Kai, et al., "Not what you've signed up for: Compromising Real-World LLM-Integrated Applications with Indirect Prompt Injection", 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2302.12173">Open the source</a></li><li>Robertson, Stephen, and Zaragoza, Hugo, "The Probabilistic Relevance Framework: BM25 and Beyond", Foundations and Trends in Information Retrieval 3(4), 2009, 333–389. <a target="_blank" rel="noopener" href="https://www.staff.city.ac.uk/~sb317/papers/foundations_bm25_review.pdf">Open the source</a></li><li>Karpukhin, Vladimir, et al., "Dense Passage Retrieval for Open-Domain Question Answering", EMNLP 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2004.04906">Open the source</a></li><li>Cormack, Gordon V., Clarke, Charles L. A., and Büttcher, Stefan, "Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods", SIGIR 2009. <a target="_blank" rel="noopener" href="https://cormack.uwaterloo.ca/cormacksigir09-rrf.pdf">Open the source</a></li><li>Thakur, Nandan, et al., "BEIR: A Heterogeneous Benchmark for Zero-shot Evaluation of Information Retrieval Models", NeurIPS 2021 Datasets and Benchmarks. <a target="_blank" rel="noopener" href="https://export.arxiv.org/abs/2104.08663v3">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>CTEs, subqueries and window functions · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ds-m4-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn to build a query in named steps with common table expressions (CTEs), to use subqueries in <code>FROM</code> and <code>WHERE</code>, and to compute rankings, previous-row comparisons, running totals and rolling averages with window functions, all without collapsing rows the way <code>GROUP BY</code> does. These are the tools that turn SQL from single summaries into full analytical pipelines: latest record per customer, top product per region, month-on-month change, seven-day rolling average.</p>
+<p>You need Topics 1 to 3: filtering, grouping, joins and fan-out control. CTEs are how the aggregate-first pattern from Topic 3 is written readably, and window functions assume you already know what grouping does, because their whole point is achieving group-like calculations while keeping every row.</p>
+<p>All code creates invented tables in memory through Python <code>sqlite3</code>. Window functions require SQLite 3.25 or later and are standard in PostgreSQL; the course browser's SQLite is expected to be well beyond that version. Syntax here is standard SQL, with engine differences flagged.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Two ideas carry this topic. The first is naming intermediate results. A complex question, "customers whose paid total this quarter exceeds their paid total last quarter", is really several small questions chained together. A CTE lets you write each step as a named mini-table, <code>WITH quarterly AS (...)</code>, then query it in the next step, so the SQL reads top to bottom like the analysis plan instead of inside-out like nested brackets.</p>
+<p>The second idea is the window. <code>GROUP BY</code> answers questions about groups by collapsing each group to one row. Often you want the group answer attached to every row: each order beside its customer's total, each day beside the running total so far, each product ranked within its category. A window function computes over a set of related rows, the window, and returns one value per row, so detail and summary sit side by side. Think of a spreadsheet column whose formula looks at neighbouring rows: rank, previous value, cumulative sum. The analogy stops at ordering discipline: a spreadsheet has a fixed row order, while a SQL table does not, so every window that depends on order must state its ordering explicitly, with tie-breakers, or results can vary between runs.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The one-sentence version</b><p>CTEs name the steps of a query; window functions compute across related rows, defined by <code>PARTITION BY</code>, <code>ORDER BY</code> and a frame, while keeping every row in the output.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Common table expression and subquery</b><p>A <strong>common table expression (CTE)</strong> is a named temporary result defined at the start of a query with <code>WITH name AS (SELECT ...)</code>, which the main query, and later CTEs, can reference like a table for the duration of that one statement. A <strong>subquery</strong> is a <code>SELECT</code> nested inside another query: in <code>FROM</code> it acts as a derived table — PostgreSQL requires an alias for it, SQLite accepts it unaliased, and this course always writes the alias because the outer query needs a name to reference; in <code>WHERE</code> it supplies values or existence tests for filtering, as with <code>IN</code> and <code>EXISTS</code> in Topic 3.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Window function, partition and frame</b><p>A <strong>window function</strong> performs a calculation across a set of rows related to the current row, without grouping those rows into a single output row. The <code>OVER</code> clause defines the window: <code>PARTITION BY</code> splits rows into partitions within which the calculation restarts, <code>ORDER BY</code> orders rows inside each partition, and an optional <strong>frame</strong> clause such as <code>ROWS BETWEEN 2 PRECEDING AND CURRENT ROW</code> restricts which ordered rows around the current row are included. Window functions are evaluated after <code>WHERE</code>, <code>GROUP BY</code> and <code>HAVING</code>, so filtering on a window result requires wrapping the query in a CTE or subquery.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Rolling average over a frame</b><p>For ordered values $x_1, x_2, \ldots$ the $k$-row rolling average at position $t$ is $(x_{t-k+1} + \cdots + x_t) / k$, averaging the current row and the $k-1$ rows before it. In SQL: <code>AVG(x) OVER (ORDER BY day ROWS BETWEEN k-1 PRECEDING AND CURRENT ROW)</code>. Here $x_t$ is the value at row $t$ in the stated ordering, and early rows average fewer than $k$ values unless the query explicitly requires a full frame. A running total is the same shape with <code>SUM</code> and a frame from the partition start to the current row.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram shows a three-row frame sliding over daily amounts. Notice that the frame is defined by row positions in a stated order, and that every day still produces an output row carrying its own rolling average.</p>
+<figure class="figure"><img src="/preview/ds/m4/window-frame.svg" alt="Diagram of six daily amounts with a three-row window frame over days 2 to 4 for the day 4 rolling average" loading="lazy"><figcaption>Caption: Notice that the frame slides one row at a time and no rows are collapsed, unlike GROUP BY. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>Building a query in steps with CTEs</h3>
+<p>A CTE query starts with <code>WITH</code>, defines one or more named steps separated by commas, and ends with the main query that uses them. Each step is an ordinary <code>SELECT</code>, so it can filter, group, join or use window functions, and later steps can reference earlier ones. The result reads as a pipeline: clean rows, then aggregate, then join summaries, then filter and sort. That readability is not cosmetic; it is what lets a reviewer check grain at each step, because each named step has a stated grain, one row per customer, one row per month, and mistakes localise to a step.</p>
+<p>CTEs also replace repeated subqueries. If the same filtered, aggregated result is needed twice, define it once as a CTE and reference it twice, rather than pasting the subquery in two places where the copies can drift apart. Whether the database physically materialises a CTE or folds it into the main query is an engine decision that varies; do not rely on a CTE for performance or for side effects, only for structure. (Recognition only, not used or tested in this module: recent PostgreSQL and SQLite accept a <code>MATERIALIZED</code> hint to force computing a CTE once.)</p>
+<p>Name CTEs by what one row means: <code>paid_orders</code>, <code>customer_totals</code>, <code>monthly_revenue</code>. A name that states the grain prevents the classic error of joining a per-customer summary as if it were per-order detail. Keep each CTE doing one job, and test steps incrementally while developing: run the first CTE alone, check its row count and totals, then add the next. That incremental habit, plus the reconciliation checks from Topics 2 and 3, is the professional workflow this module has been building towards.</p>
+<p>Recognition only, not used or tested in this module: recursive CTEs (<code>WITH RECURSIVE</code>) generate sequences such as a calendar of dates or walk a hierarchy level by level, in both SQLite and PostgreSQL. Their common analytical use is a complete date spine left-joined to sparse daily data, filling missing days with explicit zeros instead of silently skipping them. Nothing in this module's code, tests or projects requires them.</p></div><div class="page" hidden><h3>Subqueries in FROM and WHERE</h3>
+<p>A subquery in <code>FROM</code> is a derived table: the inner query runs, its result is treated as a table, and the outer query filters, groups or joins it. Topic 3 used this to aggregate orders and payments before joining. Always give a derived table an alias (required in PostgreSQL, accepted-but-optional in SQLite), and alias its output columns clearly, because the outer query can only reference what the inner query named. Anything written as a derived table can usually be rewritten as a CTE, and the CTE version is generally easier to read and debug; derived tables remain common in existing code, so fluency in reading them matters.</p>
+<p>Subqueries in <code>WHERE</code> come in three forms. <code>IN (SELECT ...)</code> tests membership in a list of values, with the <code>NULL</code> trap from Topic 3 when the list can contain <code>NULL</code>. <code>EXISTS (SELECT ...)</code> tests whether any matching row exists, the safe spelling for semi- and anti-joins, and can reference outer-query columns, called a correlated subquery, evaluating conceptually once per outer row. Scalar subqueries return a single value for comparison, such as orders above the overall average: <code>WHERE amount &gt; (SELECT AVG(amount) FROM orders)</code>. Engine difference, and it matters: in PostgreSQL a scalar subquery returning more than one row is an error, but <strong>SQLite — the engine this module runs — silently uses the first row's value and ignores the rest</strong> (verified by execution: <code>SELECT 1 WHERE 1 = (SELECT 1 UNION SELECT 2)</code> returns a row). That silence is a trap, not a guardrail: if the inner query could return several rows, add <code>LIMIT 1</code> with an explicit <code>ORDER BY</code>, or aggregate it to one row, so the choice is stated. A scalar subquery returning no rows gives <code>NULL</code> in both engines, making the comparison UNKNOWN and filtering everything out, so check that the inner query cannot be empty when emptiness would be a silent failure.</p>
+<p>Choose between subquery, CTE and join by clarity and grain. Existence questions read best as <code>EXISTS</code>. Multi-step pipelines read best as CTEs. Attaching columns from another table is a join, with Topic 3's fan-out checks. Rewriting a query in a second form and confirming identical results is a strong self-check while learning, and occasionally in production work too.</p></div><div class="page" hidden><h3>ROW_NUMBER, RANK and deduplication</h3>
+<p>Ranking functions number rows within each partition according to a stated order. <code>ROW_NUMBER()</code> gives 1, 2, 3 with no ties: tied rows receive different numbers in an unspecified order unless the <code>ORDER BY</code> includes a tie-breaker. <code>RANK()</code> gives tied rows the same rank and then skips numbers, so ranks run 1, 2, 2, 4. <code>DENSE_RANK()</code> gives tied rows the same rank without skipping: 1, 2, 2, 3. Choosing among them is choosing what a tie means in the report: a strict ordering for picking one winner, competition ranking for league tables, or dense ranking for "third-highest distinct value" questions.</p>
+<p>The highest-value pattern is latest-or-best per group: number rows within each customer by date descending, then keep row number 1. Because window functions run after <code>WHERE</code>, the filter on the row number must live in an outer query, which is exactly what a CTE provides: compute <code>ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_on DESC, order_id DESC) AS rn</code> in a CTE, then <code>WHERE rn = 1</code> outside. The tie-breaker on order id makes "latest" deterministic when two orders share a date. The same pattern gives top product per region, most recent lab result per patient, and current status per account from an event history.</p>
+<p>Deduplication is the same pattern pointed at exact or near duplicates: partition by the columns that define a duplicate, order by a preference rule such as most complete record or latest update, keep row number 1. State the preference rule in words before coding it, because deduplication is a data decision with consequences, per Module 2, not a mechanical cleanup. Also verify counts: rows before, rows kept, rows removed, and inspect a sample of removed rows to confirm they truly are duplicates.</p>
+<p>Top-N per group generalises the pattern: keep <code>rn &lt;= 3</code> for the three largest orders per region. Decide tie policy explicitly. <code>ROW_NUMBER</code> with <code>rn &lt;= 3</code> returns exactly three per group, cutting ties arbitrarily unless tie-breakers make the cut deliberate. <code>RANK() &lt;= 3</code> can return more than three when ties straddle the boundary, which is often the fairer report. State which policy was used; a reader comparing group sizes in the output will otherwise suspect an error.</p></div><div class="page" hidden><h3>LAG, LEAD and running totals</h3>
+<p><code>LAG(column)</code> returns the value from the previous row in the partition's ordering, and <code>LEAD(column)</code> the next row's value; both accept an offset and a default for rows with no predecessor or successor. The first row's <code>LAG</code> is <code>NULL</code> by default, which correctly makes change-from-previous unknown for the first period rather than zero. Month-on-month change is then <code>amount - LAG(amount) OVER (ORDER BY month)</code>, and percentage change divides that difference by the lagged value, with the usual decimal-division and zero-denominator guards from Topic 2.</p>
+<p>Partitioning is essential when series are stacked: <code>LAG(amount) OVER (PARTITION BY region ORDER BY month)</code> compares each region to its own previous month, while omitting the partition would compare the first month of one region to the last month of another, a nonsense change that looks like data. Whenever a window result seems surprising at group boundaries, check the partition first.</p>
+<p>A running total is <code>SUM(amount) OVER (PARTITION BY region ORDER BY month)</code>: with an <code>ORDER BY</code> in the window and no explicit frame, the default frame runs from the partition start to the current row, including rows tied with the current row on the ordering value. That default has a sharp edge. If two rows share the same month value, both receive the total including both rows, because they are peers in the default <code>RANGE</code> frame. For a strict row-by-row cumulative sum, state the frame explicitly: <code>ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW</code>, and add a tie-breaker to the ordering. Explicit frames are the habit this topic recommends everywhere; defaults that depend on peer rows are a recurring source of off-by-one-group errors.</p>
+<p>Running totals and shares combine naturally: cumulative revenue divided by the partition total, <code>SUM(amount) OVER (ORDER BY month) / SUM(amount) OVER ()</code>, traces what fraction of the period's revenue had arrived by each month. Both windows must use consistent partitions and filters, or the share compares unlike quantities.</p></div><div class="page" hidden><h3>Window frames and rolling averages in SQL</h3>
+<p>A frame defines which rows around the current row an aggregate window function sees. <code>ROWS BETWEEN 6 PRECEDING AND CURRENT ROW</code> means the current row and up to six rows before it in the ordering, the seven-day rolling average when rows are days. <code>ROWS</code> counts physical rows. <code>RANGE</code> instead frames by ordering value, including peers tied on that value; <code>GROUPS</code> counts peer groups. You must recognise <code>RANGE</code> because it is the <strong>default</strong> frame when a window has <code>ORDER BY</code> and no frame clause, which is why tied rows share a running total. For your own queries in this course, write explicit <code>ROWS</code> frames with stated bounds; value-range <code>RANGE</code> frames and <code>GROUPS</code> are recognition-only here and are not required in tests or projects.</p>
+<p>Rolling averages smooth noise, at a price Module 7 will examine properly: they lag turning points, blur sharp changes, and at the start of a series average fewer rows, so early values are not comparable to later ones. In SQL, decide and document the edge policy: show partial-window averages labelled as such, or require a full frame by filtering on a window count, <code>COUNT(*) OVER (ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) = 7</code>, in an outer query. Gaps in the series are the deeper trap: if some days have no rows, a seven-row frame spans more than seven calendar days. The fix is a complete date spine, generated or supplied as a calendar table, left-joined to daily totals with zeros filled deliberately, so rows and days coincide. Whether a missing day means zero activity or missing data is, again, a stated analysis decision.</p>
+<p>Frames also serve centred smoothing, <code>ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING</code>, and trailing maximums or minimums for anomaly baselines. In every case the recipe is the same: partition correctly, order deterministically, state the frame, decide edge and gap policy, and verify against a hand-computed small example or a pandas <code>rolling</code> calculation, extending Topic 2's cross-checking habit to windows.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1, simple: each order beside its customer's total.</b><p>A window sum partitioned by customer attaches the customer total to every order row, so each order's share of the customer's spend can be computed in the same query. No rows collapse, no join is needed, and the order-level grain is preserved for further filtering.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2, realistic: latest lab result per patient.</b><p>Results are numbered within each patient by result date descending, with result id as tie-breaker, in a CTE; the outer query keeps row number 1. The report states the tie rule and checks that the output has exactly one row per patient who has any result, reconciling against a distinct-patient count. Patients with no results are listed separately by an anti-join, not silently absent.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3, realistic: monthly revenue with change and rolling average for a finance review.</b><p>Monthly paid revenue is aggregated in a CTE, then the outer query adds previous month via <code>LAG</code>, month-on-month change, a running total with an explicit <code>ROWS</code> frame, and a three-month rolling average. The first month shows unknown change, correctly, and the rolling average's partial early windows are labelled. The same numbers are spot-checked in pandas before the review.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked by hand: rank, dense rank, row number</b><p>Invented scores in one partition are 90, 80, 80 and 70, ordered descending. <code>ROW_NUMBER</code> gives <strong>1, 2, 3, 4</strong> in some order for the tied 80s. <code>RANK</code> gives <strong>1, 2, 2, 4</strong>, skipping 3. <code>DENSE_RANK</code> gives <strong>1, 2, 2, 3</strong>. A "top 3" report returns three rows under row number, three rows under rank (ranks 1, 2, 2), and four rows under dense rank if the cut is rank at most 3. The tie policy is a reporting decision, not a detail.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing</b><p>Latest purchase per customer, top products per category, and revenue running totals against target are window-function staples. CTE pipelines keep each step's grain explicit, so a marketing report can be audited step by step instead of trusted as one nested query.</p></div>
+<p>In <strong>finance</strong>, month-on-month and year-on-year changes via <code>LAG</code>, cumulative cash flow via running totals, and rolling volatility or spend averages via frames are computed in the warehouse beside the transactions. Explicit frames and date spines prevent gap days from distorting rolling windows.</p>
+<p>In <strong>medical</strong> settings, latest observation per patient, rank of wards by readmission rate with stated tie policy, and rolling seven-day admission averages for capacity planning all use this topic's patterns, with deduplication rules stated because removing a clinical record is a governed decision.</p>
+<p>In <strong>tech industry</strong> practice, sessionisation, funnel step ordering, and "current state per entity from an event log" are row-number-per-group problems. The CTE-plus-window pattern is the standard, reviewable way to express them in SQL.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The main block builds invented monthly revenue and orders, then demonstrates a CTE pipeline with <code>LAG</code>, running total and rolling average, ranking with ties, latest-per-group deduplication, and a scalar subquery. Every ordering has a tie-breaker and every frame is explicit, per the topic's style rules.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="63" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE monthly (month TEXT, region TEXT, revenue REAL)&quot;)
+cur.executemany(&quot;INSERT INTO monthly VALUES (?, ?, ?)&quot;, [
+    (&quot;2026-01&quot;, &quot;North&quot;, 100.0), (&quot;2026-02&quot;, &quot;North&quot;, 120.0),
+    (&quot;2026-03&quot;, &quot;North&quot;, 90.0), (&quot;2026-04&quot;, &quot;North&quot;, 150.0),
+    (&quot;2026-01&quot;, &quot;South&quot;, 80.0), (&quot;2026-02&quot;, &quot;South&quot;, 80.0),
+    (&quot;2026-03&quot;, &quot;South&quot;, 110.0), (&quot;2026-04&quot;, &quot;South&quot;, 70.0)])
+cur.execute(&quot;CREATE TABLE orders (order_id INTEGER, customer_id INTEGER, ordered_on TEXT, amount REAL)&quot;)
+cur.executemany(&quot;INSERT INTO orders VALUES (?, ?, ?, ?)&quot;, [
+    (1, 101, &quot;2026-06-03&quot;, 240.0), (2, 101, &quot;2026-06-15&quot;, 200.0),
+    (3, 101, &quot;2026-06-15&quot;, 60.0), (4, 102, &quot;2026-06-05&quot;, 75.5),
+    (5, 102, &quot;2026-06-20&quot;, 90.0), (6, 103, &quot;2026-06-09&quot;, 120.0)])
+
+def show(label, sql):
+    print(label)
+    for row in cur.execute(sql):
+        print(&quot; &quot;, row)
+
+show(&quot;monthly change, running total, 3-month rolling average (North):&quot;, &quot;&quot;&quot;
+    WITH north AS (
+        SELECT month, revenue FROM monthly WHERE region = &#x27;North&#x27;
+    )
+    SELECT month, revenue,
+           LAG(revenue) OVER (ORDER BY month) AS prev_revenue,
+           revenue - LAG(revenue) OVER (ORDER BY month) AS change,
+           SUM(revenue) OVER (ORDER BY month
+               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_total,
+           ROUND(AVG(revenue) OVER (ORDER BY month
+               ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 2) AS rolling_3
+    FROM north
+    ORDER BY month&quot;&quot;&quot;)
+show(&quot;rankings with ties (South monthly revenue):&quot;, &quot;&quot;&quot;
+    SELECT month, revenue,
+           ROW_NUMBER() OVER (ORDER BY revenue DESC, month ASC) AS row_num,
+           RANK() OVER (ORDER BY revenue DESC) AS rnk,
+           DENSE_RANK() OVER (ORDER BY revenue DESC) AS dense_rnk
+    FROM monthly WHERE region = &#x27;South&#x27;
+    ORDER BY revenue DESC, month ASC&quot;&quot;&quot;)
+show(&quot;latest order per customer:&quot;, &quot;&quot;&quot;
+    WITH numbered AS (
+        SELECT order_id, customer_id, ordered_on, amount,
+               ROW_NUMBER() OVER (PARTITION BY customer_id
+                   ORDER BY ordered_on DESC, order_id DESC) AS rn
+        FROM orders
+    )
+    SELECT customer_id, order_id, ordered_on, amount
+    FROM numbered WHERE rn = 1
+    ORDER BY customer_id&quot;&quot;&quot;)
+show(&quot;each order beside its customer total and share:&quot;, &quot;&quot;&quot;
+    SELECT order_id, customer_id, amount,
+           SUM(amount) OVER (PARTITION BY customer_id) AS customer_total,
+           ROUND(100.0 * amount / SUM(amount) OVER (PARTITION BY customer_id), 1) AS pct
+    FROM orders
+    ORDER BY customer_id, order_id&quot;&quot;&quot;)
+show(&quot;orders above the overall average (scalar subquery):&quot;, &quot;&quot;&quot;
+    SELECT order_id, amount FROM orders
+    WHERE amount &gt; (SELECT AVG(amount) FROM orders)
+    ORDER BY amount DESC, order_id ASC&quot;&quot;&quot;)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>monthly change, running total, 3-month rolling average (North):
+  (&#x27;2026-01&#x27;, 100.0, None, None, 100.0, 100.0)
+  (&#x27;2026-02&#x27;, 120.0, 100.0, 20.0, 220.0, 110.0)
+  (&#x27;2026-03&#x27;, 90.0, 120.0, -30.0, 310.0, 103.33)
+  (&#x27;2026-04&#x27;, 150.0, 90.0, 60.0, 460.0, 120.0)
+rankings with ties (South monthly revenue):
+  (&#x27;2026-03&#x27;, 110.0, 1, 1, 1)
+  (&#x27;2026-01&#x27;, 80.0, 2, 2, 2)
+  (&#x27;2026-02&#x27;, 80.0, 3, 2, 2)
+  (&#x27;2026-04&#x27;, 70.0, 4, 4, 3)
+latest order per customer:
+  (101, 3, &#x27;2026-06-15&#x27;, 60.0)
+  (102, 5, &#x27;2026-06-20&#x27;, 90.0)
+  (103, 6, &#x27;2026-06-09&#x27;, 120.0)
+each order beside its customer total and share:
+  (1, 101, 240.0, 500.0, 48.0)
+  (2, 101, 200.0, 500.0, 40.0)
+  (3, 101, 60.0, 500.0, 12.0)
+  (4, 102, 75.5, 165.5, 45.6)
+  (5, 102, 90.0, 165.5, 54.4)
+  (6, 103, 120.0, 120.0, 100.0)
+orders above the overall average (scalar subquery):
+  (1, 240.0)
+  (2, 200.0)</pre>
+<p>Check the details. North's first month has <code>NULL</code> previous revenue and change, because there is no earlier month; the rolling average for January averages one month, February two, and only March onwards uses a full three-month frame, which the report must label. South's tied 80s share rank 2 under <code>RANK</code> with the next rank skipping to 4, while <code>DENSE_RANK</code> continues at 3, and <code>ROW_NUMBER</code> separates them by month tie-breaker. Customer 101 has two orders on the latest date; the order-id tie-breaker deterministically picks order 3 as latest. Shares within each customer sum to 100 percent subject to rounding.</p>
+<p>What each part does:</p>
+<ul>
+<li>The <code>north</code> CTE isolates one region's series before window calculations, so partitions cannot leak across regions.</li>
+<li><code>LAG</code> supplies the previous row's revenue in month order; change is current minus lagged.</li>
+<li>The running total and rolling average state explicit <code>ROWS</code> frames, avoiding peer-row surprises from the default frame.</li>
+<li>The ranking query contrasts the three ranking functions on tied values.</li>
+<li>The <code>numbered</code> CTE plus outer <code>WHERE rn = 1</code> is the latest-per-group pattern; the filter must be outside because windows run after <code>WHERE</code>.</li>
+<li>The scalar subquery compares each order to the overall average computed by the inner query.</li>
+</ul>
+<p>Parameters that matter:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>Value here</th>
+<th>If it rises</th>
+<th>If it falls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Frame width <code>2 PRECEDING</code></td>
+<td>Rows before current in rolling average</td>
+<td>default frame: partition start to current row incl. peers</td>
+<td>3 rows total</td>
+<td>Smoother, slower to react, more partial early windows</td>
+<td>Noisier, reacts faster</td>
+</tr>
+<tr>
+<td><code>LAG</code> offset</td>
+<td>How many rows back to compare</td>
+<td>offset 1, default NULL</td>
+<td><code>1</code></td>
+<td>Compares to earlier periods, such as 12 for year-on-year monthly</td>
+<td>Offset 0 would compare a row to itself</td>
+</tr>
+<tr>
+<td>Partition columns</td>
+<td>Where calculation restarts</td>
+<td>none — whole result is one partition</td>
+<td>customer or region</td>
+<td>Finer partitions, more restarts</td>
+<td>Missing partition leaks across groups</td>
+</tr>
+<tr>
+<td>Top-N cut <code>rn = 1</code></td>
+<td>Rows kept per group</td>
+<td>none — cut is written by you</td>
+<td><code>1</code></td>
+<td>More rows per group kept</td>
+<td>Not applicable below 1</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors and how to fix them:</p>
+<ul>
+<li>Filtering on a window result in the same <code>WHERE</code>, which errors because windows run after <code>WHERE</code>. Fix: wrap in a CTE or subquery and filter outside.</li>
+<li>Forgetting <code>PARTITION BY</code>, so <code>LAG</code> or running totals leak across groups. Fix: partition by the entity whose series it is.</li>
+<li>No tie-breaker in window <code>ORDER BY</code>, making latest-per-group and row numbers nondeterministic. Fix: add a unique id to the ordering.</li>
+<li>Relying on the default frame with tied ordering values, so peers share cumulative totals unexpectedly. Fix: state <code>ROWS BETWEEN ...</code> explicitly.</li>
+<li>Rolling average over rows when the series has missing dates, spanning more calendar time than intended. Fix: build a complete date spine and fill gaps deliberately.</li>
+<li>Scalar subquery returning no rows, silently filtering everything via <code>NULL</code> comparison. Fix: check inner-query emptiness and handle it explicitly.</li>
+</ul>
+<p>Practice examples, each complete and runnable:</p>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="16" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE daily (day TEXT, admissions INTEGER)&quot;)
+cur.executemany(&quot;INSERT INTO daily VALUES (?, ?)&quot;, [
+    (&quot;2026-06-01&quot;, 10), (&quot;2026-06-02&quot;, 14), (&quot;2026-06-03&quot;, 12),
+    (&quot;2026-06-04&quot;, 20), (&quot;2026-06-05&quot;, 18)])
+for row in cur.execute(&quot;&quot;&quot;
+    SELECT day, admissions,
+           admissions - LAG(admissions) OVER (ORDER BY day) AS change,
+           ROUND(AVG(admissions) OVER (ORDER BY day
+               ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 2) AS rolling_3
+    FROM daily ORDER BY day&quot;&quot;&quot;):
+    print(row)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(&#x27;2026-06-01&#x27;, 10, None, 10.0)
+(&#x27;2026-06-02&#x27;, 14, 4, 12.0)
+(&#x27;2026-06-03&#x27;, 12, -2, 12.0)
+(&#x27;2026-06-04&#x27;, 20, 8, 15.33)
+(&#x27;2026-06-05&#x27;, 18, -2, 16.67)</pre>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="22" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE results (patient_id INTEGER, result_id INTEGER, taken_on TEXT, value REAL)&quot;)
+cur.executemany(&quot;INSERT INTO results VALUES (?, ?, ?, ?)&quot;, [
+    (1, 11, &quot;2026-06-01&quot;, 5.1), (1, 12, &quot;2026-06-10&quot;, 5.4),
+    (1, 12, &quot;2026-06-10&quot;, 5.4), (2, 21, &quot;2026-06-03&quot;, 7.0),
+    (2, 22, &quot;2026-06-12&quot;, 6.8)])
+print(&quot;rows before dedup:&quot;, cur.execute(
+    &quot;SELECT COUNT(*) FROM results&quot;).fetchone()[0])
+for row in cur.execute(&quot;&quot;&quot;
+    WITH numbered AS (
+        SELECT *, ROW_NUMBER() OVER (
+            PARTITION BY patient_id, result_id
+            ORDER BY taken_on DESC) AS rn
+        FROM results)
+    SELECT patient_id, result_id, taken_on, value
+    FROM numbered WHERE rn = 1
+    ORDER BY patient_id, result_id&quot;&quot;&quot;):
+    print(row)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>rows before dedup: 5
+(1, 11, &#x27;2026-06-01&#x27;, 5.1)
+(1, 12, &#x27;2026-06-10&#x27;, 5.4)
+(2, 21, &#x27;2026-06-03&#x27;, 7.0)
+(2, 22, &#x27;2026-06-12&#x27;, 6.8)</pre>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="18" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE sales (region TEXT, product TEXT, amount REAL)&quot;)
+cur.executemany(&quot;INSERT INTO sales VALUES (?, ?, ?)&quot;, [
+    (&quot;North&quot;, &quot;A&quot;, 300.0), (&quot;North&quot;, &quot;B&quot;, 500.0), (&quot;North&quot;, &quot;C&quot;, 200.0),
+    (&quot;South&quot;, &quot;A&quot;, 450.0), (&quot;South&quot;, &quot;B&quot;, 150.0), (&quot;South&quot;, &quot;C&quot;, 450.0)])
+for row in cur.execute(&quot;&quot;&quot;
+    WITH ranked AS (
+        SELECT region, product, amount,
+               RANK() OVER (PARTITION BY region ORDER BY amount DESC) AS rnk
+        FROM sales)
+    SELECT region, product, amount, rnk FROM ranked
+    WHERE rnk &lt;= 2
+    ORDER BY region, rnk, product&quot;&quot;&quot;):
+    print(row)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(&#x27;North&#x27;, &#x27;B&#x27;, 500.0, 1)
+(&#x27;North&#x27;, &#x27;A&#x27;, 300.0, 2)
+(&#x27;South&#x27;, &#x27;A&#x27;, 450.0, 1)
+(&#x27;South&#x27;, &#x27;C&#x27;, 450.0, 1)</pre>
+<p>Note the South tie at the top: both tied products carry rank 1, so a rank-at-most-2 report returns three South rows. That is the stated tie policy doing its job, not an error.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Filtering on window results in WHERE.</strong> Windows are evaluated after <code>WHERE</code>, <code>GROUP BY</code> and <code>HAVING</code>; wrap and filter outside.</li>
+<li><strong>Missing PARTITION BY.</strong> Series leak into each other at group boundaries, producing plausible nonsense changes.</li>
+<li><strong>Nondeterministic ordering.</strong> No tie-breaker means latest-per-group and row numbers can change between runs. Add a unique key.</li>
+<li><strong>Default-frame peer surprises.</strong> Tied ordering values share cumulative results under the default frame. State <code>ROWS</code> frames explicitly.</li>
+<li><strong>Rolling over gappy series.</strong> Seven rows are not seven days when days are missing. Use a date spine and decide zero-versus-missing.</li>
+<li><strong>Partial early windows presented as full.</strong> Label or filter rolling averages until the frame is full.</li>
+<li><strong>CTE steps with unstated grain.</strong> Name steps by what one row means and check counts per step; grain confusion compounds across steps.</li>
+<li><strong>Deduplication without a stated rule.</strong> Which duplicate survives is a data decision. State it, count removals, inspect samples.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>One row per group is a claim to verify</b><p>Latest-per-group queries must return exactly one row per group. Reconcile the output count against <code>COUNT(DISTINCT group_key)</code> on the input. If they differ, ties or partitions are wrong, whatever the output looks like.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><ul>
+<li>CTEs name query steps with <code>WITH</code>, read top to bottom, and should be named by grain; subqueries in <code>FROM</code> are derived tables (alias required in PostgreSQL, always written in this course), and in <code>WHERE</code> supply membership, existence or scalar comparisons.</li>
+<li>Window functions compute across related rows without collapsing them; <code>OVER</code> defines partition, order and frame.</li>
+<li><code>ROW_NUMBER</code> breaks ties arbitrarily without a tie-breaker; <code>RANK</code> skips after ties; <code>DENSE_RANK</code> does not. Choose by tie policy.</li>
+<li>Latest-per-group and deduplication are <code>ROW_NUMBER</code> in a CTE plus an outer filter, verified against distinct-group counts.</li>
+<li><code>LAG</code> and <code>LEAD</code> compare neighbouring rows within a partition; first-row change is unknown, not zero.</li>
+<li>Running totals and rolling averages need explicit <code>ROWS</code> frames, deterministic ordering, and stated edge and gap policies.</li>
+<li>Filter window results in an outer query, because windows run after <code>WHERE</code> and grouping.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short question 1.</strong> Scores 90, 80, 80, 70 are ranked descending. Give <code>RANK</code> and <code>DENSE_RANK</code> values.</p>
+<details class="written"><summary></summary><p><code>RANK</code>: 1, 2, 2, 4. <code>DENSE_RANK</code>: 1, 2, 2, 3. Rank skips after a tie; dense rank does not.</p></details>
+<p><strong>Short question 2.</strong> Why must <code>WHERE rn = 1</code> sit in an outer query when <code>rn</code> is a <code>ROW_NUMBER()</code> computed in a CTE?</p>
+<details class="written"><summary></summary><p>Window functions are evaluated after <code>WHERE</code>, so the same query's <code>WHERE</code> cannot reference them. The CTE computes row numbers; the outer query filters them.</p></details>
+<p><strong>Short question 3.</strong> A <code>LAG</code> calculation over stacked regional monthly data shows a huge change every January for the second region. What is the likely bug?</p>
+<details class="written"><summary></summary><p>Missing <code>PARTITION BY region</code>, so January is compared with the previous region's December. Partition by region so each series restarts.</p></details>
+<p><strong>Short question 4.</strong> Two rows share the same month in a running-total window with no explicit frame, and both show the total including both rows. Explain and fix.</p>
+<details class="written"><summary></summary><p>The default frame is <code>RANGE</code> up to the current row including peers tied on the ordering value. State <code>ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW</code> and add a tie-breaker for a strict row-by-row cumulative sum.</p></details>
+<p><strong>Long question 1.</strong> Write a query for the most recent order per customer from <code>orders(order_id, customer_id, ordered_on, amount)</code>, explain every part, and state two verification checks and the tie policy.</p>
+<details class="written"><summary></summary><p><code>WITH numbered AS (SELECT order_id, customer_id, ordered_on, amount, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_on DESC, order_id DESC) AS rn FROM orders) SELECT customer_id, order_id, ordered_on, amount FROM numbered WHERE rn = 1 ORDER BY customer_id;</code> Partitioning restarts numbering per customer; ordering by date descending puts the latest first; order id breaks same-date ties deterministically in favour of the higher id, which is the stated tie policy and should be justified as the later-created order. The filter is outside because windows run after <code>WHERE</code>. Checks: output row count equals <code>COUNT(DISTINCT customer_id)</code> in orders, and a spot-check of one customer against their orders sorted by date; also confirm customers with no orders are absent by design and reported separately if the question requires them.</p></details>
+<p><strong>Long question 2.</strong> A finance team wants monthly revenue, month-on-month change and a three-month rolling average from <code>monthly(month, revenue)</code>, one row per month. Write the query, explain the first month's values, the rolling-average edge policy, and what breaks if some months are missing from the table and how to fix it.</p>
+<details class="written"><summary></summary><p><code>SELECT month, revenue, revenue - LAG(revenue) OVER (ORDER BY month) AS change, AVG(revenue) OVER (ORDER BY month ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS rolling_3 FROM monthly ORDER BY month;</code> The first month's change is <code>NULL</code> because <code>LAG</code> has no previous row; unknown is correct, not zero. The rolling average uses partial frames for the first two months, averaging one then two months; the report must label this or filter to full frames using a window count. If months are missing, <code>LAG</code> compares across the gap as if months were adjacent and the three-row frame spans more than three calendar months. The fix is a complete month spine left-joined to revenue, filling missing months with zero only if zero revenue is the true meaning, otherwise keeping them <code>NULL</code> and stating how gaps affect change and averages.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>"Table Expressions", PostgreSQL documentation.** Author: PostgreSQL Global Development Group. <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/9.6/queries-table-expressions.html">Open the source</a></li><li>"sqlite3 - DB-API 2.0 interface for SQLite databases", Python documentation.** Author: Python Software Foundation (module by Gerhard Haring, as stated on page). <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.14.2/library/sqlite3.html">Open the source</a></li><li>"Window Functions", SQLite documentation.** Author: SQLite project. <a target="_blank" rel="noopener" href="https://sqlite.org/windowfunctions.html">Open the source</a></li><li>"The WITH Clause", SQLite documentation.** Author: SQLite project. <a target="_blank" rel="noopener" href="https://sqlite.org/lang_with.html">Open the source</a></li><li>"SELECT" (canonical page), SQLite documentation.** Author: SQLite project. <a target="_blank" rel="noopener" href="https://sqlite.org/lang_select.html">Open the source</a></li><li>"SQLite Older News" release history, SQLite project.**. <a target="_blank" rel="noopener" href="https://www.sqlite.org/draft/oldnews.html">Open the source</a></li><li>"9.23. Window Functions", PostgreSQL documentation 19.** Author: PostgreSQL Global Development Group. <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/19/functions-window.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

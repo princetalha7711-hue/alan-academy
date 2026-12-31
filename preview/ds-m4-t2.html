@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Summarising groups in SQL · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ds-m4-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn to summarise a table group by group in SQL: one output row per region, status, ward or month, with counts, totals, averages and shares. By the end you can use <code>GROUP BY</code> with aggregate functions, filter groups with <code>HAVING</code>, count distinct values, build conditional totals, compute percentages within groups without integer-division traps, and check a SQL summary against the same summary in pandas so the two tools keep each other honest.</p>
+<p>You need Topic 1 (filtering, <code>CASE</code>, <code>NULL</code> logic) and Module 1's pandas <code>groupby</code>, plus Module 2's centre and spread summaries. This topic is the SQL twin of pandas grouping: the ideas are the same, the syntax and the <code>NULL</code> rules differ in ways that matter.</p>
+<p>All code creates invented tables in memory through Python <code>sqlite3</code>, as in Topic 1. The SQL is standard and transfers to PostgreSQL, with engine differences flagged where they exist.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Imagine sorting a pile of receipts into labelled trays, one tray per region. Then, for each tray, you write one summary card: how many receipts, their total value, their average value. The trays are the groups, the summary cards are the output rows, and the calculations on each card are aggregate functions. That is <code>GROUP BY</code>.</p>
+<p>The analogy stops in two places. First, a receipt with a missing region does not fall on the floor; SQL puts all missing-region rows into one tray labelled <code>NULL</code>, and that tray gets a summary card too unless you filter it out. Second, some summary calculations quietly ignore missing values on the receipts: the average amount ignores receipts whose amount is unknown, rather than treating them as zero or refusing to answer. Both behaviours are reasonable once known, and both produce wrong reports when unknown.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The one-sentence version</b><p><code>GROUP BY</code> collapses rows into one row per group; aggregate functions such as <code>COUNT</code>, <code>SUM</code> and <code>AVG</code> compute one value per group; <code>WHERE</code> filters rows before grouping and <code>HAVING</code> filters groups after.</p></div>
+<p>Grouping is where SQL earns its place in analysis. Most business and research questions are group questions: revenue by month, readmission rate by ward, conversion by channel, defects by factory line. Answering them in the database means only the small summary travels to pandas for charting and modelling, instead of millions of raw rows. It is also where grain mistakes become expensive, because a summary over duplicated rows looks perfectly plausible. Topic 3 deals with duplication from joins; this topic builds the checking habits that catch it.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Grouping and aggregate functions</b><p><strong>Grouping</strong> partitions the rows that survive <code>WHERE</code> into groups that share the same values in the <code>GROUP BY</code> columns; for grouping, all <code>NULL</code> values are treated as equal, forming one group. An <strong>aggregate function</strong> computes a single value from the rows of one group, such as <code>COUNT(*)</code> (number of rows), <code>SUM(amount)</code> (total) or <code>AVG(amount)</code> (mean). A query with <code>GROUP BY</code> returns one row per group, and its <code>SELECT</code> list may contain the grouping columns and aggregate expressions, because those are the values that are single and well-defined for a group.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>HAVING</b><p>The <strong>HAVING</strong> clause filters groups after grouping and aggregation, keeping only groups for which its condition is TRUE. It may refer to aggregate values, such as <code>HAVING COUNT(*) &gt;= 10</code>, which <code>WHERE</code> cannot do because <code>WHERE</code> runs before groups exist.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Share of a total, as a percentage</b><p>For a group total $g$ and overall total $T$, the group's share is $100 \times g / T$ percent. In this topic compute the overall total $T$ in a separate aggregate query first, then divide each group total by that stated total (in Python, below), using <code>100.0</code> so the division is decimal; guard $T = 0$ by reporting the share as missing rather than as a fake zero. Topic 4 later shows how to attach a total to every row inside one query. Here $g$ is one group's summed amount and $T$ is the sum over all groups in the result.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram shows six invented order rows collapsing into three region summaries, with a bar chart of the totals. Notice that North and South have equal totals from different numbers of orders: a total alone does not say whether a group is many small orders or few large ones, which is why counts and averages belong beside totals in a summary.</p>
+<figure class="figure"><img src="/preview/ds/m4/group-by.svg" alt="Diagram: six order rows grouped by region into three summary rows, with a bar chart of totals North 100, South 100, East 90" loading="lazy"><figcaption>Caption: Notice that equal bars can hide different group sizes, so report the count beside every total. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>GROUP BY and aggregate functions</h3>
+<p>The core aggregate functions are <code>COUNT</code>, <code>SUM</code>, <code>AVG</code>, <code>MIN</code> and <code>MAX</code>. <code>COUNT(*)</code> counts rows in the group. <code>COUNT(column)</code> counts rows where that column is not <code>NULL</code>. <code>COUNT(DISTINCT column)</code> counts different non-<code>NULL</code> values. <code>SUM</code>, <code>AVG</code>, <code>MIN</code> and <code>MAX</code> ignore <code>NULL</code> inputs. So for amounts 40, 120 and NULL, <code>COUNT(*)</code> is 3, <code>COUNT(amount)</code> is 2, <code>SUM(amount)</code> is 160 and <code>AVG(amount)</code> is 80, the mean of the two known amounts. Whether that average is the right summary depends on why the third amount is missing, the Module 2 missingness question again: SQL's default answers "average of known values", and your report should say so.</p>
+<p>Edge cases follow the same logic. <code>SUM</code> over a group with no known values, or over zero rows, returns <code>NULL</code>, not zero, because the total of unknowns is unknown. <code>COUNT</code> over zero rows returns 0. A query with aggregates but no <code>GROUP BY</code> treats the whole filtered table as one group and always returns exactly one row, even when no rows match, with counts of 0 and sums of <code>NULL</code>. Wrapping a sum in <code>COALESCE(SUM(amount), 0)</code> is correct only when "no rows" truly means zero, such as orders for a customer who has none after a left join; for a measured quantity with all values missing, <code>NULL</code> is the honest answer.</p>
+<p>The <code>SELECT</code> list rule protects you from nonsense: in a grouped query you may select grouping columns and aggregates, but not an ordinary column that varies inside the group, because there is no single value to show. PostgreSQL enforces this, with a sensible exception when grouping by a primary key. SQLite is lenient and picks an arbitrary row's value for such a "bare column", which can change between runs; it has one documented guarantee, when the query has a single <code>MIN</code> or <code>MAX</code> aggregate the bare columns come from the row achieving it, but relying on leniency makes queries non-portable and hard to review. Write queries that PostgreSQL would accept: group by every non-aggregated column you select.</p>
+<p>Grouping by several columns makes finer groups: <code>GROUP BY region, status</code> gives one row per region-and-status combination. Grouping by an expression is also allowed; for an ISO date text such as <code>2026-06-03</code>, the year-month part is its first seven characters, so <code>GROUP BY substr(ordered_on, 1, 7)</code> groups by month using only the string handling from Topic 1. Engine-specific date functions exist and differ between SQLite and PostgreSQL; they are not needed here and are not used in this module's code.</p>
+<p>Order of output is not guaranteed by grouping. Some engines happen to return groups sorted, others do not. Add <code>ORDER BY</code> whenever the summary will be read, charted or compared, typically by the grouping column or by the measure descending with the grouping column as tie-breaker.</p>
+<p>Finally, remember what grouping does to grain. The input grain might be one row per order; the output grain is one row per region. Every later step must respect the new grain. Averaging the group averages to get an overall average is wrong when groups differ in size, the same trap as Module 2's segment summaries; recompute from row-level data or weight by group counts.</p></div><div class="page" hidden><h3>HAVING versus WHERE</h3>
+<p><code>WHERE</code> and <code>HAVING</code> both filter, at different stages of the pipeline from Topic 1's diagram. <code>WHERE</code> filters individual rows before grouping, so it can use row columns but not aggregates. <code>HAVING</code> filters whole groups after aggregation, so it can use aggregates and grouping columns.</p>
+<p>The distinction changes answers, not just syntax. "Regions with total paid revenue over 1000" needs paid rows selected first (<code>WHERE status = 'paid'</code>), then grouping, then <code>HAVING SUM(amount) &gt; 1000</code>. Moving the status condition into <code>HAVING</code> is not even valid in standard SQL, and moving the total condition into <code>WHERE</code> is impossible because no total exists yet. A subtler case: "average order amount by region, counting only orders over 50" filters rows in <code>WHERE</code>, changing both the average and the count. "Regions whose average order exceeds 50" filters groups in <code>HAVING</code>, keeping all orders in the average. Same words, different questions; the clause choice is where the analyst states which question is being answered.</p>
+<p>Put row conditions in <code>WHERE</code> even when they could go in <code>HAVING</code>, for two reasons. It is clearer to a reader, and it reduces the rows the database must group, which matters on large tables. Reserve <code>HAVING</code> for conditions on aggregates or on grouping columns that only make sense after grouping. A useful review habit: read the query top to bottom as a story: from this table, keep these rows, group them this way, keep these groups, show these columns, sorted like this.</p></div><div class="page" hidden><h3>Distinct counts and conditional aggregation</h3>
+<p>Counting rows and counting distinct entities are different questions. <code>COUNT(*)</code> on orders counts orders. <code>COUNT(DISTINCT customer_id)</code> counts customers who ordered. Confusing them inflates customer numbers whenever customers order more than once, a classic reporting error. Distinct counts ignore <code>NULL</code>, so orders with unknown customer do not add a phantom customer.</p>
+<p>Conditional aggregation computes several subgroup summaries in one pass, using <code>CASE</code> inside an aggregate, from Topic 1: <code>SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)</code> totals paid amounts while other rows contribute zero, and <code>COUNT(CASE WHEN status = 'paid' THEN 1 END)</code> counts paid rows, because the <code>CASE</code> returns <code>NULL</code> for other rows and <code>COUNT</code> ignores <code>NULL</code>s. The <code>CASE</code> form works in both SQLite and PostgreSQL, so it is the form this module uses and tests.</p>
+<p>Conditional aggregation is the SQL way to build a small cross-tabulation: one row per region, with a named column for each subgroup summary the question needs (paid total, refunded total and pending count in the code below). It keeps the grain explicit and avoids joining the table to itself several times. It also builds rates: a conversion rate is <code>1.0 * SUM(CASE WHEN converted THEN 1 ELSE 0 END) / COUNT(*)</code>, with the <code>1.0</code> guarding against integer division and the denominator stated in the report, per Module 1's numerator-and-denominator discipline.</p>
+<p>Two cautions. First, <code>SUM(CASE WHEN ... THEN amount END)</code> without <code>ELSE 0</code> returns <code>NULL</code> for a group with no matching rows, while the <code>ELSE 0</code> form returns 0; choose deliberately. Second, conditions inside <code>CASE</code> follow three-valued logic, so rows with <code>NULL</code> status match neither <code>status = 'paid'</code> nor <code>status &lt;&gt; 'paid'</code> branches and fall to <code>ELSE</code>. If unknown status must be visible, give it its own branch or its own column, rather than letting it vanish into a total that no longer reconciles.</p></div><div class="page" hidden><h3>Percentages and shares within groups</h3>
+<p>Shares answer "how much of the whole is this group?" and they need a denominator, which grouping alone does not provide. In this topic, compute the overall total in its own aggregate query, state it, and divide each group total by it in Python; the code below does exactly that, so every number is traceable to a query you have already been taught. Topic 4 later adds query structures that attach the total inside a single statement.</p>
+<p>Whichever route, three rules apply. Use decimal division: <code>100.0 * group_total / overall_total</code>, never integer division, which would report most shares as 0. Guard a zero denominator with <code>NULLIF</code>, so an empty period shows a missing share instead of an error or a fake 0%. And state the denominator in words in the report: share of paid revenue, share of all orders including refunded, share of known-region orders. A percentage without a stated denominator is an opinion, as Module 1 established.</p>
+<p>Shares also need a rounding warning. Rounded shares may sum to 99.9% or 100.1%; that is arithmetic, not an error, and forcing them to sum to exactly 100 by fudging one group is worse. Report one decimal place, note that rounding may affect the total, and keep unrounded values for any further calculation.</p>
+<p>A related trap is averaging percentages. The overall conversion rate is total conversions divided by total visitors, not the mean of daily rates, unless every day has equal visitors. SQL makes the correct version easy: sum the numerators, sum the denominators, divide once. Whenever a summary table contains a rate column, check whether it can be recombined correctly; storing numerator and denominator beside the rate is the professional habit.</p></div><div class="page" hidden><h3>Checking a query against pandas</h3>
+<p>SQL and pandas should agree when they answer the same question on the same data, so use each to check the other. The workflow is: run the SQL summary, load the same rows into pandas (or read the SQL result into a DataFrame), compute the summary with <code>groupby</code>, and compare counts and totals exactly and averages within rounding. Disagreement is a gift: it points at a <code>NULL</code> rule, a filter difference, a grain difference or a duplicated row, before the result reaches a report.</p>
+<p>Know the expected differences so you do not chase ghosts. Pandas <code>groupby</code> drops <code>NULL</code> group keys by default (<code>dropna=True</code>), while SQL keeps a <code>NULL</code> group; set <code>dropna=False</code> for a like-for-like check. Pandas <code>sum</code> of an all-missing group gives 0.0 by default, where SQL gives <code>NULL</code>. Pandas mean skips missing values, matching SQL <code>AVG</code>. Counts differ in what they count: pandas <code>size</code> counts rows like <code>COUNT(*)</code>, while <code>count</code> on a column counts non-missing values like <code>COUNT(column)</code>. Writing the check forces these choices into the open, which is the point.</p>
+<p>Checks should also include totals reconciliation: group counts sum to the filtered row count, group totals sum to the overall total, distinct customers across groups may exceed overall distinct customers when customers appear in several groups, and that last one is expected, not an error. A short reconciliation block under every summary query, in code or in the report, is what separates analysis from arithmetic. Topic 3 extends the same habit to joins, where row counts before and after are the main defence against double counting.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1, simple: orders and revenue by region.</b><p>Group invented orders by region, counting rows, counting known amounts, summing and averaging amounts. The unknown-region group appears as its own row, and a group containing a missing amount shows <code>COUNT(*)</code> larger than <code>COUNT(amount)</code>, with the average taken over known amounts only. Reading those two count columns together is a built-in data-quality check.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2, realistic: ward readmission rates with a minimum volume.</b><p>A hospital reports, per ward, discharges, readmissions within 30 days (a conditional count), and the readmission rate, keeping only wards with at least 50 discharges so tiny wards do not top the table by chance. The volume condition belongs in <code>HAVING COUNT(*) &gt;= 50</code>, because it is about the group; the discharge definition belongs in <code>WHERE</code>. The rate's numerator and denominator are shown beside it, and the report states that wards below the volume threshold are listed separately, not hidden.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3, realistic: monthly revenue share for a finance review.</b><p>Orders are filtered to paid status, grouped by month, and each month's total is shown with its share of the period total. The share uses decimal division and a guarded denominator. Months are sorted chronologically, not by size, because the question is about change over time; a second version sorted by share answers the different question of which months dominate.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked by hand: one group, four aggregates</b><p>Invented amounts in one group are 40, 120, NULL and 200. <code>COUNT(*)</code> is <strong>4</strong> rows. <code>COUNT(amount)</code> is <strong>3</strong> known amounts. <code>SUM(amount)</code> is <strong>360</strong>. <code>AVG(amount)</code> is <strong>120</strong>, the mean of the three known amounts, not 90. If a report says "average order 120" without noting one missing amount in four, it overstates what is known.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Finance</b><p>Revenue by product line and month, with conditional totals for paid, refunded and pending amounts in one row per group, is the standard finance summary. Shares of total revenue use a stated denominator, and group totals are reconciled to the ledger total before anyone presents them.</p></div>
+<p>In <strong>medical</strong> settings, rates by ward, clinic or diagnosis group drive quality reviews. Conditional aggregation builds numerators (readmissions, complications) and denominators (discharges, procedures) in one pass, and <code>HAVING</code> enforces minimum volumes so small groups are not ranked as if they were precise, an early form of the uncertainty thinking Module 3 formalised.</p>
+<p>In <strong>business and marketing</strong>, conversion by channel is a conditional-aggregation rate: conversions over sessions, by channel, with distinct customers counted separately from orders. The distinct-count lesson prevents the common error of reporting orders as customers.</p>
+<p>In <strong>tech industry</strong> practice, grouped summaries over event tables — events per day, errors per service version, average latency per endpoint — are computed in the warehouse and only the summary is pulled into notebooks. Counts, rates and shares follow exactly the patterns here.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The main block groups invented orders by region, applies <code>HAVING</code>, builds conditional totals and shares, and then checks the SQL summary against pandas on the same rows. Pandas is part of the course browser set from Module 1; the check uses <code>dropna=False</code> so the unknown-region group is kept, matching SQL.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="69" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+import pandas as pd
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;&quot;&quot;
+CREATE TABLE orders (
+    order_id INTEGER PRIMARY KEY, customer_id INTEGER,
+    region TEXT, status TEXT, amount REAL, ordered_on TEXT)&quot;&quot;&quot;)
+orders = [
+    (1, 101, &quot;North&quot;, &quot;paid&quot;, 240.0, &quot;2026-06-03&quot;),
+    (2, 102, &quot;South&quot;, &quot;paid&quot;, 75.5, &quot;2026-06-05&quot;),
+    (3, 101, &quot;North&quot;, &quot;pending&quot;, 310.0, &quot;2026-06-07&quot;),
+    (4, 103, None, &quot;paid&quot;, 120.0, &quot;2026-06-09&quot;),
+    (5, 104, &quot;East&quot;, &quot;paid&quot;, None, &quot;2026-06-11&quot;),
+    (6, 105, &quot;South&quot;, &quot;refunded&quot;, 60.0, &quot;2026-06-12&quot;),
+    (7, 106, &quot;North&quot;, &quot;paid&quot;, 200.0, &quot;2026-06-15&quot;),
+    (8, 107, &quot;East&quot;, &quot;paid&quot;, 200.0, &quot;2026-06-16&quot;),
+    (9, 101, &quot;South&quot;, &quot;paid&quot;, 90.0, &quot;2026-06-18&quot;),
+]
+cur.executemany(&quot;INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?)&quot;, orders)
+
+def show(label, sql):
+    print(label)
+    for row in cur.execute(sql):
+        print(&quot; &quot;, row)
+
+show(&quot;by region: counts, total, average:&quot;, &quot;&quot;&quot;
+    SELECT region, COUNT(*) AS orders, COUNT(amount) AS known_amounts,
+           COUNT(DISTINCT customer_id) AS customers,
+           SUM(amount) AS total, ROUND(AVG(amount), 2) AS avg_amount
+    FROM orders
+    GROUP BY region
+    ORDER BY region NULLS LAST&quot;&quot;&quot;)
+show(&quot;paid revenue by region, groups over 150 only:&quot;, &quot;&quot;&quot;
+    SELECT region, SUM(amount) AS paid_total
+    FROM orders
+    WHERE status = &#x27;paid&#x27;
+    GROUP BY region
+    HAVING SUM(amount) &gt; 150
+    ORDER BY paid_total DESC, region ASC&quot;&quot;&quot;)
+show(&quot;conditional totals by region:&quot;, &quot;&quot;&quot;
+    SELECT region,
+           SUM(CASE WHEN status = &#x27;paid&#x27; THEN amount ELSE 0 END) AS paid,
+           SUM(CASE WHEN status = &#x27;refunded&#x27; THEN amount ELSE 0 END) AS refunded,
+           COUNT(CASE WHEN status = &#x27;pending&#x27; THEN 1 END) AS pending_orders
+    FROM orders
+    GROUP BY region
+    ORDER BY region NULLS LAST&quot;&quot;&quot;)
+paid_rows = list(cur.execute(&quot;&quot;&quot;
+    SELECT region, SUM(amount) AS paid_total
+    FROM orders
+    WHERE status = &#x27;paid&#x27; AND region IS NOT NULL
+    GROUP BY region
+    ORDER BY paid_total DESC, region ASC&quot;&quot;&quot;))
+paid_total_all = sum(total for _, total in paid_rows)
+print(&quot;share of paid revenue by region (denominator&quot;, paid_total_all, &quot;):&quot;)
+for region, total in paid_rows:
+    print(&quot; &quot;, (region, total, round(100.0 * total / paid_total_all, 1)))
+
+df = pd.DataFrame(orders, columns=[&quot;order_id&quot;, &quot;customer_id&quot;, &quot;region&quot;,
+                                   &quot;status&quot;, &quot;amount&quot;, &quot;ordered_on&quot;])
+check = df.groupby(&quot;region&quot;, dropna=False).agg(
+    orders=(&quot;order_id&quot;, &quot;size&quot;), known_amounts=(&quot;amount&quot;, &quot;count&quot;),
+    customers=(&quot;customer_id&quot;, &quot;nunique&quot;), total=(&quot;amount&quot;, &quot;sum&quot;))
+print(&quot;pandas check (same groups):&quot;)
+print(check)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>by region: counts, total, average:
+  (&#x27;East&#x27;, 2, 1, 2, 200.0, 200.0)
+  (&#x27;North&#x27;, 3, 3, 2, 750.0, 250.0)
+  (&#x27;South&#x27;, 3, 3, 3, 225.5, 75.17)
+  (None, 1, 1, 1, 120.0, 120.0)
+paid revenue by region, groups over 150 only:
+  (&#x27;North&#x27;, 440.0)
+  (&#x27;East&#x27;, 200.0)
+  (&#x27;South&#x27;, 165.5)
+conditional totals by region:
+  (&#x27;East&#x27;, 200.0, 0, 0)
+  (&#x27;North&#x27;, 440.0, 0, 1)
+  (&#x27;South&#x27;, 165.5, 60.0, 0)
+  (None, 120.0, 0, 0)
+share of paid revenue by region (denominator 805.5 ):
+  (&#x27;North&#x27;, 440.0, 54.6)
+  (&#x27;East&#x27;, 200.0, 24.8)
+  (&#x27;South&#x27;, 165.5, 20.5)
+pandas check (same groups):
+        orders  known_amounts  customers  total
+region                                         
+East         2              1          2  200.0
+North        3              3          2  750.0
+South        3              3          3  225.5
+NaN          1              1          1  120.0</pre>
+<p>Compare the SQL and pandas summaries group by group: row counts, known-amount counts, distinct customers and totals should match, including the unknown-region group, which pandas keeps only because <code>dropna=False</code> was set. Note East: two orders, one known amount, so its average equals that single known amount, a fact the <code>known_amounts</code> column makes visible. In the conditional totals, regions with no refunds show 0 because of <code>ELSE 0</code>; without it they would show <code>NULL</code>. In the share query, unknown-region paid revenue is excluded by an explicit <code>WHERE</code> condition, so the denominator is paid revenue with known region, and the percentages sum to 99.9 over the shown groups after rounding to one decimal place; a real report must state that exclusion.</p>
+<p>What each part does:</p>
+<ul>
+<li>The first query shows the five core aggregates together, including the difference between <code>COUNT(*)</code>, <code>COUNT(amount)</code> and <code>COUNT(DISTINCT customer_id)</code>.</li>
+<li>The second query separates the row filter (<code>WHERE status = 'paid'</code>) from the group filter (<code>HAVING SUM(amount) &gt; 150</code>).</li>
+<li>The third query builds a cross-tabulation with <code>CASE</code> inside <code>SUM</code> and <code>COUNT</code>.</li>
+<li>The fourth block computes group paid totals in SQL, sums them in Python to get the stated denominator (805.5), and divides — no untaught syntax, and the denominator is printed beside the shares.</li>
+<li>The pandas block recomputes the first summary independently, as a check.</li>
+</ul>
+<p>Parameters that matter:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>Value here</th>
+<th>If it rises</th>
+<th>If it falls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>HAVING SUM(amount) &gt; 150</code></td>
+<td>Minimum group total to show</td>
+<td>none — all groups shown</td>
+<td><code>150</code></td>
+<td>Fewer, larger groups shown</td>
+<td>More groups shown, including tiny ones</td>
+</tr>
+<tr>
+<td><code>ROUND(..., 2)</code></td>
+<td>Decimal places displayed</td>
+<td>none — full precision shown</td>
+<td><code>2</code></td>
+<td>More digits, false precision risk</td>
+<td>Coarser display; stored value unchanged</td>
+</tr>
+<tr>
+<td><code>100.0</code> in share</td>
+<td>Forces decimal division and percent scale</td>
+<td>none — factor is written by you</td>
+<td><code>100.0</code></td>
+<td>Not applicable: fixed by definition</td>
+<td>Using <code>100</code> risks integer division giving 0</td>
+</tr>
+<tr>
+<td>Minimum group size for rates</td>
+<td>Smallest denominator trusted</td>
+<td>none — no minimum until written</td>
+<td>varies</td>
+<td>Fewer unstable rates ranked</td>
+<td>More noise presented as signal</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors and how to fix them:</p>
+<ul>
+<li>Putting an aggregate condition in <code>WHERE</code>, which errors or misleads. Fix: aggregate conditions go in <code>HAVING</code>; row conditions stay in <code>WHERE</code>.</li>
+<li>Selecting a non-grouped, non-aggregated column. Fix: add it to <code>GROUP BY</code> or aggregate it; do not rely on SQLite's arbitrary bare-column choice.</li>
+<li>Reporting <code>COUNT(*)</code> as customers. Fix: <code>COUNT(DISTINCT customer_id)</code> for distinct entities.</li>
+<li>Averaging group averages or percentages. Fix: sum numerators and denominators separately, divide once.</li>
+<li>Integer division in shares. Fix: <code>100.0 * ...</code> and guard the denominator with <code>NULLIF</code>.</li>
+<li>Forgetting the <code>NULL</code> group exists. Fix: look for it in output, decide explicitly to keep, label or exclude it, and say which.</li>
+</ul>
+<p>Practice examples, each complete and runnable:</p>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="15" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE scores (team TEXT, points INTEGER)&quot;)
+cur.executemany(&quot;INSERT INTO scores VALUES (?, ?)&quot;, [
+    (&quot;red&quot;, 10), (&quot;red&quot;, None), (&quot;red&quot;, 20),
+    (&quot;blue&quot;, 5), (&quot;blue&quot;, 5), (None, 7)])
+for row in cur.execute(&quot;&quot;&quot;
+    SELECT team, COUNT(*), COUNT(points), SUM(points), AVG(points)
+    FROM scores GROUP BY team ORDER BY team NULLS LAST&quot;&quot;&quot;):
+    print(row)
+print(&quot;whole table, one group:&quot;, cur.execute(
+    &quot;SELECT COUNT(*), SUM(points) FROM scores WHERE team = &#x27;green&#x27;&quot;).fetchone())
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(&#x27;blue&#x27;, 2, 2, 10, 5.0)
+(&#x27;red&#x27;, 3, 2, 30, 15.0)
+(None, 1, 1, 7, 7.0)
+whole table, one group: (0, None)</pre>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="16" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE visits (ward TEXT, readmitted INTEGER)&quot;)
+cur.executemany(&quot;INSERT INTO visits VALUES (?, ?)&quot;,
+                [(&quot;A&quot;, 1), (&quot;A&quot;, 0), (&quot;A&quot;, 0), (&quot;A&quot;, 1),
+                 (&quot;B&quot;, 0), (&quot;B&quot;, 0), (&quot;C&quot;, 1)])
+for row in cur.execute(&quot;&quot;&quot;
+    SELECT ward, COUNT(*) AS discharges, SUM(readmitted) AS readmissions,
+           ROUND(100.0 * SUM(readmitted) / COUNT(*), 1) AS rate_pct
+    FROM visits GROUP BY ward
+    HAVING COUNT(*) &gt;= 3
+    ORDER BY ward&quot;&quot;&quot;):
+    print(row)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(&#x27;A&#x27;, 4, 2, 50.0)</pre>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="16" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE sales (month TEXT, channel TEXT, amount REAL)&quot;)
+cur.executemany(&quot;INSERT INTO sales VALUES (?, ?, ?)&quot;, [
+    (&quot;2026-05&quot;, &quot;web&quot;, 300.0), (&quot;2026-05&quot;, &quot;shop&quot;, 100.0),
+    (&quot;2026-06&quot;, &quot;web&quot;, 450.0), (&quot;2026-06&quot;, &quot;shop&quot;, 150.0)])
+for row in cur.execute(&quot;&quot;&quot;
+    SELECT month,
+           SUM(CASE WHEN channel = &#x27;web&#x27; THEN amount ELSE 0 END) AS web,
+           SUM(CASE WHEN channel = &#x27;shop&#x27; THEN amount ELSE 0 END) AS shop,
+           SUM(amount) AS total
+    FROM sales GROUP BY month ORDER BY month&quot;&quot;&quot;):
+    print(row)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(&#x27;2026-05&#x27;, 300.0, 100.0, 400.0)
+(&#x27;2026-06&#x27;, 450.0, 150.0, 600.0)</pre></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Confusing WHERE and HAVING.</strong> Row filters before grouping, group filters after. Swapping them changes the question or breaks the query.</li>
+<li><strong>Hiding the NULL group.</strong> Unknown region, ward or status is a finding. Keep it, label it, or exclude it explicitly and report the exclusion.</li>
+<li><strong>Counting rows as people.</strong> Orders are not customers; visits are not patients. Use <code>COUNT(DISTINCT ...)</code> for entities and state the grain.</li>
+<li><strong>Averaging averages and rates.</strong> Recombine from numerators and denominators, weighted by group size.</li>
+<li><strong>Shares with unstated denominators, integer division or unguarded zeros.</strong> State the denominator, divide decimally, guard with <code>NULLIF</code>.</li>
+<li><strong>Trusting group order.</strong> Grouping does not promise sorted output. Add <code>ORDER BY</code>.</li>
+<li><strong>Selecting bare columns in SQLite.</strong> An arbitrary row's value is not a summary. Group or aggregate every selected column, as PostgreSQL requires.</li>
+<li><strong>Skipping reconciliation.</strong> Group counts and totals must reconcile to the filtered row count and overall total; if they do not, stop and find why.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Small groups, loud percentages</b><p>A rate from a tiny denominator swings wildly: one readmission in two discharges is 50%. Show the denominator beside every rate, use <code>HAVING</code> to set a minimum volume for rankings, and never rank groups by a percentage alone.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><ul>
+<li><code>GROUP BY</code> returns one row per group; grouping columns and aggregates are the only well-defined selections.</li>
+<li><code>COUNT(*)</code> counts rows, <code>COUNT(column)</code> counts known values, <code>COUNT(DISTINCT column)</code> counts distinct known values; <code>SUM</code> and <code>AVG</code> ignore <code>NULL</code>s.</li>
+<li>All <code>NULL</code> group keys form one group; decide explicitly whether to keep, label or exclude it.</li>
+<li><code>WHERE</code> filters rows before grouping; <code>HAVING</code> filters groups after aggregation.</li>
+<li>Conditional aggregation with <code>CASE</code> inside <code>SUM</code> and <code>COUNT</code> builds cross-tabulations and rates in one pass.</li>
+<li>Shares need decimal division, a guarded denominator and a stated denominator definition; never average percentages.</li>
+<li>Check SQL summaries against pandas, remembering pandas drops <code>NULL</code> group keys unless <code>dropna=False</code>, and reconcile group totals to overall totals.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short question 1.</strong> Amounts in a group are 40, 120, NULL and 200. Give <code>COUNT(*)</code>, <code>COUNT(amount)</code>, <code>SUM(amount)</code> and <code>AVG(amount)</code>.</p>
+<details class="written"><summary></summary><p>4, 3, 360 and 120. Aggregates other than <code>COUNT(*)</code> ignore the <code>NULL</code>, so the average is over the three known amounts.</p></details>
+<p><strong>Short question 2.</strong> A query must show regions whose paid revenue exceeds 1000. Which conditions go in <code>WHERE</code> and which in <code>HAVING</code>, and why?</p>
+<details class="written"><summary></summary><p><code>WHERE status = 'paid'</code> filters rows before grouping; <code>HAVING SUM(amount) &gt; 1000</code> filters groups after aggregation, because the total does not exist until rows are grouped.</p></details>
+<p><strong>Short question 3.</strong> Why is <code>COUNT(*)</code> on an orders table not a customer count, and what should be used instead?</p>
+<details class="written"><summary></summary><p>It counts order rows, and repeat customers contribute several rows. <code>COUNT(DISTINCT customer_id)</code> counts distinct known customers.</p></details>
+<p><strong>Short question 4.</strong> A share is computed as <code>SUM(amount) / 1000 * 100</code> in SQLite and returns 0 for every group. Explain and fix it.</p>
+<details class="written"><summary></summary><p>Integer division truncates <code>SUM(amount) / 1000</code> to 0 for group totals below 1000. Multiply by <code>100.0</code> first, or divide by <code>1000.0</code>, so the arithmetic is decimal, and guard a zero denominator with <code>NULLIF</code>.</p></details>
+<p><strong>Long question 1.</strong> A hospital wants, per ward, discharges, readmissions and readmission rate for June 2026, showing only wards with at least 50 discharges, sorted by rate descending. The table is <code>visits(ward, discharged_on, readmitted)</code>, where <code>readmitted</code> is 1 or 0. Write the query and justify each clause, including what must be reported alongside the rate.</p>
+<details class="written"><summary></summary><p><code>SELECT ward, COUNT(*) AS discharges, SUM(readmitted) AS readmissions, ROUND(100.0 * SUM(readmitted) / COUNT(*), 1) AS rate_pct FROM visits WHERE discharged_on &gt;= '2026-06-01' AND discharged_on &lt; '2026-07-01' GROUP BY ward HAVING COUNT(*) &gt;= 50 ORDER BY rate_pct DESC, ward ASC;</code> The date range is a row filter in <code>WHERE</code>, written as a half-open interval so month boundaries are exact. Grouping by ward gives one row per ward. <code>SUM(readmitted)</code> is the numerator because the flag is 0/1; <code>COUNT(*)</code> is the denominator; <code>100.0</code> forces decimal division. <code>HAVING</code> enforces minimum volume after grouping. The report must show discharges beside each rate, state that wards under 50 discharges are excluded from the ranking (and list them separately), and note any visits with missing ward or readmission flag, which would otherwise vanish from or distort the groups.</p></details>
+<p><strong>Long question 2.</strong> Explain how you would check a SQL group summary against pandas, including three specific differences in default behaviour that must be aligned before the comparison is meaningful, and two reconciliation checks that do not need pandas at all.</p>
+<details class="written"><summary></summary><p>Load the same filtered rows into pandas, group by the same columns, compute the same aggregates, and compare counts and totals exactly and averages within rounding. Align defaults first: pandas <code>groupby</code> drops <code>NULL</code> group keys unless <code>dropna=False</code>, while SQL keeps a <code>NULL</code> group; pandas <code>sum</code> of an all-missing group is 0.0 while SQL <code>SUM</code> is <code>NULL</code>; pandas <code>size</code> counts rows like <code>COUNT(*)</code> while column <code>count</code> counts non-missing values like <code>COUNT(column)</code>, and mean skips missing values in both. Without pandas, reconcile that group row counts sum to the filtered row count and group totals sum to the overall total from an ungrouped aggregate query. Any mismatch points to a filter, grain, duplication or <code>NULL</code>-handling difference to investigate before reporting.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>"SELECT" (SQL As Understood By SQLite).** Author: SQLite project. <a target="_blank" rel="noopener" href="https://system.data.sqlite.org/home/doc/8e13c43294410407/Doc/Extra/Core/lang_select.html">Open the source</a></li><li>"Table Expressions", PostgreSQL documentation.** Author: PostgreSQL Global Development Group. <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/9.6/queries-table-expressions.html">Open the source</a></li><li>"sqlite3 - DB-API 2.0 interface for SQLite databases", Python documentation.** Author: Python Software Foundation (module by Gerhard Haring, as stated on page). <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.14.2/library/sqlite3.html">Open the source</a></li><li>"Databases and SQL: Missing Data", Software Carpentry lesson (The Carpentries).** Author: The Carpentries lesson contributors. <a target="_blank" rel="noopener" href="https://swcarpentry.github.io/sql-novice-survey/05-null.html">Open the source</a></li><li>"Built-in Aggregate Functions", SQLite documentation.** Author: SQLite project. <a target="_blank" rel="noopener" href="https://sqlite.org/lang_aggfunc.html">Open the source</a></li><li>"SELECT" (canonical page), SQLite documentation.** Author: SQLite project. <a target="_blank" rel="noopener" href="https://sqlite.org/lang_select.html">Open the source</a></li><li><code>pandas.DataFrame.groupby</code>, pandas documentation (3.1.2 page opened).** Author: pandas developers. <a target="_blank" rel="noopener" href="https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.groupby.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

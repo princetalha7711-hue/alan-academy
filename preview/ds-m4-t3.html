@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Joining tables without double counting · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ds-m4-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn to combine tables safely: inner, left and full joins, how join keys and table grain decide whether rows multiply, how to count correctly after a join so nothing is double counted, how to find rows with no match using anti-joins, and how to join a table to itself for hierarchies and pairs. The emphasis is on safety checks, because joins are where silent double counting most often enters an analysis.</p>
+<p>You need Topics 1 and 2 (filtering, grouping, distinct counts), Module 1's keys and grain, and Module 2's duplicated-rows checks. Relational data, several tables connected by keys, is the normal shape of real data; a single-table analysis is the exception.</p>
+<p>All code creates invented tables in memory through Python <code>sqlite3</code>. Join syntax here is standard SQL. One version note: SQLite supports <code>RIGHT</code> and <code>FULL OUTER JOIN</code> from version 3.39 onwards; the course browser's SQLite is expected to be newer than that, and the topic gives a workaround using <code>LEFT JOIN</code> and <code>UNION</code> for older engines. PostgreSQL has supported all join types for many years.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Data is split across tables on purpose. Customers are stored once, in <code>customers</code>; each order, in <code>orders</code>, carries the customer's id rather than copying the customer's name and region onto every order. To answer "revenue by customer region", you must match each order row to its customer row. That matching is a <strong>join</strong>: line up rows from two tables where a key value agrees, and produce combined rows.</p>
+<p>Think of two lists of index cards, orders and customers, and matching cards by the customer number written on both. An inner join keeps only matched pairs. A left join keeps every order card, attaching customer details where a match exists and blanks where it does not. The analogy stops at multiplication: if one customer card matches three order cards, the result contains that customer's details three times, once per order, which is correct for order-level questions and a trap for customer-level counting. And if both sides have several cards with the same key, every combination appears, which is how totals quietly double or worse.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>The one-sentence version</b><p>A join matches rows on key values; the join type decides which unmatched rows survive, and the keys' uniqueness on each side decides whether rows multiply.</p></div>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>The join question to ask every time</b><p>Before joining, state the grain of each table and whether the join key is unique on each side. After joining, compare row counts before and after. If you cannot predict the joined row count, do not trust any total computed from it.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Keys and joins</b><p>A <strong>primary key</strong> is a column, or set of columns, whose values uniquely identify each row of a table. A <strong>foreign key</strong> is a column in one table whose values refer to the primary key of another table, such as <code>orders.customer_id</code> referring to <code>customers.customer_id</code>. (These key definitions are course wording; the relational-data framing is, whose opened preview does not itself define primary/foreign keys, so no key claim is attributed to it.) A <strong>join</strong> combines rows from two tables according to a join condition, usually key equality. An <strong>inner join</strong> keeps only row pairs satisfying the condition. A <strong>left outer join</strong> keeps every row of the left table, attaching matching right-table values or <code>NULL</code>s where no match exists. A <strong>full outer join</strong> keeps every row of both tables, with <code>NULL</code>s filling whichever side has no match.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Fan-out</b><p><strong>Fan-out</strong> is the multiplication of rows when a join key matches several rows on one or both sides, so one input row produces several joined rows. Fan-out is correct when the question is at the finer grain, and a source of double counting when measures from the coarser grain are summed over the multiplied rows.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>Predicting joined row counts</b><p>If a key value appears $a$ times in the left table and $b$ times in the right table, an inner join on that key produces $a \times b$ rows for that key. Here $a$ and $b$ are the counts of rows carrying that key value on each side. Summing $a \times b$ over all key values predicts the inner-join row count; a left join adds one row for each left row whose key has no match. Checking the actual count against this prediction is the basic join audit.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><p>The diagram compares join types on two small key sets, and states the fan-out trap in numbers. Notice that the join type only decides which unmatched rows survive; it does nothing to prevent multiplication when keys repeat.</p>
+<figure class="figure"><img src="/preview/ds/m4/join-types.svg" alt="Diagram comparing inner, left and full joins on key sets 1,2,3 and 2,3,4, plus a fan-out warning" loading="lazy"><figcaption>Caption: Notice that left and full joins add NULL-filled rows for unmatched keys, while no join type prevents fan-out from repeated keys. Original diagram made for this course; creator and licence are recorded in <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>Inner, left and full joins</h3>
+<p>The syntax names the tables, the join type and the condition: <code>FROM orders AS o INNER JOIN customers AS c ON o.customer_id = c.customer_id</code>. Table aliases (<code>o</code>, <code>c</code>) keep column references unambiguous when both tables have columns with the same name, and qualifying columns with their table alias is a habit worth keeping even when not strictly required. <code>JOIN</code> alone means inner join. <code>LEFT JOIN</code> means left outer join; <code>RIGHT JOIN</code> is its mirror image and is usually rewritten as a left join with the tables swapped, for readability. <code>FULL JOIN</code> means full outer join.</p>
+<p>Choose the type from the question. "Orders with their customer region" is an inner join if every order must have a customer, or a left join if orders with missing or unmatched customers must stay visible for a data-quality report. "All customers, with their order counts including zero" must be a left join from customers to orders, because an inner join would delete customers who never ordered, exactly the people a retention analysis cares about. "Reconcile two systems' records and show mismatches on either side" is the full join's job: rows present in one system but not the other appear with <code>NULL</code>s on the missing side.</p>
+<p>Where conditions go matters with outer joins. A condition in the <code>ON</code> clause restricts which right-table rows may match, while unmatched left rows still survive with <code>NULL</code>s. The same condition in <code>WHERE</code> runs after the join and deletes those <code>NULL</code>-filled rows, quietly turning a left join into an inner join. For example, <code>LEFT JOIN orders o ON o.customer_id = c.customer_id AND o.status = 'paid'</code> keeps every customer, attaching only paid orders; moving <code>o.status = 'paid'</code> to <code>WHERE</code> drops customers with no paid orders. This is one of the most consequential details in everyday SQL, and the code demonstrates it.</p>
+<p><code>NULL</code> keys never match. A join condition <code>o.customer_id = c.customer_id</code> is UNKNOWN when either side is <code>NULL</code>, so orders with unknown customer match no customer, not even a customer row with unknown id. That is correct behaviour, unknown identity cannot be matched, but it must be remembered when row counts are reconciled: inner-join losses include both genuinely unmatched keys and <code>NULL</code> keys.</p>
+<p>A cross join pairs every row of one table with every row of the other, $a \times b$ rows for tables of $a$ and $b$ rows. It is occasionally useful for generating combinations, such as every store with every product to find missing listings, and disastrous when it happens by accident through a missing join condition. If a joined result is suddenly enormous, suspect an accidental cross join first.</p></div><div class="page" hidden><h3>Join keys and many-to-many traps</h3>
+<p>Join safety is decided by key uniqueness. There are three shapes. One-to-one: the key is unique on both sides, as when joining customers to a customer-preferences table with one row per customer; rows cannot multiply. One-to-many: unique on one side, repeated on the other, as customers to orders; the many side's grain is preserved, and measures from the one side repeat on each joined row. Many-to-many: repeated on both sides, as when orders join to payments on customer id alone, because a customer has several orders and several payments; every order pairs with every payment of that customer, which is almost never the intended meaning.</p>
+<p>Many-to-many joins are usually a sign that the join key is incomplete. Orders and payments should join on order id, not customer id. Students and courses join through an enrolments table whose grain is one row per student-course pair; joining students directly to courses on a shared attribute such as department creates nonsense pairings. The fix is to find the table or key combination whose grain matches the relationship, or to aggregate each side to a common grain before joining, as the next subtopic shows.</p>
+<p>Check key uniqueness before joining, in SQL: <code>SELECT customer_id, COUNT(*) FROM customers GROUP BY customer_id HAVING COUNT(*) &gt; 1</code> lists duplicated keys, and should return nothing for a primary key. The same check on the foreign-key side tells you the expected multiplication. Also check for <code>NULL</code> keys and for keys present on one side only, using the anti-join patterns below. These three checks, duplicates, nulls, orphans, take a minute and prevent the majority of join disasters.</p>
+<p>Composite keys, where several columns together identify a row, must join on all of them: daily store sales join to store targets on store and date together. Joining on store alone pairs each day's sales with every day's target, a many-to-many fan-out that inflates totals by the number of days. When a total is wrong by a suspiciously round factor, look for a missing key column.</p>
+<p>Text keys add their own traps: trailing spaces, different letter case, and codes stored as numbers in one table and text in another, so <code>00123</code> fails to match <code>123</code>. Module 2's cleaning lessons apply before the join, not after the totals look wrong. Prefer joining on stable id columns over names, which change spelling and repeat across different people.</p></div><div class="page" hidden><h3>Counting after a join: fan-out</h3>
+<p>After a one-to-many join, count and sum at the right grain. Joining customers to orders gives one row per order, so <code>COUNT(*)</code> counts orders, <code>SUM(o.amount)</code> totals orders correctly, but <code>COUNT(*)</code> grouped by region does not count customers, and summing a customer-level value such as a credit limit over joined rows counts it once per order. Use <code>COUNT(DISTINCT c.customer_id)</code> for customer counts, and never sum a measure from the one side over rows multiplied by the many side.</p>
+<p>The dangerous case is joining two many sides together. A customer with 3 orders and 2 payments, joined orders-to-payments on customer id, yields 6 rows; <code>SUM(order amount)</code> counts each order twice and <code>SUM(payment amount)</code> counts each payment three times. Both totals are wrong, and neither looks obviously wrong. The robust pattern is aggregate first, then join: summarise orders per customer, summarise payments per customer, then join the two one-row-per-customer summaries. To do that you need one new idea, taught here and formalised in Topic 4: a <strong>derived table</strong> is a <code>SELECT</code> in parentheses in the <code>FROM</code> clause, given an alias with <code>AS</code>, whose result is treated as a table by the outer query. So <code>FROM (SELECT customer_id, SUM(amount) AS order_total FROM orders GROUP BY customer_id) AS ot</code> first builds one row per customer, and the outer query joins that summary. Read the inner query first, check its grain (one row per customer), then read the join. Aggregation before joining also makes each step's grain explicit and checkable.</p>
+<p>A related pattern is joining a summary back to detail: total spend per customer joined to each order, to compute each order's share of the customer's total. That join is many-to-one from orders to the summary, so order rows do not multiply, and the share calculation is safe. Direction matters: joining detail to a summary is safe; joining two details at different grains is not.</p>
+<p>Left joins need counting care too. Counting orders per customer including zero-order customers requires <code>COUNT(o.order_id)</code>, which ignores the <code>NULL</code> order id on the unmatched row, giving 0. <code>COUNT(*)</code> would count that placeholder row and report 1 order for a customer who never ordered. Similarly <code>COALESCE(SUM(o.amount), 0)</code> turns the <code>NULL</code> total of a zero-order customer into 0, which is correct here because no orders truly means zero spend, unlike an unknown measurement.</p>
+<p>Build the audit into every join query during development: row counts of each input, row count of the join, count of unmatched rows on each side, and a total that must reconcile, such as joined order revenue equalling orders-table revenue. If revenue grows after joining customers, fan-out has occurred, because attaching a region label cannot create money.</p></div><div class="page" hidden><h3>Anti-joins and finding missing matches</h3>
+<p>An <strong>anti-join</strong> finds rows in one table with no match in another: customers who never ordered, orders whose customer record is missing, products never sold, patients with no follow-up visit. These are often the most actionable rows in a dataset, and they are invisible to inner joins.</p>
+<p>Two SQL spellings are standard. The left-join form keeps left rows and filters to unmatched: <code>FROM customers c LEFT JOIN orders o ON o.customer_id = c.customer_id WHERE o.order_id IS NULL</code>. The <code>NOT EXISTS</code> form states the intention directly: <code>WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id)</code>. Both are correct; <code>NOT EXISTS</code> reads clearly and avoids surprises. The spelling to avoid is <code>WHERE customer_id NOT IN (SELECT customer_id FROM orders)</code>: if the subquery list contains any <code>NULL</code>, the <code>NOT IN</code> condition becomes UNKNOWN for every row and the result is empty, the three-valued-logic trap from Topic 1 in its most expensive form. The code demonstrates all three so the empty result is seen, not just warned about.</p>
+<p>The mirror pattern, a semi-join, finds left rows that do have a match, without multiplying them: customers who ordered at least once, via <code>WHERE EXISTS (...)</code>. Using an inner join for this question and then deduplicating with <code>DISTINCT</code> works but wastes effort and invites grain confusion; <code>EXISTS</code> asks exactly the yes-or-no question intended, and returns each customer once however many orders they placed.</p>
+<p>Anti-joins are also the orphan check from the key-uniqueness subtopic: orders whose customer id matches no customer are either data errors, deleted customers, or a sign the customer table extract is incomplete. Reporting orphan counts beside any joined analysis is part of honest delivery, because inner joins silently discard those rows and every total that follows excludes them.</p></div><div class="page" hidden><h3>Self-joins for hierarchies and pairs</h3>
+<p>A table can join to itself, with aliases giving the two copies different roles. The classic case is a hierarchy: <code>employees(id, name, manager_id)</code> joined to itself so each employee row pairs with their manager's row, <code>FROM employees AS e LEFT JOIN employees AS m ON e.manager_id = m.id</code>. A left join keeps the top manager, whose <code>manager_id</code> is <code>NULL</code>, with a <code>NULL</code> manager name. The same pattern handles categories with parent categories, locations within regions, and accounts belonging to a parent account. One self-join climbs one level; deeper hierarchies need repeated joins or recursive CTEs, which are beyond this module but built from the same idea.</p>
+<p>Self-joins also generate pairs: products bought by the same customer, students sharing a class, sensors at the same site. Pair generation needs a condition to avoid duplicates and self-pairs, typically <code>a.id &lt; b.id</code>, so each unordered pair appears once. Without it, pairs appear in both orders and every row pairs with itself, tripling counts in ways that look like findings.</p>
+<p>A third use compares rows within a group, such as each order against the customer's previous order. Window functions in Topic 4 handle that more cleanly with <code>LAG</code>, and are preferred; self-joins remain the tool for hierarchies and pairs, where the relationship is between rows rather than between neighbouring positions in an ordering.</p>
+<p>Alias discipline is essential here: every column reference must say which copy it comes from, <code>e.name</code> versus <code>m.name</code>, or the query is ambiguous. Name aliases by role, <code>employee</code> and <code>manager</code>, not by letter, so a reviewer can follow the matching logic.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1, simple: orders with customer names.</b><p>Join invented orders to customers on customer id, inner join, showing order id, customer name and amount. One order has an unknown customer and one customer has no orders; neither appears, and the example states that exclusion explicitly rather than letting the row count speak for itself.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2, realistic: customers who never ordered, for a retention campaign.</b><p>A left join from customers to orders, filtered to unmatched rows, lists zero-order customers. The campaign team also receives the count of all customers, so the never-ordered group is reported as a share with a denominator, not as a bare list. The <code>NOT EXISTS</code> spelling is shown as the equivalent, clearer form.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3, realistic: reconciling payments against orders in finance.</b><p>Orders and payments are aggregated per customer separately, then joined, so each customer's ordered total and paid total sit side by side without fan-out. Customers with orders but no payments, and payments but no orders, are surfaced with a full join of the summaries or with anti-joins, because those mismatches are the audit findings. Joining the raw detail tables on customer id would have inflated both totals and hidden the very discrepancies being hunted.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Worked by hand: predicting fan-out</b><p>Customer 101 has <strong>3 orders</strong> totalling 640 and <strong>2 payments</strong> totalling 500. Joining orders to payments on customer id gives $3 \times 2 = 6$ rows. Summing order amount over those rows gives $640 \times 2 = 1280$, double the truth; summing payments gives $500 \times 3 = 1500$, triple. Aggregating each side per customer first, then joining, gives one row: ordered 640, paid 500, outstanding 140.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Business and marketing</b><p>Customer-level reporting joins orders, payments, support tickets and campaign exposures, each at its own grain. Aggregating each source per customer before joining is what keeps revenue, ticket counts and exposure counts simultaneously correct in one customer table.</p></div>
+<p>In <strong>finance</strong>, reconciliation joins are full joins between systems: ledger against bank feed, orders against payments, with unmatched rows on both sides as the exception report. Fan-out awareness is what prevents a duplicated feed row from doubling a balance.</p>
+<p>In <strong>medical</strong> settings, patients join to visits, visits to lab results, each step one-to-many. Counting patients after joining to lab results requires <code>COUNT(DISTINCT patient_id)</code>, and anti-joins find patients with a diagnosis but no follow-up, a direct patient-safety list.</p>
+<p>In <strong>tech industry</strong> practice, joining event streams to user tables is daily work, and the standard incident is a dimension table with duplicated keys silently multiplying every metric on a dashboard. Key-uniqueness checks and row-count audits, as taught here, are the routine defence.</p></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>The main block builds invented customers, orders and payments, demonstrates join types and the <code>ON</code> versus <code>WHERE</code> difference, shows fan-out and its aggregate-first fix, and runs the anti-join spellings including the <code>NOT IN</code> trap. Watch the row counts: they are the audit.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="84" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, name TEXT, region TEXT)&quot;)
+cur.execute(&quot;CREATE TABLE orders (order_id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT, amount REAL)&quot;)
+cur.execute(&quot;CREATE TABLE payments (payment_id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL)&quot;)
+cur.executemany(&quot;INSERT INTO customers VALUES (?, ?, ?)&quot;, [
+    (101, &quot;Ana&quot;, &quot;North&quot;), (102, &quot;Ben&quot;, &quot;South&quot;),
+    (103, &quot;Cid&quot;, &quot;East&quot;), (104, &quot;Dee&quot;, &quot;North&quot;)])
+cur.executemany(&quot;INSERT INTO orders VALUES (?, ?, ?, ?)&quot;, [
+    (1, 101, &quot;paid&quot;, 240.0), (2, 101, &quot;paid&quot;, 200.0),
+    (3, 101, &quot;pending&quot;, 200.0), (4, 102, &quot;paid&quot;, 75.5),
+    (5, None, &quot;paid&quot;, 120.0), (6, 999, &quot;paid&quot;, 60.0)])
+cur.executemany(&quot;INSERT INTO payments VALUES (?, ?, ?)&quot;, [
+    (1, 101, 300.0), (2, 101, 200.0), (3, 102, 75.5)])
+
+def show(label, sql):
+    print(label)
+    for row in cur.execute(sql):
+        print(&quot; &quot;, row)
+
+show(&quot;inner join, orders with customer name:&quot;, &quot;&quot;&quot;
+    SELECT o.order_id, c.name, o.amount
+    FROM orders AS o
+    INNER JOIN customers AS c ON o.customer_id = c.customer_id
+    ORDER BY o.order_id&quot;&quot;&quot;)
+show(&quot;orders per customer, zero-order customers kept:&quot;, &quot;&quot;&quot;
+    SELECT c.name, COUNT(o.order_id) AS orders,
+           COALESCE(SUM(o.amount), 0) AS total
+    FROM customers AS c
+    LEFT JOIN orders AS o ON o.customer_id = c.customer_id
+    GROUP BY c.customer_id, c.name
+    ORDER BY c.customer_id&quot;&quot;&quot;)
+show(&quot;paid orders attached, all customers kept (condition in ON):&quot;, &quot;&quot;&quot;
+    SELECT c.name, COUNT(o.order_id) AS paid_orders
+    FROM customers AS c
+    LEFT JOIN orders AS o
+      ON o.customer_id = c.customer_id AND o.status = &#x27;paid&#x27;
+    GROUP BY c.customer_id, c.name
+    ORDER BY c.customer_id&quot;&quot;&quot;)
+show(&quot;same condition in WHERE (left join becomes inner):&quot;, &quot;&quot;&quot;
+    SELECT c.name, COUNT(o.order_id) AS paid_orders
+    FROM customers AS c
+    LEFT JOIN orders AS o ON o.customer_id = c.customer_id
+    WHERE o.status = &#x27;paid&#x27;
+    GROUP BY c.customer_id, c.name
+    ORDER BY c.customer_id&quot;&quot;&quot;)
+show(&quot;fan-out: orders joined to payments on customer_id:&quot;, &quot;&quot;&quot;
+    SELECT c.name, COUNT(*) AS joined_rows,
+           SUM(o.amount) AS order_total_wrong,
+           SUM(p.amount) AS payment_total_wrong
+    FROM customers AS c
+    JOIN orders AS o ON o.customer_id = c.customer_id
+    JOIN payments AS p ON p.customer_id = c.customer_id
+    GROUP BY c.customer_id, c.name
+    ORDER BY c.customer_id&quot;&quot;&quot;)
+show(&quot;aggregate first, then join (correct):&quot;, &quot;&quot;&quot;
+    SELECT c.name, ot.order_total, pt.payment_total,
+           ot.order_total - pt.payment_total AS outstanding
+    FROM customers AS c
+    JOIN (SELECT customer_id, SUM(amount) AS order_total
+          FROM orders GROUP BY customer_id) AS ot
+      ON ot.customer_id = c.customer_id
+    JOIN (SELECT customer_id, SUM(amount) AS payment_total
+          FROM payments GROUP BY customer_id) AS pt
+      ON pt.customer_id = c.customer_id
+    ORDER BY c.customer_id&quot;&quot;&quot;)
+show(&quot;customers who never ordered (anti-join):&quot;, &quot;&quot;&quot;
+    SELECT c.name FROM customers AS c
+    WHERE NOT EXISTS (SELECT 1 FROM orders AS o
+                      WHERE o.customer_id = c.customer_id)
+    ORDER BY c.customer_id&quot;&quot;&quot;)
+show(&quot;the NOT IN trap (NULL in list empties the result):&quot;, &quot;&quot;&quot;
+    SELECT c.name FROM customers AS c
+    WHERE c.customer_id NOT IN (SELECT customer_id FROM orders)
+    ORDER BY c.customer_id&quot;&quot;&quot;)
+show(&quot;orphan orders, no matching customer:&quot;, &quot;&quot;&quot;
+    SELECT o.order_id, o.customer_id FROM orders AS o
+    LEFT JOIN customers AS c ON o.customer_id = c.customer_id
+    WHERE c.customer_id IS NULL
+    ORDER BY o.order_id&quot;&quot;&quot;)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>inner join, orders with customer name:
+  (1, &#x27;Ana&#x27;, 240.0)
+  (2, &#x27;Ana&#x27;, 200.0)
+  (3, &#x27;Ana&#x27;, 200.0)
+  (4, &#x27;Ben&#x27;, 75.5)
+orders per customer, zero-order customers kept:
+  (&#x27;Ana&#x27;, 3, 640.0)
+  (&#x27;Ben&#x27;, 1, 75.5)
+  (&#x27;Cid&#x27;, 0, 0)
+  (&#x27;Dee&#x27;, 0, 0)
+paid orders attached, all customers kept (condition in ON):
+  (&#x27;Ana&#x27;, 2)
+  (&#x27;Ben&#x27;, 1)
+  (&#x27;Cid&#x27;, 0)
+  (&#x27;Dee&#x27;, 0)
+same condition in WHERE (left join becomes inner):
+  (&#x27;Ana&#x27;, 2)
+  (&#x27;Ben&#x27;, 1)
+fan-out: orders joined to payments on customer_id:
+  (&#x27;Ana&#x27;, 6, 1280.0, 1500.0)
+  (&#x27;Ben&#x27;, 1, 75.5, 75.5)
+aggregate first, then join (correct):
+  (&#x27;Ana&#x27;, 640.0, 500.0, 140.0)
+  (&#x27;Ben&#x27;, 75.5, 75.5, 0.0)
+customers who never ordered (anti-join):
+  (&#x27;Cid&#x27;,)
+  (&#x27;Dee&#x27;,)
+the NOT IN trap (NULL in list empties the result):
+orphan orders, no matching customer:
+  (5, None)
+  (6, 999)</pre>
+<p>Read the counts. The inner join returns four orders: order 5 has unknown customer and order 6 refers to customer 999, who does not exist, so both vanish; a report must mention those exclusions. The per-customer summary keeps Cid and Dee with zero orders, because <code>COUNT(o.order_id)</code> ignores the <code>NULL</code> placeholder. Moving the paid condition from <code>ON</code> to <code>WHERE</code> drops Cid and Dee entirely. The fan-out query shows Ana's joined rows multiplying her totals, and the aggregate-first version gives the correct outstanding balance. The anti-join finds the never-ordered customers, while <code>NOT IN</code> returns nobody because the orders list contains a <code>NULL</code> customer id. The orphan check surfaces orders 5 and 6 for investigation.</p>
+<p>What each part does:</p>
+<ul>
+<li>Aliases <code>c</code>, <code>o</code> and <code>p</code> state which table each column comes from.</li>
+<li><code>COUNT(o.order_id)</code> with a left join counts matched orders and gives 0 for unmatched customers; <code>COUNT(*)</code> would give 1.</li>
+<li>The <code>ON</code> versus <code>WHERE</code> pair isolates the outer-join condition rule from Topic 1's pipeline.</li>
+<li>The fan-out pair contrasts joining two detail tables with aggregating each side to customer grain first, using derived tables in <code>FROM</code> as defined above (Topic 4 formalises the same idea with CTEs).</li>
+<li><code>NOT EXISTS</code> and the <code>NOT IN</code> trap show why spelling matters under three-valued logic.</li>
+</ul>
+<p>Parameters that matter:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Meaning</th>
+<th>Default</th>
+<th>Choice here</th>
+<th>If changed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Join type</td>
+<td>Which unmatched rows survive</td>
+<td>inner (<code>JOIN</code> alone)</td>
+<td>inner, left as labelled</td>
+<td>Full join also keeps unmatched right rows, for reconciliation</td>
+</tr>
+<tr>
+<td>Join key</td>
+<td>Columns matched between tables</td>
+<td>none — keys are written by you</td>
+<td><code>customer_id</code></td>
+<td>Adding columns narrows matches; removing them risks many-to-many fan-out</td>
+</tr>
+<tr>
+<td>Condition placement</td>
+<td><code>ON</code> versus <code>WHERE</code> for outer joins</td>
+<td>none — placement is written by you</td>
+<td>both shown</td>
+<td><code>WHERE</code> on the right table turns a left join into an inner join</td>
+</tr>
+<tr>
+<td>Aggregation grain</td>
+<td>When summarising happens</td>
+<td>detail grain until you aggregate</td>
+<td>before joining, in the fix</td>
+<td>After joining two details, totals inflate by fan-out factors</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common errors and how to fix them:</p>
+<ul>
+<li>Joining on a non-unique key on both sides and summing the result. Fix: check key uniqueness, complete the key, or aggregate each side first.</li>
+<li><code>COUNT(*)</code> after a left join reporting 1 for unmatched rows. Fix: <code>COUNT(right_table.key)</code>.</li>
+<li>Filtering the right table in <code>WHERE</code> after a left join. Fix: move the condition into <code>ON</code> if unmatched left rows must survive.</li>
+<li><code>NOT IN</code> with a nullable subquery column returning empty. Fix: use <code>NOT EXISTS</code>.</li>
+<li>Forgetting orphan and <code>NULL</code>-key rows discarded by inner joins. Fix: run anti-join counts and report exclusions.</li>
+<li>Joining on names or codes with inconsistent formats. Fix: join on stable ids; clean keys before joining.</li>
+</ul>
+<p>Practice examples, each complete and runnable:</p>
+<div class="ex lab" data-k="1"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="21" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE employees (id INTEGER, name TEXT, manager_id INTEGER)&quot;)
+cur.executemany(&quot;INSERT INTO employees VALUES (?, ?, ?)&quot;, [
+    (1, &quot;Ana&quot;, None), (2, &quot;Ben&quot;, 1), (3, &quot;Cid&quot;, 1), (4, &quot;Dee&quot;, 2)])
+for row in cur.execute(&quot;&quot;&quot;
+    SELECT e.name AS employee, m.name AS manager
+    FROM employees AS e
+    LEFT JOIN employees AS m ON e.manager_id = m.id
+    ORDER BY e.id&quot;&quot;&quot;):
+    print(row)
+print(&quot;pairs sharing a manager:&quot;)
+for row in cur.execute(&quot;&quot;&quot;
+    SELECT a.name, b.name FROM employees AS a
+    JOIN employees AS b
+      ON a.manager_id = b.manager_id AND a.id &lt; b.id
+    ORDER BY a.id, b.id&quot;&quot;&quot;):
+    print(row)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>(&#x27;Ana&#x27;, None)
+(&#x27;Ben&#x27;, &#x27;Ana&#x27;)
+(&#x27;Cid&#x27;, &#x27;Ana&#x27;)
+(&#x27;Dee&#x27;, &#x27;Ben&#x27;)
+pairs sharing a manager:
+(&#x27;Ben&#x27;, &#x27;Cid&#x27;)</pre>
+<div class="ex lab" data-k="2"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="15" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE a (k INTEGER, av TEXT)&quot;)
+cur.execute(&quot;CREATE TABLE b (k INTEGER, bv TEXT)&quot;)
+cur.executemany(&quot;INSERT INTO a VALUES (?, ?)&quot;, [(1, &quot;a1&quot;), (2, &quot;a2&quot;), (3, &quot;a3&quot;)])
+cur.executemany(&quot;INSERT INTO b VALUES (?, ?)&quot;, [(2, &quot;b2&quot;), (3, &quot;b3&quot;), (4, &quot;b4&quot;)])
+for label, join in [(&quot;inner&quot;, &quot;INNER JOIN&quot;), (&quot;left&quot;, &quot;LEFT JOIN&quot;),
+                    (&quot;full&quot;, &quot;FULL OUTER JOIN&quot;)]:
+    rows = cur.execute(f&quot;&quot;&quot;
+        SELECT a.k, b.k FROM a {join} b ON a.k = b.k
+        ORDER BY COALESCE(a.k, b.k)&quot;&quot;&quot;).fetchall()
+    print(label, rows)
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>inner [(2, 2), (3, 3)]
+left [(1, None), (2, 2), (3, 3)]
+full [(1, None), (2, 2), (3, 3), (None, 4)]</pre>
+<div class="ex lab" data-k="3"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="18" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import sqlite3
+con = sqlite3.connect(&quot;:memory:&quot;)
+cur = con.cursor()
+cur.execute(&quot;CREATE TABLE customers (customer_id INTEGER, name TEXT)&quot;)
+cur.execute(&quot;CREATE TABLE orders (order_id INTEGER, customer_id INTEGER, amount REAL)&quot;)
+cur.executemany(&quot;INSERT INTO customers VALUES (?, ?)&quot;,
+                [(101, &quot;Ana&quot;), (102, &quot;Ben&quot;), (103, &quot;Cid&quot;)])
+cur.executemany(&quot;INSERT INTO orders VALUES (?, ?, ?)&quot;,
+                [(1, 101, 240.0), (2, 101, 200.0), (3, 102, 75.5)])
+print(&quot;revenue before join:&quot;, cur.execute(
+    &quot;SELECT SUM(amount) FROM orders&quot;).fetchone()[0])
+print(&quot;revenue after joining customers:&quot;, cur.execute(&quot;&quot;&quot;
+    SELECT SUM(o.amount) FROM orders AS o
+    JOIN customers AS c ON o.customer_id = c.customer_id&quot;&quot;&quot;).fetchone()[0])
+print(&quot;distinct customers who ordered:&quot;, cur.execute(&quot;&quot;&quot;
+    SELECT COUNT(DISTINCT customer_id) FROM orders&quot;&quot;&quot;).fetchone()[0])
+con.close()</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>revenue before join: 515.5
+revenue after joining customers: 515.5
+distinct customers who ordered: 2</pre>
+<p>If <code>FULL OUTER JOIN</code> errors on an older SQLite, emulate it as a left join <code>UNION</code> a right-side anti-join: <code>SELECT ... FROM a LEFT JOIN b ... UNION ALL SELECT ... FROM b LEFT JOIN a ... WHERE a.k IS NULL</code>. PostgreSQL needs no such workaround.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>Joining first, asking about grain later.</strong> State each table's grain and key uniqueness before writing the join; predict the row count; verify it.</li>
+<li><strong>Summing measures from both sides of a many-to-many join.</strong> Aggregate each side to a common grain first, then join summaries.</li>
+<li><strong>Counting joined rows as entities.</strong> Use <code>COUNT(DISTINCT ...)</code> for customers, patients or products after a one-to-many join.</li>
+<li><strong>COUNT(*) after a left join.</strong> It counts the <code>NULL</code> placeholder row. Count the right table's key instead.</li>
+<li><strong>Right-table filters in WHERE after a left join.</strong> The condition deletes unmatched rows; put it in <code>ON</code> to preserve them.</li>
+<li><strong>NOT IN with nullable lists.</strong> One <code>NULL</code> empties the result. Use <code>NOT EXISTS</code>.</li>
+<li><strong>Silent orphan loss.</strong> Inner joins discard unmatched and <code>NULL</code>-key rows. Count and report them with anti-joins.</li>
+<li><strong>Incomplete composite keys.</strong> Joining daily data on store alone, without date, fans out by the number of days.</li>
+</ul>
+<div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Attaching labels cannot create money</b><p>If a total grows after joining a lookup table, the lookup key is duplicated and fan-out has occurred. Reconcile totals before and after every join during development; a label join must leave measures unchanged.</p></div></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><ul>
+<li>Inner joins keep matches; left joins keep all left rows with <code>NULL</code>s for gaps; full joins keep both sides for reconciliation.</li>
+<li>Key uniqueness decides multiplication: one-to-one is safe, one-to-many preserves the many grain, many-to-many usually signals an incomplete key or wrong grain.</li>
+<li>Predict joined row counts from key frequencies ($a \times b$ per key value) and verify against the actual count.</li>
+<li>Never sum measures from both sides of a fan-out join; aggregate each side first, then join summaries.</li>
+<li>After a left join, <code>COUNT(right.key)</code> gives true zeros; conditions on the right table belong in <code>ON</code> if unmatched rows must survive.</li>
+<li>Anti-joins (<code>LEFT JOIN ... IS NULL</code> or <code>NOT EXISTS</code>) find missing matches and orphans; avoid <code>NOT IN</code> with nullable lists.</li>
+<li>Self-joins with role aliases handle hierarchies and pairs; use <code>a.id &lt; b.id</code> to emit each pair once.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short question 1.</strong> Customers join to orders on customer id. A customer has 3 orders. How many joined rows carry that customer, and what does <code>COUNT(*)</code> count in the joined result?</p>
+<details class="written"><summary></summary><p>Three rows, one per order. <code>COUNT(*)</code> counts joined rows, here orders, not customers; customer counts need <code>COUNT(DISTINCT customer_id)</code>.</p></details>
+<p><strong>Short question 2.</strong> Why does <code>COUNT(*)</code> report 1 order for a customer with no orders after a left join, and what is the fix?</p>
+<details class="written"><summary></summary><p>The left join emits one placeholder row with <code>NULL</code> order columns for the unmatched customer, and <code>COUNT(*)</code> counts it. <code>COUNT(o.order_id)</code> ignores the <code>NULL</code> and correctly gives 0.</p></details>
+<p><strong>Short question 3.</strong> A query uses <code>WHERE customer_id NOT IN (SELECT customer_id FROM orders)</code> and returns no customers, although some never ordered. Explain.</p>
+<details class="written"><summary></summary><p>The orders list contains a <code>NULL</code> customer id. <code>NOT IN</code> then compares against unknown, giving UNKNOWN rather than TRUE for every customer, so <code>WHERE</code> drops all rows. Use <code>NOT EXISTS</code> instead.</p></details>
+<p><strong>Short question 4.</strong> State the difference between putting <code>o.status = 'paid'</code> in the <code>ON</code> clause of a left join versus in <code>WHERE</code>.</p>
+<details class="written"><summary></summary><p>In <code>ON</code>, it restricts which orders may match, and customers with no paid orders survive with <code>NULL</code>s. In <code>WHERE</code>, it runs after the join and deletes those <code>NULL</code> rows, turning the left join into an inner join.</p></details>
+<p><strong>Long question 1.</strong> A retailer joins <code>orders</code> to <code>payments</code> on <code>customer_id</code> to compare ordered and paid totals per customer, and both totals come out inflated. Explain exactly why, with a numeric example, and write the correct query pattern. Include the checks you would run before trusting the result.</p>
+<details class="written"><summary></summary><p>Both tables repeat <code>customer_id</code>, so the join is many-to-many: a customer with 3 orders totalling 640 and 2 payments totalling 500 produces $3 \times 2 = 6$ joined rows, summing order amount to $640 \times 2 = 1280$ and payments to $500 \times 3 = 1500$. The correct pattern aggregates each side to one row per customer first, in derived tables (or, from Topic 4, CTEs), then joins those summaries on customer id, giving ordered 640, paid 500, outstanding 140. Checks: key-duplication counts on each table, row counts before and after joining, reconciliation of summary totals to the raw table totals, and anti-join counts for customers present on only one side, whose treatment (inner versus full join of summaries) must be a stated decision.</p></details>
+<p><strong>Long question 2.</strong> Design the queries to report, for a clinic: (a) every patient with their number of visits, including patients with none; (b) patients with a diabetes diagnosis but no follow-up visit; (c) each visit with the patient's region attached, without changing total visit count. For each, state the join type or pattern, the counting function, and one trap avoided.</p>
+<details class="written"><summary></summary><p>(a) Left join patients to visits on patient id, group by patient, <code>COUNT(v.visit_id)</code> so zero-visit patients show 0 rather than 1; trap avoided is <code>COUNT(*)</code> counting the placeholder row. (b) Anti-join: patients joined to diagnoses filtered to diabetes, with <code>NOT EXISTS</code> a follow-up visit for that patient; trap avoided is <code>NOT IN</code> collapsing on <code>NULL</code> patient ids, and also inner-join invisibility of exactly the patients sought. (c) Inner or left join visits to patients on patient id, which is many-to-one because patient id is unique in patients, so visit rows cannot multiply; verify by comparing visit counts before and after, and use a left join plus orphan count if visits with missing patient records must stay visible rather than being silently dropped.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>"SELECT" (SQL As Understood By SQLite).** Author: SQLite project. <a target="_blank" rel="noopener" href="https://system.data.sqlite.org/home/doc/8e13c43294410407/Doc/Extra/Core/lang_select.html">Open the source</a></li><li>"Table Expressions", PostgreSQL documentation.** Author: PostgreSQL Global Development Group. <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/9.6/queries-table-expressions.html">Open the source</a></li><li>"sqlite3 - DB-API 2.0 interface for SQLite databases", Python documentation.** Author: Python Software Foundation (module by Gerhard Haring, as stated on page). <a target="_blank" rel="noopener" href="https://docs.python.org/release/3.14.2/library/sqlite3.html">Open the source</a></li><li>"Databases and SQL: Missing Data", Software Carpentry lesson (The Carpentries).** Author: The Carpentries lesson contributors. <a target="_blank" rel="noopener" href="https://swcarpentry.github.io/sql-novice-survey/05-null.html">Open the source</a></li><li>Wickham, H. and Grolemund, G., R for Data Science, Chapter 10, "Relational Data with dplyr".** Authors: Hadley Wickham and Garrett Grolemund. Publisher: O'Reilly. <a target="_blank" rel="noopener" href="https://www.oreilly.com/library/view/r-for-data/9781491910382/ch10.html">Open the source</a></li><li>"SELECT" (canonical page), SQLite documentation.** Author: SQLite project. <a target="_blank" rel="noopener" href="https://sqlite.org/lang_select.html">Open the source</a></li><li>"SQLite Older News" release history, SQLite project.**. <a target="_blank" rel="noopener" href="https://www.sqlite.org/draft/oldnews.html">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

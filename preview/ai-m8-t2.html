@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tools and function calling · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ai-m8-t2"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn how an agent's intentions become safe actions: <strong>tool schemas</strong> that state names, arguments and types; <strong>validation</strong> of every argument before anything runs; <strong>permissions, allowlists and dry runs</strong> that decide what may run at all; <strong>tool errors, retries and idempotency</strong> that keep failures and repetitions from causing harm; and a working pair of search and calculator tools over a tiny corpus. This topic is where Topic 1's loop meets the real world, and where most agent damage is prevented.</p>
+<p>You need Topic 1 of this module and Module 7, Topics 1–2 (structured output, injection, retrieval). All code is standard-library Python runnable in the browser. No external service is called, no API key is needed, and the "tools" act on tiny in-memory data, so every gate can be tested exactly.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Think of the model as a new employee who may request actions but holds no keys. Every request arrives as a form: which tool, which arguments. A clerk checks the form against the tool's specification, checks whether this employee is allowed to use that tool at all, and for anything irreversible, shows a human the form first or rehearses it in a sandbox. Only then does the action happen, and the result — success or a structured error — goes back to the employee as an observation.</p>
+<p>The analogy's limit is the employee's nature: a language model does not understand consequences the way a person does, can be manipulated by text it reads, and will produce a confident, well-formed request for the wrong action. So the clerk — your validation and permission code — must be built as if every request were potentially mistaken or malicious, because eventually one will be. Schick and colleagues showed models can learn to decide which API to call, when, and with what arguments, for tools such as a calculator, question answering and search. Learning to call is the easy half; the gates around the call are the engineering.</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>The model proposes; code disposes. A tool call is a request to be validated, authorised and possibly rehearsed — never a command to be obeyed.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Tool schema</b><p>A <strong>tool schema</strong> is a machine-readable specification of one tool: its name, a description of what it does and when to use it, its arguments with names, types and required-or-optional status, and the shape of its result or error. The model generates calls against the schema; code validates calls against it.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Allowlist</b><p>An <strong>allowlist</strong> is the explicit set of tools (and, where relevant, argument ranges or destinations) permitted in a given deployment or for a given user. Anything not on the list is refused by default. Allowlists fail closed; blocklists fail open, because the dangerous case nobody listed gets through.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Idempotency</b><p>An operation is <strong>idempotent</strong> when performing it more than once has the same effect as performing it once. Charging an order twice must move money once: the second call, carrying the same idempotency key, returns the original result without repeating the effect.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The gate sequence for every tool call</b><p><code>propose → schema-validate → authorise (allowlist, permissions) → dry-run if irreversible → execute → observe result or structured error</code></p>
+<ul>
+<li>A failure at any gate returns an observation explaining the refusal; the agent may revise its request, but may not bypass the gate.</li>
+<li>Validation checks shape and ranges; authorisation checks rights; neither substitutes for the other. A well-formed call to a forbidden tool is still forbidden.</li>
+</ul></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Tool schemas: names, arguments and types</h3>
+<p>A schema is a contract written for two readers: the model, which must generate calls, and your code, which must check them. Names should say what the tool does in the domain's words — <code>search_policy</code>, not <code>tool_3</code>. Descriptions should state when to use the tool and, just as importantly, when not to, because models choose tools largely from descriptions. Arguments need types, required status, allowed ranges or enumerations, and examples of valid values. Results need a stated shape, including how errors are represented, so the agent can reason about failure instead of guessing.</p>
+<p>Design schemas to make wrong calls hard. Prefer narrow tools over general ones: <code>refund_order(order_id, amount)</code> with a capped amount is safer than <code>run_sql(query)</code> or <code>execute_code(code)</code>, which hand the model a master key and call it a tool. Prefer enumerations over free text where the choices are known. Prefer identifiers the system issued over names the model invents. Every degree of freedom in a schema is a place a manipulated or mistaken model can go wrong, so freedom is granted deliberately, tool by tool.</p>
+<p>Toolformer-style research shows models can learn tool selection and argument generation from examples; in deployed systems the schema plus the prompt does that teaching at run time. Either way, generation is probabilistic and validation is not optional.</p></div><div class="page" hidden><h3>Validating arguments before anything runs</h3>
+<p>Validation is code, executed on every call, with no exceptions for calls that "look fine". Check that the tool exists, that required arguments are present, that no unexpected arguments smuggle extra powers (the code rejects an <code>admin</code> argument the schema never declared), that types match exactly — the string <code>"5"</code> is not the integer 5 — and that values fall in allowed ranges, formats and enumerations. Then check semantic validity where code can: the order exists, the date is not in the past, the amount does not exceed the order total.</p>
+<p>Validation failures return structured observations: which argument, what was wrong, what would be acceptable. That lets the agent correct itself within its step budget (Topic 1) and gives you a countable failure class. What validation must never do is silently repair a dangerous call into a different action; correcting a type is a judgement call, executing a repaired payment is not.</p>
+<p>The calculator in the code shows validation at the deepest level. Evaluating a model-supplied expression with Python's <code>eval</code> would execute arbitrary code — the classic insecure-output-handling failure, where model output is passed to a dangerous interpreter. Instead the expression is parsed into a syntax tree and only arithmetic nodes are accepted; anything else, such as an import attempt, is refused. The rule generalises: model output entering SQL, shell, HTML or code must pass through parameterisation, escaping or a restricted interpreter designed for the purpose, never string interpolation into an executor.</p></div><div class="page" hidden><h3>Permissions, allowlists and dry runs</h3>
+<p>Validation asks "is this call well-formed?" Authorisation asks "may this actor do this at all, here, now?" The allowlist is the first authorisation layer: this deployment may use search and calculator; sending email is not on the list, so the request is refused however well-formed — exactly what the code demonstrates. Above the allowlist sit per-user permissions (this user may refund up to a stated amount; that one may only read), per-resource permissions (Module 7's access filters, applied to tools as to retrieval), and approval requirements for irreversible or external actions: payments, deletions, messages to customers.</p>
+<p><strong>Dry runs</strong> rehearse an action without its effect: compute what would be charged, which records would change, what message would be sent, and show that preview to a human or a verifier before committing. Dry runs convert "trust the agent" into "inspect the proposal", and they are cheap precisely where mistakes are expensive. Excessive agency — granting a system more tools, permissions or autonomy than its task needs — is a named risk in the OWASP guidance for LLM applications; the allowlist, least-privilege permissions and dry-run approvals are its direct countermeasures.</p>
+<p>A subtle point: permissions must be checked in code at execution time, not described in the prompt. Telling the model "you may not send email" is a preference; omitting send-email from the allowlist is a fact. Prompt instructions shape behaviour; gates bound it.</p></div><div class="page" hidden><h3>Tool errors, retries and idempotency</h3>
+<p>Tools fail: networks time out, services rate-limit, arguments pass validation but refer to deleted records. The agent needs errors as structured observations — what failed, whether retrying could help, and what to change — not raw stack traces or silent empty results. Distinguish temporary failures (timeout, rate limit: retry with backoff, within a retry budget) from permanent ones (permission denied, invalid identifier: retrying identically is waste; revise or escalate). The code's flaky tool succeeds on the third attempt after two temporary failures; the retry loop is bounded, because an unbounded retry is Topic 1's infinite loop wearing a tool's clothes.</p>
+<p>Retries make idempotency essential. If a charge request times out, did it happen? Retrying without protection can charge twice. The defence is an idempotency key: each logical operation carries a unique key, the tool records keys it has completed, and a repeat with the same key returns the recorded result without repeating the effect — demonstrated in the code, where charging <code>order-9</code> twice under the same idempotency key <code>pay-1</code> moves money once and reports the duplicate, while a different order under a fresh key <code>pay-2</code> charges normally. Note the key is separate from the order id: keying on the order alone would wrongly block a legitimate second charge for the same order, and reusing one key for a different amount is reported as a conflict, not silently accepted. Design every state-changing tool to be idempotent or to accept an idempotency key; read-only tools are naturally safe to retry.</p>
+<p>Errors also carry security information. A tool that confirms "that account exists but is not yours" leaks; error messages to the agent, and through it to users, should reveal what is needed to proceed and no more.</p></div><div class="page" hidden><h3>Search and calculator tools over a tiny corpus</h3>
+<p>The code assembles the pattern: schemas for search, calculator and send-email; an allowlist admitting only the first two; a validator checking types and unexpected arguments; a safe arithmetic calculator; an idempotent charge; and a bounded retry. Notice the division of labour. The model-side work — choosing the tool and filling arguments — is represented by literal dictionaries, because that is what a model's structured output becomes after parsing (Module 7, Topic 1). Everything after that point is deterministic code, testable without any model at all.</p>
+<p>That testability is the design goal. Each gate gets tests: valid call passes, wrong type refused, unexpected argument refused, forbidden tool refused, injection attempt in calculator refused, duplicate charge ignored, flaky tool retried to success and to its bound. An agent whose gates have no tests is a demo, whatever its prompt says.</p>
+<p>The figure below shows the gate sequence. Notice there is no path from proposal to execution that skips a gate; that missing arrow is the security design.</p>
+<figure class="figure"><img src="/preview/ai/m8/tool-gates.svg" alt="Diagram of tool-call gates in order, from the model&#x27;s proposal through schema validation, authorisation and a dry run, to execution only after every gate passes" loading="lazy"><figcaption>Caption: Notice every call passes every gate. Convenience shortcuts around a gate are where agent incidents live. Original diagram; creator and licence in <code>images/README.md</code>.</figcaption></figure></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: The well-formed forbidden call</b><p>The agent proposes <code>send_email</code> with perfect arguments. Validation passes; authorisation refuses, because email is not allowlisted for this deployment. The observation explains the refusal, and the agent drafts the message for a human instead. Well-formed is not the same as permitted.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The smuggled argument</b><p>A call to <code>search</code> carries an extra <code>admin: true</code> argument the schema never declared, perhaps planted by injected text. The validator rejects unexpected arguments outright rather than ignoring them, because ignored fields have a way of being honoured by some other layer.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The timed-out charge</b><p>A payment call times out after the charge succeeded. The retry carries the same idempotency key, receives the recorded result, and the customer is charged once. Without the key, the same retry is a double charge and a refund queue.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Support agents search help corpora and calculate refunds behind amount caps and approval dry runs. Coding agents edit files and run tests inside sandboxes with allowlisted commands. Finance and operations agents prepare payments and messages as previews for human approval. In each case the marketable feature is capability, but the deployable feature is the gate sequence around it.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="89" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import ast, operator
+
+schemas = {
+    &quot;search&quot;: {&quot;query&quot;: str, &quot;limit&quot;: int},
+    &quot;calculator&quot;: {&quot;expression&quot;: str},
+    &quot;send_email&quot;: {&quot;to&quot;: str, &quot;body&quot;: str},
+}
+allowlist = {&quot;search&quot;, &quot;calculator&quot;}
+
+def validate(call):
+    tool, args = call[&quot;tool&quot;], call[&quot;args&quot;]
+    if tool not in schemas:
+        return False, &quot;unknown tool&quot;
+    extra = set(args) - set(schemas[tool])
+    if extra:
+        return False, f&quot;unexpected {sorted(extra)}&quot;
+    for name, typ in schemas[tool].items():
+        if name not in args:
+            return False, f&quot;missing {name}&quot;
+        if not isinstance(args[name], typ) or isinstance(args[name], bool):
+            return False, f&quot;{name} must be {typ.__name__}&quot;
+    return True, &quot;ok&quot;
+
+calls = [
+    {&quot;tool&quot;: &quot;search&quot;, &quot;args&quot;: {&quot;query&quot;: &quot;refund&quot;, &quot;limit&quot;: 3}},
+    {&quot;tool&quot;: &quot;search&quot;, &quot;args&quot;: {&quot;query&quot;: &quot;refund&quot;, &quot;limit&quot;: &quot;3&quot;}},
+    {&quot;tool&quot;: &quot;send_email&quot;, &quot;args&quot;: {&quot;to&quot;: &quot;a@b.c&quot;, &quot;body&quot;: &quot;hi&quot;}},
+    {&quot;tool&quot;: &quot;search&quot;, &quot;args&quot;: {&quot;query&quot;: &quot;refund&quot;, &quot;limit&quot;: 3, &quot;admin&quot;: True}},
+]
+for call in calls:
+    ok, msg = validate(call)
+    print(call[&quot;tool&quot;], ok, msg, &quot;allowed&quot; if call[&quot;tool&quot;] in allowlist
+          else &quot;not allowlisted&quot;)
+
+OPS = {ast.Add: operator.add, ast.Sub: operator.sub,
+       ast.Mult: operator.mul, ast.Div: operator.truediv}
+def calc(expr):
+    def ev(node):
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(
+                node.value, (int, float)) and not isinstance(
+                node.value, bool):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(
+                node.op, (ast.UAdd, ast.USub)):
+            value = ev(node.operand)
+            return value if isinstance(node.op, ast.UAdd) else -value
+        if isinstance(node, ast.BinOp) and type(node.op) in OPS:
+            left, right = ev(node.left), ev(node.right)
+            if isinstance(node.op, ast.Div) and right == 0:
+                raise ValueError(&quot;division by zero&quot;)
+            return OPS[type(node.op)](left, right)
+        raise ValueError(&quot;only arithmetic allowed&quot;)
+    return ev(ast.parse(expr, mode=&quot;eval&quot;))
+
+print(&quot;calc&quot;, calc(&quot;14 + 7 * 2&quot;), calc(&quot;-3 + 7 * 2&quot;))
+for bad in (&quot;__import__(&#x27;os&#x27;)&quot;, &quot;10 / 0&quot;):
+    try:
+        calc(bad)
+    except ValueError as e:
+        print(&quot;calc refused:&quot;, e)
+
+ledger = {}  # idempotency key -&gt; (order_id, amount) completed
+def charge(order_id, amount, idempotency_key):
+    if idempotency_key in ledger:
+        if ledger[idempotency_key] != (order_id, amount):
+            return None, &quot;idempotency key conflict&quot;
+        return amount, &quot;duplicate ignored&quot;
+    ledger[idempotency_key] = (order_id, amount)
+    return amount, &quot;charged&quot;
+
+print(charge(&quot;order-9&quot;, 50, &quot;pay-1&quot;), charge(&quot;order-9&quot;, 50, &quot;pay-1&quot;),
+      charge(&quot;order-10&quot;, 50, &quot;pay-2&quot;), ledger)
+
+attempts = {&quot;n&quot;: 0}
+def flaky():
+    attempts[&quot;n&quot;] += 1
+    if attempts[&quot;n&quot;] &lt; 3:
+        raise ConnectionError(&quot;temporary&quot;)
+    return &quot;done&quot;
+
+for attempt in range(1, 5):
+    try:
+        print(&quot;flaky&quot;, flaky(), &quot;on try&quot;, attempt)
+        break
+    except ConnectionError:
+        print(&quot;flaky temporary failure&quot;, attempt)</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>search True ok allowed
+search False limit must be int allowed
+send_email True ok not allowlisted
+search False unexpected [&#x27;admin&#x27;] allowed
+calc 28 11
+calc refused: only arithmetic allowed
+calc refused: division by zero
+(50, &#x27;charged&#x27;) (50, &#x27;duplicate ignored&#x27;) (50, &#x27;charged&#x27;) {&#x27;pay-1&#x27;: (&#x27;order-9&#x27;, 50), &#x27;pay-2&#x27;: (&#x27;order-10&#x27;, 50)}
+flaky temporary failure 1
+flaky temporary failure 2
+flaky done on try 3</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>schemas</code> declares each tool's arguments and types; <code>allowlist</code> separately declares which tools this deployment may use at all.</li>
+<li><code>validate</code> checks unknown tools, unexpected arguments, missing arguments and exact types — including rejecting booleans where integers are required, since Python treats <code>True</code> as an integer.</li>
+<li><code>calc</code> parses the expression and evaluates only arithmetic nodes (including unary plus/minus, so <code>-3 + 7 * 2</code> works), refusing calls, names and imports; division by zero is refused with a structured <code>ValueError</code> the agent can observe, not an unhandled crash.</li>
+<li><code>charge</code> records completed idempotency keys (separate from order ids) with the order and amount they paid, so a repeat under the same key returns the original result without moving money again, a fresh key charges normally, and reusing a key for a different order or amount is a conflict to escalate.</li>
+<li>The retry loop bounds attempts at four and distinguishes the temporary failure it retries from success.</li>
+</ul>
+<p>Parameters and what changes:</p>
+<ul>
+<li>The allowlist: add <code>send_email</code> and the third call becomes executable — a deployment decision that should require the same review as any new permission.</li>
+<li>Schema types: accept <code>limit</code> as a string and you inherit parsing ambiguity and injection surface; strict types push correction back to the agent as an observation.</li>
+<li>Retry bound: raise it and flaky tools recover more often while stuck calls cost more steps and time; set it per tool from observed failure behaviour.</li>
+<li>Calculator operators: adding exponentiation invites resource exhaustion through enormous results; every added capability needs its own bound.</li>
+</ul>
+<p>Common errors and fixes:</p>
+<ul>
+<li>Validating in the prompt instead of code: instructions shape, gates bound. Move every check into code.</li>
+<li>Ignoring unexpected arguments: reject them; smuggled fields are a known injection payload shape.</li>
+<li>Using <code>eval</code> on model output: parse and whitelist, or use a restricted interpreter.</li>
+<li>Retrying state-changing calls without idempotency keys: duplicate effects. Key every logical operation.</li>
+</ul>
+<p>Practice examples to try:</p>
+<ol>
+<li>Add a range check: <code>limit</code> must be between 1 and 10, with a structured refusal outside it.</li>
+<li>Add a dry-run mode to <code>charge</code> that returns the preview without touching the ledger.</li>
+<li>Make the flaky tool fail permanently and verify the retry loop stops at its bound with a clear observation.</li>
+<li>Add a <code>search</code> implementation over a tiny corpus and connect it to Topic 1's loop behind the validator.</li>
+</ol>
+<p><strong>Small topic project decision:</strong> no separate project here. Tool gates are required, tested components of the module projects and of Topic 1's agent-loop project.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>General-purpose tools.</strong> <code>run_code</code> and <code>run_sql</code> dissolve every other gate. Prefer narrow, capped, domain tools.</li>
+<li><strong>Blocklists instead of allowlists.</strong> The unlisted dangerous case gets through; fail closed instead.</li>
+<li><strong>Permissions described, not enforced.</strong> Prompt text is not a security boundary.</li>
+<li><strong>Retries without idempotency.</strong> Temporary failure plus blind retry equals duplicate real-world effects.</li>
+<li><strong>Raw errors as observations.</strong> Stack traces confuse the agent and leak internals; return structured, minimal errors.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Schema, validation, authorisation, dry run, execution, observation — every call, every gate, no shortcuts.</p></div>
+<ul>
+<li>Models can learn tool choice and arguments; gates remain code's responsibility.</li>
+<li>Excessive agency and insecure output handling are named risks with gate-shaped countermeasures.</li>
+<li>Injected text aims at tool calls; unexpected-argument rejection and allowlists blunt it.</li>
+<li>Idempotency makes retries safe; bounded retries make failures finite.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary>A call is schema-valid but the tool is not allowlisted. What happens and why?</summary><p>It is refused at authorisation. Validation checks shape; the allowlist checks permission. Well-formed is not permitted.</p></details></li>
+<li class="wq"><details class="written"><summary>Why reject unexpected arguments instead of ignoring them?</summary><p>Smuggled fields may be honoured by another layer and are a known injection shape; strict schemas fail closed.</p></details></li>
+<li class="wq"><details class="written"><summary>Define idempotency and give the mechanism that achieves it for charges.</summary><p>Repeating the operation has the effect of doing it once, achieved with an idempotency key recorded on first completion and recognised on repeats.</p></details></li>
+</ol>
+<p><strong>Long question</strong></p>
+<details class="written"><summary>Design the tool layer for an agent that can search policies, calculate refunds and issue them up to a limit, with human approval above it. Cover schemas, validation, permissions, dry runs, errors, retries and audit.
+</summary><p>Narrow schemas with typed, ranged arguments; strict validation rejecting extras; allowlist per deployment and per-user refund caps; dry-run preview and human approval above the cap; idempotency keys on issuance; structured errors distinguishing temporary from permanent, bounded retries; every call and gate decision in the trace; injection tests through retrieved text.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Schick, Timo, et al., "Toolformer: Language Models Can Teach Themselves to Use Tools", 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2302.04761v1">Open the source</a></li><li>Greshake, Kai, et al., "Not what you've signed up for: Compromising Real-World LLM-Integrated Applications with Indirect Prompt Injection", 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2302.12173">Open the source</a></li><li>OWASP, "OWASP Top 10 for Large Language Model Applications", OWASP project page. <a target="_blank" rel="noopener" href="https://owasp.org/projects/top-10-for-large-language-model-applications?tab=example">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

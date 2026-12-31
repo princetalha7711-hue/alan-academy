@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Better retrieval, measured honestly · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ai-m7-t4"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn to measure retrieval instead of admiring it: <strong>recall at k</strong>, <strong>mean reciprocal rank (MRR)</strong> and <strong>nDCG</strong> computed by hand and in code; how <strong>re-ranking</strong> a shortlist with a more expensive scorer improves the top of the list; how <strong>query rewriting and expansion</strong> repair questions that do not match the corpus vocabulary; how <strong>graph retrieval</strong> answers multi-hop questions that flat passage search cannot; and how to classify retrieval failures so each fix targets a named cause.</p>
+<p>You need Topics 2 and 3 of this module, Module 3, Topic 4 on knowledge graphs, and Module 1 on test sets and baselines. All code is standard-library Python over tiny labelled examples, runnable in the browser. No pretrained re-ranker or embedding is downloaded; the re-ranker in code is a transparent scoring rule standing in for a learned cross-encoder, and it is labelled as such.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>A fishing net can be judged three ways: how many of the fish in the lake it caught, how near the top of the net the first good fish sits, and whether the best fish are above the small ones. Retrieval metrics make the same three judgements about a ranked list. Recall at k asks what fraction of all relevant passages appear in the first k results. MRR asks how high the first relevant result sits, averaged over questions. nDCG asks whether more relevant passages sit above less relevant ones, with position discounts.</p>
+<p>The analogy stops at the lake: in fishing you can count the fish, but in retrieval somebody must judge relevance first, question by question, passage by passage. Every metric in this topic inherits the quality and biases of those judgements. Honest measurement therefore starts before any formula, with a labelled set of questions whose relevant passages were decided by a stated process — and with the discipline that the set used to tune the system is not the set used to report its quality (Module 1).</p>
+<div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>You cannot improve retrieval you have not measured, and you have not measured it until labelled questions, a baseline and a held-out set are involved.</p></div></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Recall at k</b><p><strong>Recall at k</strong> for one question is the fraction of all relevant passages that appear among the first <em>k</em> retrieved results: <code>|relevant ∩ top-k| / |relevant|</code>. It is averaged over questions. In RAG it answers the gating question: was the needed evidence even in the room?</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Mean reciprocal rank</b><p><strong>Mean reciprocal rank (MRR)</strong> averages, over questions, the reciprocal of the rank of the first relevant result: a first relevant result at rank 1 contributes 1, at rank 2 contributes 1/2, at rank 4 contributes 1/4, and a question with no relevant result contributes 0.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>nDCG</b><p><strong>Normalised discounted cumulative gain (nDCG)</strong> scores a ranking with graded relevance: each result contributes its relevance grade discounted by the logarithm of its position, and the total is divided by the score of the ideal ordering of the same grades, giving a value between 0 and 1. Järvelin and Kekäläinen introduced cumulated gain to handle graded relevance and position effects together.</p></div>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>The three metrics</b><ul>
+<li><code>Recall@k = (relevant passages in top k) / (all relevant passages)</code></li>
+<li><code>MRR = mean over questions of 1 / (rank of first relevant result)</code></li>
+<li><code>DCG@k = sum over positions i=1..k of grade_i / log2(i + 1)</code>; <code>nDCG@k = DCG@k / ideal DCG@k</code></li>
+</ul>
+<p>In each formula, relevance is a human or otherwise stated judgement made before scoring, <code>k</code> is the cut-off you actually feed to the model, and grades in nDCG are ordered values such as 3 = directly answers, 2 = useful, 1 = topical, 0 = irrelevant.</p></div></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Recall at k, MRR and nDCG</h3>
+<p>Work the code's example by hand before trusting the program. One question has relevant passages {d1, d4} with grades d1 = 3, d4 = 2, and a topical non-answer d2 = 1. The system ranks [d2, d1, d5, d4]. Recall@2 is <strong>0.5</strong>, because one of two relevant passages is in the top two; Recall@4 is <strong>1.0</strong>. The first relevant result, d1, sits at rank 2, so this question contributes <strong>0.5</strong> to MRR. For nDCG@4, the discounted gains of grades [1, 3, 0, 2] are compared with the ideal ordering [3, 2, 1, 0], giving <strong>0.788</strong>: a decent list with the best passage one place too low and a topical passage promoted above it. The chart below plots exactly these four numbers.</p>
+<figure class="figure"><img src="/preview/ai/m7/retrieval-metrics.svg" alt="Bar chart of Recall at 2 as 0.5, Recall at 4 as 1.0, MRR as 0.5 and nDCG at 4 as 0.788" loading="lazy"><figcaption>Caption: Notice recall at 4 is perfect while the other metrics are not — the evidence was retrieved but badly ordered. Original chart from the code below; creator and licence in <code>images/README.md</code>.</figcaption></figure>
+<p>Choose metrics by the failure you fear. If the model receives top-5 passages, Recall@5 is the gate: evidence outside it cannot be cited. If users read the first result and stop, MRR or nDCG at small k reflects their experience. If relevance is graded — a direct answer versus background — nDCG uses information binary metrics discard. Report several, with the BM25 baseline beside every fancier system: BEIR's lesson across <strong>18</strong> datasets was that strong-sounding neural retrievers often failed to beat BM25 out of domain, and only measurement on data like yours can say which side of that line you are on.</p>
+<p>Two honesty rules. First, label enough questions that differences mean something, and keep a held-out set untouched by tuning; a metric improved by tuning on the test set is a memory test, not a quality test. Second, inspect failures individually. An average hides whether the misses are unanswerable questions (good abstentions), vocabulary gaps (fixable by expansion), or permission leaks (stop everything).</p></div><div class="page" hidden><h3>Re-ranking the shortlist</h3>
+<p>Retrieval is usually two-stage. A fast first stage — BM25, vector search, or hybrid fusion — pulls a shortlist of, say, 50 candidates from millions. A slower, sharper second stage re-scores only those 50 and returns the final top-k. The classic sharp scorer is a <strong>cross-encoder</strong>: query and passage are read together by one model, so it can judge whether this passage answers this question, not merely whether they are about the same thing. That joint reading is exactly what makes it too expensive to run over the whole corpus, and exactly why it is applied to a shortlist.</p>
+<p>BEIR found re-ranking and late-interaction methods gave the best average zero-shot quality, at high computational cost, while dense single-vector methods were cheaper and often worse out of domain. <strong>Late interaction</strong>, as in ColBERT, precomputes token-level document representations offline and compares them with query tokens at search time, keeping much of the cross-encoder's precision at far fewer FLOPs. The engineering trade is always the same triangle: quality, latency, cost — measured on your queries, at your corpus size.</p>
+<p>The code's re-ranker is a transparent rule — two points per matched query term, three bonus points for the exact phrase — standing in for a learned scorer so every point can be audited. It promotes d4, which contains the phrase "damaged parcel", above d1. A learned cross-encoder would make the same kind of promotion from training data; the pipeline position and the evaluation method are identical, and the rule must never be quoted as evidence about learned re-ranker quality.</p>
+<p>Re-ranking cannot resurrect what stage one missed. If the right passage is rank 500 in the shortlist stage and you re-rank 50, it is gone. That is why Recall at the shortlist size is measured separately from final nDCG: stage one is judged on recall, stage two on ordering.</p></div><div class="page" hidden><h3>Rewriting and expanding the query</h3>
+<p>Users ask questions in their own words; corpora answer in theirs. Query rewriting attacks the mismatch from the question side. <strong>Expansion</strong> adds synonyms and related terms — "broken package money" becomes "broken package money damaged parcel refund" in the code — so keyword matching can reach the policy's vocabulary. <strong>Rewriting</strong> reformulates the question into corpus style, resolves references from conversation ("what about the second one?"), or splits a compound question into sub-questions retrieved separately. Each rewrite is a hypothesis about intent, and a wrong hypothesis retrieves confidently wrong passages, so rewrites are logged and evaluated like any other component.</p>
+<p>The boldest variant is <strong>HyDE</strong>: generate a hypothetical document that would answer the question, embed that document, and retrieve real passages near it. Gao and colleagues showed the hypothetical text may contain false details, yet its embedding lands in the right region of meaning, and retrieval then grounds the answer in real passages. Note the discipline: the hypothetical document is a search probe, never evidence; only retrieved passages may be cited. In this course you cannot run a live model, so HyDE is taught as a design to evaluate, with the code demonstrating dictionary expansion, which needs no model at all.</p>
+<p>Expansion has a failure mode worth naming: drift. Adding loosely related terms pulls in passages about the neighbours of the topic rather than the topic, raising recall of the irrelevant. Precision at k and nDCG catch drift that recall alone applauds — another reason to report a small panel of metrics, not one.</p></div><div class="page" hidden><h3>Graph retrieval and multi-hop questions</h3>
+<p>Some questions cannot be answered from one passage because the answer is a path: "Which manager approved the refund for the customer who reported the damaged parcel?" needs customer → order → refund → approver, with each hop possibly in a different document. Flat passage retrieval finds passages mentioning the pieces but cannot follow the connections. <strong>Graph retrieval</strong> stores entities and relations as a knowledge graph (Module 3, Topic 4), finds the entities named in the question, and traverses relations to collect the connected facts, which then enter the prompt as evidence with their provenance.</p>
+<p>The code traverses a tiny social graph: from Ana, breadth-first search reaches Dana through Ben, returning the path Ana → Ben → Dana. Every hop is explicit and checkable, which is the graph's great virtue beside vector similarity: the evidence is a path a reader can audit, not a score. Edge and colleagues built GraphRAG for the related failure where conventional RAG cannot answer global questions about a whole corpus — "what are the main themes?" — by extracting an entity knowledge graph and summarising communities of related entities. Local multi-hop questions and global corpus questions are different failures; graph structure addresses both, at the cost of building and maintaining the graph.</p>
+<p>Graphs also fail in their own ways. Entity extraction errors create wrong nodes and missing edges; stale relations answer last year's question; traversal can explode combinatorially without depth and branching limits. And a graph built from untrusted documents inherits their planted claims, so provenance per edge — which document asserted this relation — is not optional decoration.</p></div><div class="page" hidden><h3>A failure taxonomy for retrieval</h3>
+<p>"Retrieval is bad" is not a diagnosis. Classify each failed question into a named bucket, count the buckets, and fix the largest first:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Failure class</th>
+<th>Symptom</th>
+<th>First fix to try</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not in corpus</td>
+<td>No relevant passage exists</td>
+<td>Abstain well; extend corpus or scope</td>
+</tr>
+<tr>
+<td>Chunking</td>
+<td>Answer split across chunks or buried</td>
+<td>Boundary-aware chunks, overlap, heading context</td>
+</tr>
+<tr>
+<td>Vocabulary gap</td>
+<td>Right passage, wrong words</td>
+<td>Vector search, expansion, HyDE-style probe</td>
+</tr>
+<tr>
+<td>Ranking</td>
+<td>Right passage retrieved too low</td>
+<td>Hybrid fusion, re-ranking</td>
+</tr>
+<tr>
+<td>Ordering in context</td>
+<td>Retrieved but ignored by model</td>
+<td>Fewer passages, best first/last, prompt structure</td>
+</tr>
+<tr>
+<td>Stale or wrong version</td>
+<td>Old policy outranks current</td>
+<td>Version metadata filter before ranking</td>
+</tr>
+<tr>
+<td>Permission leak</td>
+<td>Forbidden passage retrieved</td>
+<td>Stop; filter before ranking; add adversarial tests</td>
+</tr>
+<tr>
+<td>Multi-hop</td>
+<td>Answer needs connected facts</td>
+<td>Graph retrieval with provenance</td>
+</tr>
+<tr>
+<td>Drift</td>
+<td>Expansion pulled in neighbours</td>
+<td>Tighten expansion; watch precision and nDCG</td>
+</tr>
+</tbody>
+</table></div>
+<p>The taxonomy turns arguments into counts. If 40% of failures are vocabulary gaps, a re-ranker is the wrong purchase; if most are ranking failures with high shortlist recall, expansion will not save you. Keep the classified failure log beside the metrics in every report — it is the difference between engineering and shopping.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: Perfect recall, poor answer</b><p>Recall@5 is 1.0 but answers are still wrong. Inspection shows the key passage sits fifth, buried mid-context, and the model answers from the first passage instead. The fix is ordering and context size, not a bigger index.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: The drifting expansion</b><p>Expanding "apple" with fruit synonyms helps a grocery corpus and destroys a technology-support corpus, flooding results with orchard passages. Expansion dictionaries are domain decisions, evaluated per corpus, never copied between them.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: The two-hop question</b><p>"Who manages the person who approved this refund?" No single passage contains the answer. Graph traversal follows refund → approver → manager and returns the path as citable evidence; flat retrieval returns refund passages and hopes.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Search teams at every scale run exactly this loop: labelled queries, a BM25-class baseline, staged retrieval with re-ranking where latency allows, and failure classification before new purchases. Enterprise question answering adds graph structure where questions follow organisational connections — people, projects, approvals — and community summaries where questions are about the whole corpus rather than one passage.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="66" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import math
+from collections import deque
+
+ranked = [&quot;d2&quot;, &quot;d1&quot;, &quot;d5&quot;, &quot;d4&quot;]
+relevant = {&quot;d1&quot;, &quot;d4&quot;}
+grades = {&quot;d1&quot;: 3, &quot;d4&quot;: 2, &quot;d2&quot;: 1}
+
+def recall_at_k(ranked, relevant, k):
+    return len(set(ranked[:k]) &amp; relevant) / len(relevant)
+
+def mrr_one(ranked, relevant):
+    for i, d in enumerate(ranked, 1):
+        if d in relevant:
+            return 1 / i
+    return 0.0
+
+def dcg(ranked, grades, k):
+    return sum(grades.get(d, 0) / math.log2(i + 1)
+               for i, d in enumerate(ranked[:k], 1))
+
+ideal = sorted(grades, key=lambda d: -grades[d])
+print(&quot;Recall@2&quot;, recall_at_k(ranked, relevant, 2),
+      &quot;Recall@4&quot;, recall_at_k(ranked, relevant, 4),
+      &quot;MRR&quot;, mrr_one(ranked, relevant),
+      &quot;nDCG@4&quot;, round(dcg(ranked, grades, 4) / dcg(ideal, grades, 4), 3))
+
+def rerank(query, docs):
+    terms = query.split()
+    scored = []
+    for doc_id, text in docs.items():
+        words = text.split()
+        score = 2 * sum(t in words for t in terms)
+        if any(words[i:i + 2] == [&quot;damaged&quot;, &quot;parcel&quot;]
+               for i in range(len(words) - 1)):
+            score += 3
+        scored.append((score, doc_id))
+    return sorted(scored, reverse=True)
+
+docs = {&quot;d1&quot;: &quot;refund policy for damaged parcels&quot;,
+        &quot;d2&quot;: &quot;parcel tracking and delivery delay&quot;,
+        &quot;d4&quot;: &quot;damaged parcel photo evidence for refund claim&quot;}
+print(&quot;rerank&quot;, rerank(&quot;damaged parcel refund&quot;, docs))
+
+syn = {&quot;broken&quot;: &quot;damaged&quot;, &quot;package&quot;: &quot;parcel&quot;, &quot;money&quot;: &quot;refund&quot;}
+def expand(query):
+    extra = [syn[w] for w in query.split() if w in syn]
+    return query + &quot; &quot; + &quot; &quot;.join(extra)
+
+print(&quot;expand&quot;, expand(&quot;broken package money&quot;))
+
+graph = {&quot;Ana&quot;: [&quot;Ben&quot;], &quot;Ben&quot;: [&quot;Cafe&quot;, &quot;Dana&quot;], &quot;Cafe&quot;: [&quot;Dana&quot;], &quot;Dana&quot;: []}
+def path(graph, start, goal):
+    queue = deque([[start]])
+    seen = {start}
+    while queue:
+        p = queue.popleft()
+        if p[-1] == goal:
+            return p
+        for nxt in graph[p[-1]]:
+            if nxt not in seen:
+                seen.add(nxt)
+                queue.append(p + [nxt])
+    return None
+
+print(&quot;path&quot;, path(graph, &quot;Ana&quot;, &quot;Dana&quot;))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>Recall@2 0.5 Recall@4 1.0 MRR 0.5 nDCG@4 0.788
+rerank [(9, &#x27;d4&#x27;), (4, &#x27;d1&#x27;), (2, &#x27;d2&#x27;)]
+expand broken package money damaged parcel refund
+path [&#x27;Ana&#x27;, &#x27;Ben&#x27;, &#x27;Dana&#x27;]</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>recall_at_k</code>, <code>mrr_one</code> and <code>dcg</code> implement the three formulas directly; <code>ideal</code> sorts the graded documents best-first to normalise nDCG.</li>
+<li><code>rerank</code> is the transparent rule-based stand-in for a learned cross-encoder: term matches score two points, the exact phrase adds three.</li>
+<li><code>expand</code> appends dictionary synonyms for known words, bridging user vocabulary to corpus vocabulary.</li>
+<li><code>path</code> is breadth-first search from Module 2 over a tiny entity graph, returning the first — hence shortest — path found.</li>
+</ul>
+<p>Parameters and what changes:</p>
+<ul>
+<li><code>k</code>: recall can only rise or stay as k grows, while context cost and burial risk grow with it. Report recall at the k you actually serve, and at the shortlist size separately.</li>
+<li>Grades in nDCG: the 3/2/1 scale is a judgement policy. Changing grades changes scores, so the policy is written down and kept fixed across compared systems.</li>
+<li>The phrase bonus in <code>rerank</code>: raise it and exact-phrase documents dominate; remove it and d4 still leads on term matches alone. A learned re-ranker replaces these hand-set weights with trained ones.</li>
+<li>Traversal depth in graph search: each extra hop multiplies candidate paths. Cap depth, require provenance per edge, and measure answer quality against hop count.</li>
+</ul>
+<p>Common errors and fixes:</p>
+<ul>
+<li>Tuning on the reporting set: keep a held-out labelled set; report its numbers, tune on the rest.</li>
+<li>Celebrating recall while answers stay wrong: check ordering, context position and grounding before enlarging the index.</li>
+<li>Re-ranking a shortlist with poor recall: measure shortlist recall first; stage two cannot fix stage one's misses.</li>
+<li>Expansion without precision checks: watch nDCG and precision at k for drift.</li>
+</ul>
+<p>Practice examples to try:</p>
+<ol>
+<li>Add a second question with its own ranking and compute mean recall@2, MRR and nDCG across both.</li>
+<li>Change the grades so d2 = 2 and d4 = 1, recompute nDCG, and explain what judgement changed.</li>
+<li>Extend the synonym dictionary with a harmful entry and show nDCG falling on a labelled example.</li>
+<li>Add a node with a stale relation to the graph and design the provenance check that would catch it.</li>
+</ol>
+<p><strong>Small topic project decision:</strong> no separate project here. Measurement, re-ranking and failure classification are required components of the module projects, judged on the student's own corpus.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><ul>
+<li><strong>One metric, reported alone.</strong> Recall without ordering, or nDCG without shortlist recall, hides the failure you most need to see.</li>
+<li><strong>No baseline.</strong> A re-ranker that beats nothing in particular proves nothing; BM25 is the line to cross.</li>
+<li><strong>Tuning on the test set.</strong> The metric becomes memorisation. Held-out questions or it did not happen.</li>
+<li><strong>Treating the hypothetical document as evidence.</strong> HyDE's generated text is a probe; only retrieved passages may ground or be cited.</li>
+<li><strong>Buying before classifying.</strong> The failure taxonomy decides the purchase; vendor enthusiasm does not.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key point</b><p>Measure recall for the gate, MRR and nDCG for the ordering, classify every failure, and let the counts — not fashion — choose the next component.</p></div>
+<ul>
+<li>Graded relevance and position discounting are what nDCG adds over binary metrics.</li>
+<li>Re-ranking and late interaction lead on quality and cost the most; stage-one recall bounds both.</li>
+<li>Query-side repairs — expansion, rewriting, hypothetical probes — attack vocabulary gaps.</li>
+<li>Graph retrieval answers path-shaped and corpus-wide questions flat search cannot.</li>
+</ul></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><p><strong>Short questions</strong></p>
+<ol>
+<li class="wq"><details class="written"><summary>A system has Recall@50 = 0.98 and Recall@5 = 0.60. Where is the problem?</summary><p>Stage one finds the evidence but ordering buries it below the served cut-off; re-ranking or fusion, not a bigger index, is the fix.</p></details></li>
+<li class="wq"><details class="written"><summary>Why is a HyDE hypothetical document never cited?</summary><p>It is generated text that may contain false details; it serves only as a retrieval probe, and retrieved real passages provide the evidence.</p></details></li>
+<li class="wq"><details class="written"><summary>What does nDCG know that recall does not?</summary><p>Graded relevance and position: whether better passages sit above worse ones, discounted by rank and normalised against the ideal ordering.</p></details></li>
+</ol>
+<p><strong>Long question</strong></p>
+<details class="written"><summary>A support RAG system answers poorly although its vector index is large and expensive. Design the investigation: metrics, baselines, failure classification and the order in which you would try fixes.
+</summary><p>Build labelled answerable and unanswerable questions with graded relevance; measure shortlist recall, served recall@k, MRR, nDCG against a BM25 baseline; classify failures into the taxonomy and count; fix by largest class — chunking, vocabulary gap via hybrid or expansion, ranking via re-ranking, context ordering, stale versions, permissions; re-measure on held-out questions after each change; report cost and latency beside quality.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Liu, Nelson F., et al., "Lost in the Middle: How Language Models Use Long Contexts", Transactions of the ACL 2024 (arXiv 2023). <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2307.03172v2">Open the source</a></li><li>Thakur, Nandan, et al., "BEIR: A Heterogeneous Benchmark for Zero-shot Evaluation of Information Retrieval Models", NeurIPS 2021 Datasets and Benchmarks. <a target="_blank" rel="noopener" href="https://export.arxiv.org/abs/2104.08663v3">Open the source</a></li><li>Järvelin, Kalervo, and Kekäläinen, Jaana, "Cumulated Gain-Based Evaluation of IR Techniques", ACM Transactions on Information Systems 20(4), 2002, 422–446. <a target="_blank" rel="noopener" href="https://faculty.cc.gatech.edu/~zha/CS8803WST/dcg.pdf">Open the source</a></li><li>Khattab, Omar, and Zaharia, Matei, "ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT", SIGIR 2020. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2004.12832">Open the source</a></li><li>Gao, Luyu, Ma, Xueguang, Lin, Jimmy, and Callan, Jamie, "Precise Zero-Shot Dense Retrieval without Relevance Labels" (HyDE), ACL 2023. <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2212.10496v1">Open the source</a></li><li>Edge, Darren, et al., "From Local to Global: A Graph RAG Approach to Query-Focused Summarization", Microsoft Research, April 2024. <a target="_blank" rel="noopener" href="https://www.microsoft.com/en-us/research/publication/from-local-to-global-a-graph-rag-approach-to-query-focused-summarization/">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>

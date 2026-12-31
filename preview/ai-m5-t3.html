@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Policy gradients and function approximation · Cormandria</title>
+<!-- Lesson text only. The app reads this file and shows it in its own lesson screen; a direct visit goes there. -->
+<meta http-equiv="refresh" content="0;url=/#/study/ai-m5-t3"></head>
+<body><section class="step prose" id="what-you-will-learn" data-title="What you will learn" hidden><h2><span class="sn">Part 1</span>What you will learn</h2><div class="page" hidden><p>You will learn what a <strong>stochastic policy</strong> is, how <strong>REINFORCE</strong> improves
+a policy by rewarding actions that worked, why a <strong>baseline</strong> helps, what
+<strong>actor–critic</strong> methods add, how <strong>function approximation</strong> lets value
+and policy methods handle large state spaces, and why deep reinforcement
+learning is unstable. You need Topics 1–2. You do not need neural network
+training from the Deep Learning course; the one tiny network here is
+evaluated by hand-sized code. Numbers are invented simulations run for
+this course unless a source mark says otherwise.</p></div></section><section class="step prose" id="the-idea-in-plain-words" data-title="The idea in plain words" hidden><h2><span class="sn">Part 2</span>The idea in plain words</h2><div class="page" hidden><p>Topic 2 learned a value table and acted greedily. Sometimes the policy
+itself is the natural thing to learn: a robot's steering angle, a
+probability of showing each recommendation, a distribution over replies.
+Imagine a dial for each action saying how likely it is. After a good
+outcome, turn up the dial of the action you took; after a bad outcome,
+turn it down. Repeat, and the dials drift toward actions that pay.</p>
+<p>That is a policy gradient method. The analogy stops here: outcomes
+depend on whole sequences of actions and on luck, so credit assignment —
+which dial deserved the turn — is the hard part, and most of this topic
+is machinery for assigning credit less noisily.</p></div></section><section class="step prose" id="formal-definition" data-title="Formal definition" hidden><h2><span class="sn">Part 3</span>Formal definition</h2><div class="page" hidden><div class="callout term"><div class="eyebrow">Definition</div><b>Stochastic policy and policy gradient</b><p>A <strong>stochastic policy</strong> pi(a|s) gives a probability for each action a in
+state s. A <strong>policy gradient</strong> method adjusts policy parameters theta in
+the direction that increases expected return, estimated from sampled
+trajectories by weighting each action's log-probability gradient by the
+return that followed it.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>Actor and critic</b><p>The <strong>actor</strong> is the policy that chooses actions. The <strong>critic</strong> estimates how good states or actions are, giving the actor a steadier learning signal than raw returns alone.</p></div>
+<div class="callout term"><div class="eyebrow">Definition</div><b>REINFORCE</b><p><strong>REINFORCE</strong> is the basic policy-gradient method: actions followed by high return are made more probable, actions followed by low return less probable, in proportion to that return.</p></div>
+<p>The key identity is the log-derivative trick: the gradient of expected
+return can be written as an expectation over trajectories the current
+policy actually produces, so it can be estimated by sampling.
+You never need a model of the environment to compute it.</p></div></section><section class="step prose" id="how-it-works" data-title="How it works" hidden><h2><span class="sn">Part 4</span>How it works</h2><div class="page" hidden><h3>Policies that output probabilities</h3>
+<p>A softmax policy turns scores (preferences) into probabilities:
+pi(a) = exp(h(a)) / sum over b of exp(h(b)). Raising h(a) raises pi(a)
+and lowers the rest. Stochastic policies explore naturally — every
+action keeps some probability — and they can represent genuinely mixed
+strategies, which a greedy table cannot. They also suit
+continuous actions, where "argmax over actions" is not a table lookup.</p>
+<p>The graph shows REINFORCE on an invented 3-arm bandit (means 0.1, 0.7,
+0.4) over 100 seeded runs. Notice the probability of the best arm rising
+toward 1, and the wide middle band early on: individual runs wander
+before they settle.</p>
+<figure class="figure"><img src="/preview/ai/m5/reinforce-probability.svg" alt="Line graph of the mean probability of choosing the best arm during REINFORCE training on seeded invented data, rising over episodes with a wide uncertainty band early on" loading="lazy"><figcaption>Caption: Notice the wide uncertainty band early — policy gradients are noisy. Original graph from seeded invented data; see <code>images/README.md</code>.</figcaption></figure></div><div class="page" hidden><h3>REINFORCE: rewarding actions that worked</h3>
+<p>REINFORCE runs an episode, computes the return G after each action, and
+updates preferences: h(a) += alpha × G × (1 − pi(a)) for the action
+taken, h(b) -= alpha × G × pi(b) for the others — in vector form,
+alpha × G × gradient of log pi(a). Actions followed by high
+return become more likely; actions followed by low return become less
+likely. It is unbiased in expectation and very noisy in practice,
+because one return must credit or blame every action in the episode.</p></div><div class="page" hidden><h3>Baselines and actor-critic in outline</h3>
+<p>Subtracting a <strong>baseline</strong> b from the return — updating with (G − b)
+instead of G — leaves the expected gradient unchanged if b does not
+depend on the action, but can cut variance sharply: actions better than
+typical get reinforced, worse than typical get suppressed.
+A running average of returns is the simplest baseline; a learned value
+function V(s) is better, because "typical" depends on the state.</p>
+<p><strong>Actor–critic</strong> methods learn both: the actor is the policy, the critic
+is a value function whose TD error serves as the advantage signal,
+replacing the full return with a one-step estimate. That trades
+some bias (the critic is wrong early) for much lower variance. Most
+modern policy-gradient systems are actor–critic variants; the outline
+here is enough to read about them honestly.</p>
+<div class="callout box-formula"><div class="eyebrow">Formula</div><b>REINFORCE with a baseline</b><p>Preference update for the action taken: <strong>h += alpha × (G − b) × grad
+log pi(a)</strong>. <strong>G</strong> is the return after the action, <strong>b</strong> a baseline such
+as a running average return or V(s), <strong>alpha</strong> the learning rate. The
+baseline changes variance, not the expected direction.</p></div></div><div class="page" hidden><h3>Function approximation with a tiny network</h3>
+<p>A table needs one entry per state. With a million states, or continuous
+sensors, that fails. <strong>Function approximation</strong> replaces the table with
+a parameterised function — linear features, or a small neural network —
+that generalises: similar states get similar values, including states
+never visited. The code below evaluates a 2–3–1 tanh network by
+hand-sized NumPy: two inputs, three hidden units, one value out. That
+forward pass is the whole idea; training such a network inside a TD loop
+is where the trouble starts.</p></div><div class="page" hidden><h3>Why deep reinforcement learning is unstable</h3>
+<p>Sutton and Barto name the <strong>deadly triad</strong>: function approximation,
+bootstrapping and off-policy learning together can diverge, with values
+growing without bound even when each ingredient alone is safe.
+Three practical aggravations: targets move as the network changes, so
+the learner chases its own tail; consecutive experiences are highly
+correlated, unlike shuffled supervised data; and exploration changes the
+data distribution as the policy improves. The standard stabilisers you
+will meet in reading are <strong>experience replay</strong> (store transitions, sample
+them in random order) and a <strong>target network</strong> (compute targets with a
+slowly updated copy of the network). They tame instability; they do not
+remove the triad. This course does not train deep RL systems; it teaches
+you to recognise why reported results need seeds, variance and honest
+evaluation (Topic 4).</p></div><div class="page" hidden><h3>Softmax arithmetic, entropy and keeping exploration alive</h3>
+<p>Softmax policies reward a moment's arithmetic, because their failure
+modes are visible in the numbers. Preferences h = [0, 1, 0] give
+probabilities proportional to [1, e, 1], that is about
+<strong>[0.212, 0.576, 0.212]</strong>: a preference gap of 1 buys odds of e to 1, not
+certainty. A gap of 5 buys odds of about 148 to 1, and the losing actions
+are effectively never sampled again — exploration has died of success,
+possibly premature success on early luck. The <strong>entropy</strong> of the policy,
+the average surprise of its own choices, measures this directly: maximum
+when probabilities are uniform, near zero when one action dominates.
+Watching entropy during training is the standard early-warning instrument
+for premature collapse, and adding a small entropy bonus to the objective
+— rewarding the policy for staying partly random — is the standard
+counterweight, at the price of optimising a slightly different problem
+than pure return. Report which you did; a policy that looks worse
+on return because it was paid to explore is not a worse policy, it is a
+different specification.</p>
+<p>The baseline's variance reduction is equally concrete. Shift every reward
+in the code's bandit up by 5, so arms pay about 5.1, 5.7 and 5.4. Without
+a baseline, every sampled action is reinforced strongly, because every
+return is large and positive; the update mostly says "do more of whatever
+just happened", and the differences between arms — the only signal —
+are a small modulation on a large common push. With a baseline near the
+average return, the common push cancels and updates are proportional to
+how much better than typical the outcome was. That is why the practice
+exercise of shifting rewards by +5 is diagnostic: a method whose learning
+collapses under a constant reward shift is spending its samples fighting
+variance that a baseline would have removed for free. The same argument
+explains why advantage estimates, return minus a state-value baseline,
+are the currency of actor–critic methods: they price actions relative to
+what the state usually delivers.</p></div><div class="page" hidden><h3>Step size, trust regions and reusing old data</h3>
+<p>Policy gradients have a step-size problem with teeth. A supervised
+learner that takes too large a step gets a worse model and recovers on
+the next batch. A policy that takes too large a step changes the data it
+will collect next: a robot that suddenly steers hard left visits states
+its critic has never valued, collects returns that punish everything, and
+can collapse into a corner of policy space it cannot climb out of,
+because the actions that would rescue it are now sampled with near-zero
+probability. <strong>Trust-region</strong> methods answer by constraining how far the
+new policy's action probabilities may move from the old policy's in one
+update, and clipped-surrogate methods such as PPO enforce a cheaper
+version of the same idea by refusing to reward probability ratios that
+move too far. You are not asked to implement either; you are asked
+to recognise the principle when reading results — updates are deliberately
+small, and reported learning rates mean little without the constraint
+that accompanies them.</p>
+<p>Reusing data raises the mirror-image problem. REINFORCE as written here
+is on-policy: trajectories must come from the current policy, so every
+update discards the data that produced it, which is why policy gradients
+are sample-hungry. Correcting old data with importance ratios — weighting
+each action by new-policy probability over behaviour-policy probability,
+the same ratio Topic 4 uses for evaluation — is possible in principle and
+explosive in variance over long trajectories, because the ratios multiply
+across steps. That tension, between wasting data and trusting ratios, is
+the honest summary of why modern implementations collect fresh batches,
+update cautiously within a trust region, and still need simulators or
+logs at scale. When a paper or a vendor claims sample-efficient policy
+learning in the real world, the questions from this topic — how many
+seeds, what baseline, what constraint on step size, what happens to
+entropy — are the audit.</p></div></section><section class="step prose" id="examples" data-title="Examples" hidden><h2><span class="sn">Part 5</span>Examples</h2><div class="page" hidden><div class="callout box-example"><div class="eyebrow">Example</div><b>Example 1: A recommendation policy</b><p>A service chooses among five article types with a softmax policy per user
+segment. REINFORCE with a baseline of average session reward nudges
+probabilities toward types that led to longer sessions. Because the
+policy stays stochastic, every type keeps collecting data — exploration
+is built in, and its cost is visible in the probabilities.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 2: Credit assignment in a game</b><p>A player wins after 80 moves, 79 good and one blunder the opponent
+failed to punish. Plain REINFORCE reinforces the blunder along with the
+good moves. A critic that values positions can flag the blunder's step
+as negative advantage even in a won game — that is the actor–critic
+argument in one scene.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 3: Generalisation and its price</b><p>A value network trained on grid positions near the goal estimates values
+for unvisited cells by similarity. That is the benefit. The price: one
+update moves values for many states at once, including states whose
+estimates were already correct, which is how approximation errors spread.</p></div>
+<div class="callout box-example"><div class="eyebrow">Example</div><b>Example 4: Reading a training curve honestly</b><p>A report shows mean return rising smoothly over 300 episodes from one
+seed, with no band. From this topic you know three things are missing:
+the spread across seeds, because individual REINFORCE runs wander; the
+policy entropy, because a collapsed policy can post a good return on a
+lucky problem while having stopped learning; and the baseline, because
+without one the same curve could reflect reward scale rather than skill.
+Ask for all three before believing the slope. The graph earlier in this
+topic models the honest version: a mean with a wide early band that
+narrows as probabilities settle, from 100 seeded runs of an invented
+problem, labelled as such.</p></div></div></section><section class="step prose" id="real-world-use" data-title="Real-world use" hidden><h2><span class="sn">Part 6</span>Real-world use</h2><div class="page" hidden><div class="callout box-real"><div class="eyebrow">In the real world</div><b>Real world</b><p>Policy-gradient and actor–critic methods are the standard tools when
+actions are continuous or policies must be stochastic: robotics control,
+dialogue management, resource allocation. Their sample hunger and
+variance are why simulators, logged data (Topic 4) and careful
+evaluation matter more than clever updates. These are illustrative
+patterns, not claims about named systems.</p></div></div></section><section class="step prose" id="code" data-title="Code" hidden><h2><span class="sn">Part 7</span>Code</h2><div class="page" hidden><p class="muted small">Run the boxes from the top. Each box can use what the boxes before it made. The printed output comes from an ordinary computer.</p><p>Run on Python 3.12 with NumPy 2.0.2; output is the real output.</p>
+<div class="ex lab" data-k="0"><div class="bar-top"><span class="dots"><i></i><i></i><i></i></span>example.py<span style="margin-left:auto">Python in your browser · you can edit this</span></div><textarea class="editor code" rows="24" spellcheck="false" autocapitalize="off" aria-label="Example code you can edit and run">import numpy as np
+
+# REINFORCE with a running-average baseline on an invented 3-arm bandit
+r = np.random.default_rng(3)
+prefs = np.zeros(3)
+means = np.array([0.1, 0.7, 0.4])   # hidden truth
+base = 0.0
+for ep in range(300):
+    p = np.exp(prefs - prefs.max()); p /= p.sum()   # softmax policy
+    a = int(r.choice(3, p=p))
+    rew = r.normal(means[a], 0.3)
+    grad = -p.copy(); grad[a] += 1                  # gradient of log pi(a)
+    prefs += 0.2 * (rew - base) * grad
+    base += 0.05 * (rew - base)                     # baseline tracks average
+p = np.exp(prefs - prefs.max())
+print(&quot;probs&quot;, np.round(p / p.sum(), 3), &quot;baseline&quot;, round(base, 3))
+
+# A tiny network as a value function: 2 inputs, 3 hidden units, 1 value
+x = np.array([0.5, -1.0])
+W1 = np.array([[1., 0., -1.], [0., 1., 1.]]); b1 = np.array([0., 0.5, -0.5])
+h = np.tanh(x @ W1 + b1)
+out = float(h @ np.array([2., -1., 0.5]) + 0.1)
+print(&quot;hidden&quot;, np.round(h, 3), &quot;value&quot;, round(out, 3))</textarea><div class="actions"><button class="btn amber sm run">Run</button><button class="btn sm ghost reset2" hidden>Undo my changes</button></div><pre class="out" hidden></pre></div>
+<p class="muted small outlabel">Output</p>
+<pre>probs [0.01  0.97  0.021] baseline 0.757
+hidden [ 0.462 -0.462 -0.964] value 1.004</pre>
+<p>What each part does:</p>
+<ul>
+<li><code>prefs</code> are the dials. Subtracting <code>prefs.max()</code> before <code>exp</code> is a
+  numerical guard; softmax is unchanged by adding a constant to all
+  preferences.</li>
+<li><code>grad</code> is the gradient of log pi(a): 1 − pi(a) on the chosen action,
+  −pi(b) elsewhere. Multiplying by (rew − base) reinforces only
+  better-than-typical outcomes.</li>
+<li>The baseline ends at <strong>0.757</strong>, near the best arm's mean 0.7 plus
+  noise, because late episodes mostly pull the best arm.</li>
+<li>The network block is a pure forward pass: hidden units are tanh of
+  weighted sums; the value is a weighted sum of hidden units. Training
+  would adjust W1, b1 and the output weights to reduce TD error.</li>
+</ul>
+<p>Parameters to notice: learning rate <strong>0.2</strong> converges here in 300
+episodes; much larger and probabilities slam to 0 or 1 on early luck,
+after which exploration dies. Baseline rate <strong>0.05</strong> makes the baseline a
+slow average; too fast and it chases the last reward, cancelling the
+signal.</p>
+<p>Common errors:</p>
+<ul>
+<li>Updating preferences with raw return and no baseline, then wondering
+  why learning is slow: every action gets reinforced, good and bad alike,
+  whenever returns are positive.</li>
+<li>Letting probabilities collapse to exactly 0, after which an action can
+  never be sampled or recover.</li>
+<li>Reporting the best seed. Policy-gradient results need many seeds and
+  spread, as the graph's band shows.</li>
+</ul>
+<p>Practice: remove the baseline and compare episodes to reach pi(best) &gt;
+0.9 over 20 seeds; make rewards all shifted by +5 and see why the
+baseline matters more; change the network input to [1, 1] and compute
+the value by hand before running.</p></div></section><section class="step prose" id="common-mistakes" data-title="Common mistakes" hidden><h2><span class="sn">Part 8</span>Common mistakes</h2><div class="page" hidden><div class="callout box-warn"><div class="eyebrow">Common mistake</div><b>Warning</b><p>A policy gradient estimate from one episode is mostly noise. If a result
+does not state how many seeds and episodes stand behind it, treat it as
+an anecdote, however smooth the curve looks.</p></div>
+<ul>
+<li>Believing actor–critic removes bias. It trades variance for critic
+  bias.</li>
+<li>Treating function approximation as a free upgrade from tables. It adds
+  generalisation and the deadly triad.</li>
+<li>Confusing the policy's probabilities with values. Probabilities say
+  what the agent does; values say what it expects.</li>
+</ul></div></section><section class="step prose" id="key-points" data-title="Key points" hidden><h2><span class="sn">Part 9</span>Key points</h2><div class="page" hidden><div class="callout box-key"><div class="eyebrow">Key point</div><b>Key points</b><ul>
+<li>Stochastic policies explore naturally and suit continuous actions.</li>
+<li>REINFORCE weights log-probability gradients by return; baselines cut
+  variance without biasing the expected update.</li>
+<li>Actor–critic uses a learned critic's TD error as the advantage signal.</li>
+<li>Function approximation generalises across states; with bootstrapping
+  and off-policy data it can diverge — the deadly triad.</li>
+</ul></div></div></section><section class="step prose" id="exam-practice" data-title="Exam practice" hidden><h2><span class="sn">Part 10</span>Exam practice</h2><div class="page" hidden><details class="written"><summary><strong>Short question 1.</strong> Why does subtracting a baseline not bias the
+policy gradient, yet help learning?
+</summary><p>The expected gradient term involving an action-independent
+baseline is zero, because the expected log-probability gradient over
+sampled actions is zero. But per-sample updates become (G − b) instead of
+G, so typical outcomes produce small updates and only surprising ones
+move the policy much, reducing variance.</p></details>
+<details class="written"><summary><strong>Short question 2.</strong> Name the deadly triad and one stabiliser for each
+of two practical problems it creates.
+</summary><p>Function approximation, bootstrapping and off-policy
+learning. Experience replay breaks correlation between consecutive
+samples; a target network slows the moving target.</p></details>
+<details class="written"><summary><strong>Long question.</strong> A warehouse robot must learn steering angles in
+simulation, then transfer to a real floor. Argue for a policy-gradient
+approach, and list what you would monitor.
+</summary><p>Steering is continuous, so a value table over actions is
+impossible and a stochastic policy (for example a Gaussian over angles)
+fits naturally; actor–critic gives lower-variance updates than plain
+REINFORCE. Monitor return over many seeds, not one run; policy entropy,
+to detect premature collapse; critic TD error, to detect divergence from
+the deadly triad; and the gap between simulated and real dynamics,
+because a policy can exploit simulator quirks that do not exist on the
+real floor — specification gaming against the simulator.
+Transfer needs constrained exploration and human oversight, covered in
+Topic 4.</p></details></div></section><section class="step prose" id="review" data-title="Quick review" hidden><h2><span class="sn">Part 11</span>Quick review</h2><div class="page" hidden><div class="subtest" data-sub="review"></div></div></section><section class="step prose" id="sources" data-title="Sources" hidden><h2><span class="sn">Part 12</span>Sources</h2><div class="page" hidden><p>The sources behind this lesson.</p><ul><li>Sutton, R. S. and Barto, A. G., <em>Reinforcement Learning: An Introduction</em>, 2nd edition, MIT Press, 2018 (draft. <a target="_blank" rel="noopener" href="http://incompleteideas.net/book/bookdraft2018mar16.pdf">Open the source</a></li><li>OpenAI, Spinning Up in Deep RL, Part 3: Introduction to Policy Optimization. <a target="_blank" rel="noopener" href="https://spinningup.openai.com/en/latest/spinningup/rl_intro3.html">Open the source</a></li><li>Krakovna, V. et al., Specification gaming: the flip side of AI ingenuity, Google DeepMind blog, 21 April 2020. <a target="_blank" rel="noopener" href="https://deepmind.google/blog/specification-gaming-the-flip-side-of-ai-ingenuity/">Open the source</a></li></ul></div></section><section class="step prose" id="test" data-title="Topic test" hidden><h2><span class="sn">Part 13</span>Topic test</h2><div class="page" hidden><div class="subtest" data-sub="test"></div></div></section></body></html>
